@@ -1,7 +1,8 @@
 import { z } from '@hono/zod-openapi';
+export * from './rooms.js';
 
 export const API_VERSION = 'v1' as const;
-export const FOUNDATION_VERSION = '0.0.1' as const;
+export const ROOMS_VERSION = '0.0.2' as const;
 const id = z.uuid();
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const key = z.string().min(1).max(200);
@@ -57,6 +58,6 @@ export interface ParticipantAdapter {
   resume(ref: z.infer<typeof NativeSessionRef>): Promise<boolean>;
   run(input: z.infer<typeof RunInput>, signal: AbortSignal): AsyncIterable<z.infer<typeof RunEvent>>;
 }
-export const StatusResponse = z.strictObject({apiVersion: z.literal(API_VERSION), version: z.literal(FOUNDATION_VERSION), milestone: z.literal('foundation')}).openapi('Status');
+export const StatusResponse = z.strictObject({apiVersion: z.literal(API_VERSION), version: z.literal(ROOMS_VERSION), milestone: z.literal('model-rooms')}).openapi('Status');
 export const HealthResponse = z.strictObject({status: z.enum(['ok', 'unavailable'])}).openapi('Health');
 export const ErrorResponse = z.strictObject({error: z.string()}).openapi('Error');

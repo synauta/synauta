@@ -59,6 +59,12 @@ importers:
         specifier: 0.31.11
         version: 0.31.11
 
+  packages/cli:
+    dependencies:
+      '@synauta/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
   packages/contracts:
     dependencies:
       '@hono/zod-openapi':

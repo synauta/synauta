@@ -4,9 +4,9 @@
 
 Synauta Rooms is a self-hosted place for a human, models and independent agents to discuss a shared problem. Development follows the [Rooms v0.1 specification](docs/specs/rooms-v0.1.md), one milestone at a time.
 
-Current development milestone: **v0.0.1 Foundation**. It supplies a bootable authenticated service, PostgreSQL migrations, shared contracts and development checks. Rooms, model calls, the web UI and runners are not implemented yet.
+Current development milestone: **v0.0.2 Model rooms**. Persistent rooms, model participants, ordered mentions, shared context, durable runs and a CLI are implemented. The web UI and native agent runners are later milestones. See [verification status](docs/verification/v0.0.2.md), including the live-provider acceptance gate.
 
-## Start the Foundation
+## Start Model Rooms
 
 Prerequisites: Docker with Compose, and Node.js 24.22.1. No provider account or API key is needed.
 
@@ -20,7 +20,13 @@ The helper creates ignored local secret files and preserves existing credentials
 
 `docker compose down` stops services and retains the database volume. Starting again reapplies migrations safely. `docker compose down --volumes` **deletes the local database**; use it only for a disposable test deployment. Changing a generated database password does not rotate the password in an existing volume.
 
-The bootstrap bearer API is a Foundation boundary. Browser login and runner credentials will be designed before their respective features ship. Keep this milestone local; remote deployment requires TLS and an approved application authentication design.
+The bootstrap bearer API protects this single-owner development deployment. Browser login and runner credentials will be designed before their respective features ship. Keep this milestone local; remote deployment requires TLS and an approved application authentication design.
+
+## Try a conversation
+
+Follow the [model-room quickstart](docs/model-rooms.md) to configure a private OpenAI-compatible provider (including LiteLLM), register two models and exchange replies through `pnpm rooms`. Provider credentials stay in ignored local files; only non-secret references enter PostgreSQL. Calls may incur provider charges.
+
+The CLI is available now for local testing. The planned web milestone v0.0.3 adds browser access; v0.0.4 adds native agents. See [deployment stages](docs/deployment.md).
 
 ## Develop
 
@@ -43,6 +49,7 @@ For a local non-container process, provision an empty PostgreSQL database, set `
 | --- | --- |
 | `apps/server` | Hono service, configuration, PostgreSQL schema and migrations |
 | `packages/contracts` | Shared Zod wire schemas and provider-neutral adapter interface |
+| `packages/cli` | Authenticated model-room CLI |
 | `packages/sdk-spike` | Development-only SDK transport experiments |
 | `docs/adr` | Accepted architecture decisions |
 | `docs/verification` | Milestone evidence and limitations |

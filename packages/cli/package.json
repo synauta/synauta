@@ -1,0 +1,5 @@
+{
+  "name":"@synauta/rooms-cli", "version":"0.0.2", "private":true, "type":"module", "files":["dist"],
+  "bin":{"synauta-rooms":"dist/main.js"}, "scripts":{"build":"tsc -b"},
+  "dependencies":{"@synauta/contracts":"workspace:*"}
+}

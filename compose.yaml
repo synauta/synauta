@@ -1,7 +1,7 @@
 name: synauta
 x-app: &app
   build: .
-  image: synauta-foundation:local
+  image: synauta-rooms:local
   user: "${SYNAUTA_UID:-1000}"
   init: true
   read_only: true
@@ -40,6 +40,8 @@ services:
     environment:
       <<: *app-env
       OWNER_TOKEN_FILE: /run/secrets/owner-token
+      MODEL_PROVIDERS_FILE: /run/synauta-providers/providers.json
+    volumes: [./.local/providers:/run/synauta-providers:ro]
     secrets: [database-password, owner-token]
     ports: ["127.0.0.1:${SYNAUTA_PORT:-18790}:18790"]
     depends_on:
