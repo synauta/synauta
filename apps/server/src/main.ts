@@ -1,5 +1,7 @@
 import { serve } from '@hono/node-server';
 import pg from 'pg';
+import { loadLoginConfig } from './auth-config.js';
+import { OwnerCredentials } from './owner-credentials.js';
 import { createApp } from './app.js';
 import { databaseConfig, serverConfig } from './config.js';
 import { databaseReady } from './database.js';
@@ -16,7 +18,7 @@ try {
   const providers = loadProviders(process.env.MODEL_PROVIDERS_FILE);
   const store = new RoomStore(pool, await ensureOwner(pool));
   const worker = new ModelWorker(store, modelFactory(providers));
-  const app = createApp({ownerToken: config.ownerToken, ready: () => databaseReady(database), store, providers, publicOrigin: config.publicOrigin, webRoot: config.webRoot, streams: worker.streams});
+  const app = createApp({ownerToken: config.ownerToken, loginConfig: loadLoginConfig(process.env.AUTH_CONFIG_FILE, config.publicOrigin), credentials: new OwnerCredentials(pool, store.ownerId), ready: () => databaseReady(database), store, providers, publicOrigin: config.publicOrigin, webRoot: config.webRoot, streams: worker.streams});
   const server = serve({fetch: app.fetch, port: config.port, hostname: config.host}, () => { console.info('Synauta Rooms listening'); worker.start(); });
   let closing = false;
   const shutdown = () => {

@@ -1,0 +1,2 @@
+ALTER TABLE "owners" ADD COLUMN "passkeys" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "owners" ADD CONSTRAINT "owners_passkeys_array" CHECK (jsonb_typeof("owners"."passkeys") = 'array' AND jsonb_array_length("owners"."passkeys") <= 16);

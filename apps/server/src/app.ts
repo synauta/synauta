@@ -5,25 +5,31 @@ import type { RoomStore } from './store.js';
 import type { Providers } from './providers.js';
 import { registerRooms } from './routes.js';
 import { DomainError } from './errors.js';
-import { BrowserAuth } from './browser-auth.js';
+import { BrowserAuth, RateLimit } from './browser-auth.js';
+import { registerAuth } from './auth-routes.js';
+import type { LoginConfig } from './auth-config.js';
+import type { CredentialStore } from './owner-credentials.js';
 import { registerWeb } from './web-routes.js';
 import type { RunStreams } from './live.js';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { HTTPException } from 'hono/http-exception';
 
-export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; providers?: Providers; publicOrigin?: string; streams?: RunStreams; webRoot?: string }
-export function createApp({ownerToken, ready, store, providers = new Map(), publicOrigin = 'http://localhost', streams, webRoot}: AppDependencies) {
+export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; providers?: Providers; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; credentials?: CredentialStore; authFetch?: typeof fetch }
+export function createApp({ownerToken, ready, store, providers = new Map(), publicOrigin = 'http://localhost', streams, webRoot, loginConfig, credentials, authFetch}: AppDependencies) {
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
   const auth = new BrowserAuth(ownerToken, publicOrigin);
+  const apiLimit = new RateLimit(600);
+  const unauthorizedLimit = new RateLimit(60);
   app.use('*', async (c, next) => {
     c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
     if (c.req.path.startsWith('/v1/') || c.req.path.startsWith('/auth/')) c.header('Cache-Control', 'no-store');
     await next();
   });
-  app.onError((error, c) => error instanceof DomainError ? c.json({error: error.code}, error.status) : error instanceof HTTPException && error.status === 400 ? c.json({error: 'invalid_request'}, 400) : c.json({error: 'internal_error'}, 500));
+  app.onError((error, c) => error instanceof DomainError ? c.json({error: error.code}, error.status) : error instanceof SyntaxError || error instanceof HTTPException && error.status === 400 ? c.json({error: 'invalid_request'}, 400) : c.json({error: 'internal_error'}, 500));
   app.use('/v1/*', async (c, next) => {
     const denied = auth.authorize(c.req.raw);
+    if (!(denied ? unauthorizedLimit : apiLimit).allow()) { c.header('Retry-After', '60'); return c.json({error: 'rate_limited'}, 429); }
     if (denied) return c.json({error: denied === 401 ? 'unauthorized' : 'forbidden'}, denied);
     await next();
   });
@@ -42,6 +48,7 @@ export function createApp({ownerToken, ready, store, providers = new Map(), publ
     401: {description: 'Authentication required', content: {'application/json': {schema: ErrorResponse}}}
   }}), c => c.json({apiVersion: API_VERSION, version: ROOMS_VERSION, milestone: 'web-rooms' as const}, 200));
   app.openAPIRegistry.registerComponent('securitySchemes', 'ownerBearer', {type: 'http', scheme: 'bearer'});
+  registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, credentials, authFetch);
   registerWeb(app, auth, {store, providers, ownerToken, streams});
   if (store) registerRooms(app, store, providers);
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta Model Rooms', version: ROOMS_VERSION}});

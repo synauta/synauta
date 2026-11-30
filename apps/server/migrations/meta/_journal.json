@@ -22,6 +22,13 @@
       "when": 1796050174494,
       "tag": "0002_daffy_patriot",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796068242219,
+      "tag": "0003_yielding_scourge",
+      "breakpoints": true
     }
   ]
 }

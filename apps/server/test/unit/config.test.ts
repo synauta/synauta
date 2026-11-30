@@ -17,3 +17,17 @@ it('fails closed for absent, unreadable and malformed credentials without reveal
   expect(serverConfig({OWNER_TOKEN_FILE: file}).host).toBe('127.0.0.1');
   expect(() => serverConfig({OWNER_TOKEN_FILE: file, PORT: '0'})).toThrow('Invalid port');
 });
+
+it('loads OAuth credentials only from a separate private file and fails closed for partial setup', async () => {
+  const {loadLoginConfig} = await import('../../src/auth-config.js');
+  expect(loadLoginConfig(undefined, 'https://rooms.example.invalid')).toEqual({ownerKeyLogin: false});
+  expect(loadLoginConfig(undefined, 'http://localhost')).toEqual({ownerKeyLogin: true});
+  const dir = await mkdtemp(join(tmpdir(), 'synauta-auth-')); dirs.push(dir);
+  const file = join(dir, 'auth.json');
+  await writeFile(file, JSON.stringify({github: {clientId: 'example-client', ownerId: '123', clientSecretFile: 'github-secret'}}));
+  expect(() => loadLoginConfig(file, 'https://rooms.example.invalid')).toThrow('Login configuration unavailable or invalid');
+  await writeFile(join(dir, 'github-secret'), 'synthetic-secret-for-tests');
+  expect(loadLoginConfig(file, 'https://rooms.example.invalid')).toMatchObject({ownerKeyLogin: false, github: {ownerId: '123'}});
+  await writeFile(file, JSON.stringify({github: {clientId: 'example', ownerId: 'username-not-id', clientSecretFile: 'github-secret'}}));
+  expect(() => loadLoginConfig(file, 'https://rooms.example.invalid')).toThrow('Login configuration unavailable or invalid');
+});

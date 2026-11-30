@@ -6,8 +6,9 @@ export const owners = pgTable('owners', {
   id: uuid('id').defaultRandom().primaryKey(),
   displayName: text('display_name').notNull(),
   authIdentity: text('auth_identity').notNull().unique(),
+  passkeys: jsonb('passkeys').default([]).notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
-}, table => [check('owners_display_name_length', sql`char_length(${table.displayName}) between 1 and 100`)]);
+}, table => [check('owners_passkeys_array', sql`jsonb_typeof(${table.passkeys}) = 'array' AND jsonb_array_length(${table.passkeys}) <= 16`), check('owners_display_name_length', sql`char_length(${table.displayName}) between 1 and 100`)]);
 
 export const participantTemplates = pgTable('participant_templates', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),

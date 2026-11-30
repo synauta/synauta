@@ -8,6 +8,7 @@
     "dev": "vite --host 127.0.0.1"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "14.0.0",
     "@synauta/contracts": "workspace:*",
     "react": "19.3.1",
     "react-dom": "19.3.1",
