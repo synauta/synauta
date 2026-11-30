@@ -1,0 +1,26 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import ts from 'typescript';
+
+function sources(dir) {
+  return readdirSync(dir, {withFileTypes: true}).flatMap(entry => entry.isDirectory() ? sources(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []);
+}
+let failed = false;
+for (const file of sources('apps/server/src')) {
+  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+  function visit(node) {
+    const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier :
+      ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText(source) === 'require') ? node.arguments[0] : undefined;
+    if (specifier && ts.isStringLiteral(specifier)) {
+      const value = specifier.text;
+      const resolved = resolve(file, '..', value);
+      const invalid = value.startsWith('.') ? !resolved.startsWith(resolve('apps/server/src') + '/') :
+        /(?:runner|sdk-spike|claude-agent|codex-sdk)/.test(value);
+      if (invalid) { console.error(`Implementation boundary violated: ${file}`); failed = true; }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+}
+if (failed) process.exitCode = 1;
+else console.info('Server implementation boundary passed.');

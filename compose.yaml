@@ -1,0 +1,59 @@
+name: synauta
+x-app: &app
+  build: .
+  image: synauta-foundation:local
+  user: "${SYNAUTA_UID:-1000}"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  environment: &app-env
+    DB_HOST: database
+    DB_NAME: synauta
+    DB_USER: synauta
+    DB_PASSWORD_FILE: /run/secrets/database-password
+  secrets:
+    - database-password
+
+services:
+  database:
+    image: postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    environment:
+      POSTGRES_USER: synauta
+      POSTGRES_DB: synauta
+      POSTGRES_PASSWORD_FILE: /run/secrets/database-password
+    secrets: [database-password]
+    volumes: [postgres-data:/var/lib/postgresql]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U synauta -d synauta"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  migrate:
+    <<: *app
+    command: [node, dist/migrate.js]
+    depends_on:
+      database: {condition: service_healthy}
+  server:
+    <<: *app
+    environment:
+      <<: *app-env
+      OWNER_TOKEN_FILE: /run/secrets/owner-token
+    secrets: [database-password, owner-token]
+    ports: ["127.0.0.1:${SYNAUTA_PORT:-18790}:18790"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:18790/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+volumes:
+  postgres-data:
+secrets:
+  database-password:
+    file: .local/secrets/database
+  owner-token:
+    file: .local/secrets/owner-token

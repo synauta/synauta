@@ -1,0 +1,20 @@
+import { fileURLToPath } from 'node:url';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import type { Pool } from 'pg';
+
+export async function applyMigrations(pool: Pool): Promise<void> {
+  const client = await pool.connect();
+  try {
+    // Serialize startup migrations across servers using the same database.
+    await client.query('SELECT pg_advisory_lock(178981, 1)');
+    await migrate(drizzle(client), {migrationsFolder: fileURLToPath(new URL('../migrations', import.meta.url))});
+  } finally {
+    // Even a failed transaction must not leave a pooled connection holding a lock.
+    try { await client.query('SELECT pg_advisory_unlock(178981, 1)'); }
+    finally { client.release(true); }
+  }
+}
+export async function databaseReady(pool: Pool): Promise<void> {
+  await pool.query('SELECT id FROM owners LIMIT 0');
+}
