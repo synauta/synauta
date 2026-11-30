@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {"composite": false, "declaration": false, "noEmit": true},
+  "include": ["apps/**/*.test.ts", "packages/**/*.test.ts", "scripts/**/*.test.ts", "vitest.config.ts", "apps/server/drizzle.config.ts"]
+}

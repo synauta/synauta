@@ -1,0 +1,63 @@
+name: Rooms Foundation
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+        env:
+          POSTGRES_USER: synauta_test
+          POSTGRES_PASSWORD: ci-only-synthetic-password
+          POSTGRES_DB: synauta_test_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U synauta_test -d synauta_test_ci"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '24.22.1'}
+      - run: npm install --global pnpm@10.33.2
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck && pnpm lint && pnpm test && pnpm test:spike
+      - run: pnpm test:db
+        env:
+          TEST_DATABASE_URL: postgresql://synauta_test:ci-only-synthetic-password@127.0.0.1:5432/synauta_test_ci
+      - name: Verify committed migration matches schema
+        run: |
+          pnpm db:generate
+          test -z "$(git status --porcelain -- apps/server/migrations)"
+  sdk-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '24.22.1'}
+      - run: npm install --global pnpm@10.33.2
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:spike
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '24.22.1'}
+      - run: node scripts/setup-local.mjs
+      - run: docker compose up --build --wait --wait-timeout 120
+      - run: node scripts/status.mjs
+      - name: Restart preserves migrated database
+        run: |
+          docker compose down
+          docker compose up --wait --wait-timeout 120
+          node scripts/status.mjs
+      - if: always()
+        run: docker compose down --volumes --remove-orphans
