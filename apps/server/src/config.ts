@@ -18,5 +18,5 @@ export function databaseConfig(env: NodeJS.ProcessEnv) {
 export function serverConfig(env: NodeJS.ProcessEnv) {
   const port = Number(env.PORT ?? 18790);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
-  return {port, host: env.HOST ?? '127.0.0.1', ownerToken: secretFile(env.OWNER_TOKEN_FILE)};
+  return {port, host: env.HOST ?? '127.0.0.1', ownerToken: secretFile(env.OWNER_TOKEN_FILE), publicOrigin: env.PUBLIC_ORIGIN ?? `http://127.0.0.1:${port}`, webRoot: env.WEB_ROOT ?? 'web'};
 }

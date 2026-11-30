@@ -1,5 +1,5 @@
 {
-  "name": "@synauta/server", "version": "0.0.2", "private": true, "type": "module", "files": ["dist", "migrations"],
+  "name": "@synauta/server", "version": "0.0.3", "private": true, "type": "module", "files": ["dist", "migrations"],
   "scripts": {"build":"tsc -b", "dev":"tsx watch src/main.ts", "start":"node dist/main.js", "db:generate":"drizzle-kit generate", "db:migrate":"tsx src/migrate.ts"},
   "dependencies": {"@synauta/contracts":"workspace:*", "@hono/zod-openapi":"1.6.3", "@hono/node-server":"2.1.11", "hono":"4.13.23", "drizzle-orm":"0.45.4", "pg":"8.23.1"},
   "devDependencies": {"@types/pg":"8.23.1", "drizzle-kit":"0.31.11"}

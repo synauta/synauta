@@ -16,11 +16,14 @@ const help = `Synauta Model Rooms (development CLI)
   say --room ID --text TEXT [--request-id KEY] [--no-wait]
   history --room ID [--after SEQ] [--limit N]
   runs --room ID
+  export --room ID
+  stop --run ID
   retry --run ID [--request-id KEY] [--no-wait]
 
 Configure SYNAUTA_URL (default http://127.0.0.1:18790) and
 SYNAUTA_OWNER_TOKEN_FILE (default .local/secrets/owner-token).
-Remote URLs require HTTPS. Output is JSON. A failed request is never automatically resent.
+Remote URLs require HTTPS. Output is JSON except export, which writes Markdown to stdout.
+A failed request is never automatically resent.
 Persist the request key shown on stderr to safely retry a message after a lost response.`;
 
 async function main() {
@@ -37,7 +40,7 @@ async function main() {
   if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !loopback)) throw new Error('Use HTTPS or a loopback URL without embedded credentials');
   const token = (await readFile(process.env.SYNAUTA_OWNER_TOKEN_FILE ?? '.local/secrets/owner-token', 'utf8')).trim();
   if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid owner token file');
-  async function request(path: string, body?: object, key?: string): Promise<unknown> {
+  async function request(path: string, body?: object, key?: string, markdown = false): Promise<unknown> {
     let response: Response;
     try {
       response = await fetch(new URL(path, url), {
@@ -51,7 +54,7 @@ async function main() {
       const code = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string' && /^[a-z_]+$/.test(payload.error) ? payload.error : 'request_failed';
       throw new Error(`${code} (HTTP ${response.status})`);
     }
-    return response.json();
+    return markdown ? response.text() : response.json();
   }
   async function wait(ids: string[]) {
     const deadline = Date.now() + 15 * 60 * 1000;
@@ -87,6 +90,8 @@ async function main() {
       result = await request(`/v1/rooms/${id('room')}/messages?${query}`); break;
     }
     case 'runs': result = await request(`/v1/rooms/${id('room')}/runs`); break;
+    case 'export': process.stdout.write(await request(`/v1/rooms/${id('room')}/export`, undefined, undefined, true) as string); return;
+    case 'stop': result = await request(`/v1/runs/${id('run')}/stop`, {}); break;
     case 'retry': {
       const key = values['request-id'] ?? randomUUID(); console.error(`Request key: ${key}`);
       const run = RunView.parse(await request(`/v1/runs/${id('run')}/retry`, {}, key));

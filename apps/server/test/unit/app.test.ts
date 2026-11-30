@@ -10,12 +10,12 @@ describe('foundation HTTP boundary', () => {
       expect((await app.request(path)).status).toBe(401);
       expect((await app.request(path, {headers: {authorization: 'Bearer wrong'}})).status).toBe(401);
     }
-    expect(await (await app.request('/v1/status', {headers: auth})).json()).toEqual({apiVersion: 'v1', version: '0.0.2', milestone: 'model-rooms'});
+    expect(await (await app.request('/v1/status', {headers: auth})).json()).toEqual({apiVersion: 'v1', version: '0.0.3', milestone: 'web-rooms'});
     expect((await app.request('/v1/runs/claim', {method: 'POST', headers: auth})).status).toBe(404);
   });
   it('generates OpenAPI from the runtime schemas, without advertising future routes', async () => {
     const schema = await (await app.request('/v1/openapi.json', {headers: auth})).json() as {paths: Record<string, unknown>; components: {schemas: Record<string, unknown>}};
-    expect(Object.keys(schema.paths)).toEqual(['/health/live', '/health/ready', '/v1/status']);
+    expect(Object.keys(schema.paths)).toEqual(['/health/live', '/health/ready', '/v1/status', '/auth/login', '/auth/session', '/auth/logout']);
     expect(schema.components.schemas).toHaveProperty('Status');
   });
   it('exposes readiness without leaking database failures', async () => {

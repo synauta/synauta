@@ -1,6 +1,6 @@
 {
-  "name": "@synauta/contracts", "version": "0.0.2", "private": true, "type": "module", "files": ["dist"],
-  "exports": {".": {"types": "./dist/index.d.ts", "default": "./dist/index.js"}},
+  "name": "@synauta/contracts", "version": "0.0.3", "private": true, "type": "module", "files": ["dist"],
+  "exports": {".": {"types": "./dist/index.d.ts", "default": "./dist/index.js"}, "./defaults": {"types": "./dist/defaults.d.ts", "default": "./dist/defaults.js"}},
   "scripts": {"build": "tsc -b"},
   "dependencies": {"@hono/zod-openapi": "1.6.3", "zod": "4.6.7"}
 }

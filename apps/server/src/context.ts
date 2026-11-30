@@ -6,7 +6,7 @@ export interface ContextSummary {
   excerpts: {id: string; seq: number; author: string; excerpt: string}[];
 }
 export interface PreparedContext {
-  fromSeq: number; uptoSeq: number; triggerMessageId: string; roomTitle: string;
+  participants?: string[]; fromSeq: number; uptoSeq: number; triggerMessageId: string; roomTitle: string;
   messages: Pick<Message, 'id' | 'seq' | 'author' | 'body' | 'late'>[]; summary: ContextSummary | null;
 }
 export function buildContext(title: string, uptoSeq: number, recent: Message[], trigger: Message, limits: Limits): PreparedContext {
