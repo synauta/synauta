@@ -12,6 +12,7 @@ export const owners = pgTable('owners', {
 
 export const participantTemplates = pgTable('participant_templates', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  imageInput: boolean('image_input').default(false).notNull(), fileInput: boolean('file_input').default(false).notNull(),
   name: text('name').notNull(), kind: text('kind').default('model').notNull(), adapter: text('adapter').default('openai-compatible').notNull(),
   providerRef: text('provider_ref').notNull(), model: text('model').notNull(), enabled: boolean('enabled').default(true).notNull(), estimatedRunCostUsd: numeric('estimated_run_cost_usd', {precision: 18, scale: 8})
 }, t => [check('model_only_templates', sql`${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible'`)]);
@@ -47,3 +48,16 @@ export const runEvents = pgTable('run_events', {
   id: uuid('id').defaultRandom().primaryKey(), runId: uuid('run_id').notNull().references(() => runs.id), type: text('type').notNull(), payload: jsonb('payload').notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 });
+
+export const attachments = pgTable('attachments', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  roomId: uuid('room_id').notNull().references(() => rooms.id), messageId: uuid('message_id').references(() => messages.id),
+  direction: text('direction').default('in').notNull(), filename: text('filename').notNull(), mediaType: text('media_type').notNull(),
+  size: integer('size').notNull(), sha256: text('sha256'), storageKey: uuid('storage_key').notNull().unique(),
+  state: text('state').default('uploading').notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
+}, t => [index('attachments_message').on(t.messageId), index('attachments_owner').on(t.ownerId),
+  check('attachment_size', sql`${t.size} >= 0 AND ${t.size} <= 20971520`),
+  check('attachment_direction', sql`${t.direction} IN ('in','out')`),
+  check('attachment_state', sql`${t.state} IN ('uploading','ready') AND (${t.state} <> 'ready' OR (${t.sha256} IS NOT NULL AND ${t.sha256} ~ '^[a-f0-9]{64}$'))`),
+  check('attachment_link_ready', sql`${t.messageId} IS NULL OR ${t.state} = 'ready'`),
+  check('attachment_filename', sql`char_length(${t.filename}) BETWEEN 1 AND 255`)]);

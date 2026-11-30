@@ -4,9 +4,11 @@ import { DEFAULT_ROOM_LIMITS as defaults } from './defaults.js';
 export const EntityId = z.uuid();
 export const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).refine(value => value !== 'all', 'Reserved handle');
 export const RequestKey = z.string().regex(/^[a-zA-Z0-9:_-]{1,128}$/);
-export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), providerRef: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), model: z.string().min(1).max(200), estimatedRunCostUsd: z.number().finite().min(0.000001).max(100).nullable().default(null)});
+export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), providerRef: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), model: z.string().min(1).max(200), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.number().finite().min(0.000001).max(100).nullable().default(null)});
+export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional()});
 export const ModelView = ModelCreate.extend({id: EntityId, enabled: z.boolean()}).openapi('Model');
 export const RoomLimits = z.strictObject({
+  maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
   maxRunSeconds: z.number().int().min(1).max(600).default(defaults.maxRunSeconds),
   maxInputTokens: z.number().int().min(4096).max(200000).default(defaults.maxInputTokens),
   maxOutputTokens: z.number().int().min(1).max(16000).default(defaults.maxOutputTokens),
@@ -22,8 +24,15 @@ export const RoomView = z.strictObject({id: EntityId, title: z.string(), status:
 export const ParticipantAdd = z.strictObject({modelId: EntityId, handle: Handle, displayName: z.string().trim().min(1).max(100), position: z.number().int().min(0).max(1000).default(0)});
 export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean()}).openapi('RoomParticipant');
 export const ParticipantPatch = z.strictObject({displayName: z.string().trim().min(1).max(100).optional(), position: z.number().int().min(0).max(1000).optional(), enabled: z.boolean().optional()});
-export const MessagePost = z.strictObject({body: z.string().trim().min(1).max(16000)});
-export const MessageView = z.strictObject({id: EntityId, roomId: EntityId, seq: z.number().int().positive(), authorKind: z.enum(['human', 'participant', 'system']), author: z.string(), body: z.string(), replyTo: EntityId.nullable(), runId: EntityId.nullable(), late: z.boolean(), createdAt: z.iso.datetime()}).openapi('Message');
+export const AttachmentView = z.strictObject({
+  id: EntityId, roomId: EntityId, messageId: EntityId.nullable(), direction: z.enum(['in', 'out']), filename: z.string().min(1).max(255),
+  mediaType: z.string().min(1).max(100), size: z.number().int().nonnegative().max(20 * 1024 * 1024), sha256: z.string().regex(/^[a-f0-9]{64}$/), createdAt: z.iso.datetime()
+}).openapi('Attachment');
+export type Attachment = z.infer<typeof AttachmentView>;
+export const MessagePost = z.strictObject({body: z.string().trim().max(16000), attachmentIds: z.array(EntityId).max(8).default([])})
+  .refine(value => value.body.length > 0 || value.attachmentIds.length > 0, 'Message or attachment required')
+  .refine(value => new Set(value.attachmentIds).size === value.attachmentIds.length, 'Duplicate attachments');
+export const MessageView = z.strictObject({id: EntityId, roomId: EntityId, seq: z.number().int().positive(), authorKind: z.enum(['human', 'participant', 'system']), author: z.string(), body: z.string(), replyTo: EntityId.nullable(), runId: EntityId.nullable(), late: z.boolean(), attachments: z.array(AttachmentView).default([]), createdAt: z.iso.datetime()}).openapi('Message');
 export const ModelRunStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted']);
 export const ModelUsage = z.strictObject({inputTokens: z.number().int().nonnegative().nullable(), outputTokens: z.number().int().nonnegative().nullable(), costUsd: z.number().nonnegative().nullable()});
 export const RunView = z.strictObject({

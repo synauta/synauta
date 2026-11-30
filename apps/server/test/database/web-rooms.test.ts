@@ -150,7 +150,7 @@ describe('Web room controls and bounded collaboration', () => {
     let aborted = false;
     const streams = new RunStreams();
     const worker = new ModelWorker(store, () => ({
-      kind: 'synthetic', capabilities: () => ({tools: false, nativeSessions: false, streaming: true, cancellation: true, usage: true, readOnlyEnforced: false}),
+      kind: 'synthetic', capabilities: () => ({imageInput: false, fileInput: false, fileOutput: false, tools: false, nativeSessions: false, streaming: true, cancellation: true, usage: true, readOnlyEnforced: false}),
       async start() { return null; }, async resume() { return false; },
       async *run(_context, signal) {
         yield {type: 'usage', usage: {inputTokens: 7}} as const;

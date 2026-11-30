@@ -7,12 +7,12 @@ export interface ContextSummary {
 }
 export interface PreparedContext {
   participants?: string[]; fromSeq: number; uptoSeq: number; triggerMessageId: string; roomTitle: string;
-  messages: Pick<Message, 'id' | 'seq' | 'author' | 'body' | 'late'>[]; summary: ContextSummary | null;
+  messages: Pick<Message, 'id' | 'seq' | 'author' | 'body' | 'late' | 'attachments'>[]; summary: ContextSummary | null;
 }
 export function buildContext(title: string, uptoSeq: number, recent: Message[], trigger: Message, limits: Limits): PreparedContext {
   // A conservative byte budget leaves room for provider chat framing. It is not a tokenizer.
   const budget = Math.min(64000, limits.maxInputTokens - 2048);
-  const toMessage = ({id, seq, author, body, late}: Message) => ({id, seq, author, body, late});
+  const toMessage = ({id, seq, author, body, late, attachments}: Message) => ({id, seq, author, body, late, attachments: attachments ?? []});
   const byId = new Map(recent.map(message => [message.id, message]));
   byId.set(trigger.id, trigger);
   const ordered = [...byId.values()].sort((a, b) => a.seq - b.seq);

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { EntityId, MessageAccepted, RunView } from '@synauta/contracts';
 
-const help = `Synauta Model Rooms (development CLI)
+const help = `Synauta (Rooms development CLI)
 
   status | providers
   model list

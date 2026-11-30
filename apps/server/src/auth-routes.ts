@@ -145,7 +145,7 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
     if (!body.success) return c.json({error: 'invalid_request'}, 400);
     const keys = await credentials.list();
     if (keys.length >= 16) return c.json({error: 'passkey_limit'}, 409);
-    const options = await generateRegistrationOptions({rpName: 'Synauta Rooms', rpID, userName: 'Owner', userID: new TextEncoder().encode(credentials.ownerId), attestationType: 'none', authenticatorSelection: {residentKey: 'required', userVerification: 'required'}, excludeCredentials: keys.map(k => ({id: k.id}))});
+    const options = await generateRegistrationOptions({rpName: 'Synauta', rpID, userName: 'Owner', userID: new TextEncoder().encode(credentials.ownerId), attestationType: 'none', authenticatorSelection: {residentKey: 'required', userVerification: 'required'}, excludeCredentials: keys.map(k => ({id: k.id}))});
     c.header('Set-Cookie', begin(c.req.raw, {kind: 'register', challenge: options.challenge, nonce: session.nonce, name: body.data.name}));
     return c.json(options);
   });

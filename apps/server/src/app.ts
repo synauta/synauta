@@ -6,6 +6,8 @@ import type { Providers } from './providers.js';
 import { registerRooms } from './routes.js';
 import { DomainError } from './errors.js';
 import { BrowserAuth, RateLimit } from './browser-auth.js';
+import { registerAttachments } from './attachment-routes.js';
+import type { AttachmentService } from './attachments.js';
 import { registerAuth } from './auth-routes.js';
 import type { LoginConfig } from './auth-config.js';
 import type { CredentialStore } from './owner-credentials.js';
@@ -14,14 +16,14 @@ import type { RunStreams } from './live.js';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { HTTPException } from 'hono/http-exception';
 
-export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; providers?: Providers; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; credentials?: CredentialStore; authFetch?: typeof fetch }
-export function createApp({ownerToken, ready, store, providers = new Map(), publicOrigin = 'http://localhost', streams, webRoot, loginConfig, credentials, authFetch}: AppDependencies) {
+export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; providers?: Providers; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; credentials?: CredentialStore; authFetch?: typeof fetch; attachments?: AttachmentService }
+export function createApp({ownerToken, ready, store, providers = new Map(), publicOrigin = 'http://localhost', streams, webRoot, loginConfig, credentials, authFetch, attachments}: AppDependencies) {
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
   const auth = new BrowserAuth(ownerToken, publicOrigin);
   const apiLimit = new RateLimit(600);
   const unauthorizedLimit = new RateLimit(60);
   app.use('*', async (c, next) => {
-    c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
     if (c.req.path.startsWith('/v1/') || c.req.path.startsWith('/auth/')) c.header('Cache-Control', 'no-store');
     await next();
@@ -33,7 +35,8 @@ export function createApp({ownerToken, ready, store, providers = new Map(), publ
     if (denied) return c.json({error: denied === 401 ? 'unauthorized' : 'forbidden'}, denied);
     await next();
   });
-  app.use('/v1/*', bodyLimit({maxSize: 65536, onError: c => c.json({error: 'request_too_large'}, 413)}));
+  const smallBody = bodyLimit({maxSize: 65536, onError: c => c.json({error: 'request_too_large'}, 413)});
+  app.use('/v1/*', (c, next) => attachments && c.req.method === 'POST' && /^\/v1\/rooms\/[a-f0-9-]{36}\/attachments$/.test(c.req.path) ? next() : smallBody(c, next));
   app.openapi(createRoute({method: 'get', path: '/health/live', responses: {200: {description: 'Process is alive', content: {'application/json': {schema: HealthResponse}}}}}),
     c => c.json({status: 'ok' as const}, 200));
   app.openapi(createRoute({method: 'get', path: '/health/ready', responses: {
@@ -50,11 +53,13 @@ export function createApp({ownerToken, ready, store, providers = new Map(), publ
   app.openAPIRegistry.registerComponent('securitySchemes', 'ownerBearer', {type: 'http', scheme: 'bearer'});
   registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, credentials, authFetch);
   registerWeb(app, auth, {store, providers, ownerToken, streams});
+  if (attachments) registerAttachments(app, attachments);
   if (store) registerRooms(app, store, providers);
-  app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta Model Rooms', version: ROOMS_VERSION}});
+  app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {
     app.use('/assets/*', serveStatic({root: webRoot}));
-    app.get('/', serveStatic({path: `${webRoot}/index.html`}));
+    for (const path of ['/manifest.webmanifest', '/sw.js', '/offline.html', '/icons/icon-180.png', '/icons/icon-192.png', '/icons/icon-512.png']) app.get(path, async (c, next) => { c.header('Cache-Control', 'no-cache'); return serveStatic({path: `${webRoot}${path}`})(c, next); });
+    app.get('/', async (c, next) => { c.header('Cache-Control', 'no-cache'); return serveStatic({path: `${webRoot}/index.html`})(c, next); });
   }
   return app;
 }

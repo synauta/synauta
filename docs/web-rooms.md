@@ -21,6 +21,8 @@ Configure private provider connections using the [model-room guide](model-rooms.
 
 Create a room, add model participants and choose their mention handles. Names are shown in the transcript; handles such as `@reviewer` route messages. `@all` runs enabled participants sequentially in room order, so each sees earlier completed replies. A message without a mention is a saved note. The composer suggests handles after `@`; Cmd/Ctrl+Enter sends.
 
+See [attachments and installation](attachments-and-installation.md) for image/file input, recoverable uploads, model capabilities and the privacy-preserving offline page.
+
 ## Control a conversation
 
 - **Human-led** is the default. Model output cannot start another call.

@@ -11,7 +11,7 @@ import { OpenAICompatibleAdapter } from '../../src/model-adapter.js';
 
 const uuid = '11111111-1111-4111-8111-111111111111';
 const participant = (handle: string, position: number, enabled = true): RoomParticipant => ({id: `${uuid}-${handle}`, roomId: uuid, modelId: uuid, handle, position, enabled, displayName: handle});
-const message = (seq: number, body = 'Synthetic message'): Message => ({id: `${uuid}-${seq}`, roomId: uuid, seq, authorKind: 'human', author: 'Example', body, replyTo: null, runId: null, late: false, createdAt: '2026-11-30T00:00:00Z'});
+const message = (seq: number, body = 'Synthetic message'): Message => ({id: `${uuid}-${seq}`, roomId: uuid, seq, authorKind: 'human', author: 'Example', body, replyTo: null, runId: null, late: false, attachments: [], createdAt: '2026-11-30T00:00:00Z'});
 describe('human routing', () => {
   const participants = [participant('alpha', 2), participant('beta', 1), participant('disabled', 0, false)];
   it('stores plain text without selecting anyone and does not mistake email addresses for mentions', () => {
