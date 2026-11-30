@@ -16,3 +16,5 @@ A small shared cloud instance should be used only after checking available memor
 For private remote CLI access, keep the server bound to loopback and use an SSH tunnel to a local port. The application bearer credential is still required. For remote browser access, terminate TLS and set `PUBLIC_ORIGIN` to the exact HTTPS origin. The owner login is still required; a private network alone is not authorization. Local SSH-tunnel browser access can use a loopback HTTP origin matching `PUBLIC_ORIGIN`. Backups need an owner-controlled destination and a tested restore procedure. Never put production dumps into Git.
 
 At deployment time, benchmark the final image and record resource measurements privately. Choose placement based on that evidence rather than a fixed memory promise. Do not publish personal host inventories as part of milestone verification.
+
+The reviewed generic image profile and consistent backup/restore procedure are described in [versioned self-hosting](self-hosting.md). Actual deployment activation still requires its own acceptance.

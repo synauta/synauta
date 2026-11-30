@@ -1,0 +1,72 @@
+name: Versioned container
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing reviewed release tag (server-vX.Y.Z or server-vX.Y.Z-rc.N)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: container-${{ inputs.tag }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: container-release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Validate release tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^server-v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify reviewed mainline commit
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          git show-ref --verify "refs/tags/$RELEASE_TAG"
+          git merge-base --is-ancestor HEAD origin/main
+          test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$(git rev-parse HEAD)"
+      - name: Enable cross-platform builds
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+      - name: Set up builder
+        run: docker buildx create --use
+      - name: Authenticate to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Publish immutable version
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          node --input-type=module <<'JS'
+          const name=process.env.GITHUB_REPOSITORY.toLowerCase();
+          const endpoint=new URL('https://ghcr.io/token');
+          endpoint.searchParams.set('service','ghcr.io'); endpoint.searchParams.set('scope',`repository:${name}:pull,push`);
+          const auth=Buffer.from(`${process.env.GITHUB_ACTOR}:${process.env.GHCR_TOKEN}`).toString('base64');
+          const response=await fetch(endpoint,{headers:{authorization:`Basic ${auth}`},signal:AbortSignal.timeout(15000)});
+          if(!response.ok) throw new Error('Registry authorization lookup failed');
+          const {token}=await response.json(); if(!token) throw new Error('Registry authorization unavailable');
+          const manifest=await fetch(`https://ghcr.io/v2/${name}/manifests/${process.env.RELEASE_TAG}`,{method:'HEAD',headers:{authorization:`Bearer ${token}`,accept:'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json'},signal:AbortSignal.timeout(15000)});
+          if(manifest.status!==404) throw new Error(manifest.ok?'Version already exists':'Cannot verify version availability');
+          JS
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --tag "$IMAGE:$RELEASE_TAG" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.version=$RELEASE_TAG" \
+            --metadata-file image-metadata.json .
+          node -e "const m=require('./image-metadata.json'); require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Image digest: '+m['containerimage.digest']+'\\n')"
+      - if: always()
+        run: docker logout ghcr.io

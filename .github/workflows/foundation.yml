@@ -54,6 +54,8 @@ jobs:
       - run: node scripts/setup-local.mjs
       - run: docker compose up --build --wait --wait-timeout 120
       - run: node scripts/status.mjs
+      - name: Consistent backup and isolated restore
+        run: node scripts/test-deployment.mjs
       - name: Restart preserves migrated database
         run: |
           docker compose down
