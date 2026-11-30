@@ -1,5 +1,7 @@
 import { serve } from '@hono/node-server';
 import pg from 'pg';
+import { AttachmentService } from './attachments.js';
+import { LocalAttachmentStorage } from './attachment-storage.js';
 import { loadLoginConfig } from './auth-config.js';
 import { OwnerCredentials } from './owner-credentials.js';
 import { createApp } from './app.js';
@@ -17,9 +19,11 @@ try {
   pool.on('error', () => console.error('Database connection unavailable'));
   const providers = loadProviders(process.env.MODEL_PROVIDERS_FILE);
   const store = new RoomStore(pool, await ensureOwner(pool));
-  const worker = new ModelWorker(store, modelFactory(providers));
-  const app = createApp({ownerToken: config.ownerToken, loginConfig: loadLoginConfig(process.env.AUTH_CONFIG_FILE, config.publicOrigin), credentials: new OwnerCredentials(pool, store.ownerId), ready: () => databaseReady(database), store, providers, publicOrigin: config.publicOrigin, webRoot: config.webRoot, streams: worker.streams});
-  const server = serve({fetch: app.fetch, port: config.port, hostname: config.host}, () => { console.info('Synauta Rooms listening'); worker.start(); });
+  const attachments = new AttachmentService(pool, store.ownerId, new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'));
+  await attachments.recover();
+  const worker = new ModelWorker(store, modelFactory(providers, attachments));
+  const app = createApp({attachments, ownerToken: config.ownerToken, loginConfig: loadLoginConfig(process.env.AUTH_CONFIG_FILE, config.publicOrigin), credentials: new OwnerCredentials(pool, store.ownerId), ready: () => databaseReady(database), store, providers, publicOrigin: config.publicOrigin, webRoot: config.webRoot, streams: worker.streams});
+  const server = serve({fetch: app.fetch, port: config.port, hostname: config.host}, () => { console.info('Synauta listening'); worker.start(); });
   let closing = false;
   const shutdown = () => {
     if (closing) return;

@@ -56,7 +56,7 @@ describe('bounded structured reply actions', () => {
 });
 describe('streaming provider boundary', () => {
   const id = '11111111-1111-4111-8111-111111111111';
-  const message: Message = {id,roomId:id,seq:1,authorKind:'human',author:'Owner',body:'Synthetic prompt',replyTo:null,runId:null,late:false,createdAt:'2026-11-30T00:00:00Z'};
+  const message: Message = {id,roomId:id,seq:1,authorKind:'human',author:'Owner',body:'Synthetic prompt',replyTo:null,runId:null,late:false,attachments:[],createdAt:'2026-11-30T00:00:00Z'};
   const context = buildContext('Example', 1, [message], message, RoomLimits.parse({}));
   const input = {runId:id,roomId:id,participantId:id,idempotencyKey:id,context:{fromSeq:1,uptoSeq:1},messages:[],maxOutputTokens:100,repositoryBindingId:null};
   it('redacts credentials even when provider chunks split every possible position', () => {

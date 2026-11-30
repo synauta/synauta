@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView } from '@synauta/contracts';
 import type { Limits, LimitsInput, Message, Model, Room, RoomParticipant, Run, Chain, Mode, RoomUpdate, SeatUpdate, ReplyRequest } from '@synauta/contracts';
+import { attachmentView, hydrateAttachments } from './attachments.js';
 import { buildContext } from './context.js';
 import type { PreparedContext } from './context.js';
 import { DomainError } from './errors.js';
@@ -12,7 +13,7 @@ import type { z } from '@hono/zod-openapi';
 
 type Row = Record<string, unknown>;
 const iso = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
-const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, providerRef: r.provider_ref, model: r.model, enabled: r.enabled, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
+const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
 const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, status: r.status, paused: r.paused, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at)});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled});
 const messageView = (r: Row): Message => MessageView.parse({id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
@@ -51,9 +52,14 @@ export class RoomStore {
     const result = await client.query<Row>('INSERT INTO runs(room_id,participant_id,trigger_message_id,chain_id,parent_run_id,idempotency_key,queue_seq) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *', [roomId, participantId, trigger, chain, parent, key, next.rows[0]!.next_run_seq]);
     const run = runView(result.rows[0]!); await this.event(client, run.id, 'queued'); return run;
   }
-  async createModel(input: {name: string; providerRef: string; model: string; estimatedRunCostUsd?: number | null}): Promise<Model> {
-    const result = await this.pool.query<Row>('INSERT INTO participant_templates(owner_id,name,provider_ref,model,estimated_run_cost_usd) VALUES ($1,$2,$3,$4,$5) RETURNING *', [this.ownerId, input.name, input.providerRef, input.model, input.estimatedRunCostUsd ?? null]);
+  async createModel(input: {name: string; providerRef: string; model: string; imageInput?: boolean; fileInput?: boolean; estimatedRunCostUsd?: number | null}): Promise<Model> {
+    const result = await this.pool.query<Row>('INSERT INTO participant_templates(owner_id,name,provider_ref,model,estimated_run_cost_usd,image_input,file_input) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *', [this.ownerId, input.name, input.providerRef, input.model, input.estimatedRunCostUsd ?? null, input.imageInput ?? false, input.fileInput ?? false]);
     return modelView(result.rows[0]!);
+  }
+  async updateModel(id: string, patch: {imageInput?: boolean | undefined; fileInput?: boolean | undefined}): Promise<Model> {
+    const result = await this.pool.query<Row>('UPDATE participant_templates SET image_input=COALESCE($3,image_input),file_input=COALESCE($4,file_input) WHERE id=$1 AND owner_id=$2 RETURNING *', [id, this.ownerId, patch.imageInput ?? null, patch.fileInput ?? null]);
+    if (!result.rows[0]) throw new DomainError('model_not_found', 404);
+    return modelView(result.rows[0]);
   }
   async listModels(): Promise<Model[]> { return (await this.pool.query<Row>('SELECT * FROM participant_templates WHERE owner_id=$1 ORDER BY name,id', [this.ownerId])).rows.map(modelView); }
   async createRoom(input: {title: string; limits?: LimitsInput | undefined; mode?: Mode}): Promise<Room> {
@@ -215,20 +221,28 @@ export class RoomStore {
       await this.append(client, roomId, 'system', 'System', root.state.status === 'completed' ? 'Chain closed: no queued work remains. Failed calls require an explicit retry.' : 'The owner continued this chain with a new allowance.', {runId: root.id});
     });
   }
-  async postMessage(roomId: string, body: string, key: string) {
+  async postMessage(roomId: string, body: string, key: string, attachmentIds: string[] = []) {
     return this.transaction(async client => {
       const room = await this.room(client, roomId, true);
-      const hash = createHash('sha256').update(body).digest('hex');
+      const hash = createHash('sha256').update(attachmentIds.length ? JSON.stringify({body, attachmentIds}) : body).digest('hex');
       const prior = (await client.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND request_key=$2', [roomId, key])).rows[0];
       if (prior) {
         if (prior.request_hash !== hash) throw new DomainError('idempotency_conflict', 409);
         const priorRuns = (await client.query<Row>('SELECT * FROM runs WHERE trigger_message_id=$1 AND parent_run_id IS NULL ORDER BY queue_seq', [prior.id])).rows.map(runView);
-        return {message: messageView(prior), runs: priorRuns, replayed: true};
+        return {message: (await hydrateAttachments(client, [messageView(prior)]))[0]!, runs: priorRuns, replayed: true};
       }
       if (room.status !== 'active') throw new DomainError('room_not_active', 409);
       const seats = (await client.query<Row>('SELECT * FROM room_participants WHERE room_id=$1 ORDER BY position,handle', [roomId])).rows.map(participantView);
       const targets = routeHuman(body, seats);
+      if (attachmentIds.length > 8 || new Set(attachmentIds).size !== attachmentIds.length) throw new DomainError('invalid_attachments');
+      const files = attachmentIds.length ? (await client.query<Row>("SELECT * FROM attachments WHERE id=ANY($1::uuid[]) AND owner_id=$2 AND room_id=$3 AND message_id IS NULL AND state='ready' FOR UPDATE", [attachmentIds, this.ownerId, roomId])).rows : [];
+      if (files.length !== attachmentIds.length) throw new DomainError('attachment_unavailable', 409);
+      if (files.some(file => Number(file.size) > RoomLimits.parse(room.limits).maxAttachmentMb * 1024 * 1024)) throw new DomainError('attachment_too_large', 413);
       const message = await this.append(client, roomId, 'human', 'Owner', body, {key, hash});
+      if (files.length) {
+        await client.query('UPDATE attachments SET message_id=$2 WHERE id=ANY($1::uuid[])', [attachmentIds, message.id]);
+        message.attachments = files.map(file => attachmentView({...file, message_id: message.id})).sort((a,b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+      }
       const chainId = randomUUID();
       const queued: Run[] = [];
       for (const participant of targets) queued.push(await this.enqueue(client, roomId, participant.id, message.id, chainId, `${message.id}:${participant.id}`));
@@ -239,7 +253,7 @@ export class RoomStore {
   async history(roomId: string, after = 0, limit = 100) {
     await this.room(this.pool, roomId);
     const result = (await this.pool.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND seq>$2 ORDER BY seq LIMIT $3', [roomId, after, limit + 1])).rows.map(messageView);
-    const messages = result.slice(0, limit);
+    const messages = await hydrateAttachments(this.pool, result.slice(0, limit));
     return {messages, nextAfterSeq: messages.at(-1)?.seq ?? after, hasMore: result.length > limit};
   }
   async exportSnapshot(roomId: string) {
@@ -249,7 +263,7 @@ export class RoomStore {
       const participants = (await client.query<Row>('SELECT * FROM room_participants WHERE room_id=$1 ORDER BY position,handle', [roomId])).rows.map(participantView);
       const messages = (await client.query<Row>('SELECT * FROM messages WHERE room_id=$1 ORDER BY seq', [roomId])).rows.map(messageView);
       const runs = (await client.query<Row>('SELECT * FROM runs WHERE room_id=$1 ORDER BY queue_seq', [roomId])).rows.map(runView);
-      return {room, participants, messages, runs};
+      return {room, participants, messages: await hydrateAttachments(client, messages), runs};
     });
   }
   async listRuns(roomId: string): Promise<Run[]> { await this.room(this.pool, roomId); return (await this.pool.query<Row>('SELECT * FROM runs WHERE room_id=$1 ORDER BY queue_seq DESC LIMIT 100', [roomId])).rows.map(runView); }
@@ -303,7 +317,7 @@ export class RoomStore {
       const limits = {...root.state.limits, maxRunSeconds: Math.max(0.01, Math.min(root.state.limits.maxRunSeconds, remainingSeconds))};
       let context: PreparedContext;
       try {
-        context = buildContext(String(room.title), Number(room.next_seq), history, trigger, limits);
+        context = buildContext(String(room.title), Number(room.next_seq), await hydrateAttachments(client, history), (await hydrateAttachments(client, [trigger]))[0]!, limits);
         context.participants = (await client.query<{handle: string}>('SELECT handle FROM room_participants WHERE room_id=$1 AND enabled ORDER BY position,handle', [room.id])).rows.map(seat => seat.handle);
         if (Buffer.byteLength(JSON.stringify(context)) > Math.min(64000, limits.maxInputTokens - 2048)) throw new DomainError('context_budget_exceeded');
       }

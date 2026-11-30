@@ -8,6 +8,7 @@ const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const key = z.string().min(1).max(200);
 export const RunStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted']);
 export const Capabilities = z.strictObject({
+  imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), fileOutput: z.boolean().default(false),
   tools: z.boolean(), nativeSessions: z.boolean(), streaming: z.boolean(),
   cancellation: z.boolean(), usage: z.boolean(), readOnlyEnforced: z.boolean()
 }).openapi('Capabilities');

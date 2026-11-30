@@ -2,9 +2,9 @@
 
 **Independent agents. Shared conversations.**
 
-Synauta Rooms is a self-hosted place for a human, models and independent agents to discuss a shared problem. Development follows the [Rooms v0.1 specification](docs/specs/rooms-v0.1.md), one milestone at a time.
+Synauta is the product; Rooms is its first shared-conversation feature, a self-hosted place for a human, models and independent agents to discuss a shared problem. Development follows the [Rooms v0.1 specification](docs/specs/rooms-v0.1.md), one milestone at a time.
 
-Current development milestone: **v0.0.3 Web**. Browser login, persistent rooms, model participants, streamed replies, bounded collaboration, Stop/Pause and Markdown export are implemented. Native agent runners arrive in v0.0.4. See [verification status](docs/verification/v0.0.3.md).
+Current development milestone: **v0.0.3 Web**. Browser login, persistent rooms, model participants, streamed replies, bounded collaboration, Stop/Pause and Markdown export are implemented. Native agent runners arrive in v0.0.4. See [verification status](docs/verification/v0.0.3.md). The current development branch also adds [image/file input and installable-app preparation](docs/attachments-and-installation.md); remote-device acceptance remains pending.
 
 ## Start Rooms
 

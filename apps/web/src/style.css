@@ -14,3 +14,6 @@
 .passkey-list{list-style:none;padding:0}.passkey-list li{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.8rem 0;border-bottom:1px solid #dce5e8}.passkey-list small{display:block;color:#667a83}
 
 .passkey-panel{padding:0 24px 24px}.passkey-panel>p{line-height:1.55}
+
+.attachment-list{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px}.attachment-card{border:1px solid #d7e2e4;border-radius:10px;padding:10px;max-width:320px;min-width:150px;overflow-wrap:anywhere}.attachment-card img{max-width:100%;max-height:220px;object-fit:contain;display:block;border-radius:6px}.attachment-card small{display:block;color:#61727b;margin-top:6px}.draft-attachments{display:flex;flex-wrap:wrap;gap:8px;padding:8px 12px 0}.draft-attachments>span{background:#e8f0ef;border-radius:6px;padding:4px 8px;overflow-wrap:anywhere;max-width:100%}.draft-attachments button{border:0;background:none;margin-left:8px}.attachment-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 12px}.attachment-controls button{padding:6px 10px;font-size:12px}.attachment-controls small{color:#61727b}.composer-wrap{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+.install-app p{font-size:12px;line-height:1.5;color:#b5c5cb;padding:0 8px}.attachment-capabilities{display:flex;flex-wrap:wrap;gap:8px;font-size:12px;color:#61727b}

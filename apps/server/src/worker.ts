@@ -3,9 +3,12 @@ import { OpenAICompatibleAdapter, ModelError } from './model-adapter.js';
 import type { Providers } from './providers.js';
 import type { RoomStore } from './store.js';
 import type { ClaimedRun, RunOutcome } from './store.js';
+import { DomainError } from './errors.js';
+import { attachmentContent } from './attachment-context.js';
+import type { AttachmentService } from './attachments.js';
 import { RunStreams } from './live.js';
 
-export type AdapterFactory = (claim: ClaimedRun) => ParticipantAdapter;
+export type AdapterFactory = (claim: ClaimedRun) => ParticipantAdapter | Promise<ParticipantAdapter>;
 export class ModelWorker {
   private timer: ReturnType<typeof setInterval> | undefined;
   private polling = false;
@@ -51,7 +54,7 @@ export class ModelWorker {
     let usage: RunOutcome['usage'];
     const replyRequests: NonNullable<RunOutcome['replyRequests']> = [];
     try {
-      const adapter = this.factory(claim);
+      const adapter = await this.factory(claim);
       await adapter.start({roomId: claim.run.roomId, participantId: claim.run.participantId});
       for await (const event of adapter.run({
         runId: claim.run.id, roomId: claim.run.roomId, participantId: claim.run.participantId, idempotencyKey: claim.run.id,
@@ -89,10 +92,12 @@ export class ModelWorker {
     await Promise.all([...this.active.values()].map(a => a.promise));
   }
 }
-export function modelFactory(providers: Providers): AdapterFactory {
-  return claim => {
+export function modelFactory(providers: Providers, attachments?: AttachmentService): AdapterFactory {
+  return async claim => {
     const provider = providers.get(claim.model.providerRef);
     if (!provider) throw new ModelError('provider_not_configured');
-    return new OpenAICompatibleAdapter(provider, claim.model.model, claim.handle, claim.context, fetch, claim.collaborative);
+    let parts;
+    try { parts = await attachmentContent(claim.context, claim.model, claim.limits, attachments); } catch (error) { throw new ModelError(error instanceof DomainError ? error.code : 'attachment_unavailable'); }
+    return new OpenAICompatibleAdapter(provider, claim.model.model, claim.handle, claim.context, fetch, claim.collaborative, {parts, imageInput: claim.model.imageInput, fileInput: claim.model.fileInput});
   };
 }
