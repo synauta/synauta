@@ -85,7 +85,7 @@ pnpm rooms retry --run RUN_ID --request-id NEW_RETRY_KEY
 
 Retry creates a new run/chain with a reference to the original. It retries only that participant, not cancelled siblings. Repeating the retry key returns the same new run. Exactly-once external billing or execution is not promised: an interrupted provider request may already have been processed.
 
-Runs have a default 600-second deadline and a default requested output limit of 16,000 tokens. The API permits lower limits at room creation. Reported token overruns stop the rest of that turn; they cannot undo charges already incurred. Usage without monetary cost is marked unmetered. Dollar budgets, chain controls and interactive Stop/Pause arrive in v0.0.3. Until then, use short prompts, modest output limits and a provider-side spend limit for testing.
+Runs have a default 600-second deadline and a default requested output limit of 16,000 tokens. The API permits lower limits at room creation. Reported token overruns stop the rest of that turn; they cannot undo charges already incurred. Usage without monetary cost is marked unmetered. v0.0.3 adds estimated dollar allowances, chain controls and interactive Stop/Pause; see [Web rooms](web-rooms.md). Provider-side spend limits remain useful because cancellation and estimates cannot undo charges already incurred.
 
 ## Shared context and known limits
 
@@ -93,4 +93,4 @@ Text models are stateless adapters. Each run receives a bounded snapshot from it
 
 For long rooms, the builder uses the latest 128 messages plus the trigger, a conservative byte budget and a versioned excerpt index identifying omitted history. Excerpts include source IDs, sequence numbers and authors, but are incomplete and are never presented as a comprehensive semantic summary. Full messages remain available through the authenticated history API. This first extractive strategy can lose earlier context or unresolved questions; start a focused room when that matters. A trigger too large for the chosen budget fails visibly before inference. Model-specific tokenization and richer summary generation are later improvements, not claims made by this milestone.
 
-Models have no repository or history tools in v0.0.2. Browser streaming, Collaborative mode, room editing controls, semantic summary evaluation, native agents and enforced repository access remain later work. Existing npm/PyPI alphas still install the legacy configuration utility, so use this checkout's `pnpm rooms` command for testing.
+Models have no repository or history tools. v0.0.3 adds browser streaming, Collaborative mode and room editing controls. Semantic summary evaluation, native agents and enforced repository access remain later work. Existing npm/PyPI alphas still install the legacy configuration utility, so use this checkout's `pnpm rooms` command for testing.

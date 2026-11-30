@@ -77,7 +77,7 @@ describe('provider boundary', () => {
     expect(sent?.redirect).toBe('error');
     const body = JSON.parse(String(sent?.body)) as Record<string, unknown>;
     expect(body).not.toHaveProperty('tools');
-    expect(body.stream).toBe(false);
+    expect(body.stream).toBe(true);
     expect(body.max_tokens).toBe(100);
     expect(adapter.capabilities().nativeSessions).toBe(false);
   });

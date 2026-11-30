@@ -16,14 +16,14 @@ try {
   const providers = loadProviders(process.env.MODEL_PROVIDERS_FILE);
   const store = new RoomStore(pool, await ensureOwner(pool));
   const worker = new ModelWorker(store, modelFactory(providers));
-  const app = createApp({ownerToken: config.ownerToken, ready: () => databaseReady(database), store, providers});
-  const server = serve({fetch: app.fetch, port: config.port, hostname: config.host}, () => { console.info('Synauta Model Rooms listening'); worker.start(); });
+  const app = createApp({ownerToken: config.ownerToken, ready: () => databaseReady(database), store, providers, publicOrigin: config.publicOrigin, webRoot: config.webRoot, streams: worker.streams});
+  const server = serve({fetch: app.fetch, port: config.port, hostname: config.host}, () => { console.info('Synauta Rooms listening'); worker.start(); });
   let closing = false;
   const shutdown = () => {
     if (closing) return;
     closing = true;
     const timeout = setTimeout(() => process.exit(1), 10000).unref();
-    server.close(() => { void worker.stop().then(() => database.end()).finally(() => { clearTimeout(timeout); process.exit(0); }); });
+    void worker.stop().finally(() => { if ('closeAllConnections' in server) server.closeAllConnections(); server.close(() => { void database.end().finally(() => { clearTimeout(timeout); process.exit(0); }); }); });
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);

@@ -15,6 +15,13 @@
       "when": 1796024388377,
       "tag": "0001_nifty_hobgoblin",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796050174494,
+      "tag": "0002_daffy_patriot",
+      "breakpoints": true
     }
   ]
 }

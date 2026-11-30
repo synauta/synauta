@@ -17,3 +17,11 @@
 !packages/contracts/tsconfig.json
 !packages/contracts/src/
 !packages/contracts/src/**
+
+!apps/web/
+!apps/web/package.json
+!apps/web/tsconfig.json
+!apps/web/vite.config.ts
+!apps/web/index.html
+!apps/web/src/
+!apps/web/src/**

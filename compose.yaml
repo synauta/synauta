@@ -41,6 +41,7 @@ services:
       <<: *app-env
       OWNER_TOKEN_FILE: /run/secrets/owner-token
       MODEL_PROVIDERS_FILE: /run/synauta-providers/providers.json
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://127.0.0.1:18790}"
     volumes: [./.local/providers:/run/synauta-providers:ro]
     secrets: [database-password, owner-token]
     ports: ["127.0.0.1:${SYNAUTA_PORT:-18790}:18790"]

@@ -1,0 +1,21 @@
+let csrf = '';
+export function setCsrf(value: string) { csrf = value; }
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly code: string) { super(code.replaceAll('_', ' ')); }
+}
+export async function request(path: string, method = 'GET', body?: unknown, key?: string) {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (method !== 'GET') headers['x-synauta-csrf'] = csrf;
+  if (key) headers['idempotency-key'] = key;
+  const response = await fetch(path, {method, credentials: 'same-origin', headers, ...(body === undefined ? {} : {body: JSON.stringify(body)})});
+  if (!response.ok) {
+    const error: unknown = await response.json().catch(() => null);
+    const code = error && typeof error === 'object' && 'error' in error && typeof error.error === 'string' ? error.error : 'request_failed';
+    if (response.status === 401 && path.startsWith('/v1/')) window.dispatchEvent(new Event('synauta:unauthorized'));
+    throw new ApiError(response.status, code);
+  }
+  return response;
+}
+export async function api<T>(path: string, method = 'GET', body?: unknown, key?: string): Promise<T> { return (await request(path, method, body, key)).json() as Promise<T>; }
+export const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Connection unavailable. Please try again.';

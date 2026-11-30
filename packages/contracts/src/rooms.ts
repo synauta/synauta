@@ -1,19 +1,27 @@
 import { z } from '@hono/zod-openapi';
+import { DEFAULT_ROOM_LIMITS as defaults } from './defaults.js';
 
 export const EntityId = z.uuid();
 export const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).refine(value => value !== 'all', 'Reserved handle');
 export const RequestKey = z.string().regex(/^[a-zA-Z0-9:_-]{1,128}$/);
-export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), providerRef: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), model: z.string().min(1).max(200)});
+export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), providerRef: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), model: z.string().min(1).max(200), estimatedRunCostUsd: z.number().finite().min(0.000001).max(100).nullable().default(null)});
 export const ModelView = ModelCreate.extend({id: EntityId, enabled: z.boolean()}).openapi('Model');
 export const RoomLimits = z.strictObject({
-  maxRunSeconds: z.number().int().min(1).max(600).default(600),
-  maxInputTokens: z.number().int().min(4096).max(200000).default(200000),
-  maxOutputTokens: z.number().int().min(1).max(16000).default(16000)
+  maxRunSeconds: z.number().int().min(1).max(600).default(defaults.maxRunSeconds),
+  maxInputTokens: z.number().int().min(4096).max(200000).default(defaults.maxInputTokens),
+  maxOutputTokens: z.number().int().min(1).max(16000).default(defaults.maxOutputTokens),
+  maxFollowups: z.number().int().min(0).max(20).default(defaults.maxFollowups),
+  maxInvocations: z.number().int().min(1).max(100).default(defaults.maxInvocations),
+  maxChainSeconds: z.number().int().min(1).max(3600).default(defaults.maxChainSeconds),
+  maxChainCostUsd: z.number().finite().min(0.000001).max(100).default(defaults.maxChainCostUsd)
 });
-export const RoomCreate = z.strictObject({title: z.string().trim().min(1).max(200), limits: RoomLimits.optional()});
-export const RoomView = z.strictObject({id: EntityId, title: z.string(), status: z.enum(['active', 'archived']), mode: z.literal('human_only'), limits: RoomLimits, createdAt: z.iso.datetime()}).openapi('Room');
+export const RoomMode = z.enum(['human_only', 'collaborative']);
+export const RoomCreate = z.strictObject({title: z.string().trim().min(1).max(200), limits: RoomLimits.optional(), mode: RoomMode.default('human_only')});
+export const RoomPatch = z.strictObject({title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
+export const RoomView = z.strictObject({id: EntityId, title: z.string(), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime()}).openapi('Room');
 export const ParticipantAdd = z.strictObject({modelId: EntityId, handle: Handle, displayName: z.string().trim().min(1).max(100), position: z.number().int().min(0).max(1000).default(0)});
 export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean()}).openapi('RoomParticipant');
+export const ParticipantPatch = z.strictObject({displayName: z.string().trim().min(1).max(100).optional(), position: z.number().int().min(0).max(1000).optional(), enabled: z.boolean().optional()});
 export const MessagePost = z.strictObject({body: z.string().trim().min(1).max(16000)});
 export const MessageView = z.strictObject({id: EntityId, roomId: EntityId, seq: z.number().int().positive(), authorKind: z.enum(['human', 'participant', 'system']), author: z.string(), body: z.string(), replyTo: EntityId.nullable(), runId: EntityId.nullable(), late: z.boolean(), createdAt: z.iso.datetime()}).openapi('Message');
 export const ModelRunStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted']);
@@ -22,8 +30,10 @@ export const RunView = z.strictObject({
   id: EntityId, roomId: EntityId, participantId: EntityId, triggerMessageId: EntityId, chainId: EntityId, parentRunId: EntityId.nullable(),
   status: ModelRunStatus, contextFromSeq: z.number().int().nullable(), contextUptoSeq: z.number().int().nullable(),
   usage: ModelUsage.nullable(), metering: z.enum(['metered', 'unmetered']), errorCode: z.string().nullable(),
-  resultMessageId: EntityId.nullable(), createdAt: z.iso.datetime()
+  resultMessageId: EntityId.nullable(), createdAt: z.iso.datetime(), startedAt: z.iso.datetime().nullable().default(null), finishedAt: z.iso.datetime().nullable().default(null),
+  cancelRequested: z.boolean().default(false), reservedCostUsd: z.number().nonnegative().nullable().default(null)
 }).openapi('Run');
+export const ChainView = z.strictObject({id: EntityId, roomId: EntityId, status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(), followups: z.number().int(), invocations: z.number().int(), spentUsd: z.number().nonnegative(), reservedUsd: z.number().nonnegative(), unknownCost: z.boolean(), limits: RoomLimits, startedAt: z.iso.datetime()}).openapi('Chain');
 export const MessageAccepted = z.strictObject({message: MessageView, runs: z.array(RunView), replayed: z.boolean()}).openapi('MessageAccepted');
 export const HistoryView = z.strictObject({messages: z.array(MessageView), nextAfterSeq: z.number().int().nonnegative(), hasMore: z.boolean()}).openapi('History');
 export const HistoryQuery = z.object({after: z.coerce.number().int().min(0).max(2147483647).default(0), limit: z.coerce.number().int().min(1).max(200).default(100)});
@@ -34,4 +44,9 @@ export type Room = z.infer<typeof RoomView>;
 export type RoomParticipant = z.infer<typeof ParticipantView>;
 export type Message = z.infer<typeof MessageView>;
 export type Run = z.infer<typeof RunView>;
+export type Chain = z.infer<typeof ChainView>;
+export type Mode = z.infer<typeof RoomMode>;
+export type LimitsInput = z.input<typeof RoomLimits>;
+export type RoomUpdate = z.infer<typeof RoomPatch>;
+export type SeatUpdate = z.infer<typeof ParticipantPatch>;
 export type Limits = z.infer<typeof RoomLimits>;
