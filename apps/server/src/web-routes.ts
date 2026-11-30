@@ -1,6 +1,5 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { bodyLimit } from 'hono/body-limit';
 import { streamSSE } from 'hono/streaming';
 import { ChainView, EntityId, ErrorResponse, IdParam, ParticipantPatch, ParticipantView, RequestHeaders, RoomPatch, RoomView, RunView } from '@synauta/contracts';
 import type { BrowserAuth } from './browser-auth.js';
@@ -18,23 +17,6 @@ const json = (schema: z.ZodType) => ({description: 'Success', content: {'applica
 
 export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: RoomStore | undefined; providers: Providers; ownerToken: string; streams: RunStreams | undefined}) {
   app.openAPIRegistry.registerComponent('securitySchemes', 'browserSession', {type: 'apiKey', in: 'cookie', name: 'synauta_session'});
-  app.use('/auth/*', bodyLimit({maxSize: 1024, onError: c => c.json({error: 'request_too_large'}, 413)}));
-  app.openapi(createRoute({method: 'post', path: '/auth/login', request: {body: {required: true, content: {'application/json': {schema: z.strictObject({token: z.string().min(1).max(256)})}}}}, responses: {...errors, 200: json(z.object({csrf: z.string(), expiresAt: z.number()}))}}), c => {
-    const result = auth.login(c.req.raw, c.req.valid('json').token);
-    if (typeof result === 'string') return c.json({error: result}, result === 'forbidden' ? 403 : result === 'rate_limited' ? 429 : 401);
-    c.header('Set-Cookie', result.cookie);
-    return c.json({csrf: result.session.csrf, expiresAt: result.session.exp}, 200);
-  });
-  app.openapi(createRoute({method: 'get', path: '/auth/session', responses: {...errors, 200: json(z.object({csrf: z.string(), expiresAt: z.number()}))}}), c => {
-    const session = auth.session(c.req.raw);
-    if (!session || auth.authorize(c.req.raw)) return c.json({error: 'unauthorized'}, 401);
-    return c.json({csrf: session.csrf, expiresAt: session.exp}, 200);
-  });
-  app.openapi(createRoute({method: 'post', path: '/auth/logout', responses: {...errors, 200: json(OK)}}), c => {
-    const denied = auth.authorize(c.req.raw);
-    if (denied) return c.json({error: 'forbidden'}, denied);
-    c.header('Set-Cookie', auth.clearCookie()); return c.json({ok: true as const}, 200);
-  });
   const {store, providers, streams} = deps;
   if (!store) return;
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}', security, request: {params: IdParam, body: {required: true, content: {'application/json': {schema: RoomPatch}}}}, responses: {...errors, 200: json(RoomView)}}), async c => c.json(await store.updateRoom(c.req.valid('param').id, c.req.valid('json')), 200));
@@ -71,7 +53,7 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
       let previous = ''; let nextPoll = 0; let heartbeat = 0;
       try {
         await stream.writeSSE({event: 'connected', data: '{}', retry: 1500});
-        while (!stream.aborted && Date.now() < expiresAt) {
+        while (!stream.aborted && Date.now() < expiresAt && (auth.bearer(c.req.raw) || auth.session(c.req.raw))) {
           if (Date.now() >= nextPoll) {
             const history = await store.history(id, after, 200);
             if (history.messages.length) { after = history.nextAfterSeq; await stream.writeSSE({event: 'messages', id: String(after), data: JSON.stringify(history.messages)}); }
