@@ -1,6 +1,6 @@
 {
   "files": [],
   "references": [
-    {"path": "packages/contracts"}, {"path": "apps/server"}, {"path": "packages/sdk-spike"}
+    {"path": "packages/contracts"}, {"path": "apps/server"}, {"path": "packages/sdk-spike"}, {"path": "packages/cli"}
   ]
 }

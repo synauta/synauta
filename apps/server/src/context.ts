@@ -1,0 +1,40 @@
+import type { Limits, Message } from '@synauta/contracts';
+import { DomainError } from './errors.js';
+
+export interface ContextSummary {
+  version: 1; fromSeq: number; uptoSeq: number; omittedMessages: number;
+  excerpts: {id: string; seq: number; author: string; excerpt: string}[];
+}
+export interface PreparedContext {
+  fromSeq: number; uptoSeq: number; triggerMessageId: string; roomTitle: string;
+  messages: Pick<Message, 'id' | 'seq' | 'author' | 'body' | 'late'>[]; summary: ContextSummary | null;
+}
+export function buildContext(title: string, uptoSeq: number, recent: Message[], trigger: Message, limits: Limits): PreparedContext {
+  // A conservative byte budget leaves room for provider chat framing. It is not a tokenizer.
+  const budget = Math.min(64000, limits.maxInputTokens - 2048);
+  const toMessage = ({id, seq, author, body, late}: Message) => ({id, seq, author, body, late});
+  const byId = new Map(recent.map(message => [message.id, message]));
+  byId.set(trigger.id, trigger);
+  const ordered = [...byId.values()].sort((a, b) => a.seq - b.seq);
+  const kept = [toMessage(trigger)];
+  if (Buffer.byteLength(JSON.stringify(kept)) > budget / 2) throw new DomainError('trigger_exceeds_context_budget');
+  let used = Buffer.byteLength(JSON.stringify(kept));
+  const excluded: Message[] = [];
+  for (const message of [...ordered].reverse()) {
+    if (message.id === trigger.id) continue;
+    const size = Buffer.byteLength(JSON.stringify(toMessage(message)));
+    if (used + size <= budget * 0.7) { kept.push(toMessage(message)); used += size; }
+    else excluded.push(message);
+  }
+  kept.sort((a, b) => a.seq - b.seq);
+  const omitted = Math.max(0, uptoSeq - kept.length);
+  const summary: ContextSummary | null = omitted > 0 ? {
+    version: 1, fromSeq: 1, uptoSeq, omittedMessages: omitted,
+    // Excerpts are a derived index, not a claim to summarize unseen or unresolved discussion.
+    excerpts: excluded.slice(0, 12).map(({id, seq, author, body}) => ({id, seq, author, excerpt: body.slice(0, 96)}))
+  } : null;
+  const result: PreparedContext = {fromSeq: summary ? 1 : kept[0]!.seq, uptoSeq, triggerMessageId: trigger.id, roomTitle: title, messages: kept, summary};
+  while (Buffer.byteLength(JSON.stringify(result)) > budget && summary?.excerpts.length) summary.excerpts.pop();
+  if (Buffer.byteLength(JSON.stringify(result)) > budget) throw new DomainError('context_budget_exceeded');
+  return result;
+}

@@ -1,4 +1,4 @@
-name: Rooms Foundation
+name: Rooms checks
 on:
   push:
     branches: [main]

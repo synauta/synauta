@@ -3,24 +3,33 @@ import pg from 'pg';
 import { createApp } from './app.js';
 import { databaseConfig, serverConfig } from './config.js';
 import { databaseReady } from './database.js';
+import { ensureOwner, RoomStore } from './store.js';
+import { loadProviders } from './providers.js';
+import { ModelWorker, modelFactory } from './worker.js';
 
+let pool: pg.Pool | undefined;
 try {
   const config = serverConfig(process.env);
-  const pool = new pg.Pool({...databaseConfig(process.env), max: 10});
+  pool = new pg.Pool({...databaseConfig(process.env), max: 10});
+  const database = pool;
   pool.on('error', () => console.error('Database connection unavailable'));
-  const app = createApp({ownerToken: config.ownerToken, ready: () => databaseReady(pool)});
-  const server = serve({fetch: app.fetch, port: config.port, hostname: config.host}, () => console.info('Synauta Foundation listening'));
+  const providers = loadProviders(process.env.MODEL_PROVIDERS_FILE);
+  const store = new RoomStore(pool, await ensureOwner(pool));
+  const worker = new ModelWorker(store, modelFactory(providers));
+  const app = createApp({ownerToken: config.ownerToken, ready: () => databaseReady(database), store, providers});
+  const server = serve({fetch: app.fetch, port: config.port, hostname: config.host}, () => { console.info('Synauta Model Rooms listening'); worker.start(); });
   let closing = false;
   const shutdown = () => {
     if (closing) return;
     closing = true;
     const timeout = setTimeout(() => process.exit(1), 10000).unref();
-    server.close(() => { void pool.end().finally(() => { clearTimeout(timeout); process.exit(0); }); });
+    server.close(() => { void worker.stop().then(() => database.end()).finally(() => { clearTimeout(timeout); process.exit(0); }); });
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
   server.on('error', () => { console.error('Server failed'); shutdown(); });
 } catch {
+  await pool?.end();
   // Never print exception objects: configuration and driver errors may contain secrets.
   console.error('Startup failed; check local configuration and secret files');
   process.exitCode = 1;

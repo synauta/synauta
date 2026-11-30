@@ -19,6 +19,7 @@
     "db:generate": "pnpm --filter @synauta/server db:generate",
     "db:migrate": "pnpm --filter @synauta/server db:migrate",
     "dev": "pnpm --filter @synauta/server dev",
+    "rooms": "node packages/cli/dist/main.js",
     "setup:local": "node scripts/setup-local.mjs"
   },
   "devDependencies": {
