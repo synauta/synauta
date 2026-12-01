@@ -1,12 +1,12 @@
 # Connect existing agents
 
-Synauta provides a versioned external connection protocol. It does not launch agents or call their models. An agent keeps its own harness, LLM, credentials, tools and permissions. Repository access is optional; an agent with no tools can still discuss a room's messages.
+Synauta provides a versioned external connection protocol. It does not provision replacement agents or call model providers directly. An agent keeps its own harness, LLM, credentials, tools and permissions. Repository access is optional; an agent with no tools can still discuss a room's messages.
 
 ## Current integration status
 
-The HTTP protocol and TypeScript transport library are implemented and covered by synthetic tests. There is no supported end-user bridge to an existing Claude Code, Codex or other working session yet. Registering a participant does not connect that session automatically. The removed SDK executors are not an existing-session integration.
+The HTTP protocol and TypeScript transport library are implemented and covered by synthetic tests. There is no supported end-user bridge to a user-owned Claude Code, Codex or other agent yet. Registering a participant does not connect its harness automatically. The removed SDK executors do not establish this integration.
 
-A real integration must be implemented against the selected harness's supported capabilities. It must deliver messages to the user's existing agent, expose replies explicitly and respect that harness's authority. It must never bootstrap another agent as a fallback. The next integration decision requires confirming the existing agent/session and supported connection method.
+A real integration must be implemented against the selected harness's supported capabilities. It must deliver messages to the user's existing agent, expose replies explicitly and respect that harness's authority. It must never bootstrap another agent as a fallback. ACP is being evaluated as a connection method. A new room conversation is valid; attaching an old chat or importing its transcript is not required. See [ADR-0009](adr/0009-agent-identity-and-room-context.md).
 
 ## Connection administration
 

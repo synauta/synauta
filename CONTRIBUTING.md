@@ -10,4 +10,4 @@ Every PR must receive review from a different model than the implementation mode
 
 The existing npm and PyPI configuration alphas remain available. Workspace packages are private to prevent accidental publication; Rooms version numbers describe milestone progress rather than a downgrade of those already published alphas.
 
-Synauta integrates users' existing agents. Do not add model clients, agent SDK launchers, external credential readers or mandatory repository access. See [ADR-0008](docs/adr/0008-external-agent-ownership.md).
+Synauta integrates users' existing agents while preserving their capabilities and permissions. Do not add Synauta-owned model clients, replacement-agent launchers, external credential readers or mandatory repository access. Fresh room conversations are allowed; old-chat attachment is not required. Evaluate ACP adapters by their behavior, not solely by whether they use an SDK or start a process. See [ADR-0008](docs/adr/0008-external-agent-ownership.md) and its clarification in [ADR-0009](docs/adr/0009-agent-identity-and-room-context.md).

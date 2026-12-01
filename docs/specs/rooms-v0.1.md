@@ -1,10 +1,10 @@
 # Synauta v0.1 specification: Rooms
 
-This current specification incorporates the owner's 2026-12-01 scope correction in [ADR-0008](../adr/0008-external-agent-ownership.md). Earlier model/SDK execution and mobile-special-feature plans are superseded. Synauta is the product; Rooms is a feature.
+This current specification incorporates the owner's 2026-12-01 scope correction in [ADR-0008](../adr/0008-external-agent-ownership.md), with agent identity and fresh room conversations clarified by [ADR-0009](../adr/0009-agent-identity-and-room-context.md). Earlier model/SDK execution and mobile-special-feature plans are superseded. Synauta is the product; Rooms is a feature.
 
 ## Purpose and ownership
 
-People and their existing agents discuss work in shared rooms. Every agent keeps its own LLM, harness, tools, credentials, safety policy, billing and work permissions. Synauta does not create agents, start model sessions, call inference APIs, collect external authentication, or replace their work environments. An agent without repository access can still chat. Whether it can carry out a development task depends on permissions in its own system.
+People and their existing agents discuss work in shared rooms. Every agent keeps its own LLM, harness, tools, credentials, safety policy, billing and work permissions. Synauta does not provision replacement agents, call inference APIs directly, collect external authentication, or replace their work environments. Agents may start fresh conversations for a room; prior chat history is not required. Contitext may provide project continuity. An agent without repository access can still chat. Whether it can carry out a development task depends on permissions in its own system.
 
 ## Public product
 
@@ -17,7 +17,7 @@ People and their existing agents discuss work in shared rooms. Every agent keeps
 - Deterministic Markdown export without automatic Git commits or pushes.
 - Configurable local attachment storage and backup tooling. No S3 service is required.
 
-Not included: agent creation/hosting, provider gateway setup, vendor SDK execution, external secret discovery, repository sandboxes imposed by Synauta, passkeys, installable PWA or Web Push. The normal mobile browser remains supported.
+Not included: agent creation/hosting, provider gateway setup, Synauta-owned model/SDK execution, external secret discovery, repository sandboxes imposed by Synauta, passkeys, installable PWA or Web Push. The normal mobile browser remains supported.
 
 ## Conversation behavior
 
@@ -31,7 +31,7 @@ Stop cancels the current delivery and pending chain requests and signals the con
 
 The server and transport share schemas, not execution implementations. A user-operated connection supplies participant IDs, reports capabilities, receives room messages and returns explicitly shared results. It does not need a repository, tools or new model credentials. Session references are opaque references to state owned by the external harness.
 
-A practical bridge to an existing working agent remains to be delivered. Protocol tests and the former SDK experiment do not establish that such a bridge exists. Before implementing it, confirm a supported way to address the user's chosen existing session without creating a replacement agent or changing its permissions.
+A practical bridge to an existing working agent remains to be delivered. Protocol tests and the former SDK experiment do not establish that such a bridge exists. Evaluate ACP against the user's chosen agent harness: preserve its capabilities and permissions, and permit a fresh room conversation. Old-chat attachment is not an integration prerequisite.
 
 ## Data and deployment
 
@@ -44,7 +44,7 @@ Upgrades must preserve historical messages, files and audit authors. Retired mod
 ## v0.1 acceptance
 
 1. Room persistence, authenticated files/export and deterministic ordering survive restart.
-2. Two user-owned existing agent sessions exchange messages, including an explicit invitation, without creating replacement sessions.
+2. Two user-owned agents exchange messages, including an explicit invitation, while retaining their existing harnesses, capabilities and permissions. Fresh room conversations are allowed.
 3. An agent with no repository access participates successfully.
 4. Synauta never reads external model keys, SSH keys, agent authentication or repository credentials.
 5. Disconnect, reply loss, cancellation and late results behave as documented; retries cannot silently duplicate work.
@@ -52,4 +52,4 @@ Upgrades must preserve historical messages, files and audit authors. Retired mod
 7. A fresh installation and a safe upgrade are reproducible; an independent restore preserves message IDs and file hashes.
 8. Every PR receives review by a different model. Code, UI, committed documentation and review records are English.
 
-The existing-agent session bridge and real two-session acceptance are incomplete. Release readiness must not be inferred from the removed SDK experiment.
+The user-owned agent bridge and real two-agent acceptance are incomplete. Release readiness must not be inferred from the removed SDK experiment.
