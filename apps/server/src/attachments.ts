@@ -21,7 +21,7 @@ export class AttachmentService {
   private active = 0;
   private downloads = 0;
   constructor(private readonly pool: Pool, readonly ownerId: string, readonly storage: AttachmentStorage, private readonly quotaBytes = 1024 * 1024 * 1024) {}
-  async upload(roomId: string, filename: string, size: number, body: ReadableStream<Uint8Array>) {
+  async upload(roomId: string, filename: string, size: number, body: ReadableStream<Uint8Array>, output?: {runId:string;uploadKey:string}) {
     if (this.active >= 2) throw new DomainError('upload_busy', 429);
     this.active++;
     const id = randomUUID(); const key = randomUUID(); let reserved = false;
@@ -39,7 +39,7 @@ export class AttachmentService {
         if (size > RoomLimits.parse(room.limits).maxAttachmentMb * 1024 * 1024) throw new DomainError('attachment_too_large', 413);
         const usage = (await client.query<{bytes: string; count: string; pending: string; room_pending: string}>("SELECT COALESCE(sum(size),0)::text AS bytes,count(*)::text AS count,count(*) FILTER (WHERE message_id IS NULL)::text AS pending,count(*) FILTER (WHERE message_id IS NULL AND room_id=$2)::text AS room_pending FROM attachments WHERE owner_id=$1", [this.ownerId, roomId])).rows[0]!;
         if (Number(usage.bytes) + size > this.quotaBytes || Number(usage.count) >= 4096 || Number(usage.pending) >= 64 || Number(usage.room_pending) >= 8) throw new DomainError('attachment_storage_limit', 409);
-        await client.query('INSERT INTO attachments(id,owner_id,room_id,filename,media_type,size,storage_key) VALUES ($1,$2,$3,$4,$5,$6,$7)', [id, this.ownerId, roomId, name, 'application/octet-stream', size, key]);
+        await client.query('INSERT INTO attachments(id,owner_id,room_id,filename,media_type,size,storage_key,direction,run_id,upload_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)', [id, this.ownerId, roomId, name, 'application/octet-stream', size, key, output?'out':'in',output?.runId??null,output?.uploadKey??null]);
         await client.query('COMMIT'); reserved = true;
       } catch (error) { await client.query('ROLLBACK'); throw error; }
       finally { client.release(); }
@@ -67,7 +67,7 @@ export class AttachmentService {
   async listPending(roomId: string) {
     const ownerRoom = await this.pool.query('SELECT id FROM rooms WHERE id=$1 AND owner_id=$2', [roomId, this.ownerId]);
     if (!ownerRoom.rowCount) throw new DomainError('room_not_found', 404);
-    const rows = await this.pool.query<Row>("SELECT * FROM attachments WHERE room_id=$1 AND owner_id=$2 AND message_id IS NULL AND state='ready' ORDER BY created_at,id", [roomId, this.ownerId]);
+    const rows = await this.pool.query<Row>("SELECT * FROM attachments WHERE room_id=$1 AND owner_id=$2 AND message_id IS NULL AND direction='in' AND run_id IS NULL AND state='ready' ORDER BY created_at,id", [roomId, this.ownerId]);
     return rows.rows.map(attachmentView);
   }
   async expirePending() {

@@ -43,7 +43,7 @@ jobs:
         with: {node-version: '24.22.1'}
       - run: npm install --global pnpm@10.33.2
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test:spike
+      - run: pnpm build && pnpm test:spike && pnpm exec vitest run --project unit packages/runner/test
   compose:
     runs-on: ubuntu-latest
     steps:

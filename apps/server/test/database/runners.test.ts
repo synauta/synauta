@@ -1,0 +1,702 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AttachmentService } from '../../src/attachments.js';
+import { RunnerClient } from '../../../../packages/runner/src/client.js';
+import { LocalAttachmentStorage } from '../../src/attachment-storage.js';
+import { CompletePost } from '@synauta/contracts';
+import { RoomStore } from '../../src/store.js';
+import { RunnerStore } from '../../src/runner-store.js';
+import { applyMigrations } from '../../src/database.js';
+import { createApp } from '../../src/app.js';
+import { RunStreams } from '../../src/live.js';
+const url = process.env.TEST_DATABASE_URL;
+if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname))
+  throw new Error('Dedicated TEST_DATABASE_URL required');
+const pool = new pg.Pool({ connectionString: url, max: 12 });
+const caps = {
+  imageInput: false,
+  fileInput: false,
+  fileOutput: false,
+  tools: false,
+  nativeSessions: false,
+  streaming: true,
+  cancellation: true,
+  usage: true,
+  readOnlyEnforced: false,
+};
+let store: RoomStore;
+let runners: RunnerStore;
+beforeAll(async () => {
+  await applyMigrations(pool);
+});
+beforeEach(async () => {
+  const owner = (
+    await pool.query<{ id: string }>(
+      "INSERT INTO owners(display_name,auth_identity) VALUES ('Runner test',$1) RETURNING id",
+      [randomUUID()],
+    )
+  ).rows[0]!;
+  store = new RoomStore(pool, owner.id);
+  runners = new RunnerStore(store, new RunStreams());
+});
+afterAll(async () => {
+  await pool.end();
+});
+async function setup() {
+  const runner = await runners.create('Test runner');
+  const instance = await store.createModel({
+    name: 'Remote model',
+    providerRef: 'local',
+    model: 'synthetic',
+    executionTarget: 'runner:' + runner.runner.id,
+  });
+  await runners.register(runner.runner.id, {
+    protocol: 'v1',
+    instances: [{ id: instance.id, capabilities: caps }],
+    repositoryBindings: [],
+  });
+  const room = await store.createRoom({ title: 'Runner room' });
+  const seat = await store.addParticipant(room.id, {
+    modelId: instance.id,
+    handle: 'remote',
+    displayName: 'Remote',
+    position: 0,
+  });
+  const message = await store.postMessage(
+    room.id,
+    '@remote Read the shared message',
+    'start',
+  );
+  return { runner, instance, room, seat, message };
+}
+const auth = (token: string) =>
+  new Request('http://localhost/v1/runs/claim', {
+    headers: { authorization: 'Bearer ' + token },
+  });
+describe('runner protocol persisted ownership and replay protection', () => {
+  it('binds execution to one runner, preserves a claim across reply loss and rejects replayed completions with different content', async () => {
+    const { runner, room } = await setup();
+    const other = await runners.create('Other runner');
+    expect(await store.claim()).toBeNull();
+    expect(
+      (await runners.claim(other.runner.id, randomUUID())).work,
+    ).toBeNull();
+    const requestId = randomUUID();
+    const a = (await runners.claim(runner.runner.id, requestId)).work!;
+    const b = (await runners.claim(runner.runner.id, requestId)).work!;
+    expect(b.lease.runId).toBe(a.lease.runId);
+    expect(
+      (await runners.claim(runner.runner.id, randomUUID())).work,
+    ).toBeNull();
+    const completion = CompletePost.parse({
+      runId: a.lease.runId,
+      fencingToken: a.lease.fencingToken,
+      status: 'succeeded',
+      text: 'Done',
+    });
+    // Wire completion has a fence, never a lease expiry supplied by the caller.
+    await runners.complete(runner.runner.id, completion);
+    await runners.complete(runner.runner.id, completion);
+    await expect(
+      runners.complete(runner.runner.id, { ...completion, text: 'Different' }),
+    ).rejects.toMatchObject({ code: 'completion_conflict' });
+    expect(
+      (await store.history(room.id)).messages.filter(
+        (m) => m.authorKind === 'participant',
+      ),
+    ).toHaveLength(1);
+    expect((await runners.claim(runner.runner.id, requestId)).work).toBeNull();
+  });
+  it('deduplicates deltas, refuses event gaps and delivers Stop through heartbeats', async () => {
+    const { runner, room } = await setup();
+    const work = (await runners.claim(runner.runner.id, randomUUID())).work!;
+    const fence = {
+      runId: work.lease.runId,
+      fencingToken: work.lease.fencingToken,
+    };
+    const event = {
+      ...fence,
+      sequence: 1,
+      event: { type: 'delta' as const, text: 'Once' },
+    };
+    await runners.event(runner.runner.id, event);
+    await runners.event(runner.runner.id, event);
+    expect(runners.streams!.current(room.id)[0]?.text).toBe('Once');
+    await expect(
+      runners.event(runner.runner.id, { ...event, sequence: 3 }),
+    ).rejects.toMatchObject({ code: 'event_gap' });
+    await store.stopRun(fence.runId);
+    expect(
+      (
+        await runners.control(runner.runner.id, {
+          runnerId: runner.runner.id,
+          leases: [fence],
+        })
+      ).cancellations,
+    ).toEqual([fence.runId]);
+    await runners.complete(
+      runner.runner.id,
+      CompletePost.parse({ ...fence, status: 'cancelled' }),
+    );
+    expect((await store.getRun(fence.runId)).status).toBe('cancelled');
+  });
+  it('rotates a credential during a run, expires the overlap and revokes all access', async () => {
+    const { runner } = await setup();
+    const work = (await runners.claim(runner.runner.id, randomUUID())).work!;
+    const rotated = await runners.rotate(runner.runner.id);
+    expect(await runners.authenticate(auth(runner.credential))).toBe(
+      runner.runner.id,
+    );
+    expect(await runners.authenticate(auth(rotated.credential))).toBe(
+      runner.runner.id,
+    );
+    await pool.query(
+      "UPDATE runners SET previous_until=now()-interval '1 second' WHERE id=$1",
+      [runner.runner.id],
+    );
+    await expect(
+      runners.authenticate(auth(runner.credential)),
+    ).rejects.toMatchObject({ code: 'unauthorized' });
+    await runners.complete(
+      runner.runner.id,
+      CompletePost.parse({
+        runId: work.lease.runId,
+        fencingToken: work.lease.fencingToken,
+        status: 'succeeded',
+        text: 'Completed after rotation',
+      }),
+    );
+    await runners.revoke(runner.runner.id);
+    await expect(
+      runners.authenticate(auth(rotated.credential)),
+    ).rejects.toMatchObject({ code: 'unauthorized' });
+  });
+  it('interrupts lost leases without replay and rejects their stale result', async () => {
+    const { runner, room } = await setup();
+    const work = (await runners.claim(runner.runner.id, randomUUID())).work!;
+    await pool.query(
+      "UPDATE runs SET lease_expires_at=now()-interval '1 second' WHERE id=$1",
+      [work.lease.runId],
+    );
+    await store.recoverExpired();
+    await expect(
+      runners.complete(
+        runner.runner.id,
+        CompletePost.parse({
+          runId: work.lease.runId,
+          fencingToken: work.lease.fencingToken,
+          status: 'succeeded',
+          text: 'Too late',
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'stale_lease' });
+    expect(
+      (await runners.claim(runner.runner.id, randomUUID())).work,
+    ).toBeNull();
+    expect((await store.listRuns(room.id))[0]?.status).toBe('interrupted');
+  });
+  it('keeps machine credentials off owner routes and owner credentials off machine routes', async () => {
+    const { runner } = await setup();
+    const ownerToken = 'f'.repeat(64);
+    const app = createApp({ ownerToken, store, ready: async () => {} });
+    expect(
+      (
+        await app.request('/v1/rooms', {
+          headers: { authorization: 'Bearer ' + runner.credential },
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await app.request('/v1/runs/claim', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + ownerToken,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            runnerId: runner.runner.id,
+            requestId: randomUUID(),
+            waitSeconds: 0,
+          }),
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await app.request('/v1/runners', {
+          headers: { authorization: 'Bearer ' + ownerToken },
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await app.request('/v1/runners/register', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer ' + runner.credential,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            protocol: 'v1',
+            instances: [],
+            repositoryBindings: [],
+          }),
+        })
+      ).status,
+    ).toBe(200);
+  });
+  it('reports offline instances and never dispatches around an unavailable first participant', async () => {
+    const { runner, room } = await setup();
+    await pool.query(
+      "UPDATE runners SET last_heartbeat=now()-interval '60 seconds' WHERE id=$1",
+      [runner.runner.id],
+    );
+    expect((await store.participants(room.id))[0]?.available).toBe(false);
+    expect(
+      (await runners.claim(runner.runner.id, randomUUID())).work,
+    ).toBeNull();
+    const server = await store.createModel({
+      name: 'Server',
+      providerRef: 'local',
+      model: 'synthetic',
+    });
+    await store.addParticipant(room.id, {
+      modelId: server.id,
+      handle: 'server',
+      displayName: 'Server',
+      position: 1,
+    });
+    await store.postMessage(room.id, '@server Second', 'second');
+    expect(await store.claim()).toBeNull();
+  });
+});
+
+it('retains the effective chain deadline across claim replay and bounds cancellation grace', async () => {
+  const { runner, message } = await setup();
+  await pool.query(
+    "UPDATE runs SET chain_state=jsonb_set(jsonb_set(chain_state,'{limits,maxChainSeconds}','60'),'{startedAt}',to_jsonb($2::text)) WHERE id=$1",
+    [message.runs[0]!.id, new Date(Date.now() - 58250).toISOString()],
+  );
+  const requestId = randomUUID();
+  const work = (await runners.claim(runner.runner.id, requestId)).work!;
+  expect(work.limits.maxRunSeconds).toBeGreaterThan(0);
+  expect(work.limits.maxRunSeconds).toBeLessThan(2);
+  const replay = (await runners.claim(runner.runner.id, requestId)).work!;
+  expect(replay.deadlineAt).toBe(work.deadlineAt);
+  expect(replay.limits.maxRunSeconds).toBeLessThan(2);
+  const fence = {
+    runId: work.lease.runId,
+    fencingToken: work.lease.fencingToken,
+  };
+  await store.stopRun(fence.runId);
+  const result = await runners.control(runner.runner.id, {
+    runnerId: runner.runner.id,
+    leases: [fence],
+  });
+  expect(result.cancellations).toContain(fence.runId);
+  expect(
+    Date.parse(result.leases[0]!.expiresAt) - Date.now(),
+  ).toBeLessThanOrEqual(15000);
+});
+it('accepts a maximum Unicode completion and isolates event traffic from owner Stop and heartbeat', async () => {
+  const { runner } = await setup();
+  const work = (await runners.claim(runner.runner.id, randomUUID())).work!;
+  const token = 'e'.repeat(64);
+  const app = createApp({ ownerToken: token, store, ready: async () => {} });
+  const fence = {
+    runId: work.lease.runId,
+    fencingToken: work.lease.fencingToken,
+  };
+  const headers = {
+    authorization: 'Bearer ' + runner.credential,
+    'content-type': 'application/json',
+  };
+  // Invalid events still consume the event quota, without touching lease state.
+  for (let n = 0; n < 1800; n++)
+    expect(
+      (
+        await app.request(`/v1/runs/${fence.runId}/events`, {
+          method: 'POST',
+          headers,
+          body: '{}',
+        })
+      ).status,
+    ).toBe(400);
+  expect(
+    (
+      await app.request(`/v1/runs/${fence.runId}/events`, {
+        method: 'POST',
+        headers,
+        body: '{}',
+      })
+    ).status,
+  ).toBe(429);
+  expect(
+    (
+      await app.request(`/v1/runners/${runner.runner.id}/heartbeat`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ runnerId: runner.runner.id, leases: [fence] }),
+      })
+    ).status,
+  ).toBe(200);
+  const completion = CompletePost.parse({
+    ...fence,
+    status: 'succeeded',
+    text: '\u6d4b'.repeat(65536),
+  });
+  expect(
+    (
+      await app.request(`/v1/runs/${fence.runId}/complete`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(completion),
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await app.request('/v1/rooms', {
+        headers: { authorization: 'Bearer ' + token },
+      })
+    ).status,
+  ).toBe(200);
+});
+it('keeps streaming output uploads off the heartbeat lock and links output to exactly one message', async () => {
+  const { runner, room } = await setup();
+  const root = await mkdtemp(join(tmpdir(), 'synauta-run-files-'));
+  try {
+    const files = new AttachmentService(
+      pool,
+      store.ownerId,
+      new LocalAttachmentStorage(root),
+    );
+    const app = createApp({
+      ownerToken: 'e'.repeat(64),
+      store,
+      attachments: files,
+      ready: async () => {},
+    });
+    const work = (await runners.claim(runner.runner.id, randomUUID())).work!;
+    const fence = {
+      runId: work.lease.runId,
+      fencingToken: work.lease.fencingToken,
+    };
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+      },
+    });
+    const key = randomUUID();
+    const headers = {
+      authorization: 'Bearer ' + runner.credential,
+      'x-synauta-fence': String(fence.fencingToken),
+      'x-synauta-file-key': key,
+      'x-synauta-filename': 'report.txt',
+      'x-synauta-file-size': '6',
+    };
+    const pending = app.request(`/v1/runs/${fence.runId}/files`, {
+      method: 'POST',
+      headers,
+      body,
+      duplex: 'half',
+    } as RequestInit);
+    // Wait for the reservation, while holding the stream open.
+    for (let n = 0; n < 100; n++) {
+      if (
+        (
+          await pool.query('SELECT id FROM attachments WHERE upload_key=$1', [
+            key,
+          ])
+        ).rowCount
+      )
+        break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await expect(
+      Promise.race([
+        runners.control(runner.runner.id, {
+          runnerId: runner.runner.id,
+          leases: [fence],
+        }),
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error('Heartbeat blocked by upload')),
+            1000,
+          ).unref(),
+        ),
+      ]),
+    ).resolves.toMatchObject({ cancellations: [] });
+    controller.enqueue(Buffer.from('report'));
+    controller.close();
+    const response = await pending;
+    expect(response.status).toBe(200);
+    const file = (await response.json()) as { id: string };
+    expect(await files.listPending(room.id)).toEqual([]);
+    await expect(
+      store.postMessage(room.id, 'Steal output', 'steal', [file.id]),
+    ).rejects.toMatchObject({ code: 'attachment_unavailable' });
+    const repeated = await app.request(`/v1/runs/${fence.runId}/files`, {
+      method: 'POST',
+      headers,
+      body: 'report',
+    });
+    expect(((await repeated.json()) as { id: string }).id).toBe(file.id);
+    await runners.complete(
+      runner.runner.id,
+      CompletePost.parse({
+        ...fence,
+        status: 'succeeded',
+        text: 'Report attached',
+        attachmentIds: [file.id],
+      }),
+    );
+    const linked = (await files.get(file.id)).attachment;
+    expect(linked.direction).toBe('out');
+    expect(linked.messageId).toBeTruthy();
+    expect((await files.bytes(file.id)).bytes.toString()).toBe('report');
+    await expect(
+      store.postMessage(room.id, 'Relink output', 'relink', [file.id]),
+    ).rejects.toMatchObject({ code: 'attachment_unavailable' });
+    expect((await files.get(file.id)).attachment.messageId).toBe(
+      linked.messageId,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+it('advances native cursors only on accepted completion and resets them after interruption', async () => {
+  const runner = await runners.create('Native runner');
+  const binding = randomUUID();
+  const instance = await store.createModel({
+    name: 'Agent',
+    providerRef: 'local',
+    model: 'synthetic',
+    kind: 'agent',
+    adapter: 'codex',
+    executionTarget: 'runner:' + runner.runner.id,
+  });
+  await runners.register(runner.runner.id, {
+    protocol: 'v1',
+    instances: [
+      {
+        id: instance.id,
+        capabilities: {
+          ...caps,
+          tools: true,
+          nativeSessions: true,
+          readOnlyEnforced: true,
+          fileOutput: true,
+        },
+      },
+    ],
+    repositoryBindings: [{ id: binding, name: 'Fixture' }],
+  });
+  const room = await store.createRoom({
+    title: 'Native sessions',
+    repositoryBindingId: binding,
+  });
+  const seat = await store.addParticipant(room.id, {
+    modelId: instance.id,
+    handle: 'agent',
+    displayName: 'Agent',
+    position: 0,
+  });
+  await store.postMessage(room.id, '@agent First', 'first');
+  const first = (await runners.claim(runner.runner.id, randomUUID())).work!;
+  expect(first.nativeSession).toBeNull();
+  await runners.complete(
+    runner.runner.id,
+    CompletePost.parse({
+      runId: first.lease.runId,
+      fencingToken: first.lease.fencingToken,
+      status: 'succeeded',
+      text: 'First',
+      nativeSession: { id: 'native-one' },
+    }),
+  );
+  await store.postMessage(room.id, '@agent Second', 'second');
+  const second = (await runners.claim(runner.runner.id, randomUUID())).work!;
+  expect(second.nativeSession).toEqual({
+    ref: { id: 'native-one' },
+    deliveredUptoSeq: first.context.uptoSeq,
+  });
+  await expect(
+    runners.complete(
+      runner.runner.id,
+      CompletePost.parse({
+        runId: second.lease.runId,
+        fencingToken: second.lease.fencingToken,
+        status: 'succeeded',
+        text: 'Wrong resume',
+        nativeSession: { id: 'different' },
+        resumed: true,
+      }),
+    ),
+  ).rejects.toMatchObject({ code: 'invalid_native_session' });
+  await runners.complete(
+    runner.runner.id,
+    CompletePost.parse({
+      runId: second.lease.runId,
+      fencingToken: second.lease.fencingToken,
+      status: 'succeeded',
+      text: 'Second',
+      nativeSession: { id: 'native-one' },
+      resumed: true,
+    }),
+  );
+  const saved = (
+    await pool.query('SELECT * FROM native_sessions WHERE participant_id=$1', [
+      seat.id,
+    ])
+  ).rows[0];
+  expect(saved.delivered_upto_seq).toBe(second.context.uptoSeq);
+  await store.postMessage(room.id, '@agent Third', 'third');
+  const third = (await runners.claim(runner.runner.id, randomUUID())).work!;
+  await pool.query(
+    "UPDATE runs SET lease_expires_at=now()-interval '1 second' WHERE id=$1",
+    [third.lease.runId],
+  );
+  await store.recoverExpired();
+  expect(
+    (
+      await pool.query(
+        'SELECT * FROM native_sessions WHERE participant_id=$1',
+        [seat.id],
+      )
+    ).rowCount,
+  ).toBe(0);
+});
+
+it('runs the standalone client over HTTP contracts and replays lost responses without another execution', async () => {
+  const { runner, instance, room } = await setup();
+  const root = await mkdtemp(join(tmpdir(), 'synauta-client-'));
+  try {
+    const credentialFile = join(root, 'credential');
+    await writeFile(credentialFile, runner.credential, { mode: 0o600 });
+    const files = new AttachmentService(
+      pool,
+      store.ownerId,
+      new LocalAttachmentStorage(join(root, 'files')),
+    );
+    const app = createApp({
+      ownerToken: 'e'.repeat(64),
+      store,
+      attachments: files,
+      ready: async () => {},
+    });
+    let lostClaim = false;
+    let lostComplete = false;
+    let executions = 0;
+    const fetcher: typeof fetch = async (input, init) => {
+      const path = String(input);
+      const response = await app.request(path, init);
+      if (path.endsWith('/claim') && !lostClaim) {
+        lostClaim = true;
+        throw new Error('Synthetic lost claim response');
+      }
+      if (path.endsWith('/complete') && !lostComplete) {
+        lostComplete = true;
+        throw new Error('Synthetic lost completion response');
+      }
+      return response;
+    };
+    const client = new RunnerClient(
+      {
+        server: 'http://localhost',
+        credentialFile,
+        stateDirectory: join(root, 'state'),
+        instances: [
+          { id: instance.id, adapter: 'openai-compatible', model: 'synthetic' },
+        ],
+        repositories: {},
+      },
+      {
+        capabilities: () => caps,
+        async execute(_work, _signal, emit) {
+          executions++;
+          await emit('A streamed reply');
+          return {
+            text: 'A final reply',
+            nativeSession: null,
+            resumed: false,
+            usage: null,
+            replyRequests: [],
+            files: [
+              {
+                filename: 'report.txt',
+                bytes: Buffer.from('Downloadable report'),
+              },
+            ],
+          };
+        },
+      },
+      fetcher,
+    );
+    await client.register();
+    expect(await client.once()).toBe(true);
+    await client.recover();
+    expect(await client.once()).toBe(false);
+    expect(executions).toBe(1);
+    const replies = (await store.history(room.id)).messages.filter(
+      (m) => m.authorKind === 'participant',
+    );
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.attachments).toHaveLength(1);
+    expect(
+      (await files.bytes(replies[0]!.attachments[0]!.id)).bytes.toString(),
+    ).toBe('Downloadable report');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('does not start an adapter when shutdown races a successful claim response', async () => {
+  const { runner, instance } = await setup();
+  const root = await mkdtemp(join(tmpdir(), 'synauta-stop-'));
+  try {
+    const credentialFile = join(root, 'credential');
+    await writeFile(credentialFile, runner.credential, { mode: 0o600 });
+    const app = createApp({
+      ownerToken: 'e'.repeat(64),
+      store,
+      ready: async () => {},
+    });
+    let executions = 0;
+    const fetcher: typeof fetch = async (input, init) => {
+      const response = await app.request(String(input), init);
+      if (String(input).endsWith('/claim')) client.stop();
+      return response;
+    };
+    const client = new RunnerClient(
+      {
+        server: 'http://localhost',
+        credentialFile,
+        stateDirectory: join(root, 'state'),
+        instances: [
+          { id: instance.id, adapter: 'openai-compatible', model: 'synthetic' },
+        ],
+        repositories: {},
+      },
+      {
+        capabilities: () => caps,
+        async execute() {
+          executions++;
+          throw new Error('Must not execute');
+        },
+      },
+      fetcher,
+    );
+    await client.register();
+    await client.once();
+    expect(executions).toBe(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

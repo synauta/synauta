@@ -6,7 +6,7 @@ function sources(dir) {
   return readdirSync(dir, {withFileTypes: true}).flatMap(entry => entry.isDirectory() ? sources(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []);
 }
 let failed = false;
-for (const file of sources('apps/server/src')) {
+for (const root of ['apps/server/src','packages/runner/src']) for (const file of sources(root)) {
   const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
   function visit(node) {
     const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier :
@@ -14,8 +14,8 @@ for (const file of sources('apps/server/src')) {
     if (specifier && ts.isStringLiteral(specifier)) {
       const value = specifier.text;
       const resolved = resolve(file, '..', value);
-      const invalid = value.startsWith('.') ? !resolved.startsWith(resolve('apps/server/src') + '/') :
-        /(?:runner|sdk-spike|claude-agent|codex-sdk)/.test(value);
+      const invalid = value.startsWith('.') ? !resolved.startsWith(resolve(root) + '/') :
+        (root==='apps/server/src' ? /(?:runner|sdk-spike|claude-agent|codex-sdk)/ : /(?:@synauta\/server|apps\/server)/).test(value);
       if (invalid) { console.error(`Implementation boundary violated: ${file}`); failed = true; }
     }
     ts.forEachChild(node, visit);
@@ -23,4 +23,4 @@ for (const file of sources('apps/server/src')) {
   visit(source);
 }
 if (failed) process.exitCode = 1;
-else console.info('Server implementation boundary passed.');
+else console.info('Server and runner implementation boundaries passed.');

@@ -1,0 +1,322 @@
+import { createRoute, z } from '@hono/zod-openapi';
+import type { OpenAPIHono } from '@hono/zod-openapi';
+import {
+  AttachmentView,
+  Claim,
+  ClaimResponse,
+  CompletePost,
+  EventPost,
+  ErrorResponse,
+  Heartbeat,
+  IdParam,
+  RunnerControl,
+  RunnerCreate,
+  RunnerFileHeaders,
+  RunnerRegister,
+  RunnerRegistered,
+  RunnerSecret,
+  RunnerView,
+} from '@synauta/contracts';
+import { DomainError } from './errors.js';
+import type { RunnerStore } from './runner-store.js';
+
+const json = (schema: z.ZodType) => ({
+  description: 'Success',
+  content: { 'application/json': { schema } },
+});
+const error = {
+  description: 'Rejected',
+  content: { 'application/json': { schema: ErrorResponse } },
+};
+const errors = {
+  400: error,
+  401: error,
+  403: error,
+  404: error,
+  409: error,
+  413: error,
+  429: error,
+  503: error,
+};
+const ok = z.strictObject({ ok: z.literal(true) });
+const body = (schema: z.ZodType) => ({
+  required: true as const,
+  content: { 'application/json': { schema } },
+});
+const machine = [{ runnerBearer: [] }];
+const owner = [{ ownerBearer: [] }, { browserSession: [] }];
+// Exact method/path matching prevents a machine credential from reaching owner APIs.
+export function isRunnerRoute(method: string, path: string) {
+  return (
+    (method === 'POST' &&
+      (/^\/v1\/runners\/(register|[a-f0-9-]{36}\/heartbeat)$/.test(path) ||
+        /^\/v1\/runs\/(claim|[a-f0-9-]{36}\/(events|complete|files))$/.test(
+          path,
+        ))) ||
+    (method === 'GET' &&
+      /^\/v1\/runs\/[a-f0-9-]{36}\/attachments\/[a-f0-9-]{36}$/.test(path))
+  );
+}
+export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
+  app.openAPIRegistry.registerComponent('securitySchemes', 'runnerBearer', {
+    type: 'http',
+    scheme: 'bearer',
+  });
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/v1/runners',
+      security: owner,
+      responses: { ...errors, 200: json(z.array(RunnerView)) },
+    }),
+    async (c) => c.json(await runners.list(), 200),
+  );
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/v1/runners',
+      security: owner,
+      request: { body: body(RunnerCreate) },
+      responses: { ...errors, 200: json(RunnerSecret) },
+    }),
+    async (c) =>
+      c.json(
+        await runners.create(RunnerCreate.parse(await c.req.json()).name),
+        200,
+      ),
+  );
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/v1/runners/{id}/rotate',
+      security: owner,
+      request: { params: IdParam },
+      responses: { ...errors, 200: json(RunnerSecret) },
+    }),
+    async (c) => c.json(await runners.rotate(c.req.valid('param').id), 200),
+  );
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/v1/runners/{id}/revoke',
+      security: owner,
+      request: { params: IdParam },
+      responses: { ...errors, 200: json(RunnerView) },
+    }),
+    async (c) => c.json(await runners.revoke(c.req.valid('param').id), 200),
+  );
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/v1/runners/register',
+      security: machine,
+      request: { body: body(RunnerRegister) },
+      responses: { ...errors, 200: json(RunnerRegistered) },
+    }),
+    async (c) =>
+      c.json(
+        await runners.register(
+          await runners.authenticate(c.req.raw),
+          RunnerRegister.parse(await c.req.json()),
+        ),
+        200,
+      ),
+  );
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/v1/runners/{id}/heartbeat',
+      security: machine,
+      request: { params: IdParam, body: body(Heartbeat) },
+      responses: { ...errors, 200: json(RunnerControl) },
+    }),
+    async (c) => {
+      const id = await runners.authenticate(c.req.raw);
+      if (c.req.valid('param').id !== id)
+        throw new DomainError('runner_mismatch', 403);
+      return c.json(
+        await runners.control(id, Heartbeat.parse(await c.req.json())),
+        200,
+      );
+    },
+  );
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/v1/runs/claim',
+      security: machine,
+      request: { body: body(Claim) },
+      responses: { ...errors, 200: json(ClaimResponse) },
+    }),
+    async (c) => {
+      const id = await runners.authenticate(c.req.raw);
+      const input = Claim.parse(await c.req.json());
+      if (id !== input.runnerId) throw new DomainError('runner_mismatch', 403);
+      const deadline = Date.now() + input.waitSeconds * 1000;
+      do {
+        await runners.authenticate(c.req.raw);
+        const result = await runners.claim(id, input.requestId);
+        if (result.work || Date.now() >= deadline) return c.json(result, 200);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      } while (!c.req.raw.signal.aborted);
+      return c.json({ work: null, cancellations: [] }, 200);
+    },
+  );
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/v1/runs/{id}/events',
+      security: machine,
+      request: { params: IdParam, body: body(EventPost) },
+      responses: { ...errors, 200: json(RunnerControl) },
+    }),
+    async (c) => {
+      const input = EventPost.parse(await c.req.json());
+      if (input.runId !== c.req.valid('param').id)
+        throw new DomainError('run_mismatch');
+      return c.json(
+        await runners.event(await runners.authenticate(c.req.raw), input),
+        200,
+      );
+    },
+  );
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/v1/runs/{id}/complete',
+      security: machine,
+      request: { params: IdParam, body: body(CompletePost) },
+      responses: { ...errors, 200: json(ok) },
+    }),
+    async (c) => {
+      const input = CompletePost.parse(await c.req.json());
+      if (input.runId !== c.req.valid('param').id)
+        throw new DomainError('run_mismatch');
+      return c.json(
+        await runners.complete(await runners.authenticate(c.req.raw), input),
+        200,
+      );
+    },
+  );
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/v1/runs/{id}/files',
+      security: machine,
+      request: { params: IdParam, headers: RunnerFileHeaders },
+      responses: { ...errors, 200: json(AttachmentView) },
+    }),
+    async (c) => {
+      const id = await runners.authenticate(c.req.raw);
+      const headers = c.req.valid('header');
+      const runId = c.req.valid('param').id;
+      if (!runners.files) throw new DomainError('attachments_unavailable', 503);
+      let filename: string;
+      try {
+        filename = decodeURIComponent(headers['x-synauta-filename']);
+      } catch {
+        throw new DomainError('invalid_filename');
+      }
+      return c.json(
+        await runners.transaction(async (client) => {
+          const run = await runners.held(
+            client,
+            id,
+            runId,
+            headers['x-synauta-fence'],
+            false,
+          );
+          if (run.cancel_requested) throw new DomainError('run_cancelled', 409);
+          await client.query(
+            'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+            [`run-file:${runId}:${headers['x-synauta-file-key']}`],
+          );
+          const prior = (
+            await client.query<{ id: string }>(
+              'SELECT id FROM attachments WHERE run_id=$1 AND upload_key=$2',
+              [runId, headers['x-synauta-file-key']],
+            )
+          ).rows[0];
+          if (prior)
+            return (await runners.files!.get(prior.id, String(run.room_id)))
+              .attachment;
+          const file = await runners.files!.upload(
+            String(run.room_id),
+            filename,
+            Number(headers['x-synauta-file-size']),
+            c.req.raw.body ??
+              new ReadableStream({
+                start(controller) {
+                  controller.close();
+                },
+              }),
+            { runId, uploadKey: headers['x-synauta-file-key'] },
+          );
+          try {
+            const current = await runners.held(
+              client,
+              id,
+              runId,
+              headers['x-synauta-fence'],
+            );
+            if (current.cancel_requested)
+              throw new DomainError('run_cancelled', 409);
+          } catch (error) {
+            await runners.files!.removePending(file.id);
+            throw error;
+          }
+          return { ...file, direction: 'out' as const };
+        }),
+        200,
+      );
+    },
+  );
+  const downloadParams = z.object({ id: z.uuid(), file: z.uuid() });
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/v1/runs/{id}/attachments/{file}',
+      security: machine,
+      request: {
+        params: downloadParams,
+        headers: z.object({
+          'x-synauta-fence': z.coerce.number().int().positive(),
+        }),
+      },
+      responses: {
+        ...errors,
+        200: {
+          description: 'Authorized run attachment bytes',
+          content: {
+            'application/octet-stream': {
+              schema: z.string().openapi({ format: 'binary' }),
+            },
+          },
+        },
+      },
+    }),
+    async (c) => {
+      const id = await runners.authenticate(c.req.raw);
+      const params = c.req.valid('param');
+      if (!runners.files) throw new DomainError('attachments_unavailable', 503);
+      await runners.transaction(async (client) => {
+        const row = await runners.held(
+          client,
+          id,
+          params.id,
+          c.req.valid('header')['x-synauta-fence'],
+        );
+        const claim = await runners.store.claimed(client, row);
+        if (
+          !claim.context.messages.some((m) =>
+            m.attachments.some((a) => a.id === params.file),
+          )
+        )
+          throw new DomainError('attachment_not_found', 404);
+      });
+      const result = await runners.files.download(params.file);
+      c.header('Content-Type', 'application/octet-stream');
+      return c.body(result.body, 200);
+    },
+  );
+}

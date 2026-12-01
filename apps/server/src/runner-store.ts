@@ -1,0 +1,361 @@
+import { createHash, randomBytes } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import type {
+  RunnerRegister,
+  CompletePost,
+  EventPost,
+  Heartbeat,
+} from '@synauta/contracts';
+import { RunnerView, RunnerWork, Capabilities } from '@synauta/contracts';
+import type { z } from '@hono/zod-openapi';
+import type { RoomStore } from './store.js';
+import { DomainError } from './errors.js';
+import type { RunStreams } from './live.js';
+import type { AttachmentService } from './attachments.js';
+
+type Row = Record<string, unknown>;
+const digest = (text: string) =>
+  createHash('sha256').update(text).digest('hex');
+const iso = (value: unknown) =>
+  value instanceof Date ? value.toISOString() : String(value);
+function view(r: Row) {
+  return RunnerView.parse({
+    id: r.id,
+    name: r.name,
+    status: r.status,
+    online:
+      r.status === 'active' &&
+      r.last_heartbeat instanceof Date &&
+      r.last_heartbeat.getTime() > Date.now() - 45000,
+    lastHeartbeat: r.last_heartbeat ? iso(r.last_heartbeat) : null,
+    rotatedAt: iso(r.rotated_at),
+    repositoryBindings: r.repository_bindings ?? [],
+  });
+}
+export class RunnerStore {
+  constructor(
+    readonly store: RoomStore,
+    readonly streams?: RunStreams,
+    readonly files?: AttachmentService,
+  ) {}
+  async transaction<T>(fn: (client: PoolClient) => Promise<T>) {
+    const client = await this.store.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  async authenticate(request: Request) {
+    const token = request.headers
+      .get('authorization')
+      ?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    if (!token) throw new DomainError('unauthorized', 401);
+    const row = (
+      await this.store.pool.query<{ id: string }>(
+        "SELECT id FROM runners WHERE owner_id=$1 AND status='active' AND (credential_hash=$2 OR (previous_hash=$2 AND previous_until>now()))",
+        [this.store.ownerId, digest(token)],
+      )
+    ).rows[0];
+    if (!row) throw new DomainError('unauthorized', 401);
+    return row.id;
+  }
+  async list() {
+    return (
+      await this.store.pool.query<Row>(
+        'SELECT * FROM runners WHERE owner_id=$1 ORDER BY name,id',
+        [this.store.ownerId],
+      )
+    ).rows.map(view);
+  }
+  async create(name: string) {
+    const credential = randomBytes(32).toString('hex');
+    const row = (
+      await this.store.pool.query<Row>(
+        'INSERT INTO runners(owner_id,name,credential_hash) VALUES ($1,$2,$3) RETURNING *',
+        [this.store.ownerId, name, digest(credential)],
+      )
+    ).rows[0]!;
+    return { runner: view(row), credential };
+  }
+  async rotate(id: string) {
+    const credential = randomBytes(32).toString('hex');
+    const row = (
+      await this.store.pool.query<Row>(
+        "UPDATE runners SET previous_hash=credential_hash,previous_until=now()+interval '120 seconds',credential_hash=$3,rotated_at=now() WHERE id=$1 AND owner_id=$2 AND status='active' RETURNING *",
+        [id, this.store.ownerId, digest(credential)],
+      )
+    ).rows[0];
+    if (!row) throw new DomainError('runner_not_found', 404);
+    return { runner: view(row), credential };
+  }
+  async revoke(id: string) {
+    const row = (
+      await this.store.pool.query<Row>(
+        "UPDATE runners SET status='revoked',previous_hash=NULL,previous_until=NULL WHERE id=$1 AND owner_id=$2 RETURNING *",
+        [id, this.store.ownerId],
+      )
+    ).rows[0];
+    if (!row) throw new DomainError('runner_not_found', 404);
+    const runs = await this.store.pool.query<{ id: string }>(
+      "SELECT q.id FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE t.execution_target=$1 AND q.status IN ('queued','running')",
+      ['runner:' + id],
+    );
+    for (const run of runs.rows) await this.store.stopRun(run.id);
+    return view(row);
+  }
+  async register(id: string, input: z.infer<typeof RunnerRegister>) {
+    const instances = (await this.store.listModels()).filter(
+      (m) => m.executionTarget === 'runner:' + id,
+    );
+    for (const advertised of input.instances) {
+      const template = instances.find((i) => i.id === advertised.id);
+      if (!template) throw new DomainError('instance_not_authorized', 403);
+      const caps = Capabilities.parse(advertised.capabilities);
+      if (
+        template.kind === 'model' &&
+        (caps.tools || caps.nativeSessions || caps.readOnlyEnforced)
+      )
+        throw new DomainError('invalid_capabilities');
+      if (
+        template.kind === 'agent' &&
+        (!caps.readOnlyEnforced || !caps.tools || !caps.nativeSessions)
+      )
+        throw new DomainError('repository_controls_required');
+    }
+    for (const instance of input.instances)
+      await this.store.pool.query(
+        'UPDATE participant_templates SET image_input=$2,file_input=$3 WHERE id=$1 AND owner_id=$4',
+        [
+          instance.id,
+          instance.capabilities.imageInput,
+          instance.capabilities.fileInput,
+          this.store.ownerId,
+        ],
+      );
+    if (
+      new Set(input.instances.map((i) => i.id)).size !== input.instances.length
+    )
+      throw new DomainError('duplicate_instance');
+    const row = (
+      await this.store.pool.query<Row>(
+        "UPDATE runners SET instances=$2,repository_bindings=$3,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
+        [
+          id,
+          JSON.stringify(input.instances),
+          JSON.stringify(input.repositoryBindings),
+        ],
+      )
+    ).rows[0];
+    if (!row) throw new DomainError('unauthorized', 401);
+    return {
+      runner: view(row),
+      instances: instances.filter((i) =>
+        input.instances.some((a) => a.id === i.id),
+      ),
+    };
+  }
+  async held(
+    client: PoolClient,
+    id: string,
+    runId: string,
+    fence: number,
+    lock = true,
+  ) {
+    const row = (
+      await client.query<Row>(
+        `SELECT q.*,q.lease_expires_at>now() AS valid FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND q.runner_id=$2 AND r.owner_id=$3 ${lock ? 'FOR UPDATE OF q' : ''}`,
+        [runId, id, this.store.ownerId],
+      )
+    ).rows[0];
+    if (
+      !row ||
+      row.status !== 'running' ||
+      row.fencing_token !== fence ||
+      !row.valid
+    )
+      throw new DomainError('stale_lease', 409);
+    return row;
+  }
+  async control(id: string, input: z.infer<typeof Heartbeat>) {
+    if (input.runnerId !== id) throw new DomainError('runner_mismatch', 403);
+    return this.transaction(async (client) => {
+      await client.query(
+        "UPDATE runners SET last_heartbeat=now() WHERE id=$1 AND status='active'",
+        [id],
+      );
+      const cancellations: string[] = [];
+      const leases: {
+        runId: string;
+        fencingToken: number;
+        expiresAt: string;
+      }[] = [];
+      for (const lease of input.leases) {
+        let row: Row;
+        try {
+          row = await this.held(client, id, lease.runId, lease.fencingToken);
+        } catch (error) {
+          if (error instanceof DomainError && error.code === 'stale_lease') {
+            cancellations.push(lease.runId);
+            continue;
+          }
+          throw error;
+        }
+        const deadline = (row.deadline_at as Date).getTime();
+        const timedOut = Date.now() >= deadline;
+        if (timedOut)
+          await client.query(
+            "UPDATE runs SET cancel_requested=true,error_code='run_timeout' WHERE id=$1",
+            [row.id],
+          );
+        if (row.cancel_requested || timedOut)
+          cancellations.push(String(row.id));
+        // A stopped or timed-out task receives a bounded cancellation grace, not an endless lease.
+        const expires = Math.min(Date.now() + 45000, deadline + 15000);
+        const updated = (
+          await client.query<Row>(
+            'UPDATE runs SET lease_expires_at=$2 WHERE id=$1 RETURNING lease_expires_at',
+            [row.id, new Date(expires)],
+          )
+        ).rows[0]!;
+        leases.push({
+          runId: String(row.id),
+          fencingToken: lease.fencingToken,
+          expiresAt: iso(updated.lease_expires_at),
+        });
+      }
+      return { cancellations, leases };
+    });
+  }
+  async claim(id: string, requestId: string) {
+    const claim = await this.store.claim(45, { runnerId: id, requestId });
+    if (!claim) return { work: null, cancellations: [] };
+    const row = (
+      await this.store.pool.query<Row>('SELECT * FROM runs WHERE id=$1', [
+        claim.run.id,
+      ])
+    ).rows[0]!;
+    const room = await this.store.getRoom(claim.run.roomId);
+    const session = (
+      await this.store.pool.query<Row>(
+        'SELECT * FROM native_sessions WHERE participant_id=$1 AND runner_id=$2 AND owner_id=$3',
+        [claim.run.participantId, id, this.store.ownerId],
+      )
+    ).rows[0];
+    return {
+      work: RunnerWork.parse({
+        lease: {
+          runId: claim.run.id,
+          fencingToken: claim.fence,
+          expiresAt: iso(row.lease_expires_at),
+        },
+        instance: claim.model,
+        capabilities: row.runner_capabilities,
+        roomId: claim.run.roomId,
+        participantId: claim.run.participantId,
+        handle: claim.handle,
+        collaborative: claim.collaborative,
+        deadlineAt: iso(row.deadline_at),
+        limits: claim.limits,
+        context: claim.context,
+        nativeSession: session
+          ? {
+              ref: { id: session.provider_session_id },
+              deliveredUptoSeq: session.delivered_upto_seq,
+            }
+          : null,
+        repositoryBindingId: room.repositoryBindingId,
+      }),
+      cancellations: row.cancel_requested ? [claim.run.id] : [],
+    };
+  }
+  async event(id: string, input: z.infer<typeof EventPost>) {
+    const accepted = await this.transaction(async (client) => {
+      const row = await this.held(client, id, input.runId, input.fencingToken);
+      if (Number(row.runner_event_seq) >= input.sequence) return null;
+      if (input.sequence !== Number(row.runner_event_seq) + 1)
+        throw new DomainError('event_gap', 409);
+      await client.query('UPDATE runs SET runner_event_seq=$2 WHERE id=$1', [
+        input.runId,
+        input.sequence,
+      ]);
+      // Raw tool inputs, traces and private reasoning are not stored or broadcast.
+      if (input.event.type === 'tool_activity')
+        await client.query(
+          'INSERT INTO run_events(run_id,type,payload) VALUES ($1,$2,$3)',
+          [input.runId, 'tool_activity', JSON.stringify(input.event)],
+        );
+      return row;
+    });
+    if (accepted && input.event.type === 'delta')
+      this.streams?.append(
+        String(accepted.room_id),
+        input.runId,
+        input.event.text,
+      );
+    return this.control(id, {
+      runnerId: id,
+      leases: [{ runId: input.runId, fencingToken: input.fencingToken }],
+    });
+  }
+  async complete(id: string, input: z.infer<typeof CompletePost>) {
+    const row = (
+      await this.store.pool.query<Row>(
+        'SELECT q.* FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND q.runner_id=$2 AND r.owner_id=$3',
+        [input.runId, id, this.store.ownerId],
+      )
+    ).rows[0];
+    if (!row) throw new DomainError('run_not_found', 404);
+    const claim = await this.store.claimed(this.store.pool, row);
+    claim.fence = input.fencingToken;
+    const usage = input.usage
+      ? {
+          inputTokens: input.usage.inputTokens ?? null,
+          outputTokens: input.usage.outputTokens ?? null,
+          costUsd: input.usage.costUsd ?? null,
+        }
+      : undefined;
+    let status = input.status;
+    let code = input.errorCode;
+    if (
+      status === 'succeeded' &&
+      (input.usage?.inputTokens ?? 0) > claim.limits.maxInputTokens
+    ) {
+      status = 'failed';
+      code = 'input_limit_exceeded';
+    }
+    if (
+      status === 'succeeded' &&
+      (input.usage?.outputTokens ?? 0) > claim.limits.maxOutputTokens
+    ) {
+      status = 'failed';
+      code = 'output_limit_exceeded';
+    }
+    if (
+      status === 'succeeded' &&
+      Date.now() > (row.deadline_at as Date).getTime()
+    ) {
+      status = 'failed';
+      code = 'run_timeout';
+    }
+    await this.store.finish(
+      claim,
+      {
+        status,
+        text: input.text,
+        replyRequests: input.replyRequests,
+        ...(code ? { errorCode: code } : {}),
+        ...(usage ? { usage } : {}),
+      },
+      { runnerId: id, completion: input, hash: digest(JSON.stringify(input)) },
+    );
+    this.streams?.finish(input.runId);
+    return { ok: true as const };
+  }
+}

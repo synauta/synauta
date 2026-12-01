@@ -1,0 +1,310 @@
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  ClaimResponse,
+  RunnerRegistered,
+  RunnerControl,
+  CompletePost,
+  type RemoteWork,
+  type Completion,
+  type Capabilities,
+} from '@synauta/contracts';
+import type { z } from 'zod';
+import type { Config } from './config.js';
+import { readSecret } from './config.js';
+export class ProtocolError extends Error {
+  constructor(readonly status: number) {
+    super('Runner request rejected');
+  }
+}
+export type AdapterResult = {
+  text: string;
+  nativeSession: { id: string } | null;
+  resumed: boolean;
+  usage: Completion['usage'];
+  replyRequests: Completion['replyRequests'];
+  files: { filename: string; bytes: Uint8Array }[];
+};
+export interface Executor {
+  capabilities(instanceId: string): z.infer<typeof Capabilities>;
+  execute(
+    work: RemoteWork,
+    signal: AbortSignal,
+    emit: (text: string) => Promise<void>,
+  ): Promise<AdapterResult>;
+}
+export class RunnerClient {
+  private runnerId = '';
+  private active: AbortController | undefined;
+  private stopping = false;
+  private readonly lifecycle = new AbortController();
+  constructor(
+    readonly config: Config,
+    readonly executor: Executor,
+    private readonly fetcher: typeof fetch = fetch,
+  ) {}
+  async request(
+    path: string,
+    body: unknown,
+    signal?: AbortSignal,
+    headers: Record<string, string> = {},
+  ) {
+    const credential = readSecret(this.config.credentialFile);
+    const access =
+      this.config.accessClientIdFile && this.config.accessClientSecretFile
+        ? {
+            'CF-Access-Client-Id': readSecret(this.config.accessClientIdFile),
+            'CF-Access-Client-Secret': readSecret(
+              this.config.accessClientSecretFile,
+            ),
+          }
+        : {};
+    const response = await this.fetcher(this.config.server + path, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        authorization: 'Bearer ' + credential,
+        ...access,
+        ...(body instanceof Uint8Array
+          ? {}
+          : { 'content-type': 'application/json' }),
+        ...headers,
+      },
+      body:
+        body instanceof Uint8Array ? Buffer.from(body) : JSON.stringify(body),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(35000)])
+        : AbortSignal.timeout(35000),
+    });
+    if (!response.ok) throw new ProtocolError(response.status);
+    return response.json() as Promise<unknown>;
+  }
+  private async retry(
+    path: string,
+    body: unknown,
+    signal?: AbortSignal,
+    headers: Record<string, string> = {},
+  ) {
+    let last: unknown;
+    for (let n = 0; n < 3; n++) {
+      try {
+        return await this.request(path, body, signal, headers);
+      } catch (error) {
+        if (
+          error instanceof ProtocolError &&
+          error.status !== 429 &&
+          error.status < 500
+        )
+          throw error;
+        last = error;
+        if (signal?.aborted) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 500 * (n + 1)));
+      }
+    }
+    throw last;
+  }
+  async register() {
+    const response = RunnerRegistered.parse(
+      await this.retry('/v1/runners/register', {
+        protocol: 'v1',
+        instances: this.config.instances.map((i) => ({
+          id: i.id,
+          capabilities: this.executor.capabilities(i.id),
+        })),
+        repositoryBindings: Object.entries(this.config.repositories).map(
+          ([id, path]) => ({ id, name: basename(path).slice(0, 100) }),
+        ),
+      }),
+    );
+    this.runnerId = response.runner.id;
+    for (const instance of response.instances) {
+      const local = this.config.instances.find((i) => i.id === instance.id)!;
+      if (local.adapter !== instance.adapter || local.model !== instance.model)
+        throw new Error('Instance configuration differs from server');
+    }
+    return response;
+  }
+  stop() {
+    this.stopping = true;
+    this.lifecycle.abort();
+    this.active?.abort();
+  }
+  async recover() {
+    await mkdir(this.config.stateDirectory, { recursive: true, mode: 0o700 });
+    let pending: Completion;
+    try {
+      pending = CompletePost.parse(
+        JSON.parse(
+          await readFile(
+            join(this.config.stateDirectory, 'completion.json'),
+            'utf8',
+          ),
+        ),
+      );
+    } catch {
+      return;
+    }
+    // Re-send only the persisted terminal result. Never invoke an adapter again on reconnect.
+    try {
+      await this.retry('/v1/runs/' + pending.runId + '/complete', pending);
+    } catch (error) {
+      if (
+        !(error instanceof ProtocolError && [404, 409].includes(error.status))
+      )
+        throw error;
+    }
+    await writeFile(
+      join(this.config.stateDirectory, 'completion.json'),
+      'null\n',
+      { mode: 0o600 },
+    );
+  }
+  async once(waitSeconds = 0) {
+    const requestId = randomUUID();
+    const reply = ClaimResponse.parse(
+      await this.retry(
+        '/v1/runs/claim',
+        {
+          runnerId: this.runnerId,
+          requestId,
+          waitSeconds,
+        },
+        this.lifecycle.signal,
+      ),
+    );
+    if (!reply.work) return false;
+    const work = reply.work;
+    const controller = new AbortController();
+    this.active = controller;
+    if (this.stopping || reply.cancellations.includes(work.lease.runId))
+      controller.abort();
+    let sequence = 0;
+    let completion: Completion;
+    let heartbeatBusy = false;
+    const fences = {
+      runId: work.lease.runId,
+      fencingToken: work.lease.fencingToken,
+    };
+    const apply = (response: unknown) => {
+      const control = RunnerControl.parse(response);
+      if (control.cancellations.includes(work.lease.runId)) controller.abort();
+    };
+    const heartbeat = setInterval(() => {
+      if (heartbeatBusy) return;
+      heartbeatBusy = true;
+      void this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
+        runnerId: this.runnerId,
+        leases: [fences],
+      })
+        .then(apply)
+        .catch(() => controller.abort())
+        .finally(() => {
+          heartbeatBusy = false;
+        });
+    }, 15000);
+    const timeout = setTimeout(
+      () => controller.abort(),
+      Math.max(1, Date.parse(work.deadlineAt) - Date.now()),
+    );
+    let pendingDelta = '';
+    let lastDelta = 0;
+    const flush = async (force = false) => {
+      if (
+        !pendingDelta ||
+        (!force && Date.now() - lastDelta < 250 && pendingDelta.length < 4096)
+      )
+        return;
+      const text = pendingDelta;
+      pendingDelta = '';
+      lastDelta = Date.now();
+      apply(
+        await this.retry(
+          '/v1/runs/' + work.lease.runId + '/events',
+          { ...fences, sequence: ++sequence, event: { type: 'delta', text } },
+          controller.signal,
+        ),
+      );
+    };
+    try {
+      if (controller.signal.aborted) throw new Error('Cancelled');
+      const result = await this.executor.execute(
+        work,
+        controller.signal,
+        async (text) => {
+          pendingDelta += text;
+          await flush();
+        },
+      );
+      await flush(true);
+      if (controller.signal.aborted) throw new Error('Cancelled');
+      const attachmentIds: string[] = [];
+      for (const file of result.files) {
+        const key = randomUUID();
+        const uploaded = (await this.retry(
+          '/v1/runs/' + work.lease.runId + '/files',
+          file.bytes,
+          controller.signal,
+          {
+            'content-type': 'application/octet-stream',
+            'x-synauta-fence': String(work.lease.fencingToken),
+            'x-synauta-file-key': key,
+            'x-synauta-filename': encodeURIComponent(file.filename),
+            'x-synauta-file-size': String(file.bytes.length),
+          },
+        )) as { id: string };
+        attachmentIds.push(uploaded.id);
+      }
+      completion = CompletePost.parse({
+        ...fences,
+        status: 'succeeded',
+        text: result.text,
+        nativeSession: result.nativeSession,
+        resumed: result.resumed,
+        usage: result.usage,
+        replyRequests: result.replyRequests,
+        attachmentIds,
+      });
+    } catch {
+      completion = CompletePost.parse({
+        ...fences,
+        status: controller.signal.aborted ? 'cancelled' : 'failed',
+        errorCode: controller.signal.aborted
+          ? 'runner_cancelled'
+          : 'adapter_failed',
+      });
+    } finally {
+      clearInterval(heartbeat);
+      clearTimeout(timeout);
+      this.active = undefined;
+    }
+    const path = join(this.config.stateDirectory, 'completion.json');
+    await mkdir(this.config.stateDirectory, { recursive: true, mode: 0o700 });
+    await writeFile(path + '.tmp', JSON.stringify(completion), { mode: 0o600 });
+    await rename(path + '.tmp', path);
+    await this.retry('/v1/runs/' + work.lease.runId + '/complete', completion);
+    await writeFile(path, 'null\n', { mode: 0o600 });
+    return true;
+  }
+  async run() {
+    let registered = false;
+    while (!this.stopping) {
+      try {
+        if (!registered) {
+          await this.register();
+          registered = true;
+        }
+        await this.recover();
+        await this.request(
+          '/v1/runners/' + this.runnerId + '/heartbeat',
+          { runnerId: this.runnerId, leases: [] },
+          this.lifecycle.signal,
+        );
+        if (!this.stopping) await this.once(20);
+      } catch {
+        if (this.stopping) break;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+  }
+}

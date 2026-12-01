@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView } from '@synauta/contracts';
-import type { Limits, LimitsInput, Message, Model, Room, RoomParticipant, Run, Chain, Mode, RoomUpdate, SeatUpdate, ReplyRequest } from '@synauta/contracts';
+import type { Limits, LimitsInput, Message, Model, Room, RoomParticipant, Run, Chain, Mode, RoomUpdate, SeatUpdate, ReplyRequest, Completion } from '@synauta/contracts';
 import { attachmentView, hydrateAttachments } from './attachments.js';
 import { buildContext } from './context.js';
 import type { PreparedContext } from './context.js';
@@ -13,9 +13,9 @@ import type { z } from '@hono/zod-openapi';
 
 type Row = Record<string, unknown>;
 const iso = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
-const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
-const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, status: r.status, paused: r.paused, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at)});
-const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled});
+export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
+const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, status: r.status, paused: r.paused, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at)});
+const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true});
 const messageView = (r: Row): Message => MessageView.parse({id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
 const runView = (r: Row): Run => RunView.parse({id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd)});
 export interface ClaimedRun { run: Run; fence: number; limits: Limits; model: Model; handle: string; context: PreparedContext; collaborative: boolean }
@@ -52,8 +52,12 @@ export class RoomStore {
     const result = await client.query<Row>('INSERT INTO runs(room_id,participant_id,trigger_message_id,chain_id,parent_run_id,idempotency_key,queue_seq) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *', [roomId, participantId, trigger, chain, parent, key, next.rows[0]!.next_run_seq]);
     const run = runView(result.rows[0]!); await this.event(client, run.id, 'queued'); return run;
   }
-  async createModel(input: {name: string; providerRef: string; model: string; imageInput?: boolean; fileInput?: boolean; estimatedRunCostUsd?: number | null}): Promise<Model> {
-    const result = await this.pool.query<Row>('INSERT INTO participant_templates(owner_id,name,provider_ref,model,estimated_run_cost_usd,image_input,file_input) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *', [this.ownerId, input.name, input.providerRef, input.model, input.estimatedRunCostUsd ?? null, input.imageInput ?? false, input.fileInput ?? false]);
+  async createModel(input: {kind?: string; adapter?: string; executionTarget?: string; name: string; providerRef: string; model: string; imageInput?: boolean; fileInput?: boolean; estimatedRunCostUsd?: number | null}): Promise<Model> {
+    const target = input.executionTarget ?? 'server';
+    const kind = input.kind ?? 'model'; const adapter = input.adapter ?? 'openai-compatible';
+    if (kind === 'agent' ? target === 'server' || !['claude-agent','codex'].includes(adapter) : adapter !== 'openai-compatible') throw new DomainError('invalid_instance');
+    if (target !== 'server' && !(await this.pool.query("SELECT id FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'", [target.slice(7), this.ownerId])).rowCount) throw new DomainError('runner_not_found', 404);
+    const result = await this.pool.query<Row>('INSERT INTO participant_templates(owner_id,name,provider_ref,model,estimated_run_cost_usd,image_input,file_input,kind,adapter,execution_target) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *', [this.ownerId, input.name, input.providerRef, input.model, input.estimatedRunCostUsd ?? null, input.imageInput ?? false, input.fileInput ?? false, kind, adapter, target]);
     return modelView(result.rows[0]!);
   }
   async updateModel(id: string, patch: {imageInput?: boolean | undefined; fileInput?: boolean | undefined}): Promise<Model> {
@@ -61,9 +65,9 @@ export class RoomStore {
     if (!result.rows[0]) throw new DomainError('model_not_found', 404);
     return modelView(result.rows[0]);
   }
-  async listModels(): Promise<Model[]> { return (await this.pool.query<Row>('SELECT * FROM participant_templates WHERE owner_id=$1 ORDER BY name,id', [this.ownerId])).rows.map(modelView); }
-  async createRoom(input: {title: string; limits?: LimitsInput | undefined; mode?: Mode}): Promise<Room> {
-    const result = await this.pool.query<Row>('INSERT INTO rooms(owner_id,title,limits,mode) VALUES ($1,$2,$3,$4) RETURNING *', [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only']);
+  async listModels(): Promise<Model[]> { return (await this.pool.query<Row>(`SELECT t.*, (t.execution_target='server' OR EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM participant_templates t WHERE owner_id=$1 ORDER BY name,id`, [this.ownerId])).rows.map(modelView); }
+  async createRoom(input: {repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode}): Promise<Room> {
+    const result = await this.pool.query<Row>('INSERT INTO rooms(owner_id,title,limits,mode,repository_binding_id) VALUES ($1,$2,$3,$4,$5) RETURNING *', [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only', input.repositoryBindingId ?? null]);
     return roomView(result.rows[0]!);
   }
   async listRooms(): Promise<Room[]> { return (await this.pool.query<Row>('SELECT * FROM rooms WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 100', [this.ownerId])).rows.map(roomView); }
@@ -83,13 +87,18 @@ export class RoomStore {
   }
   async participants(roomId: string): Promise<RoomParticipant[]> {
     await this.room(this.pool, roomId);
-    return (await this.pool.query<Row>('SELECT * FROM room_participants WHERE room_id=$1 ORDER BY position,handle', [roomId])).rows.map(participantView);
+    return (await this.pool.query<Row>(`SELECT p.*, (t.execution_target='server' OR EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE room_id=$1 ORDER BY position,handle`, [roomId])).rows.map(participantView);
   }
   async updateRoom(id: string, patch: RoomUpdate): Promise<Room> {
     return this.transaction(async client => {
       const current = await this.room(client, id, true);
-      const result = await client.query<Row>('UPDATE rooms SET title=$2,mode=$3,limits=$4,paused=$5,status=$6 WHERE id=$1 RETURNING *',
-        [id, patch.title ?? current.title, patch.mode ?? current.mode, JSON.stringify(patch.limits ?? current.limits), patch.paused ?? current.paused, patch.status ?? current.status]);
+      const result = await client.query<Row>('UPDATE rooms SET title=$2,mode=$3,limits=$4,paused=$5,status=$6,repository_binding_id=$7 WHERE id=$1 RETURNING *',
+        [id, patch.title ?? current.title, patch.mode ?? current.mode, JSON.stringify(patch.limits ?? current.limits), patch.paused ?? current.paused, patch.status ?? current.status, patch.repositoryBindingId === undefined ? current.repository_binding_id : patch.repositoryBindingId]);
+      if (patch.repositoryBindingId !== undefined && patch.repositoryBindingId !== current.repository_binding_id) {
+        const active = await client.query("SELECT id FROM runs WHERE room_id=$1 AND status IN ('running','queued')", [id]);
+        if (active.rowCount) throw new DomainError('room_busy', 409);
+        await client.query('DELETE FROM native_sessions WHERE room_id=$1', [id]);
+      }
       if (patch.limits) {
         const roots = await client.query<Row>("SELECT * FROM runs WHERE room_id=$1 AND chain_state->>'status' IN ('active','paused')", [id]);
         for (const row of roots.rows) {
@@ -172,7 +181,7 @@ export class RoomStore {
     if (root.state.status === 'stopped') return;
     root.state.status = 'stopped'; root.state.reason = reason; root.state.pending = [];
     await this.saveChain(client, root.id, root.state);
-    await client.query("UPDATE runs SET cancel_requested=true WHERE chain_id=$1 AND status='running'", [id]);
+    await client.query("UPDATE runs SET cancel_requested=true,deadline_at=CASE WHEN runner_id IS NOT NULL THEN LEAST(deadline_at,now()) ELSE deadline_at END WHERE chain_id=$1 AND status='running'", [id]);
     await this.cancelSiblings(client, id);
     await this.event(client, root.id, 'chain_stopped', {reason});
     await this.append(client, String(room.id), 'system', 'System', `Chain stopped: ${reason}. Cancellation of an in-flight provider request is best effort.`, {runId: root.id});
@@ -232,10 +241,10 @@ export class RoomStore {
         return {message: (await hydrateAttachments(client, [messageView(prior)]))[0]!, runs: priorRuns, replayed: true};
       }
       if (room.status !== 'active') throw new DomainError('room_not_active', 409);
-      const seats = (await client.query<Row>('SELECT * FROM room_participants WHERE room_id=$1 ORDER BY position,handle', [roomId])).rows.map(participantView);
+      const seats = (await client.query<Row>(`SELECT p.*, (t.execution_target='server' OR EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE room_id=$1 ORDER BY position,handle`, [roomId])).rows.map(participantView);
       const targets = routeHuman(body, seats);
       if (attachmentIds.length > 8 || new Set(attachmentIds).size !== attachmentIds.length) throw new DomainError('invalid_attachments');
-      const files = attachmentIds.length ? (await client.query<Row>("SELECT * FROM attachments WHERE id=ANY($1::uuid[]) AND owner_id=$2 AND room_id=$3 AND message_id IS NULL AND state='ready' FOR UPDATE", [attachmentIds, this.ownerId, roomId])).rows : [];
+      const files = attachmentIds.length ? (await client.query<Row>("SELECT * FROM attachments WHERE id=ANY($1::uuid[]) AND owner_id=$2 AND room_id=$3 AND message_id IS NULL AND state='ready' AND direction='in' AND run_id IS NULL FOR UPDATE", [attachmentIds, this.ownerId, roomId])).rows : [];
       if (files.length !== attachmentIds.length) throw new DomainError('attachment_unavailable', 409);
       if (files.some(file => Number(file.size) > RoomLimits.parse(room.limits).maxAttachmentMb * 1024 * 1024)) throw new DomainError('attachment_too_large', 413);
       const message = await this.append(client, roomId, 'human', 'Owner', body, {key, hash});
@@ -260,7 +269,7 @@ export class RoomStore {
     return this.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const room = roomView(await this.room(client, roomId));
-      const participants = (await client.query<Row>('SELECT * FROM room_participants WHERE room_id=$1 ORDER BY position,handle', [roomId])).rows.map(participantView);
+      const participants = (await client.query<Row>(`SELECT p.*, (t.execution_target='server' OR EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE room_id=$1 ORDER BY position,handle`, [roomId])).rows.map(participantView);
       const messages = (await client.query<Row>('SELECT * FROM messages WHERE room_id=$1 ORDER BY seq', [roomId])).rows.map(messageView);
       const runs = (await client.query<Row>('SELECT * FROM runs WHERE room_id=$1 ORDER BY queue_seq', [roomId])).rows.map(runView);
       return {room, participants, messages: await hydrateAttachments(client, messages), runs};
@@ -288,16 +297,40 @@ export class RoomStore {
       return run;
     });
   }
-  async claim(leaseSeconds = 30): Promise<ClaimedRun | null> {
+  async claim(leaseSeconds = 30, remote?: {runnerId: string; requestId: string}): Promise<ClaimedRun | null> {
     return this.transaction(async client => {
+      if (remote) {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`claim:${remote.runnerId}`]);
+        const prior = (await client.query<Row>('SELECT * FROM runs WHERE runner_id=$1 AND claim_request_id=$2', [remote.runnerId, remote.requestId])).rows[0];
+        if (prior) return prior.status === 'running' && (prior.lease_expires_at as Date).getTime()>Date.now() ? this.claimed(client, prior) : null;
+        if ((await client.query("SELECT id FROM runs WHERE runner_id=$1 AND status='running'", [remote.runnerId])).rowCount) return null;
+      }
       const room = (await client.query<Row>(`SELECT r.* FROM rooms r WHERE r.owner_id=$1 AND r.status='active' AND NOT r.paused
         AND EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))
         AND NOT EXISTS (SELECT 1 FROM runs a WHERE a.room_id=r.id AND a.status='running')
-        ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`, [this.ownerId])).rows[0];
+        AND EXISTS (SELECT 1 FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id
+          WHERE q.id=(SELECT first.id FROM runs first WHERE first.room_id=r.id AND first.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=first.chain_id AND root.chain_state->>'status' IN ('paused','stopped')) ORDER BY first.queue_seq LIMIT 1)
+          AND t.execution_target=$2 AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM runners runner WHERE runner.id=$3 AND runner.owner_id=$1 AND runner.status='active' AND runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))))
+        ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`, [this.ownerId, remote ? `runner:${remote.runnerId}` : 'server', remote?.runnerId ?? null])).rows[0];
       if (!room) return null;
+      // Recheck after acquiring the room lock: READ COMMITTED subqueries can use
+      // a snapshot taken before a competing claimant committed.
+      if ((await client.query("SELECT id FROM runs WHERE room_id=$1 AND status='running'", [room.id])).rowCount) return null;
       const queued = (await client.query<Row>("SELECT q.* FROM runs q WHERE q.room_id=$1 AND q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')) ORDER BY q.queue_seq LIMIT 1 FOR UPDATE", [room.id])).rows[0]!;
       const participant = (await client.query<Row>('SELECT * FROM room_participants WHERE id=$1', [queued.participant_id])).rows[0]!;
       const model = (await client.query<Row>('SELECT * FROM participant_templates WHERE id=$1', [participant.template_id])).rows[0]!;
+      if (remote && model.kind === 'agent') {
+        const runner = (await client.query<Row>('SELECT * FROM runners WHERE id=$1', [remote.runnerId])).rows[0]!;
+        const instances = runner.instances as {id: string; capabilities: {readOnlyEnforced: boolean}}[];
+        if (!room.repository_binding_id || !(runner.repository_bindings as {id:string}[]).some(b=>b.id===room.repository_binding_id) || !instances.find(i => i.id === model.id)?.capabilities.readOnlyEnforced) {
+          await client.query("UPDATE runs SET status='failed',error_code='repository_unavailable',finished_at=now() WHERE id=$1", [queued.id]);
+          await this.append(client, String(room.id), 'system', 'System', 'Run failed: repository_unavailable.', {runId: String(queued.id)});
+          await this.cancelSiblings(client, String(queued.chain_id));
+          const blocked = await this.chain(client, String(queued.chain_id), room);
+          blocked.state.status='stopped'; blocked.state.reason='repository_unavailable'; blocked.state.pending=[]; await this.saveChain(client, blocked.id, blocked.state);
+          return null;
+        }
+      }
       const root = await this.chain(client, String(queued.chain_id), room);
       const costs = await this.costs(client, String(queued.chain_id));
       const estimate = model.estimated_run_cost_usd == null ? null : Number(model.estimated_run_cost_usd);
@@ -330,12 +363,19 @@ export class RoomStore {
         await this.append(client, String(room.id), 'system', 'System', `Run failed: ${code}.`, {runId: String(queued.id)});
         return null;
       }
-      const result = await client.query<Row>(`UPDATE runs SET status='running',fencing_token=fencing_token+1,lease_expires_at=now()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=now(),reserved_cost_usd=$6 WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate]);
+      const result = await client.query<Row>(`UPDATE runs SET status='running',fencing_token=fencing_token+1,lease_expires_at=now()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=now(),reserved_cost_usd=$6,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id)]);
       await client.query('UPDATE rooms SET summary=$2,summary_upto_seq=$3 WHERE id=$1', [room.id, context.summary ? JSON.stringify(context.summary) : null, context.summary ? context.uptoSeq : null]);
       root.state.invocations++; await this.saveChain(client, root.id, root.state);
       await this.event(client, String(queued.id), 'running', {contextFromSeq: context.fromSeq, contextUptoSeq: context.uptoSeq});
       return {run: runView(result.rows[0]!), fence: Number(result.rows[0]!.fencing_token), limits, model: modelView(model), handle: String(participant.handle), context, collaborative: root.state.mode === 'collaborative' && room.mode === 'collaborative'};
     });
+  }
+  async claimed(client: Pool | PoolClient, row: Row): Promise<ClaimedRun> {
+    const room = await this.room(client, String(row.room_id));
+    const model = (await client.query<Row>('SELECT t.*,p.handle FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE p.id=$1', [row.participant_id])).rows[0]!;
+    const root = (await client.query<Row>('SELECT chain_state FROM runs WHERE chain_id=$1 AND chain_state IS NOT NULL', [row.chain_id])).rows[0]!;
+    const state = ChainState.parse(root.chain_state);
+    return {run: runView(row), fence: Number(row.fencing_token), limits: {...state.limits, maxRunSeconds: row.deadline_at && row.started_at ? Math.max(0.01, Math.min(state.limits.maxRunSeconds, ((row.deadline_at as Date).getTime()-(row.started_at as Date).getTime())/1000)) : state.limits.maxRunSeconds}, model: modelView(model), handle: String(model.handle), context: row.context_snapshot as PreparedContext, collaborative: state.mode === 'collaborative' && room.mode === 'collaborative'};
   }
   async renew(claim: ClaimedRun, leaseSeconds = 30): Promise<boolean> {
     const result = await this.pool.query("UPDATE runs SET lease_expires_at=now()+$3*interval '1 second' WHERE id=$1 AND fencing_token=$2 AND status='running' AND lease_expires_at>now()", [claim.run.id, claim.fence, leaseSeconds]);
@@ -353,6 +393,7 @@ export class RoomStore {
         const expired = await client.query<Row>("UPDATE runs SET status='interrupted',error_code='lease_expired',finished_at=now() WHERE room_id=$1 AND status='running' AND lease_expires_at<=now() RETURNING *", [room.id]);
         for (const run of expired.rows) {
           count++;
+          await client.query('DELETE FROM native_sessions WHERE participant_id=$1', [run.participant_id]);
           await this.event(client, String(run.id), 'interrupted', {code: 'lease_expired'});
           await this.cancelSiblings(client, String(run.chain_id));
           const root = await this.chain(client, String(run.chain_id), await this.room(client, room.id));
@@ -363,10 +404,26 @@ export class RoomStore {
       return count;
     });
   }
-  async finish(claim: ClaimedRun, outcome: RunOutcome): Promise<void> {
+  async finish(claim: ClaimedRun, outcome: RunOutcome, remote?: {runnerId: string; completion: Completion; hash: string}): Promise<void> {
     await this.transaction(async client => {
       const room = await this.room(client, claim.run.roomId, true);
       const current = (await client.query<Row>('SELECT *,lease_expires_at>now() AS lease_valid FROM runs WHERE id=$1 FOR UPDATE', [claim.run.id])).rows[0]!;
+      if (remote) {
+        if (current.runner_id !== remote.runnerId || Number(current.fencing_token) !== claim.fence) throw new DomainError('stale_lease', 409);
+        if (current.completion_hash) { if (current.completion_hash !== remote.hash) throw new DomainError('completion_conflict',409); return; }
+        if (current.status !== 'running' || current.lease_valid !== true) throw new DomainError('stale_lease',409);
+        if (outcome.status === 'succeeded' && (!outcome.text || outcome.text.length > 65536)) throw new DomainError('invalid_result');
+        await client.query('UPDATE runs SET completion_hash=$2 WHERE id=$1', [claim.run.id, remote.hash]);
+        const ids = remote.completion.attachmentIds;
+        if (ids.length !== new Set(ids).size || (ids.length && (await client.query("SELECT id FROM attachments WHERE id=ANY($1::uuid[]) AND run_id=$2 AND state='ready' AND direction='out' AND message_id IS NULL AND owner_id=$3", [ids, claim.run.id, this.ownerId])).rowCount !== ids.length)) throw new DomainError('invalid_run_files');
+        const prior = (await client.query<Row>('SELECT * FROM native_sessions WHERE participant_id=$1 AND runner_id=$2', [claim.run.participantId, remote.runnerId])).rows[0];
+        if (remote.completion.resumed && (!prior || remote.completion.nativeSession?.id !== prior.provider_session_id)) throw new DomainError('invalid_native_session');
+        if (outcome.status === 'succeeded' && !current.cancel_requested && remote.completion.nativeSession) {
+          if (prior && !remote.completion.resumed) await this.append(client, claim.run.roomId, 'system', 'System', 'The participant started a new native session and rebuilt its room context.', {runId: claim.run.id});
+          if (remote.completion.resumed) await client.query('UPDATE runs SET context_from_seq=$2 WHERE id=$1', [claim.run.id, Math.min(Number(prior!.delivered_upto_seq)+1, claim.context.uptoSeq)]);
+          await client.query('INSERT INTO native_sessions(participant_id,room_id,owner_id,runner_id,provider_session_id,delivered_upto_seq) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(participant_id) DO UPDATE SET runner_id=EXCLUDED.runner_id,provider_session_id=EXCLUDED.provider_session_id,delivered_upto_seq=EXCLUDED.delivered_upto_seq', [claim.run.participantId,claim.run.roomId,this.ownerId,remote.runnerId,remote.completion.nativeSession.id,claim.context.uptoSeq]);
+        } else await client.query('DELETE FROM native_sessions WHERE participant_id=$1', [claim.run.participantId]);
+      }
       if (Number(current.fencing_token) !== claim.fence || current.result_message_id) return;
       const root = await this.chain(client, claim.run.chainId, room);
       if (current.cancel_requested && current.status === 'running') {
@@ -395,6 +452,7 @@ export class RoomStore {
       const message = outcome.status === 'succeeded' && outcome.text ?
         await this.append(client, claim.run.roomId, 'participant', claim.handle, outcome.text, {replyTo: claim.run.triggerMessageId, runId: claim.run.id}) :
         await this.append(client, claim.run.roomId, 'system', 'System', `Run ${outcome.status}: ${outcome.errorCode ?? 'model_unavailable'}.`, {runId: claim.run.id});
+      if (remote?.completion.attachmentIds.length) await client.query('UPDATE attachments SET message_id=$2 WHERE id=ANY($1::uuid[]) AND run_id=$3 AND message_id IS NULL', [remote.completion.attachmentIds, message.id, claim.run.id]);
       await client.query('UPDATE runs SET status=$2,usage=$3,metering=$4,error_code=$5,result_message_id=$6,finished_at=now(),lease_expires_at=NULL WHERE id=$1', [claim.run.id, outcome.status, outcome.usage ? JSON.stringify(outcome.usage) : null, outcome.usage?.costUsd != null ? 'metered' : 'unmetered', outcome.errorCode ?? null, message.id]);
       await this.event(client, claim.run.id, outcome.status, outcome.errorCode ? {code: outcome.errorCode} : {});
       if (outcome.status !== 'succeeded') { await this.cancelSiblings(client, claim.run.chainId); root.state.pending = []; }
