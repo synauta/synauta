@@ -6,6 +6,8 @@ import { EntityId, MessageAccepted, RunView } from '@synauta/contracts';
 
 const help = `Synauta room and runner commands
 
+  acp connect --config FILE
+  acp check --config FILE
   status
   runner list
   runner create --name NAME --credential-out FILE
@@ -39,6 +41,11 @@ async function main() {
   if (values.help || positionals.length === 0) { console.info(help); return; }
   const required = (key: keyof typeof values) => { const value = values[key]; if (typeof value !== 'string' || !value) throw new Error(`Missing --${key}`); return value; };
   const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));
+  if (positionals.join(' ') === 'acp connect' || positionals.join(' ') === 'acp check') {
+    if (Object.keys(values).some(key => key !== 'config')) throw new Error('ACP commands accept only --config');
+    const {runAcp} = await import('@synauta/acp');
+    await runAcp(required('config'), positionals[1] === 'check'); return;
+  }
   if(positionals.join(' ')==='runner') throw new Error('Synauta does not start agents. Connect your existing agent using the external-agent protocol.');
   if(values.check || values.server || values.config)throw new Error('Synauta does not launch agents; configure a supported existing-agent connection');
   const url = new URL(process.env.SYNAUTA_URL ?? 'http://127.0.0.1:18790');

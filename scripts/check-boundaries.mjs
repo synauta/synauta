@@ -6,7 +6,7 @@ function sources(dir) {
   return readdirSync(dir, {withFileTypes: true}).flatMap(entry => entry.isDirectory() ? sources(join(dir, entry.name)) : entry.name.endsWith('.ts') ? [join(dir, entry.name)] : []);
 }
 let failed = false;
-for (const root of ['apps/server/src','packages/runner/src']) for (const file of sources(root)) {
+for (const root of ['apps/server/src','packages/runner/src','packages/acp/src']) for (const file of sources(root)) {
   const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
   function visit(node) {
     const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier :
@@ -15,8 +15,9 @@ for (const root of ['apps/server/src','packages/runner/src']) for (const file of
       const value = specifier.text;
       const resolved = resolve(file, '..', value);
       const invalid = value.startsWith('.') ? !resolved.startsWith(resolve(root) + '/') :
-        (root==='apps/server/src' ? /(?:runner|sdk-spike|claude-agent|codex-sdk)/ : /(?:@synauta\/server|apps\/server)/).test(value);
-      if (invalid || /(?:claude-agent|codex-sdk|@openai\/codex|@anthropic-ai|^openai$|^node:child_process$|^child_process$)/.test(value)) { console.error(`Implementation boundary violated: ${file}`); failed = true; }
+        (root==='apps/server/src' ? /(?:runner|@synauta\/acp|agentclientprotocol|sdk-spike|claude-agent|codex-sdk)/ : root==='packages/runner/src' ? /(?:@synauta\/(?:server|acp)|agentclientprotocol|apps\/server)/ : /(?:@synauta\/server|apps\/server)/).test(value);
+      const processImport = /^(?:node:)?child_process$/.test(value);
+      if (invalid || /(?:claude-agent|codex-sdk|@openai\/codex|@anthropic-ai|^openai$)/.test(value) || (processImport && !(root === 'packages/acp/src' && file.endsWith('/adapter.ts')))) { console.error(`Implementation boundary violated: ${file}`); failed = true; }
     }
     ts.forEachChild(node, visit);
   }

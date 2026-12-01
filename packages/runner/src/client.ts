@@ -1,6 +1,6 @@
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import {
   ClaimResponse,
   RunnerRegistered,
@@ -32,6 +32,7 @@ export interface Executor {
     work: RemoteWork,
     signal: AbortSignal,
     emit: (text: string) => Promise<void>,
+    download: (attachmentId: string) => Promise<Uint8Array>,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -44,6 +45,28 @@ export class RunnerClient {
     readonly executor: Executor,
     private readonly fetcher: typeof fetch = fetch,
   ) {}
+  async download(work: RemoteWork, id: string, signal: AbortSignal): Promise<Uint8Array> {
+    const attachment = work.context.messages.flatMap(message => message.attachments).find(file => file.id === id);
+    if (!attachment) throw new Error('Attachment is not in the current work');
+    const access = this.config.accessClientIdFile && this.config.accessClientSecretFile ? {
+      'CF-Access-Client-Id': readSecret(this.config.accessClientIdFile),
+      'CF-Access-Client-Secret': readSecret(this.config.accessClientSecretFile),
+    } : {};
+    const response = await this.fetcher(`${this.config.server}/v1/runs/${work.lease.runId}/attachments/${id}`, {
+      redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(35000)]),
+      headers: {authorization: 'Bearer ' + readSecret(this.config.credentialFile), 'x-synauta-fence': String(work.lease.fencingToken), ...access},
+    });
+    if (!response.ok || !response.body) throw new Error('Attachment download failed');
+    const chunks: Uint8Array[] = []; let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > attachment.size || size > 20 * 1024 * 1024) throw new Error('Attachment size differs');
+      chunks.push(chunk);
+    }
+    const bytes = Buffer.concat(chunks);
+    if (size !== attachment.size || createHash('sha256').update(bytes).digest('hex') !== attachment.sha256) throw new Error('Attachment checksum differs');
+    return bytes;
+  }
   async request(
     path: string,
     body: unknown,
@@ -232,6 +255,7 @@ export class RunnerClient {
           pendingDelta += text;
           await flush();
         },
+        (id) => this.download(work, id, controller.signal),
       );
       await flush(true);
       if (controller.signal.aborted) throw new Error('Cancelled');

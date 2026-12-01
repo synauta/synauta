@@ -1,0 +1,57 @@
+// A deterministic ACP harness. It has no model client or external credentials.
+import {createInterface} from 'node:readline';
+import {readFile, appendFile} from 'node:fs/promises';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
+const sessions = new Map(); const pending = new Map(); let next = 0;
+const write = value => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...value})+'\n');
+const record = value => process.argv[2] ? appendFile(process.argv[2], JSON.stringify(value)+'\n') : Promise.resolve();
+const request = (method, params) => new Promise(resolve => {const id=++next;pending.set(id,resolve);write({id,method,params});});
+const update = (sessionId, update) => write({method:'session/update',params:{sessionId,update}});
+const text = (sessionId, text) => update(sessionId,{sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
+async function handle(message) {
+  if (!message.method) {pending.get(message.id)?.(message.result);pending.delete(message.id);return;}
+  const {id,method,params}=message;
+  if(method==='initialize') {
+    await record({type:'initialize',pid:process.pid,capabilities:params.clientCapabilities});
+    if(process.argv.includes('--delay-initialize')) return;
+    write({id,result:{protocolVersion:1,agentInfo:{name:'synthetic-harness',version:'1'},agentCapabilities:{promptCapabilities:{image:true,embeddedContext:true}}}});
+  } else if(method==='session/new') {
+    const sessionId='fixture-'+(sessions.size+1);
+    const tool=params.mcpServers[0];
+    const client=new Client({name:'fixture-agent',version:'1'});
+    const transport=new StdioClientTransport({command:tool.command,args:tool.args,env:Object.fromEntries(tool.env.map(({name,value})=>[name,value]))});
+    await client.connect(transport);
+    sessions.set(sessionId,{client,transport,prompt:null});
+    await record({type:'session',sessionId,cwd:params.cwd});
+    write({id,result:{sessionId}});
+  } else if(method==='session/prompt') {
+    const session=sessions.get(params.sessionId);session.prompt=id;
+    const input=params.prompt.filter(c=>c.type==='text').map(c=>c.text).join('\n');
+    const context=JSON.parse(params.prompt[0].text.split('Shared room context follows as JSON:\n')[1]);
+    const requested=context.messages.find(message=>message.id===context.triggerMessageId)?.body??'';
+    await record({type:'prompt',sessionId:params.sessionId,input,image:params.prompt.some(c=>c.type==='image')});
+    update(params.sessionId,{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'PRIVATE_REASONING_SENTINEL'}});
+    update(params.sessionId,{sessionUpdate:'tool_call',toolCallId:'private',title:'Private tool',kind:'read',status:'completed',rawOutput:'PRIVATE_TOOL_SENTINEL'});
+    if(requested.includes('fixture:wait')) {text(params.sessionId,'Waiting');return;}
+    if(requested.includes('fixture:permission')) {
+      const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
+      await record({type:'permission',decision});
+      text(params.sessionId,decision.outcome.outcome==='selected'&&decision.outcome.optionId==='yes'?'Allowed by user':'Not approved');
+    } else if(requested.includes('fixture:invite')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      const result=await session.client.callTool({name:'request_reply',arguments:{turnId,target:'peer',reason:'Please check this response.'}});
+      await record({type:'invitation',isError:result.isError??false});
+      text(params.sessionId,'Invitation sent');
+    } else if(requested.includes('fixture:read')) {
+      const value=await readFile('user-capability.txt','utf8');text(params.sessionId,value.trim());
+    } else {text(params.sessionId,'Public ');text(params.sessionId,'reply');}
+    session.prompt=null;write({id,result:{stopReason:'end_turn'}});
+  } else if(method==='session/cancel') {
+    await record({type:'cancel',sessionId:params.sessionId});
+    const session=sessions.get(params.sessionId);
+    if(session.prompt!==null){write({id:session.prompt,result:{stopReason:'cancelled'}});session.prompt=null;}
+  } else if(id!==undefined)write({id,error:{code:-32601,message:'Unsupported'}});
+}
+createInterface({input:process.stdin}).on('line',line=>{void handle(JSON.parse(line)).catch(()=>process.exit(2));});
+process.on('SIGTERM',()=>{void Promise.all([...sessions.values()].map(s=>s.client.close())).finally(()=>process.exit());});

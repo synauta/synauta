@@ -1,0 +1,20 @@
+{
+  "name": "@synauta/acp",
+  "version": "0.0.6",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.12.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@synauta/contracts": "workspace:*",
+    "@synauta/runner": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "exports": "./dist/main.js"
+}

@@ -12,7 +12,7 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
   await mkdir(root); // Refuse to replace an existing artifact.
   const source = await json(join(sourceRoot, 'package.json'));
   const dependencies = {};
-  const units = ['contracts', 'runner', 'cli'];
+  const units = ['contracts', 'runner', 'acp', 'cli'];
   for (const unit of units) {
     const metadata = await json(
       join(sourceRoot, 'packages', unit, 'package.json'),
@@ -36,10 +36,10 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
       let content = await readFile(join(from, item.name), 'utf8');
       // Only quoted workspace specifiers are rewritten, including import.meta.resolve.
       content = content.replace(
-        /(['"])(@synauta\/(?:contracts|runner))(\/defaults)?\1/g,
+        /(['"])(@synauta\/(?:contracts|runner|acp))(\/defaults)?\1/g,
         (_whole, quote, name, suffix) => {
           const target =
-            name === '@synauta/runner'
+            name === '@synauta/acp' ? 'acp/main.js' : name === '@synauta/runner'
               ? 'runner/main.js'
               : suffix
                 ? 'contracts/defaults.js'

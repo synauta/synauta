@@ -44,7 +44,7 @@ jobs:
         with: {node-version: '24.22.1'}
       - run: npm install --global pnpm@10.33.2
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build && pnpm exec vitest run --project unit packages/runner/test
+      - run: pnpm build && pnpm exec vitest run --project unit packages/runner/test packages/acp/test
       - run: pnpm test:package
   compose:
     runs-on: ubuntu-latest
