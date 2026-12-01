@@ -1,52 +1,52 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, resolve, join } from 'node:path';
-import { parseArgs } from 'node:util';
-import { createConfig, validateConfig, version } from './index.mjs';
+import { existsSync } from 'node:fs';
+import { version } from './index.mjs';
 
-const help = `Synauta — initialize and validate AI agent collaboration projects
+const help = `Synauta — shared rooms for people, models and agents
 
 Usage:
+  synauta runner --config FILE [--server HTTPS_URL] [--check]
+  synauta runner list | create | rotate | revoke [options]
+  synauta rooms --help
   synauta init [directory] [--name project-id] [--goal "Shared goal"]
   synauta validate [synauta.json] [--json]
   synauta --version
 
-init never replaces an existing synauta.json file.
-validate returns 0 for valid files, 1 for invalid configurations, 2 for input errors.
-This alpha release does not launch agents or execute configured commands.`;
-
-let jsonOutput = false;
-try {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: { help: { type: 'boolean', short: 'h' }, version: { type: 'boolean' }, name: { type: 'string' }, goal: { type: 'string' }, json: { type: 'boolean' } },
-  });
-  const [command, target] = positionals;
-  jsonOutput = command === 'validate' && values.json === true;
-  if (values.help) console.log(help);
-  else if (values.version) console.log(version);
-  else if (positionals.length > 2 || !['init', 'validate'].includes(command)) throw new Error(help);
-  else if (command === 'init') {
-    if (values.json) throw new Error('--json is only supported by validate');
-    const directory = resolve(target ?? '.');
-    const slug = basename(directory).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 64) || 'synauta-project';
-    const config = createConfig(values.name ?? slug, values.goal ?? '');
-    mkdirSync(directory, { recursive: true });
-    const path = join(directory, 'synauta.json');
-    writeFileSync(path, JSON.stringify(config, null, 2) + '\n', { flag: 'wx', encoding: 'utf8' });
-    console.log(`Created ${path}`);
+Runner and room commands require Node.js 24.22.1 or later in the 24.x line.
+Run 'synauta runner --check --config FILE' to validate local setup without
+connecting to a server or starting a model. Existing init/validate commands remain available.`;
+const args = process.argv.slice(2);
+const command = args[0];
+if (args.length === 0 || command === '--help' || command === '-h')
+  console.log(help);
+else if (command === '--version' && args.length === 1) console.log(version);
+else if (command === 'init' || command === 'validate')
+  await import('./legacy-cli.mjs');
+else if (command === 'runner' || command === 'rooms') {
+  const [major, minor, patch] = process.versions.node.split('.').map(Number);
+  if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) {
+    console.error(
+      'synauta: runner and room commands require Node.js 24.22.1 or later in the 24.x line.',
+    );
+    process.exitCode = 2;
   } else {
-    if (values.name !== undefined || values.goal !== undefined) throw new Error('--name and --goal are only supported by init');
-    const path = target ?? 'synauta.json';
-    const config = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path)));
-    const errors = validateConfig(config);
-    if (jsonOutput) console.log(JSON.stringify({ valid: errors.length === 0, errors }));
-    else if (errors.length) console.error(errors.map(error => `- ${error}`).join('\n'));
-    else console.log(`Valid: ${path}`);
-    process.exitCode = errors.length ? 1 : 0;
+    const installed = new URL('../runtime/cli/main.js', import.meta.url);
+    const development = new URL(
+      '../packages/cli/dist/main.js',
+      import.meta.url,
+    );
+    const entry = existsSync(installed) ? installed : development;
+    if (!existsSync(entry)) {
+      console.error(
+        'synauta: room runtime is unavailable. Build this checkout with pnpm build.',
+      );
+      process.exitCode = 2;
+    } else {
+      if (command === 'rooms') process.argv.splice(2, 1);
+      await import(entry.href);
+    }
   }
-} catch (error) {
-  if (jsonOutput) console.log(JSON.stringify({ valid: false, errors: [error.message] }));
-  else console.error(`synauta: ${error.message}`);
+} else {
+  console.error(help);
   process.exitCode = 2;
 }

@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { EntityId, MessageAccepted, RunView } from '@synauta/contracts';
 
-const help = `Synauta (Rooms development CLI)
+const help = `Synauta room and runner commands
 
   status | providers
-  runner --config FILE
+  runner --config FILE [--server HTTPS_URL] [--check]
   runner list
   runner create --name NAME --credential-out FILE
   runner rotate --runner ID --credential-out FILE
@@ -35,12 +37,19 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     help: {type: 'boolean'}, name: {type: 'string'}, provider: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, runner: {type:'string'}, adapter:{type:'string'}, 'credential-out':{type:'string'}, 'repository-binding':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
+    config:{type:'string'}, server:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, adapter:{type:'string'}, 'credential-out':{type:'string'}, 'repository-binding':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
   }});
   if (values.help || positionals.length === 0) { console.info(help); return; }
   const required = (key: keyof typeof values) => { const value = values[key]; if (typeof value !== 'string' || !value) throw new Error(`Missing --${key}`); return value; };
   const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));
-  if(positionals.join(' ')==='runner' && values.config){await (await import('@synauta/runner')).startRunner(required('config'));return;}
+  if(positionals.join(' ')==='runner'){
+    const config=values.config ?? process.env.SYNAUTA_RUNNER_CONFIG ?? join(homedir(),'.config','synauta','runner.json');
+    const runner=await import('@synauta/runner');
+    if(values.check)console.info(JSON.stringify(runner.checkRunner(config,values.server)));
+    else await runner.startRunner(config,values.server);
+    return;
+  }
+  if(values.check || values.server || values.config)throw new Error('--config, --server and --check apply only to the runner command');
   const url = new URL(process.env.SYNAUTA_URL ?? 'http://127.0.0.1:18790');
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !loopback)) throw new Error('Use HTTPS or a loopback URL without embedded credentials');
