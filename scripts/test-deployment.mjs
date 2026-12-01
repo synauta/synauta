@@ -5,7 +5,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { createServer } from 'node:net';
-import { backup } from './ops/backup.mjs';
+import { scheduledBackup, backupStatus } from './ops/scheduled-backup.mjs';
 import { restore } from './ops/restore.mjs';
 import { command, deployment } from './ops/common.mjs';
 const root=await mkdtemp(resolve(tmpdir(),'synauta-recovery-'));const deployments=[];
@@ -29,8 +29,13 @@ try {
   const bytes=Buffer.from('Synthetic immutable recovery file');
   const file=await (await call(source,`/v1/rooms/${room.id}/attachments`,{method:'POST',headers:{'x-synauta-filename':'test.txt','x-synauta-file-size':String(bytes.length)},body:bytes})).json();
   await call(source,`/v1/rooms/${room.id}/messages`,{method:'POST',headers:{'content-type':'application/json','idempotency-key':'recovery-message'},body:JSON.stringify({body:'Durable synthetic note',attachmentIds:[file.id]})});
-  const destination=resolve(root,'backup');await backup(source.root,destination);console.log('Consistent backup and source readiness passed.');
+  const backupRoot=resolve(root,'backups');await mkdir(backupRoot,{mode:0o700});
+  const schedule=resolve(root,'backup-job.json');await writeFile(schedule,JSON.stringify({version:1,deploymentDirectory:source.root,backupDirectory:backupRoot}),{mode:0o600});
+  const {directory:destination}=await scheduledBackup(schedule);assert.equal((await backupStatus(schedule)).healthy,true);console.log('Scheduled consistent backup and source readiness passed.');
   assert.equal((await call(source,'/health/ready')).status,200);
+  // The source is disposable. Remove it after verifying restart readiness to simulate
+  // losing the original instance and keep the drill within one database's disk budget.
+  await source.compose('down','--volumes','--remove-orphans');
   // Checksum failure must happen before creating any target containers/volume.
   const manifestPath=resolve(destination,'manifest.json');const original=await readFile(manifestPath,'utf8');const altered=JSON.parse(original);altered.files['database.dump']='0'.repeat(64);await writeFile(manifestPath,JSON.stringify(altered));
   await assert.rejects(restore(destination,target.root),/checksum mismatch/);assert.equal(await target.compose('ps','--all','--quiet'),'');await writeFile(manifestPath,original);
