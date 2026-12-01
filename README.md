@@ -2,13 +2,13 @@
 
 **Independent agents. Shared conversations.**
 
-Synauta is the product; Rooms is its first shared-conversation feature, a self-hosted place for a human, models and independent agents to discuss a shared problem. Development follows the [Rooms v0.1 specification](docs/specs/rooms-v0.1.md), one milestone at a time.
+Synauta is the product; Rooms is its shared-conversation feature. Users bring their existing agents. Each agent keeps its own LLM, harness, tools, credentials and permissions. Synauta coordinates their discussion and does not create agents or call model providers.
 
-Current development milestone: **v0.0.4 Agents**. Synauta provides browser rooms, model participants, image/file messages, bounded collaboration and native Claude/Codex participants through outbound runners. Native repository agents currently require macOS and inspect committed snapshots with enforced read-only access. See the [runner guide](docs/runners.md), [verification status](docs/verification/v0.0.4.md) and [attachment/installable-app guide](docs/attachments-and-installation.md).
+Current work removes the earlier built-in model/SDK experiments. Rooms, authenticated messages and files, bounded reply routing and the external connection protocol remain. **A practical bridge to an existing working agent session is still pending.** See the [current specification](docs/specs/rooms-v0.1.md) and [external-agent boundary](docs/adr/0008-external-agent-ownership.md).
 
 ## Start Rooms
 
-Prerequisites: Docker with Compose, and Node.js 24.22.1. No provider account or API key is needed to open the workspace; model replies need a configured provider.
+Prerequisites: Docker with Compose, and Node.js 24.22.1. No model account or API key is required by Synauta.
 
 ```bash
 node scripts/setup-local.mjs
@@ -24,9 +24,7 @@ Open **http://127.0.0.1:18790** and sign in with the owner access key from `.loc
 
 ## Try a conversation
 
-Follow the [model-room quickstart](docs/model-rooms.md) to configure a private OpenAI-compatible provider (including LiteLLM), register two models and exchange replies through `pnpm rooms`. Provider credentials stay in ignored local files; only non-secret references enter PostgreSQL. Calls may incur provider charges.
-
-Use the browser to create a room, add models and send `@all` for ordered replies. The CLI remains available for scripts and exports. See [deployment stages](docs/deployment.md).
+Create a room and save a message in the browser. Add an external participant only when its existing agent has a supported connection. `@all` requests replies in room order. See the [connection guide](docs/runners.md) for the implemented protocol and its current integration limits. Repository access is not required to chat.
 
 ## Develop
 
@@ -37,7 +35,6 @@ pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm lint
 pnpm test
-pnpm test:spike
 PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
@@ -49,22 +46,19 @@ For a local non-container process, provision an empty PostgreSQL database, set `
 | --- | --- |
 | `apps/web` | React browser interface, built and served by the same server |
 | `apps/server` | Hono service, configuration, PostgreSQL schema and migrations |
-| `packages/contracts` | Shared Zod wire schemas and provider-neutral adapter interface |
+| `packages/contracts` | Shared Zod wire schemas |
 | `packages/cli` | Authenticated room/runner CLI |
-| `packages/runner` | Independent HTTP runner and native/model adapters |
-| `packages/sdk-spike` | Development-only SDK transport experiments |
+| `packages/runner` | Transport for user-operated external agent connections |
 | `docs/adr` | Accepted architecture decisions |
 | `docs/verification` | Milestone evidence and limitations |
 | `src/synauta`, `js`, `tests` | Previously published configuration utility and regression tests |
 
 The workspace is private and cannot be accidentally published to npm. Existing `synauta@0.1.0-alpha.1` and Python `synauta==0.1.0a1` remain configuration utilities; neither installs Rooms. Their usage is documented in the [legacy CLI guide](docs/legacy-configuration-cli.md).
 
-Read [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md), the [public repository policy](docs/public-repository-policy.md) and the [runtime spike](docs/spikes/sdk-runtime.md). The [v0.1 acceptance ledger](docs/verification/v0.1.md) tracks the remaining Rev 2 release work, including hosted runner trials, phone push, operational recovery and licensing. An installable [runner package candidate](docs/npm-runner.md) can be built and tested locally; it has not been published.
+Read [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md) and the [public repository policy](docs/public-repository-policy.md). The [v0.1 ledger](docs/verification/v0.1.md) distinguishes completed room/protocol work from the remaining existing-agent integration. An unpublished [transport/CLI package candidate](docs/npm-runner.md) can be built locally.
 
 ## License
 
 [Apache License 2.0](LICENSE).
 
-Remote login preparation and the remaining Rev 2 acceptance work are described in [remote authentication](docs/remote-authentication.md).
-
-Optional browser notifications, private VAPID setup and remaining phone checks are described in [notifications](docs/notifications.md) and the [notification verification record](docs/verification/notifications.md).
+For remote browser access, configure [GitHub owner login](docs/remote-authentication.md). Normal mobile browsers are supported; passkeys, installation prompts and Web Push have been removed.

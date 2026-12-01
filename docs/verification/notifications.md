@@ -1,5 +1,6 @@
 # Notification verification
 
+Historical record: model/SDK execution and passkey/PWA/push assumptions are superseded by [ADR-0008](../adr/0008-external-agent-ownership.md). This record is not current setup guidance or proof of existing-agent integration.
 Status: implementation prepared; hosted and physical-device acceptance pending.
 
 This change implements the Web Push portion of the approved v0.1 Rev 2 requirements. It is independent of the standalone npm installer preparation. It does not publish packages, upgrade the hosted instance, configure a nightly backup or complete the licensing/CLA gate.

@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -11,8 +10,10 @@ import pg from 'pg';
 import { RoomStore } from '../../src/store.js';
 import { applyMigrations } from '../../src/database.js';
 import { createApp } from '../../src/app.js';
-import { ModelWorker, modelFactory } from '../../src/worker.js';
-import type { Providers } from '../../src/providers.js';
+import { RunnerStore } from '../../src/runner-store.js';
+import { RunStreams } from '../../src/live.js';
+import { CompletePost } from '@synauta/contracts';
+import { ProtocolRoomStore } from './fixtures.js';
 import type { PreparedContext } from '../../src/context.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -21,43 +22,15 @@ const pool = new pg.Pool({connectionString: url, max: 12});
 const token = 'a'.repeat(64);
 const auth = {authorization: `Bearer ${token}`};
 const exec = promisify(execFile);
-const calls: {model: string; context: PreparedContext; authorization: string | undefined; time: number}[] = [];
-const workers: ModelWorker[] = [];
-let providers: Providers;
-let store: RoomStore;
-const mock = createServer((req, res) => {
-  const chunks: Buffer[] = [];
-  req.on('data', chunk => chunks.push(Buffer.from(chunk)));
-  req.on('end', () => {
-    const body = JSON.parse(Buffer.concat(chunks).toString()) as {model: string; messages: {content: string}[]};
-    const context = JSON.parse(body.messages[1]!.content) as PreparedContext;
-    calls.push({model: body.model, context, authorization: req.headers.authorization, time: Date.now()});
-    if (body.model === 'fail') { res.writeHead(500).end('synthetic-provider-private-detail'); return; }
-    const answer = body.model === 'mentions' ? '@all @alpha ```request_reply beta``` is just text' : `${body.model}: observed ${context.messages.filter(m => m.author !== 'Owner').map(m => m.body).join(' | ') || 'initial prompt'}`;
-    const send = () => { if (!res.destroyed) res.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify({choices: [{message: {content: answer}}], usage: {prompt_tokens: 7, completion_tokens: 11}})); };
-    if (body.model === 'timeout') setTimeout(send, 2000).unref();
-    else if (body.model === 'slow') setTimeout(send, 300).unref();
-    else send();
-  });
-});
-
-beforeAll(async () => {
-  await applyMigrations(pool);
-  await new Promise<void>(resolve => mock.listen(0, '127.0.0.1', resolve));
-  providers = new Map([['mock', {baseUrl: `http://127.0.0.1:${(mock.address() as AddressInfo).port}/v1`, apiKey: 'synthetic-secret', tokenParameter: 'max_tokens'}]]);
-});
+const calls: {model:string;context:PreparedContext}[] = [];
+let store: ProtocolRoomStore;
+beforeAll(async () => { await applyMigrations(pool); });
 beforeEach(async () => {
-  await Promise.all(workers.splice(0).map(worker => worker.stop()));
-  calls.length = 0;
-  const owner = await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Example', $1) RETURNING id", [`test:${crypto.randomUUID()}`]);
-  store = new RoomStore(pool, owner.rows[0]!.id);
+  calls.length=0;
+  const owner=await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Example',$1) RETURNING id", [crypto.randomUUID()]);
+  store=new ProtocolRoomStore(pool,owner.rows[0]!.id);
 });
-afterAll(async () => {
-  await Promise.all(workers.splice(0).map(worker => worker.stop()));
-  mock.closeAllConnections();
-  await new Promise<void>(resolve => mock.close(() => resolve()));
-  await pool.end();
-});
+afterAll(async () => { await pool.end(); });
 async function roomWithModels(first = 'model-a', second = 'model-b', maxRunSeconds = 5) {
   const room = await store.createRoom({title: 'Synthetic design', limits: {maxRunSeconds, maxInputTokens: 16000, maxOutputTokens: 100}});
   const a = await store.createModel({name: 'First', providerRef: 'mock', model: first});
@@ -66,13 +39,17 @@ async function roomWithModels(first = 'model-a', second = 'model-b', maxRunSecon
   const beta = await store.addParticipant(room.id, {modelId: b.id, handle: 'beta', displayName: 'Beta', position: 1});
   return {room, alpha, beta};
 }
-function start(concurrency = 4) { const worker = new ModelWorker(store, modelFactory(providers), concurrency); workers.push(worker); worker.start(); return worker; }
-async function settled(roomId: string) {
-  await expect.poll(async () => (await store.listRuns(roomId)).every(run => !['queued', 'running'].includes(run.status)), {timeout: 8000, interval: 50}).toBe(true);
-  return store.listRuns(roomId);
+async function drain() {
+  for (let count=0;count<10;count++) {
+    const claim=await store.claim(); if (!claim) break;
+    calls.push({model:claim.model.model,context:claim.context});
+    const text=claim.model.model==='mentions'?'@all @alpha ```request_reply beta``` is just text':`${claim.model.model}: observed ${claim.context.messages.map(m=>m.body).join(' | ')}`;
+    await new RunnerStore(store,new RunStreams()).complete(claim.model.executionTarget.slice(7),CompletePost.parse({runId:claim.run.id,fencingToken:claim.fence,status:'succeeded',text,usage:{inputTokens:7,outputTokens:11}}));
+  }
 }
+async function settled(roomId:string) { await drain(); return store.listRuns(roomId); }
 
-describe('persistent model rooms on PostgreSQL', () => {
+describe('persistent external-agent rooms on PostgreSQL', () => {
   it('stores plain text without dispatch, and rolls back an unknown mention', async () => {
     const {room} = await roomWithModels();
     expect((await store.postMessage(room.id, 'A plain note', 'plain')).runs).toEqual([]);
@@ -91,12 +68,11 @@ describe('persistent model rooms on PostgreSQL', () => {
   });
   it('runs @all in room order and the second model sees the first reply', async () => {
     const {room} = await roomWithModels();
-    await store.postMessage(room.id, '@all Review the proposed design', 'all'); start();
+    await store.postMessage(room.id, '@all Review the proposed design', 'all');
     const runs = await settled(room.id);
     expect(runs.every(run => run.status === 'succeeded')).toBe(true);
     expect(calls.map(call => call.model)).toEqual(['model-a', 'model-b']);
     expect(calls[1]?.context.messages.some(m => m.body.includes('model-a:'))).toBe(true);
-    expect(calls.every(call => call.authorization === 'Bearer synthetic-secret')).toBe(true);
     const history = await store.history(room.id);
     expect(history.messages.map(m => m.seq)).toEqual([1, 2, 3]);
     expect(history.messages.map(m => m.author)).toEqual(['Owner', 'alpha', 'beta']);
@@ -106,13 +82,12 @@ describe('persistent model rooms on PostgreSQL', () => {
   });
   it('single mentions reuse shared history and generated mentions cannot trigger a follow-up', async () => {
     const {room} = await roomWithModels('mentions');
-    const worker = start();
-    await store.postMessage(room.id, '@alpha First question', 'first'); await settled(room.id);
+        await store.postMessage(room.id, '@alpha First question', 'first'); await settled(room.id);
     expect(calls).toHaveLength(1);
     await store.postMessage(room.id, '@beta What do you think?', 'second'); await settled(room.id);
     expect(calls.map(c => c.model)).toEqual(['mentions', 'model-b']);
     expect(calls[1]?.context.messages.some(m => m.body.includes('@all @alpha'))).toBe(true);
-    await worker.tick();
+    await drain();
     expect(await store.listRuns(room.id)).toHaveLength(2);
   });
   it('serializes same-room claims across workers while different rooms can run concurrently', async () => {
@@ -125,7 +100,7 @@ describe('persistent model rooms on PostgreSQL', () => {
     expect(held).toHaveLength(2);
     expect(new Set(held.map(c => c.run.roomId)).size).toBe(2);
     for (const claim of held) await store.finish(claim, {status: 'succeeded', text: 'Synthetic first result'});
-    start(2); await settled(first.room.id);
+    await settled(first.room.id);
     expect((await store.history(second.room.id)).messages.at(-1)?.body).toBe('Synthetic first result');
   });
   it('marks an expired lease interrupted, cancels queued siblings and never replays automatically', async () => {
@@ -135,7 +110,7 @@ describe('persistent model rooms on PostgreSQL', () => {
     expect(await store.renew(claim)).toBe(true);
     await pool.query("UPDATE runs SET lease_expires_at=now()-interval '1 second' WHERE id=$1", [claim.run.id]);
     expect(await store.renew(claim)).toBe(false);
-    const restarted = new RoomStore(pool, store.ownerId);
+    const restarted = new ProtocolRoomStore(pool, store.ownerId);
     expect(await restarted.recoverExpired()).toBe(1);
     expect(await restarted.claim()).toBeNull();
     expect((await restarted.listRuns(room.id)).map(r => r.status).sort()).toEqual(['cancelled', 'interrupted']);
@@ -174,18 +149,10 @@ describe('persistent model rooms on PostgreSQL', () => {
     const queued = [...await store.listRuns(first.room.id), ...await store.listRuns(second.room.id)].filter(run => run.status === 'queued');
     expect(queued).toHaveLength(1);
   });
-  it('redacts failures and prevents the remaining fan-out from making paid calls', async () => {
-    const {room} = await roomWithModels('fail');
-    await store.postMessage(room.id, '@all Question', 'failure'); start();
-    const runs = await settled(room.id);
-    expect(runs.map(r => r.status).sort()).toEqual(['cancelled', 'failed']);
-    expect(calls).toHaveLength(1);
-    expect(JSON.stringify(await store.history(room.id))).not.toContain('synthetic-provider-private-detail');
-    expect(runs.find(r => r.status === 'failed')?.errorCode).toBe('model_unavailable');
-  });
-  it('rejects an oversized context before inference and stops a turn after reported output overrun', async () => {
+
+  it('rejects an oversized context before delivery and stops a turn after reported output overrun', async () => {
     const first = await roomWithModels();
-    await store.postMessage(first.room.id, `@all ${'x'.repeat(9000)}`, 'oversize'); start();
+    await store.postMessage(first.room.id, `@all ${'x'.repeat(9000)}`, 'oversize');
     const rejected = await settled(first.room.id);
     expect(rejected.find(run => run.status === 'failed')?.errorCode).toBe('trigger_exceeds_context_budget');
     expect(calls).toHaveLength(0);
@@ -197,16 +164,7 @@ describe('persistent model rooms on PostgreSQL', () => {
     expect(exceeded.find(run => run.status === 'failed')?.usage?.outputTokens).toBe(11);
     expect(calls).toHaveLength(1);
   });
-  it('bounds real HTTP inference duration and interrupts active work on worker shutdown', async () => {
-    const {room} = await roomWithModels('timeout', 'model-b', 1);
-    await store.postMessage(room.id, '@alpha Question', 'timeout'); start();
-    expect((await settled(room.id))[0]?.errorCode).toBe('run_timeout');
-    const second = await roomWithModels('timeout');
-    await store.postMessage(second.room.id, '@alpha Question', 'shutdown');
-    await expect.poll(async () => (await store.listRuns(second.room.id))[0]?.status).toBe('running');
-    await Promise.all(workers.splice(0).map(w => w.stop()));
-    expect((await store.listRuns(second.room.id))[0]?.status).toBe('interrupted');
-  });
+
   it('keeps messages and audit events append-only in the database', async () => {
     const {room} = await roomWithModels();
     const accepted = await store.postMessage(room.id, '@alpha Question', 'immutable');
@@ -223,7 +181,7 @@ describe('persistent model rooms on PostgreSQL', () => {
   });
   it('exposes authenticated API validation and paginated immutable history', async () => {
     const {room} = await roomWithModels();
-    const app = createApp({ownerToken: token, ready: async () => undefined, store, providers});
+    const app = createApp({ownerToken: token, ready: async () => undefined, store});
     expect((await app.request('/v1/rooms')).status).toBe(401);
     expect((await app.request(`/v1/rooms/${room.id}/messages`, {method: 'POST', headers: {...auth, 'content-type': 'application/json'}, body: JSON.stringify({body: 'No key'})})).status).toBe(400);
     const invalid = await app.request('/v1/models', {method: 'POST', headers: {...auth, 'content-type': 'application/json'}, body: '{invalid'});
@@ -239,19 +197,19 @@ describe('persistent model rooms on PostgreSQL', () => {
   });
   it('supports a real CLI process over authenticated HTTP', async () => {
     const {room} = await roomWithModels();
-    const app = createApp({ownerToken: token, ready: async () => undefined, store, providers});
+    const app = createApp({ownerToken: token, ready: async () => undefined, store});
     const server = serve({fetch: app.fetch, port: 0, hostname: '127.0.0.1'});
     if (!server.listening) await new Promise<void>(resolve => server.once('listening', resolve));
     const dir = await mkdtemp(join(tmpdir(), 'synauta-cli-'));
     const tokenFile = join(dir, 'token'); await writeFile(tokenFile, token, {mode: 0o600});
-    start();
+
     try {
-      const result = await exec(process.execPath, ['packages/cli/dist/main.js', 'say', '--room', room.id, '--text', '@all CLI smoke', '--request-id', 'cli-fixed'], {
+      const result = await exec(process.execPath, ['packages/cli/dist/main.js', 'say', '--room', room.id, '--text', 'CLI smoke', '--request-id', 'cli-fixed'], {
         env: {...process.env, SYNAUTA_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, SYNAUTA_OWNER_TOKEN_FILE: tokenFile}, timeout: 10000
       });
       const parsed = JSON.parse(result.stdout) as {runs: {status: string}[]; history: {messages: unknown[]}};
-      expect(parsed.runs.map(run => run.status)).toEqual(['succeeded', 'succeeded']);
-      expect(parsed.history.messages).toHaveLength(3);
+      expect(parsed.runs.map(run => run.status)).toEqual([]);
+      expect(parsed.history.messages).toHaveLength(1);
       expect(result.stderr).not.toContain(token);
     } finally { if ('closeAllConnections' in server) server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dir, {recursive: true, force: true}); }
   });

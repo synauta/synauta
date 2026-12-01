@@ -3,12 +3,9 @@ import type { OpenAPIHono } from '@hono/zod-openapi';
 import { createRoute, z } from '@hono/zod-openapi';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { bodyLimit } from 'hono/body-limit';
-import { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } from '@simplewebauthn/server';
-import type { RegistrationResponseJSON, AuthenticationResponseJSON } from '@simplewebauthn/server';
 import type { BrowserAuth } from './browser-auth.js';
 import { equal, RateLimit, readCookie } from './browser-auth.js';
 import type { LoginConfig } from './auth-config.js';
-import type { CredentialStore } from './owner-credentials.js';
 import { DomainError } from './errors.js';
 
 const LoginBody = z.strictObject({token: z.string().min(1).max(256)});
@@ -18,7 +15,7 @@ const rejection = {description: 'Request rejected', content: {'application/json'
 const errors = {400: rejection, 401: rejection, 403: rejection, 404: rejection, 409: rejection, 429: rejection};
 const COOKIE = 'synauta_auth_flow';
 const TTL = 5 * 60 * 1000;
-interface Flow { kind: 'github' | 'register' | 'authenticate'; expires: number; challenge: string; verifier?: string; nonce?: string; name?: string; protected: boolean }
+interface Flow { kind: 'github'; expires: number; challenge: string; verifier?: string; nonce?: string; name?: string; protected: boolean }
 const sessionView = (s: {csrf: string; exp: number}) => ({csrf: s.csrf, expiresAt: s.exp});
 const fail = () => new DomainError('authentication_failed', 401);
 
@@ -38,7 +35,7 @@ async function githubJSON(url: string, init: RequestInit, fetcher: typeof fetch)
   } finally { await reader.cancel(); }
 }
 
-export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginConfig, credentials?: CredentialStore, fetcher: typeof fetch = fetch) {
+export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginConfig, fetcher: typeof fetch = fetch) {
   const flows = new Map<string, Flow>();
   const ownerRate = new RateLimit(120);
   const peers = new Map<string, {limit: RateLimit; expires: number}>();
@@ -69,12 +66,6 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
     if (!flow || flow.kind !== kind || flow.expires <= Date.now()) throw fail();
     return flow;
   }
-  function recent(request: Request) {
-    const session = auth.session(request);
-    if (!session || auth.authorize(request)) throw new DomainError('unauthorized', 401);
-    if (Date.now() - session.authenticatedAt > TTL) throw new DomainError('sign_in_again', 409);
-    return session;
-  }
   app.use('/auth/*', bodyLimit({maxSize: 32768, onError: c => c.json({error: 'request_too_large'}, 413)}));
   app.use('/auth/*', async (c, next) => {
     let peer = 'in-process';
@@ -85,7 +76,7 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
     if (c.req.method !== 'GET' && !auth.sameOrigin(c.req.raw)) return c.json({error: 'forbidden'}, 403);
     await next();
   });
-  app.openapi(createRoute({method: 'get', path: '/auth/methods', responses: {...errors, 200: jsonResponse(z.object({passkey: z.boolean(), github: z.boolean(), ownerKey: z.boolean()}))}}), c => c.json({passkey: !!credentials, github: !!config.github, ownerKey: config.ownerKeyLogin}, 200));
+  app.openapi(createRoute({method: 'get', path: '/auth/methods', responses: {...errors, 200: jsonResponse(z.object({github: z.boolean(), ownerKey: z.boolean()}))}}), c => c.json({github: !!config.github, ownerKey: config.ownerKeyLogin}, 200));
   app.openapi(createRoute({method: 'post', path: '/auth/login', request: {body: {required: true, content: {'application/json': {schema: LoginBody}}}}, responses: {...errors, 200: jsonResponse(SessionView)}}), async c => {
     if (!config.ownerKeyLogin) return c.json({error: 'login_method_disabled'}, 403);
     const result = auth.login(c.req.raw, c.req.valid('json').token);
@@ -132,68 +123,5 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
       c.header('Set-Cookie', auth.issue().cookie, {append: true});
       return c.redirect('/');
     } catch { return c.redirect('/?login=failed'); }
-  });
-  if (!credentials) return;
-  const rpID = new URL(auth.origin).hostname;
-  app.get('/auth/passkeys', async c => {
-    const denied = auth.authorize(c.req.raw); if (denied) return c.json({error: 'unauthorized'}, denied);
-    return c.json((await credentials.list()).map(key => ({id: key.id, name: key.name, createdAt: key.createdAt})));
-  });
-  app.post('/auth/passkeys/register/options', async c => {
-    const session = recent(c.req.raw);
-    const body = z.strictObject({name: z.string().trim().min(1).max(100)}).safeParse(await c.req.json());
-    if (!body.success) return c.json({error: 'invalid_request'}, 400);
-    const keys = await credentials.list();
-    if (keys.length >= 16) return c.json({error: 'passkey_limit'}, 409);
-    const options = await generateRegistrationOptions({rpName: 'Synauta', rpID, userName: 'Owner', userID: new TextEncoder().encode(credentials.ownerId), attestationType: 'none', authenticatorSelection: {residentKey: 'required', userVerification: 'required'}, excludeCredentials: keys.map(k => ({id: k.id}))});
-    c.header('Set-Cookie', begin(c.req.raw, {kind: 'register', challenge: options.challenge, nonce: session.nonce, name: body.data.name}));
-    return c.json(options);
-  });
-  app.post('/auth/passkeys/register/verify', async c => {
-    const session = recent(c.req.raw); const flow = consume(c.req.raw, 'register');
-    if (flow.nonce !== session.nonce || !flow.name) throw fail();
-    const response = await c.req.json<RegistrationResponseJSON>();
-    try {
-      const result = await verifyRegistrationResponse({response, expectedChallenge: flow.challenge, expectedOrigin: auth.origin, expectedRPID: rpID, requireUserVerification: true});
-      if (!result.verified || !result.registrationInfo) throw fail();
-      const key = result.registrationInfo.credential;
-      await credentials.mutate(async keys => {
-        if (keys.length >= 16 || keys.some(k => k.id === key.id)) throw new DomainError('passkey_conflict', 409);
-        return {keys: [...keys, {id: key.id, publicKey: Buffer.from(key.publicKey).toString('base64url'), counter: key.counter, name: flow.name!, createdAt: new Date().toISOString()}], result: undefined};
-      });
-    } catch { throw fail(); }
-    c.header('Set-Cookie', flowCookie('', true)); return c.json({ok: true});
-  });
-  app.post('/auth/passkeys/authenticate/options', async c => {
-    const options = await generateAuthenticationOptions({rpID, userVerification: 'required'});
-    c.header('Set-Cookie', begin(c.req.raw, {kind: 'authenticate', challenge: options.challenge})); return c.json(options);
-  });
-  app.post('/auth/passkeys/authenticate/verify', async c => {
-    const flow = consume(c.req.raw, 'authenticate');
-    const response = await c.req.json<AuthenticationResponseJSON>();
-    try {
-      await credentials.mutate(async keys => {
-        const key = keys.find(k => k.id === response.id); if (!key) throw fail();
-        const expectedUser = Buffer.from(credentials.ownerId).toString('base64url');
-        if (response.response.userHandle && response.response.userHandle !== expectedUser) throw fail();
-        const result = await verifyAuthenticationResponse({response, expectedChallenge: flow.challenge, expectedOrigin: auth.origin, expectedRPID: rpID, requireUserVerification: true, credential: {id: key.id, publicKey: new Uint8Array(Buffer.from(key.publicKey, 'base64url')), counter: key.counter}});
-        if (!result.verified) throw fail();
-        key.counter = result.authenticationInfo.newCounter;
-        return {keys, result: undefined};
-      });
-    } catch { throw fail(); }
-    const login = auth.issue(); c.header('Set-Cookie', flowCookie('', true)); c.header('Set-Cookie', login.cookie, {append: true});
-    return c.json(sessionView(login.session));
-  });
-  app.post('/auth/passkeys/remove', async c => {
-    recent(c.req.raw);
-    const body = z.strictObject({id: z.string().min(1).max(2048)}).safeParse(await c.req.json());
-    if (!body.success) return c.json({error: 'invalid_request'}, 400);
-    await credentials.mutate(async keys => {
-      const next = keys.filter(k => k.id !== body.data.id);
-      if (!next.length && !config.github && !config.ownerKeyLogin) throw new DomainError('last_login_method', 409);
-      return {keys: next, result: undefined};
-    });
-    return c.json({ok: true});
   });
 }

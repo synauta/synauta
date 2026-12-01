@@ -33,6 +33,11 @@ services:
   migrate:
     <<: *app
     command: [node, dist/migrate.js]
+    environment:
+      <<: *app-env
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://127.0.0.1:18790}"
+      AUTH_CONFIG_FILE: "${AUTH_CONFIG_FILE:-}"
+    volumes: [./.local/auth:/run/synauta-auth:ro]
     depends_on:
       database: {condition: service_healthy}
   server:
@@ -42,10 +47,8 @@ services:
       OWNER_TOKEN_FILE: /run/secrets/owner-token
       ATTACHMENTS_DIR: /var/lib/synauta/attachments
       AUTH_CONFIG_FILE: "${AUTH_CONFIG_FILE:-}"
-      PUSH_CONFIG_FILE: "${PUSH_CONFIG_FILE:-}"
-      MODEL_PROVIDERS_FILE: /run/synauta-providers/providers.json
       PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://127.0.0.1:18790}"
-    volumes: [./.local/providers:/run/synauta-providers:ro, ./.local/auth:/run/synauta-auth:ro, ./.local/push:/run/synauta-push:ro, ./.local/attachments:/var/lib/synauta/attachments:rw]
+    volumes: [./.local/auth:/run/synauta-auth:ro, ./.local/attachments:/var/lib/synauta/attachments:rw]
     secrets: [database-password, owner-token]
     ports: ["127.0.0.1:${SYNAUTA_PORT:-18790}:18790"]
     depends_on:

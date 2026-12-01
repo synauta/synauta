@@ -1,5 +1,6 @@
 # Scheduled-backup verification
 
+Historical record: model/SDK execution and passkey/PWA/push assumptions are superseded by [ADR-0008](../adr/0008-external-agent-ownership.md). This record is not current setup guidance or proof of existing-agent integration.
 Status: generic scheduling tools prepared; hosted scheduling, independent transfer and physical-host reboot acceptance remain pending.
 
 The new wrapper is exercised by the existing disposable container recovery drill. It creates a consistent database/attachment backup, records success, restores into a new project and volume, verifies the original message and attachment bytes, rejects a corrupted checksum and an existing restore target, and verifies persistence after restart. It does not read an operator deployment or use its credentials.

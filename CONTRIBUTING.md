@@ -2,10 +2,12 @@
 
 Read the [public specification](docs/specs/rooms-v0.1.md), [ADRs](docs/adr/) and [public repository policy](docs/public-repository-policy.md). Work on one milestone at a time. Settled architecture changes require a new ADR approved by the owner. Keep code, comments, documentation and review text in English.
 
-Use Node 24.22.1 and pnpm 10.33.2. Install with `pnpm install --frozen-lockfile`. Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm test:spike`, the Python legacy tests, and `pnpm test:db` against a dedicated PostgreSQL database before opening a PR. Database tests require `TEST_DATABASE_URL` with a database name starting with `synauta_test` and refuse an ordinary application database.
+Use Node 24.22.1 and pnpm 10.33.2. Install with `pnpm install --frozen-lockfile`. Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, the Python legacy tests, and `pnpm test:db` against a dedicated PostgreSQL database before opening a PR. Database tests require `TEST_DATABASE_URL` with a database name starting with `synauta_test` and refuse an ordinary application database.
 
 Generate migrations with `pnpm db:generate`; review and commit SQL and Drizzle metadata. Never use schema push against a deployment. Record validation and known limitations in the milestone verification document. Do not suppress failing tests or use TypeScript `any` without an explicit explanation.
 
 Every PR must receive review from a different model than the implementation model. Record that review and resolve substantive findings. Passing local checks does not substitute for CI. Merge, tagging and publishing are distinct owner decisions; do not publish unfinished milestones.
 
 The existing npm and PyPI configuration alphas remain available. Workspace packages are private to prevent accidental publication; Rooms version numbers describe milestone progress rather than a downgrade of those already published alphas.
+
+Synauta integrates users' existing agents. Do not add model clients, agent SDK launchers, external credential readers or mandatory repository access. See [ADR-0008](docs/adr/0008-external-agent-ownership.md).

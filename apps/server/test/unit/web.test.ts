@@ -2,12 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.js';
 import { BrowserAuth } from '../../src/browser-auth.js';
 import { parseReplyRequests } from '../../src/chains.js';
-import { SecretRedactor } from '../../src/model-stream.js';
-import { OpenAICompatibleAdapter } from '../../src/model-adapter.js';
-import { buildContext } from '../../src/context.js';
-import { RoomLimits } from '@synauta/contracts';
-import type { Message, RunEvent } from '@synauta/contracts';
-import type { z } from '@hono/zod-openapi';
 
 const token = 'a'.repeat(64);
 describe('browser authentication', () => {
@@ -53,40 +47,4 @@ describe('bounded structured reply actions', () => {
     for (const text of ['@beta please respond', block.replaceAll('\n', '\n> ').replace('```json', '> ```json'), '    ' + block.replaceAll('\n', '\n    '), block.replace('"beta"','"all"'), block.replace('"reason":','"extra":true,"reason":'), '```markdown\n' + block + '\n```']) expect(parseReplyRequests(text)).toEqual([]);
   });
   it('bounds output action count', () => { expect(parseReplyRequests(Array.from({length:30}, () => block).join('\n'))).toHaveLength(16); });
-});
-describe('streaming provider boundary', () => {
-  const id = '11111111-1111-4111-8111-111111111111';
-  const message: Message = {id,roomId:id,seq:1,authorKind:'human',author:'Owner',body:'Synthetic prompt',replyTo:null,runId:null,late:false,attachments:[],createdAt:'2026-11-30T00:00:00Z'};
-  const context = buildContext('Example', 1, [message], message, RoomLimits.parse({}));
-  const input = {runId:id,roomId:id,participantId:id,idempotencyKey:id,context:{fromSeq:1,uptoSeq:1},messages:[],maxOutputTokens:100,repositoryBindingId:null};
-  it('redacts credentials even when provider chunks split every possible position', () => {
-    const secret = 'synthetic-private-key';
-    for (let split = 1; split < secret.length; split++) {
-      const redactor = new SecretRedactor(secret);
-      const result = redactor.push('Before ' + secret.slice(0, split)) + redactor.push(secret.slice(split) + ' after') + redactor.push('', true);
-      expect(result).toBe('Before [redacted] after');
-    }
-  });
-  it('streams safe text and usage before finalizing; only collaborative mode emits actions', async () => {
-    const answer = 'A synthetic-key reply.\n```json\n{"type":"request_reply","target":"beta","reason":"Review it"}\n```';
-    for (const collaborative of [false,true]) {
-      const frames = [answer.slice(0,6),answer.slice(6,12),answer.slice(12)].map(content => `data: ${JSON.stringify({choices:[{delta:{content}}]})}\r\n\r\n`).join('') + 'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":20,"cost":0.01}}\n\ndata: [DONE]\n\n';
-      const bytes = new TextEncoder().encode(frames);
-      const stream = new ReadableStream<Uint8Array>({start(controller) { for (let at=0;at<bytes.length;at+=7) controller.enqueue(bytes.slice(at,at+7)); controller.close(); }});
-      const adapter = new OpenAICompatibleAdapter({baseUrl:'https://example.invalid/v1',apiKey:'synthetic-key',tokenParameter:'max_tokens'},'test','alpha',context,async () => new Response(stream,{headers:{'content-type':'text/event-stream'}}),collaborative);
-      const events: z.infer<typeof RunEvent>[] = [];
-      for await (const event of adapter.run(input,new AbortController().signal)) events.push(event);
-      expect(JSON.stringify(events)).not.toContain('synthetic-key');
-      expect(events.filter(e => e.type === 'delta').map(e => e.text).join('')).toBe(answer.replace('synthetic-key','[redacted]'));
-      expect(events.filter(e => e.type === 'request_reply')).toHaveLength(collaborative ? 1 : 0);
-      expect(events.some(e => e.type === 'usage' && e.usage.costUsd === 0.01)).toBe(true);
-      expect(events.at(-1)?.type).toBe('final');
-    }
-  });
-  it('rejects a truncated provider stream instead of committing a partial success', async () => {
-    const adapter = new OpenAICompatibleAdapter({baseUrl:'https://example.invalid/v1',apiKey:undefined,tokenParameter:'max_tokens'},'test','alpha',context,async () => new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',{headers:{'content-type':'text/event-stream'}}));
-    const events: z.infer<typeof RunEvent>[] = [];
-    await expect((async () => { for await (const event of adapter.run(input,new AbortController().signal)) events.push(event); })()).rejects.toThrow('model_response_invalid');
-    expect(events.every(event => event.type !== 'final')).toBe(true);
-  });
 });

@@ -16,7 +16,7 @@ for (const root of ['apps/server/src','packages/runner/src']) for (const file of
       const resolved = resolve(file, '..', value);
       const invalid = value.startsWith('.') ? !resolved.startsWith(resolve(root) + '/') :
         (root==='apps/server/src' ? /(?:runner|sdk-spike|claude-agent|codex-sdk)/ : /(?:@synauta\/server|apps\/server)/).test(value);
-      if (invalid) { console.error(`Implementation boundary violated: ${file}`); failed = true; }
+      if (invalid || /(?:claude-agent|codex-sdk|@openai\/codex|@anthropic-ai|^openai$|^node:child_process$|^child_process$)/.test(value)) { console.error(`Implementation boundary violated: ${file}`); failed = true; }
     }
     ts.forEachChild(node, visit);
   }

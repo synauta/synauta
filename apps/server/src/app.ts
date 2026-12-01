@@ -4,7 +4,6 @@ import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import { API_VERSION, ROOMS_VERSION, StatusResponse, HealthResponse, ErrorResponse } from '@synauta/contracts';
 import { bodyLimit } from 'hono/body-limit';
 import type { RoomStore } from './store.js';
-import type { Providers } from './providers.js';
 import { registerRooms } from './routes.js';
 import { DomainError } from './errors.js';
 import { BrowserAuth, RateLimit } from './browser-auth.js';
@@ -12,16 +11,13 @@ import { registerAttachments } from './attachment-routes.js';
 import type { AttachmentService } from './attachments.js';
 import { registerAuth } from './auth-routes.js';
 import type { LoginConfig } from './auth-config.js';
-import type { CredentialStore } from './owner-credentials.js';
 import { registerWeb } from './web-routes.js';
 import type { RunStreams } from './live.js';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { HTTPException } from 'hono/http-exception';
-import type { PushService } from './push.js';
-import { registerPush } from './push-routes.js';
 
-export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; providers?: Providers; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; credentials?: CredentialStore; authFetch?: typeof fetch; attachments?: AttachmentService; push?: PushService }
-export function createApp({ownerToken, ready, store, providers = new Map(), publicOrigin = 'http://localhost', streams, webRoot, loginConfig, credentials, authFetch, attachments, push}: AppDependencies) {
+export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; }
+export function createApp({ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments}: AppDependencies) {
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
   const runners = store ? new RunnerStore(store, streams, attachments) : undefined;
   const auth = new BrowserAuth(ownerToken, publicOrigin);
@@ -62,18 +58,17 @@ export function createApp({ownerToken, ready, store, providers = new Map(), publ
   app.openapi(createRoute({method: 'get', path: '/v1/status', security: [{ownerBearer: []}], responses: {
     200: {description: 'Implemented milestone', content: {'application/json': {schema: StatusResponse}}},
     401: {description: 'Authentication required', content: {'application/json': {schema: ErrorResponse}}}
-  }}), c => c.json({apiVersion: API_VERSION, version: ROOMS_VERSION, milestone: 'runner-agents' as const}, 200));
+  }}), c => c.json({apiVersion: API_VERSION, version: ROOMS_VERSION, milestone: 'external-agents' as const}, 200));
   app.openAPIRegistry.registerComponent('securitySchemes', 'ownerBearer', {type: 'http', scheme: 'bearer'});
-  registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, credentials, authFetch);
-  registerWeb(app, auth, {store, providers, ownerToken, streams});
-  if (push) registerPush(app, push);
+  registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, authFetch);
+  registerWeb(app, auth, {store, ownerToken, streams});
   if (attachments) registerAttachments(app, attachments);
   if (runners) registerRunners(app, runners);
-  if (store) registerRooms(app, store, providers);
+  if (store) registerRooms(app, store);
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {
     app.use('/assets/*', serveStatic({root: webRoot}));
-    for (const path of ['/manifest.webmanifest', '/sw.js', '/offline.html', '/icons/icon-180.png', '/icons/icon-192.png', '/icons/icon-512.png']) app.get(path, async (c, next) => { c.header('Cache-Control', 'no-cache'); return serveStatic({path: `${webRoot}${path}`})(c, next); });
+    for (const path of ['/sw.js', '/icons/icon-180.png', '/icons/icon-192.png', '/icons/icon-512.png']) app.get(path, async (c, next) => { c.header('Cache-Control', 'no-cache'); return serveStatic({path: `${webRoot}${path}`})(c, next); });
     app.get('/', async (c, next) => { c.header('Cache-Control', 'no-cache'); return serveStatic({path: `${webRoot}/index.html`})(c, next); });
   }
   return app;

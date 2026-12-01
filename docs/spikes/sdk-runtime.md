@@ -1,5 +1,6 @@
 # Agent SDK runtime spike
 
+Historical record: model/SDK execution and passkey/PWA/push assumptions are superseded by [ADR-0008](../adr/0008-external-agent-ownership.md). This record is not current setup guidance or proof of existing-agent integration.
 Date: 2026-11-30. Scope: v0.0.1 Foundation.
 
 ## Decision

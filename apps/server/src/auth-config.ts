@@ -9,10 +9,16 @@ const FileConfig = z.strictObject({ownerKeyLogin: z.boolean().optional(), github
 }).optional()});
 export function loadLoginConfig(file: string | undefined, origin: string): LoginConfig {
   const ownerKeyLogin = new URL(origin).protocol === 'http:';
-  if (!file) return {ownerKeyLogin};
+  if (!file) {
+    if (!ownerKeyLogin) throw new Error('Configure GitHub login or explicitly enable owner-key login before serving a remote browser');
+    return {ownerKeyLogin};
+  }
   try {
     const parsed = FileConfig.parse(JSON.parse(readFileSync(file, 'utf8')));
-    if (!parsed.github) return {ownerKeyLogin: parsed.ownerKeyLogin ?? ownerKeyLogin};
+    if (!parsed.github) {
+      if (!(parsed.ownerKeyLogin ?? ownerKeyLogin)) throw new Error('No browser login method');
+      return {ownerKeyLogin: true};
+    }
     const clientSecret = readFileSync(resolve(dirname(file), parsed.github.clientSecretFile), 'utf8').trim();
     if (!/^[\x21-\x7e]{20,256}$/.test(clientSecret)) throw new Error('Invalid');
     return {ownerKeyLogin: parsed.ownerKeyLogin ?? ownerKeyLogin, github: {clientId: parsed.github.clientId, ownerId: parsed.github.ownerId, clientSecret}};

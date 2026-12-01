@@ -1,5 +1,6 @@
 # Attachment and installation verification
 
+Historical record: model/SDK execution and passkey/PWA/push assumptions are superseded by [ADR-0008](../adr/0008-external-agent-ownership.md). This record is not current setup guidance or proof of existing-agent integration.
 Scope: attachment input, recoverable uploads and installable-app preparation on top of the authentication increment. The product is named Synauta; Rooms remains its shared-conversation feature. This does not claim completion of remote-device acceptance or authorize a release.
 
 ## Automated checks

@@ -1,5 +1,5 @@
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   ClaimResponse,
@@ -112,16 +112,13 @@ export class RunnerClient {
           id: i.id,
           capabilities: this.executor.capabilities(i.id),
         })),
-        repositoryBindings: Object.entries(this.config.repositories).map(
-          ([id, path]) => ({ id, name: basename(path).slice(0, 100) }),
-        ),
+        repositoryBindings: [],
       }),
     );
     this.runnerId = response.runner.id;
     for (const instance of response.instances) {
-      const local = this.config.instances.find((i) => i.id === instance.id)!;
-      if (local.adapter !== instance.adapter || local.model !== instance.model)
-        throw new Error('Instance configuration differs from server');
+      if (instance.adapter !== 'external-agent' || !this.config.instances.some(i => i.id === instance.id))
+        throw new Error('External agent registration differs from server');
     }
     return response;
   }

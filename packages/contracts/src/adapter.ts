@@ -2,7 +2,7 @@ import { z } from '@hono/zod-openapi';
 export * from './rooms.js';
 
 export const API_VERSION = 'v1' as const;
-export const ROOMS_VERSION = '0.0.4' as const;
+export const ROOMS_VERSION = '0.0.5' as const;
 const id = z.uuid();
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const key = z.string().min(1).max(200);
@@ -40,14 +40,6 @@ export const RunInput = z.strictObject({
   context: ContextRange, messages: z.array(z.strictObject({seq, author: key, body: z.string().max(1048576)})).max(1000),
   maxOutputTokens: z.number().int().positive().max(200000), repositoryBindingId: id.nullable()
 });
-export interface StartOptions { roomId: string; participantId: string }
-export interface ParticipantAdapter {
-  readonly kind: string;
-  capabilities(): z.infer<typeof Capabilities>;
-  start(options: StartOptions): Promise<z.infer<typeof NativeSessionRef> | null>;
-  resume(ref: z.infer<typeof NativeSessionRef>): Promise<boolean>;
-  run(input: z.infer<typeof RunInput>, signal: AbortSignal): AsyncIterable<z.infer<typeof RunEvent>>;
-}
-export const StatusResponse = z.strictObject({apiVersion: z.literal(API_VERSION), version: z.literal(ROOMS_VERSION), milestone: z.literal('runner-agents')}).openapi('Status');
+export const StatusResponse = z.strictObject({apiVersion: z.literal(API_VERSION), version: z.literal(ROOMS_VERSION), milestone: z.literal('external-agents')}).openapi('Status');
 export const HealthResponse = z.strictObject({status: z.enum(['ok', 'unavailable'])}).openapi('Health');
 export const ErrorResponse = z.strictObject({error: z.string()}).openapi('Error');

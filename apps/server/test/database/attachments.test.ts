@@ -9,7 +9,6 @@ import { RoomStore } from '../../src/store.js';
 import { AttachmentService } from '../../src/attachments.js';
 import { LocalAttachmentStorage } from '../../src/attachment-storage.js';
 import { createApp } from '../../src/app.js';
-import { attachmentContent } from '../../src/attachment-context.js';
 import { markdownExport } from '../../src/export.js';
 import { buildContext } from '../../src/context.js';
 
@@ -85,18 +84,14 @@ it('authenticates upload/download and forces active content to a safe download',
   expect(download.headers.get('cache-control')).toBe('no-store'); expect(download.headers.get('x-content-type-options')).toBe('nosniff');
   expect(await download.text()).toBe('<svg/>');
 });
-it('delivers declared images and UTF-8 files, marks unsupported content, and keeps bytes out of snapshots', async () => {
+it('keeps attachment references and hashes in context without copying file bytes into snapshots', async () => {
   const room = await store.createRoom({title: 'Vision'});
   const png = Buffer.from([137,80,78,71,13,10,26,10,1,2,3]);
   const image = await upload(room.id, 'image.png', png); const text = await upload(room.id, 'data.txt', Buffer.from('ATTACHMENT_CONTENT_MARKER'));
   const pdf = await upload(room.id, 'file.pdf', Buffer.from('%PDF-synthetic'));
   const post = await store.postMessage(room.id, 'Review files', 'context', [image.id,text.id,pdf.id]);
   const context = buildContext(room.title, 1, [post.message], post.message, room.limits);
-  const supported = await attachmentContent(context, {imageInput:true,fileInput:true}, room.limits, files);
-  expect(supported?.some(part => part.type === 'image_url' && part.image_url.url.endsWith(png.toString('base64')))).toBe(true);
-  expect(JSON.stringify(supported)).toContain('ATTACHMENT_CONTENT_MARKER'); expect(JSON.stringify(supported)).toContain('cannot read this file type');
-  const unsupported = await attachmentContent(context, {imageInput:false,fileInput:false}, room.limits, files);
-  expect(unsupported?.some(part => part.type === 'image_url')).toBe(false); expect(JSON.stringify(unsupported)).not.toContain('ATTACHMENT_CONTENT_MARKER');
+  expect(context.messages[0]!.attachments).toHaveLength(3);
   expect(JSON.stringify(context)).not.toContain(png.toString('base64')); expect(JSON.stringify(context)).not.toContain('ATTACHMENT_CONTENT_MARKER');
   expect(createHash('sha256').update(png).digest('hex')).toBe(image.sha256);
 });

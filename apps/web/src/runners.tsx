@@ -1,235 +1,47 @@
 import { useEffect, useState } from 'react';
 import type { RunnerInfo } from '@synauta/contracts';
 import { api, errorText } from './api.js';
-type Runner = RunnerInfo;
+
 export function RunnerSettings({ changed }: { changed: () => Promise<void> }) {
-  const [runners, setRunners] = useState<Runner[]>([]);
+  const [connections, setConnections] = useState<RunnerInfo[]>([]);
   const [name, setName] = useState('');
   const [credential, setCredential] = useState('');
+  const [connectionId, setConnectionId] = useState('');
+  const [agentName, setAgentName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [runnerId, setRunnerId] = useState('');
-  const [adapter, setAdapter] = useState('claude-agent');
-  const [instance, setInstance] = useState('');
-  const [model, setModel] = useState('');
-  const [provider, setProvider] = useState('local');
   async function refresh() {
-    const next = await api<Runner[]>('/v1/runners');
-    setRunners(next);
-    setRunnerId(
-      (current) => current || next.find((r) => r.status === 'active')?.id || '',
-    );
+    const rows = await api<RunnerInfo[]>('/v1/runners');
+    setConnections(rows);
+    setConnectionId(current => rows.some(row => row.id === current && row.status === 'active') ? current : rows.find(row => row.status === 'active')?.id ?? '');
   }
-  useEffect(() => {
-    void refresh().catch((e) => setError(errorText(e)));
-  }, []);
+  useEffect(() => { void refresh().catch(e => setError(errorText(e))); }, []);
   async function action(fn: () => Promise<void>) {
-    setBusy(true);
-    setError('');
-    try {
-      await fn();
-      await refresh();
-      await changed();
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
+    setBusy(true); setError('');
+    try { await fn(); await refresh(); await changed(); }
+    catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
   }
-  return (
-    <div className="settings-form">
-      <h3>Runners</h3>
-      <p className="small-note">
-        A runner connects one of your machines to Synauta. Agent logins, model
-        credentials and repository paths stay on that machine.
-      </p>
-      {runners.map((r) => (
-        <div className="runner-card" key={r.id}>
-          <strong>{r.name}</strong>
-          <span>
-            {r.status === 'revoked'
-              ? 'Revoked'
-              : r.online
-                ? 'Online'
-                : 'Offline'}
-          </span>
-          <small className="mono">{r.id}</small>
-          {r.status === 'active' && (
-            <div>
-              <button
-                className="text-button"
-                disabled={busy}
-                onClick={() =>
-                  void action(async () => {
-                    const result = await api<{ credential: string }>(
-                      `/v1/runners/${r.id}/rotate`,
-                      'POST',
-                      {},
-                    );
-                    setCredential(result.credential);
-                  })
-                }
-              >
-                Rotate credential
-              </button>
-              <button
-                className="text-button danger"
-                disabled={busy}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      'Revoke this runner and stop its active work?',
-                    )
-                  )
-                    void action(async () => {
-                      await api(`/v1/runners/${r.id}/revoke`, 'POST', {});
-                    });
-                }}
-              >
-                Revoke runner
-              </button>
-            </div>
-          )}
-        </div>
-      ))}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void action(async () => {
-            const result = await api<{ credential: string }>(
-              '/v1/runners',
-              'POST',
-              { name },
-            );
-            setCredential(result.credential);
-            setName('');
-          });
-        }}
-      >
-        <label>
-          Runner name
-          <input
-            required
-            maxLength={100}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="My laptop"
-          />
-        </label>
-        <button className="primary" disabled={busy}>
-          Create runner
-        </button>
-      </form>
-      {credential && (
-        <div className="notice">
-          <p>
-            Save this credential in a private file on the runner. It is shown
-            only now. After rotation, the previous credential expires in two
-            minutes.
-          </p>
-          <input
-            aria-label="New runner credential"
-            type="password"
-            readOnly
-            value={credential}
-          />
-          <button
-            className="text-button"
-            onClick={() => void navigator.clipboard.writeText(credential)}
-          >
-            Copy credential
-          </button>
-          <button className="text-button" onClick={() => setCredential('')}>
-            Dismiss
-          </button>
-        </div>
-      )}
-      <h3>Register a runner participant</h3>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void action(async () => {
-            await api('/v1/models', 'POST', {
-              name: instance,
-              kind: adapter === 'openai-compatible' ? 'model' : 'agent',
-              adapter,
-              executionTarget: 'runner:' + runnerId,
-              providerRef: provider,
-              model,
-            });
-            setInstance('');
-            setModel('');
-          });
-        }}
-      >
-        <label>
-          Display name
-          <input
-            required
-            maxLength={100}
-            value={instance}
-            onChange={(e) => setInstance(e.target.value)}
-            placeholder="Code reviewer on my laptop"
-          />
-        </label>
-        <label>
-          Runner
-          <select
-            required
-            value={runnerId}
-            onChange={(e) => setRunnerId(e.target.value)}
-          >
-            <option value="">Select a runner</option>
-            {runners
-              .filter((r) => r.status === 'active')
-              .map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
-                </option>
-              ))}
-          </select>
-        </label>
-        <label>
-          Participant type
-          <select value={adapter} onChange={(e) => setAdapter(e.target.value)}>
-            <option value="claude-agent">Claude Agent</option>
-            <option value="codex">Codex Agent</option>
-            <option value="openai-compatible">
-              Model through a local gateway
-            </option>
-          </select>
-        </label>
-        <label>
-          Model identifier
-          <input
-            required
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-          />
-        </label>
-        <label>
-          Local connection name
-          <input
-            required
-            pattern="[a-z][a-z0-9_-]{0,63}"
-            value={provider}
-            onChange={(e) => setProvider(e.target.value)}
-          />
-        </label>
-        <p className="small-note">
-          Add the registered participant ID to the runner configuration.
-          Repository agents inspect committed snapshots only. They cannot edit
-          or commit repository files.
-        </p>
-        <button className="primary" disabled={busy || !runnerId}>
-          Register participant
-        </button>
-      </form>
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-    </div>
-  );
+  return <div className="settings-form">
+    <p>Connect an agent you already operate through its own integration. Synauta does not launch agents or configure their models, tools or credentials. An agent can discuss without repository access.</p>
+    {connections.map(connection => <div className="runner-card" key={connection.id}>
+      <strong>{connection.name}</strong><span>{connection.status === 'revoked' ? 'Revoked' : connection.online ? 'Online' : 'Offline'}</span>
+      {connection.status === 'active' && <div>
+        <button disabled={busy} onClick={() => void action(async () => { const value = await api<{credential: string}>(`/v1/runners/${connection.id}/rotate`, 'POST', {}); setCredential(value.credential); })}>Rotate connection token</button>
+        <button disabled={busy} onClick={() => { if (window.confirm('Disconnect this agent connection and cancel its pending room replies?')) void action(async () => { await api(`/v1/runners/${connection.id}/revoke`, 'POST', {}); }); }}>Disconnect</button>
+      </div>}
+    </div>)}
+    <form onSubmit={event => { event.preventDefault(); void action(async () => { const value = await api<{credential: string}>('/v1/runners', 'POST', {name}); setCredential(value.credential); setName(''); }); }}>
+      <label>Connection name<input required maxLength={100} value={name} onChange={event => setName(event.target.value)} placeholder="My existing agent integration"/></label>
+      <button disabled={busy}>Add connection</button>
+    </form>
+    {credential && <div className="notice"><p>This token authorizes only the Synauta connection. Give it to your agent's integration; do not upload the agent's own credentials here. After rotation, the old token expires in two minutes.</p><input type="password" aria-label="New Synauta connection token" value={credential} readOnly/><button onClick={() => void navigator.clipboard.writeText(credential)}>Copy token</button><button onClick={() => setCredential('')}>Dismiss</button></div>}
+    <form onSubmit={event => { event.preventDefault(); void action(async () => { await api('/v1/models', 'POST', {name: agentName, executionTarget: 'runner:' + connectionId}); setAgentName(''); }); }}>
+      <label>Agent display name<input required maxLength={100} value={agentName} onChange={event => setAgentName(event.target.value)}/></label>
+      <label>Connection<select value={connectionId} required onChange={event => setConnectionId(event.target.value)}><option value="">Select a connection</option>{connections.filter(connection => connection.status === 'active').map(connection => <option key={connection.id} value={connection.id}>{connection.name}</option>)}</select></label>
+      <p className="small-note">Registration does not start an agent. Its existing harness must connect through the documented room protocol before it can reply.</p>
+      <button disabled={busy || !connectionId}>Register existing agent</button>
+    </form>
+    {error && <p className="error" role="alert">{error}</p>}
+  </div>;
 }
