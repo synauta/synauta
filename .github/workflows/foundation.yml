@@ -27,6 +27,7 @@ jobs:
       - run: npm install --global pnpm@10.33.2
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck && pnpm lint && pnpm test && pnpm test:spike
+      - run: pnpm test:package
       - run: pnpm test:db
         env:
           TEST_DATABASE_URL: postgresql://synauta_test:ci-only-synthetic-password@127.0.0.1:5432/synauta_test_ci
@@ -44,6 +45,7 @@ jobs:
       - run: npm install --global pnpm@10.33.2
       - run: pnpm install --frozen-lockfile
       - run: pnpm build && pnpm test:spike && pnpm exec vitest run --project unit packages/runner/test
+      - run: pnpm test:package
   compose:
     runs-on: ubuntu-latest
     steps:

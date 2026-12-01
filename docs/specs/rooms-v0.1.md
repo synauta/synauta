@@ -4,6 +4,12 @@ Approved 2026-11-30 · Public edition
 
 Personal deployment details and private examples have been generalized. Product requirements and settled architecture decisions are preserved.
 
+## Rev 2 release addendum
+
+The initial public edition below remains the architectural baseline. The owner subsequently approved Rev 2, adding attachment input/output, installable PWA behavior and Web Push, passkey login with GitHub OAuth fallback, explicit server/runner execution targets, and the open-core/licensing decisions in [ADR-0006](../adr/0006-open-core-boundary.md) and [ADR-0007](../adr/0007-licensing.md).
+
+The current release gate is the **fifteen-item [v0.1 acceptance ledger](../verification/v0.1.md)**, which supersedes the initial twelve-item list below. Hosted deployment details and the owner's deployment exceptions remain private operational configuration. Recording the licence target does not claim that the licence migration or CLA review is complete.
+
 ## Overview
 
 **Status:** Final. Approved with minor revisions on 2026-11-30; implementation starts with v0.0.1. Architecture decisions recorded here are settled and are not reopened by implementation agents.

@@ -28,8 +28,8 @@ export function readSecret(path: string) {
   if (!value) throw new Error('Secret file is empty');
   return value;
 }
-export function loadConfig(path: string): Config {
-  const input = RunnerConfig.parse(JSON.parse(readSecret(path)));
+export function loadConfig(path: string, server?: string): Config {
+  const input = RunnerConfig.parse({...JSON.parse(readSecret(path)),...(server?{server}:{})});
   const origin = new URL(input.server);
   if (
     origin.username ||

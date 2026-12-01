@@ -59,7 +59,7 @@ For a local non-container process, provision an empty PostgreSQL database, set `
 
 The workspace is private and cannot be accidentally published to npm. Existing `synauta@0.1.0-alpha.1` and Python `synauta==0.1.0a1` remain configuration utilities; neither installs Rooms. Their usage is documented in the [legacy CLI guide](docs/legacy-configuration-cli.md).
 
-Read [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md), the [public repository policy](docs/public-repository-policy.md) and the [runtime spike](docs/spikes/sdk-runtime.md). The full Rooms v0.1 acceptance tests remain pending until the later milestones.
+Read [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md), the [public repository policy](docs/public-repository-policy.md) and the [runtime spike](docs/spikes/sdk-runtime.md). The [v0.1 acceptance ledger](docs/verification/v0.1.md) tracks the remaining Rev 2 release work, including hosted runner trials, phone push, operational recovery and licensing. An installable [runner package candidate](docs/npm-runner.md) can be built and tested locally; it has not been published.
 
 ## License
 

@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { pathToFileURL } from 'node:url';
+import { isDirectEntry } from './entry.js';
 import { readFile, appendFile } from 'node:fs/promises';
 import { readSnapshotFile, type RepositorySnapshot } from './repository.js';
 interface ToolInput {
@@ -120,10 +120,7 @@ export function repositoryTools(input: ToolInput) {
   );
   return server;
 }
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+if (isDirectEntry(import.meta.url)) {
   try {
     const config = JSON.parse(
       await readFile(process.argv[2]!, 'utf8'),
