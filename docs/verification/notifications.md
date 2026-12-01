@@ -1,8 +1,8 @@
 # Notification verification
 
-Status: implementation prepared; hosted and physical-device acceptance pending.
+Status: implemented and deployed in the owner-approved `server-v0.0.4-rc.1` trial; server push configuration verified, physical-device acceptance pending.
 
-This change implements the Web Push portion of the approved v0.1 Rev 2 requirements. It is independent of the standalone npm installer preparation. It does not publish packages, upgrade the hosted instance, configure a nightly backup or complete the licensing/CLA gate.
+This change implements the Web Push portion of the approved v0.1 Rev 2 requirements. It is independent of the standalone npm installer preparation. The initial implementation did not publish packages or upgrade the hosted instance. The subsequent approved trial deployment enabled server-side push. It did not activate a nightly backup or complete the licensing/CLA gate.
 
 ## Automated coverage
 

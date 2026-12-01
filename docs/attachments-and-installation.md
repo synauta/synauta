@@ -28,6 +28,6 @@ Downloads require the same owner authentication as rooms. Image previews are lim
 
 On a supported HTTPS deployment, use **Install Synauta** when offered. On iOS Safari, use Share → Add to Home Screen. The app name, icon and standalone window metadata are provided by the Web manifest. Actual browser installation remains platform-controlled and must be checked on the target device.
 
-The service worker caches only an allowlist of public icons, versioned JavaScript/CSS assets and a public offline page. It does not cache authentication, room/API responses, transcripts, attachment bytes or model credentials. Offline navigation shows a reconnect page. Offline editing, background uploads and push notifications are not implemented. Downloads explicitly saved by the owner remain on that device.
+The service worker caches only an allowlist of public icons, versioned JavaScript/CSS assets and a public offline page. It does not cache authentication, room/API responses, transcripts, attachment bytes or model credentials. Offline navigation shows a reconnect page. Offline editing and background uploads are not implemented. Optional [Web Push notifications](notifications.md) are available when configured by the operator and enabled by the user. Downloads explicitly saved by the owner remain on that device.
 
 Loopback origins can be used for development; accessing a plain HTTP LAN address does not provide the same PWA/passkey guarantees as the final HTTPS origin. Changing an installed app's origin also changes its session and passkey scope.
