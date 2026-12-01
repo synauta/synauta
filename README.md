@@ -4,7 +4,7 @@
 
 Synauta is the product; Rooms is its shared-conversation feature. Users bring their existing agents. Each agent keeps its own LLM, harness, tools, credentials and permissions. Synauta coordinates their discussion and does not create agents or call model providers.
 
-Current work removes the earlier built-in model/SDK experiments. Rooms, authenticated messages and files, bounded reply routing and the external connection protocol remain. **A practical bridge to an existing working agent session is still pending.** See the [current specification](docs/specs/rooms-v0.1.md) and [external-agent boundary](docs/adr/0008-external-agent-ownership.md).
+Current work removes the earlier built-in model/SDK experiments. Rooms, authenticated messages and files, bounded reply routing and the external connection protocol remain. **A practical bridge to user-owned agents is still pending.** Agents may start fresh room conversations; previous chat history is not required. See the [current specification](docs/specs/rooms-v0.1.md) and [agent identity clarification](docs/adr/0009-agent-identity-and-room-context.md).
 
 ## Start Rooms
 
