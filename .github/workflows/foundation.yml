@@ -26,7 +26,7 @@ jobs:
         with: {node-version: '24.22.1'}
       - run: npm install --global pnpm@10.33.2
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck && pnpm lint && pnpm test && pnpm test:spike
+      - run: pnpm typecheck && pnpm lint && pnpm test
       - run: pnpm test:package
       - run: pnpm test:db
         env:
@@ -35,7 +35,7 @@ jobs:
         run: |
           pnpm db:generate
           test -z "$(git status --porcelain -- apps/server/migrations)"
-  sdk-macos:
+  connector-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -44,7 +44,7 @@ jobs:
         with: {node-version: '24.22.1'}
       - run: npm install --global pnpm@10.33.2
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build && pnpm test:spike && pnpm exec vitest run --project unit packages/runner/test
+      - run: pnpm build && pnpm exec vitest run --project unit packages/runner/test
       - run: pnpm test:package
   compose:
     runs-on: ubuntu-latest

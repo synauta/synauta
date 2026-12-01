@@ -8,8 +8,7 @@ import type { z } from '@hono/zod-openapi';
 import { RoomStore } from '../../src/store.js';
 import { applyMigrations } from '../../src/database.js';
 import { createApp } from '../../src/app.js';
-import { ModelWorker } from '../../src/worker.js';
-import { RunStreams } from '../../src/live.js';
+import { ProtocolRoomStore } from './fixtures.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
@@ -20,7 +19,7 @@ let store: RoomStore;
 beforeAll(async () => { await applyMigrations(pool); });
 beforeEach(async () => {
   const owner = await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Web test', $1) RETURNING id", [`web-test:${crypto.randomUUID()}`]);
-  store = new RoomStore(pool, owner.rows[0]!.id);
+  store = new ProtocolRoomStore(pool, owner.rows[0]!.id);
 });
 afterAll(async () => { await pool.end(); });
 async function setup(limits: LimitsInput = {}, mode: Mode = 'collaborative', estimate: number | null = null) {
@@ -42,7 +41,7 @@ describe('Web room controls and bounded collaboration', () => {
     const accepted = await store.postMessage(room.id, '@alpha Begin', 'start');
     for (let n = 0; n < 4; n++) await reply([request()]);
     expect(await store.claim()).toBeNull();
-    store = new RoomStore(pool, store.ownerId);
+    store = new ProtocolRoomStore(pool, store.ownerId);
     expect(await store.listRuns(room.id)).toHaveLength(4);
     expect((await store.listChains(room.id))[0]).toMatchObject({status: 'paused', reason: 'followup_limit', followups: 3, invocations: 4});
     const chain = accepted.runs[0]!.chainId;
@@ -144,31 +143,7 @@ describe('Web room controls and bounded collaboration', () => {
     expect((await store.history(room.id)).messages.filter(message => message.late)).toHaveLength(1);
     expect((await store.listChains(room.id))[0]).toMatchObject({status: 'stopped', spentUsd: 0.1});
   });
-  it('aborts a streaming worker from a durable Stop request and merges partial usage reports', async () => {
-    const {room} = await setup();
-    const accepted = await store.postMessage(room.id, '@all Begin', 'worker-stop');
-    let aborted = false;
-    const streams = new RunStreams();
-    const worker = new ModelWorker(store, () => ({
-      kind: 'synthetic', capabilities: () => ({imageInput: false, fileInput: false, fileOutput: false, tools: false, nativeSessions: false, streaming: true, cancellation: true, usage: true, readOnlyEnforced: false}),
-      async start() { return null; }, async resume() { return false; },
-      async *run(_context, signal) {
-        yield {type: 'usage', usage: {inputTokens: 7}} as const;
-        yield {type: 'usage', usage: {costUsd: 0.2}} as const;
-        yield {type: 'delta', text: 'Streaming before stop'} as const;
-        await new Promise<void>(resolve => { signal.addEventListener('abort', () => { aborted = true; resolve(); }, {once: true}); });
-      }
-    }), 1, 30, streams);
-    worker.start();
-    try {
-      await expect.poll(() => streams.current(room.id).length).toBe(1);
-      await store.stopRun(accepted.runs[0]!.id);
-      await expect.poll(async () => (await store.getRun(accepted.runs[0]!.id)).status).toBe('cancelled');
-      expect(aborted).toBe(true);
-      expect((await store.getRun(accepted.runs[0]!.id)).usage).toMatchObject({inputTokens: 7, costUsd: 0.2});
-      expect(streams.current(room.id)).toEqual([]);
-    } finally { await worker.stop(); }
-  });
+
   it('archives a room by cancelling active chains and rejects cross-owner controls', async () => {
     const {room, alpha} = await setup();
     const accepted = await store.postMessage(room.id, '@all Begin', 'archive');
@@ -187,7 +162,7 @@ describe('authenticated browser HTTP, reconnect and export', () => {
     const {room} = await setup();
     await store.postMessage(room.id, `Private synthetic key ${token}`, 'one');
     await store.postMessage(room.id, 'Second note', 'two');
-    const app = createApp({ownerToken: token, publicOrigin: 'http://localhost', ready: async () => {}, store, providers: new Map()});
+    const app = createApp({ownerToken: token, publicOrigin: 'http://localhost', ready: async () => {}, store});
     expect((await app.request(`/v1/rooms/${room.id}/events`)).status).toBe(401);
     const login = await app.request('/auth/login', {method: 'POST', headers: {origin: 'http://localhost', 'content-type': 'application/json'}, body: JSON.stringify({token})});
     expect(login.status).toBe(200);

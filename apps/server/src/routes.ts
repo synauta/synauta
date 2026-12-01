@@ -2,8 +2,6 @@ import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import { ErrorResponse, HistoryQuery, HistoryView, IdParam, MessageAccepted, MessagePost, ModelCreate, ModelPatch, ModelView, ParticipantAdd, ParticipantView, RequestHeaders, RoomCreate, RoomView, RunView } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
-import type { Providers } from './providers.js';
-import { DomainError } from './errors.js';
 
 const errors = {
   400: {description: 'Invalid request', content: {'application/json': {schema: ErrorResponse}}},
@@ -13,11 +11,9 @@ const errors = {
   503: {description: 'Unavailable', content: {'application/json': {schema: ErrorResponse}}}
 };
 const security = [{ownerBearer: []}];
-export function registerRooms(app: OpenAPIHono, store: RoomStore, providers: Providers) {
-  app.openapi(createRoute({method: 'get', path: '/v1/providers', security, responses: {...errors, 200: {description: 'Configured provider references (never credentials)', content: {'application/json': {schema: z.array(z.string())}}}}}), c => c.json([...providers.keys()], 200));
+export function registerRooms(app: OpenAPIHono, store: RoomStore) {
   app.openapi(createRoute({method: 'post', path: '/v1/models', security, request: {body: {required: true, content: {'application/json': {schema: ModelCreate}}}}, responses: {...errors, 200: {description: 'Model created', content: {'application/json': {schema: ModelView}}}}}), async c => {
     const input = c.req.valid('json');
-    if (input.executionTarget === 'server' && !providers.has(input.providerRef)) throw new DomainError('provider_not_configured');
     return c.json(await store.createModel(input), 200);
   });
   app.openapi(createRoute({method: 'patch', path: '/v1/models/{id}', security, request: {params: IdParam, body: {required: true, content: {'application/json': {schema: ModelPatch}}}}, responses: {...errors, 200: {description: 'Model capabilities updated', content: {'application/json': {schema: ModelView}}}}}), async c => c.json(await store.updateModel(c.req.valid('param').id, c.req.valid('json')), 200));

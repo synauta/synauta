@@ -49,7 +49,8 @@ afterAll(async () => {
 async function setup() {
   const runner = await runners.create('Test runner');
   const instance = await store.createModel({
-    name: 'Remote model',
+    name: 'External agent',
+    kind: 'agent', adapter: 'external-agent',
     providerRef: 'local',
     model: 'synthetic',
     executionTarget: 'runner:' + runner.runner.id,
@@ -260,11 +261,13 @@ describe('runner protocol persisted ownership and replay protection', () => {
     expect(
       (await runners.claim(runner.runner.id, randomUUID())).work,
     ).toBeNull();
+    const second = await runners.create('Second connection');
     const server = await store.createModel({
-      name: 'Server',
+      name: 'Second agent', kind: 'agent', adapter:'external-agent', executionTarget:'runner:'+second.runner.id,
       providerRef: 'local',
       model: 'synthetic',
     });
+    await runners.register(second.runner.id,{protocol:'v1',instances:[{id:server.id,capabilities:caps}],repositoryBindings:[]});
     await store.addParticipant(room.id, {
       modelId: server.id,
       handle: 'server',
@@ -272,7 +275,7 @@ describe('runner protocol persisted ownership and replay protection', () => {
       position: 1,
     });
     await store.postMessage(room.id, '@server Second', 'second');
-    expect(await store.claim()).toBeNull();
+    expect((await runners.claim(second.runner.id,randomUUID())).work).toBeNull();
   });
 });
 
@@ -479,7 +482,7 @@ it('advances native cursors only on accepted completion and resets them after in
     providerRef: 'local',
     model: 'synthetic',
     kind: 'agent',
-    adapter: 'codex',
+    adapter: 'external-agent',
     executionTarget: 'runner:' + runner.runner.id,
   });
   await runners.register(runner.runner.id, {
@@ -613,9 +616,8 @@ it('runs the standalone client over HTTP contracts and replays lost responses wi
         credentialFile,
         stateDirectory: join(root, 'state'),
         instances: [
-          { id: instance.id, adapter: 'openai-compatible', model: 'synthetic' },
+          { id: instance.id },
         ],
-        repositories: {},
       },
       {
         capabilities: () => caps,
@@ -680,9 +682,8 @@ it('does not start an adapter when shutdown races a successful claim response', 
         credentialFile,
         stateDirectory: join(root, 'state'),
         instances: [
-          { id: instance.id, adapter: 'openai-compatible', model: 'synthetic' },
+          { id: instance.id },
         ],
-        repositories: {},
       },
       {
         capabilities: () => caps,
@@ -699,4 +700,30 @@ it('does not start an adapter when shutdown races a successful claim response', 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it('allows chat without repository or tool access and rejects owned-agent registration', async () => {
+  const {runner,room,instance} = await setup();
+  const work=(await runners.claim(runner.runner.id,randomUUID())).work!;
+  expect(work.repositoryBindingId).toBeNull();
+  expect(work.capabilities).toMatchObject({tools:false,nativeSessions:false,readOnlyEnforced:false});
+  expect(work.context.messages[0]?.body).toBe('@remote Read the shared message');
+  await runners.complete(runner.runner.id,CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'succeeded',text:'A reply from an existing agent'}));
+  expect((await store.history(room.id)).messages.at(-1)?.body).toBe('A reply from an existing agent');
+  const app=createApp({ownerToken:'c'.repeat(64),ready:async()=>{},store});
+  for (const body of [
+    {name:'Owned model',providerRef:'private',model:'gpt'},
+    {name:'SDK agent',kind:'agent',adapter:'codex',executionTarget:instance.executionTarget},
+    {name:'Secret input',executionTarget:instance.executionTarget,apiKeyFile:'external-secret'}
+  ]) expect((await app.request('/v1/models',{method:'POST',headers:{authorization:'Bearer '+'c'.repeat(64),'content-type':'application/json'},body:JSON.stringify(body)})).status).toBe(400);
+});
+
+it('prevents retired seats from being re-enabled, retried or admitted by @all', async () => {
+  const {room,instance,seat,message}=await setup();
+  await pool.query("UPDATE participant_templates SET enabled=false,adapter='codex' WHERE id=$1",[instance.id]);
+  await pool.query("UPDATE runs SET status='cancelled',finished_at=now() WHERE id=$1",[message.runs[0]!.id]);
+  expect((await store.postMessage(room.id,'@all No retired dispatch','retired-all')).runs).toEqual([]);
+  await expect(store.postMessage(room.id,'@remote No retired dispatch','retired-direct')).rejects.toMatchObject({code:'unknown_participant_handle'});
+  await expect(store.updateParticipant(room.id,seat.id,{enabled:true})).rejects.toMatchObject({code:'integration_retired'});
+  await expect(store.retry(message.runs[0]!.id,'retired-retry')).rejects.toMatchObject({code:'participant_unavailable'});
 });

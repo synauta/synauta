@@ -1,21 +1,18 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { EntityId, MessageAccepted, RunView } from '@synauta/contracts';
 
 const help = `Synauta room and runner commands
 
-  status | providers
-  runner --config FILE [--server HTTPS_URL] [--check]
+  status
   runner list
   runner create --name NAME --credential-out FILE
   runner rotate --runner ID --credential-out FILE
   runner revoke --runner ID
   model list
-  model add --name NAME --provider REF --model PROVIDER_MODEL [--runner ID --adapter KIND]
+  agent add --name NAME --runner ID
   room list
   room create --title TITLE
   participant list --room ID
@@ -35,21 +32,15 @@ Persist the request key shown on stderr to safely retry a message after a lost r
 
 async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
-    help: {type: 'boolean'}, name: {type: 'string'}, provider: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
+    help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, server:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, adapter:{type:'string'}, 'credential-out':{type:'string'}, 'repository-binding':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
+    config:{type:'string'}, server:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
   }});
   if (values.help || positionals.length === 0) { console.info(help); return; }
   const required = (key: keyof typeof values) => { const value = values[key]; if (typeof value !== 'string' || !value) throw new Error(`Missing --${key}`); return value; };
   const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));
-  if(positionals.join(' ')==='runner'){
-    const config=values.config ?? process.env.SYNAUTA_RUNNER_CONFIG ?? join(homedir(),'.config','synauta','runner.json');
-    const runner=await import('@synauta/runner');
-    if(values.check)console.info(JSON.stringify(runner.checkRunner(config,values.server)));
-    else await runner.startRunner(config,values.server);
-    return;
-  }
-  if(values.check || values.server || values.config)throw new Error('--config, --server and --check apply only to the runner command');
+  if(positionals.join(' ')==='runner') throw new Error('Synauta does not start agents. Connect your existing agent using the external-agent protocol.');
+  if(values.check || values.server || values.config)throw new Error('Synauta does not launch agents; configure a supported existing-agent connection');
   const url = new URL(process.env.SYNAUTA_URL ?? 'http://127.0.0.1:18790');
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !loopback)) throw new Error('Use HTTPS or a loopback URL without embedded credentials');
@@ -87,7 +78,6 @@ async function main() {
   let result: unknown;
   switch (command) {
     case 'status': result = await request('/v1/status'); break;
-    case 'providers': result = await request('/v1/providers'); break;
     case 'runner list': result=await request('/v1/runners'); break;
     case 'runner create':
     case 'runner rotate': {
@@ -99,9 +89,9 @@ async function main() {
     }
     case 'runner revoke': result=await request(`/v1/runners/${id('runner')}/revoke`,{}); break;
     case 'model list': result = await request('/v1/models'); break;
-    case 'model add': result = await request('/v1/models', {name: required('name'), providerRef: required('provider'), model: required('model'),...(values.runner?{executionTarget:'runner:'+id('runner'),adapter:values.adapter??'openai-compatible',kind:values.adapter && values.adapter!=='openai-compatible'?'agent':'model'}:{})}); break;
+    case 'agent add': result = await request('/v1/models', {name: required('name'), executionTarget: 'runner:' + id('runner')}); break;
     case 'room list': result = await request('/v1/rooms'); break;
-    case 'room create': result = await request('/v1/rooms', {title: required('title'),...(values['repository-binding']?{repositoryBindingId:EntityId.parse(values['repository-binding'])}:{})}); break;
+    case 'room create': result = await request('/v1/rooms', {title: required('title')}); break;
     case 'participant list': result = await request(`/v1/rooms/${id('room')}/participants`); break;
     case 'participant add': result = await request(`/v1/rooms/${id('room')}/participants`, {modelId: id('model'), handle: required('handle'), displayName: required('name'), position: Number(values.position ?? 0)}); break;
     case 'say': {

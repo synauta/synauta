@@ -1,6 +1,0 @@
-{
-  "name":"@synauta/sdk-spike", "version":"0.0.1", "private":true, "type":"module",
-  "description":"Offline compatibility evidence only; never a production adapter.",
-  "scripts":{"build":"tsc -b"},
-  "devDependencies":{"@anthropic-ai/claude-agent-sdk":"0.3.332", "@openai/codex-sdk":"0.172.0"}
-}

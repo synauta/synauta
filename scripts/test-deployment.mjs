@@ -14,11 +14,11 @@ const port=()=>new Promise((accept,reject)=>{const server=createServer();server.
 try {
   for(const name of ['source','target']) {
     const path=resolve(root,name);const number=await port();const project=`synauta-recovery-${randomBytes(5).toString('hex')}`;
-    for(const dir of ['secrets','providers','auth','attachments'])await mkdir(resolve(path,'.local',dir),{recursive:true,mode:0o700});
+    for(const dir of ['secrets','auth','attachments'])await mkdir(resolve(path,'.local',dir),{recursive:true,mode:0o700});
     await copyFile('deploy/compose.yaml',resolve(path,'compose.yaml'));
     const key=randomBytes(32).toString('hex');
     for(const [name,value] of [['owner-token',key],['database',randomBytes(32).toString('hex')]])await writeFile(resolve(path,'.local/secrets',name),value,{mode:0o600});
-    await writeFile(resolve(path,'.local/providers/providers.json'),'{}',{mode:0o600});await writeFile(resolve(path,'.local/auth/auth.json'),'{"ownerKeyLogin":true}',{mode:0o600});
+    await writeFile(resolve(path,'.local/auth/auth.json'),'{"ownerKeyLogin":true}',{mode:0o600});
     await writeFile(resolve(path,'.env'),`COMPOSE_PROJECT_NAME=${project}\nSYNAUTA_IMAGE=${image}\nSYNAUTA_UID=${process.getuid?.() ?? 1000}\nSYNAUTA_PORT=${number}\nPUBLIC_ORIGIN=http://127.0.0.1:${number}\n`,{mode:0o600});
     deployments.push({...await deployment(path),key,number});
   }

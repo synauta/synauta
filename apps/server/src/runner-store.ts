@@ -118,16 +118,11 @@ export class RunnerStore {
       const template = instances.find((i) => i.id === advertised.id);
       if (!template) throw new DomainError('instance_not_authorized', 403);
       const caps = Capabilities.parse(advertised.capabilities);
-      if (
-        template.kind === 'model' &&
-        (caps.tools || caps.nativeSessions || caps.readOnlyEnforced)
-      )
-        throw new DomainError('invalid_capabilities');
-      if (
-        template.kind === 'agent' &&
-        (!caps.readOnlyEnforced || !caps.tools || !caps.nativeSessions)
-      )
-        throw new DomainError('repository_controls_required');
+      if (!template.enabled || template.adapter !== 'external-agent')
+        throw new DomainError('instance_not_authorized', 403);
+      // Capabilities describe the external agent. They do not grant repository
+      // access or authorize tools; those policies remain in the agent's harness.
+      void caps;
     }
     for (const instance of input.instances)
       await this.store.pool.query(

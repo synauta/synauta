@@ -1,5 +1,6 @@
 # Remote authentication verification
 
+Historical record: model/SDK execution and passkey/PWA/push assumptions are superseded by [ADR-0008](../adr/0008-external-agent-ownership.md). This record is not current setup guidance or proof of existing-agent integration.
 Scope: authentication preparation on top of the text-only v0.0.3 Web implementation. This does not claim the Rev 2 remote-access exit criterion or authorize a release.
 
 ## Automated checks

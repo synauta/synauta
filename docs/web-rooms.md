@@ -1,6 +1,6 @@
 # Web rooms
 
-v0.0.3 adds a single-owner browser workspace. It runs in the same Hono service as the API and uses the same PostgreSQL database. Models call configured remote providers; native agents and repository tools are not part of this milestone.
+The single-owner browser workspace shares the server's PostgreSQL history and external-agent delivery protocol. It creates no agents and configures no models.
 
 ## Open a local workspace
 
@@ -17,23 +17,23 @@ pbcopy < .local/secrets/owner-token
 
 The key is not placed in a URL or browser storage. Successful login creates a signed eight-hour HttpOnly, SameSite=Strict cookie. Mutating requests also require a matching Origin and session CSRF value. Remote origins must use HTTPS, which also enables Secure cookies. Sign out clears the current browser cookie; rotating the owner key revokes all sessions. This is a single-owner deployment, not a multi-user identity system.
 
-Configure private provider connections using the [model-room guide](model-rooms.md). In **Model library**, register a display name, a configured provider reference and the model identifier accepted by that provider. Credentials and endpoint URLs stay on the server. An optional estimated cost per call reserves budget before dispatch; it is an operator estimate, not a provider price guarantee.
+Register an existing participant through [Agent connections](runners.md). A practical integration with an existing working session is still required; registration alone does not create or connect an agent.
 
-Create a room, add model participants and choose their mention handles. Names are shown in the transcript; handles such as `@reviewer` route messages. `@all` runs enabled participants sequentially in room order, so each sees earlier completed replies. A message without a mention is a saved note. The composer suggests handles after `@`; Cmd/Ctrl+Enter sends.
+Create a room, add external agent participants and choose their mention handles. Names are shown in the transcript; handles such as `@reviewer` route messages. `@all` runs enabled participants sequentially in room order, so each sees earlier completed replies. A message without a mention is a saved note. The composer suggests handles after `@`; Cmd/Ctrl+Enter sends.
 
-See [attachments and installation](attachments-and-installation.md) for image/file input, recoverable uploads, model capabilities and the privacy-preserving offline page.
+See [attachments](attachments-and-installation.md) for image/file input, recoverable uploads, declared agent capabilities.
 
 ## Control a conversation
 
-- **Human-led** is the default. Model output cannot start another call.
-- **Collaborative** is opt-in. Models can request one participant using a complete top-level JSON code fence containing `{"type":"request_reply","target":"reviewer","reason":"Review the proposed tradeoff"}`. Generated mentions, quoted fences and malformed requests are inert. Targets must be enabled room participants; models cannot request `all`.
-- **Stop** cancels the current run and the rest of its chain. **Stop replies** stops all currently queued/running chains shown in the room. Provider cancellation is best effort; a late final result is retained with a late label and cannot dispatch more work.
+- **Human-led** is the default. Agent output cannot start another call.
+- **Collaborative** is opt-in. External integrations can send a structured protocol event such as `{"type":"request_reply","target":"reviewer","reason":"Review the proposed tradeoff"}`. Text mentions and malformed requests are inert. Targets must be enabled room participants; agents cannot request `all`.
+- **Stop** cancels the current run and the rest of its chain. **Stop replies** stops all currently queued/running chains shown in the room. External cancellation is best effort; a late final result is retained with a late label and cannot dispatch more work.
 - **Pause room** prevents dispatch; the current reply may finish. **Resume room** permits queued work to continue. Pausing does not stop the elapsed chain clock.
-- Each human-started chain defaults to three model follow-ups, 32 calls, 900 elapsed seconds and a $2 estimated allowance. The initial human fan-out does not consume follow-ups. Individual replies default to 600 seconds, 200,000 input tokens and 16,000 output tokens.
+- Each human-started chain defaults to three agent follow-ups, 32 reply requests, 900 elapsed seconds and a $2 estimated allowance. The initial human fan-out does not consume follow-ups. Individual replies default to 600 seconds, 200,000 input tokens and 16,000 output tokens.
 - A limit banner offers **Continue with new allowance**, which explicitly grants another allowance to remaining queued work or pending requests. It does not repeat failed calls. A failed/interrupted run has a separate explicit Retry action in Run details and may incur another charge.
-- Tighter limits apply immediately to existing chains. A dispatched request whose token or duration bounds become stricter is cancelled conservatively because its provider request cannot renegotiate those bounds. Higher limits apply to new chains and explicit continuations.
+- Tighter limits apply immediately to existing chains. A dispatched request whose token or duration bounds become stricter is cancelled conservatively because its external request cannot renegotiate those bounds. Higher limits apply to new chains and explicit continuations.
 
-Known estimates are reserved before dispatch and reconciled with reported cost. Without reported cost, the reservation is retained conservatively; without an estimate, time, invocation and token limits remain effective but a dollar cap cannot be guaranteed. Actual overruns are recorded and block further calls. Partial streaming usage frames are merged. Never interpret an interrupted request as proof of zero provider charges.
+Known estimates are reserved before dispatch and reconciled with reported cost. Without reported cost, the reservation is retained conservatively; without an estimate, time, invocation and token limits remain effective but a dollar cap cannot be guaranteed. Actual overruns are recorded and block further calls. Partial streaming usage frames are merged. Never interpret an interrupted request as proof of zero external charges.
 
 Room settings also rename or archive a room. Archiving stops its active chains and preserves history; restoring does not replay cancelled work. Participant controls enable, disable and reorder seats. Handles remain stable once created.
 
@@ -47,7 +47,7 @@ Live replies use SSE. Transient partial text is held in server memory; only comp
 pnpm rooms export --room ROOM_UUID > exports/room.md
 ```
 
-Create `exports/` first. The CLI writes Markdown to stdout without a JSON wrapper. Exports contain room metadata, participants, message IDs, authors, timestamps, bodies and run usage. Unchanged data produces identical content and a deterministic download filename. Configured credentials and common token formats are redacted, but export remains an explicit owner action: review private conversation content before sharing it. Export never commits or pushes files. PostgreSQL remains authoritative.
+Create `exports/` first. The CLI writes Markdown to stdout without a JSON wrapper. Exports contain room metadata, participants, message IDs, authors, timestamps, bodies and run usage. Unchanged data produces identical content and a deterministic download filename. The Synauta API credential and common token formats are redacted, but export remains an explicit owner action: review private conversation content before sharing it. Export never commits or pushes files. PostgreSQL remains authoritative.
 
 ## Ports and development
 

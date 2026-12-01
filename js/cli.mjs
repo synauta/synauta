@@ -2,10 +2,9 @@
 import { existsSync } from 'node:fs';
 import { version } from './index.mjs';
 
-const help = `Synauta — shared rooms for people, models and agents
+const help = `Synauta — shared rooms for people and their independent agents
 
 Usage:
-  synauta runner --config FILE [--server HTTPS_URL] [--check]
   synauta runner list | create | rotate | revoke [options]
   synauta rooms --help
   synauta init [directory] [--name project-id] [--goal "Shared goal"]
@@ -13,8 +12,8 @@ Usage:
   synauta --version
 
 Runner and room commands require Node.js 24.22.1 or later in the 24.x line.
-Run 'synauta runner --check --config FILE' to validate local setup without
-connecting to a server or starting a model. Existing init/validate commands remain available.`;
+Synauta does not launch agents or configure their models or credentials.
+Existing init/validate commands remain available.`;
 const args = process.argv.slice(2);
 const command = args[0];
 if (args.length === 0 || command === '--help' || command === '-h')

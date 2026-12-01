@@ -1,5 +1,6 @@
 # Deployment tooling verification
 
+Historical record: model/SDK execution and passkey/PWA/push assumptions are superseded by [ADR-0008](../adr/0008-external-agent-ownership.md). This record is not current setup guidance or proof of existing-agent integration.
 This increment prepares immutable server-image deployment and consistent backup/recovery. It does not activate a remote instance, merge the preceding product PRs or publish a container release.
 
 ## Checks and recovery drill

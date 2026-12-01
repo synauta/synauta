@@ -31,6 +31,8 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
     for (const item of await readdir(from, { withFileTypes: true })) {
       if (!item.isFile() || !/\.(?:js|d\.ts)$/.test(item.name))
         throw new Error('Unexpected compiled runtime entry');
+      const sourceName = item.name.replace(/(?:\.d)?\.ts$|\.js$/, '.ts');
+      try { await readFile(join(sourceRoot, 'packages', unit, 'src', sourceName)); } catch { continue; }
       let content = await readFile(join(from, item.name), 'utf8');
       // Only quoted workspace specifiers are rewritten, including import.meta.resolve.
       content = content.replace(
@@ -77,7 +79,7 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
     name: 'synauta',
     version,
     private: true,
-    description: 'Shared rooms for people, models and native agents.',
+    description: 'Shared rooms for people and their independent agents.',
     type: 'module',
     bin: { synauta: './js/cli.mjs' },
     exports: './js/index.mjs',

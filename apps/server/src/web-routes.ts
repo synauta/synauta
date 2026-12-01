@@ -4,7 +4,6 @@ import { streamSSE } from 'hono/streaming';
 import { ChainView, EntityId, ErrorResponse, IdParam, ParticipantPatch, ParticipantView, RequestHeaders, RoomPatch, RoomView, RunView } from '@synauta/contracts';
 import type { BrowserAuth } from './browser-auth.js';
 import type { RoomStore } from './store.js';
-import type { Providers } from './providers.js';
 import type { RunStreams, Draft } from './live.js';
 import { markdownExport } from './export.js';
 
@@ -15,9 +14,9 @@ const ChainParam = z.object({id: EntityId, chain: EntityId});
 const OK = z.strictObject({ok: z.literal(true)});
 const json = (schema: z.ZodType) => ({description: 'Success', content: {'application/json': {schema}}});
 
-export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: RoomStore | undefined; providers: Providers; ownerToken: string; streams: RunStreams | undefined}) {
+export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: RoomStore | undefined; ownerToken: string; streams: RunStreams | undefined}) {
   app.openAPIRegistry.registerComponent('securitySchemes', 'browserSession', {type: 'apiKey', in: 'cookie', name: 'synauta_session'});
-  const {store, providers, streams} = deps;
+  const {store, streams} = deps;
   if (!store) return;
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}', security, request: {params: IdParam, body: {required: true, content: {'application/json': {schema: RoomPatch}}}}, responses: {...errors, 200: json(RoomView)}}), async c => c.json(await store.updateRoom(c.req.valid('param').id, c.req.valid('json')), 200));
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}/participants/{participant}', security, request: {params: z.object({id: EntityId, participant: EntityId}), body: {required: true, content: {'application/json': {schema: ParticipantPatch}}}}, responses: {...errors, 200: json(ParticipantView)}}), async c => {
@@ -33,7 +32,7 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
   app.openapi(createRoute({method: 'post', path: '/v1/runs/{id}/stop', security, request: {params: IdParam}, responses: {...errors, 200: json(RunView)}}), async c => c.json(await store.stopRun(c.req.valid('param').id), 200));
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/export', security, request: {params: IdParam}, responses: {...errors, 200: {description: 'Deterministic Markdown export', content: {'text/markdown': {schema: z.string()}}}}}), async c => {
     const snapshot = await store.exportSnapshot(c.req.valid('param').id);
-    const secrets = [deps.ownerToken, ...[...providers.values()].flatMap(p => p.apiKey ? [p.apiKey] : [])];
+    const secrets = [deps.ownerToken];
     const result = markdownExport(snapshot.room, snapshot.participants, snapshot.messages, snapshot.runs, secrets);
     c.header('Content-Disposition', `attachment; filename="${result.filename}"`);
     return c.body(result.markdown, 200, {'Content-Type': 'text/markdown; charset=utf-8'});

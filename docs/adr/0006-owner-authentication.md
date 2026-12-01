@@ -1,5 +1,6 @@
 # ADR 0006: Owner authentication for remote Rooms
 
+Historical record: model/SDK execution and passkey/PWA/push assumptions are superseded by [ADR-0008](../adr/0008-external-agent-ownership.md). This record is not current setup guidance or proof of existing-agent integration.
 Status: Implements the owner-requested Rooms v0.1 Rev 2 authentication requirements; deployment is pending.
 
 Rooms remains single-owner. Passkeys are the primary interactive login; GitHub OAuth is a fallback restricted to one configured numeric GitHub user ID. GitHub usernames and email addresses do not grant ownership. The OAuth application requests no repository or account-management scopes. State is bound to a short-lived HttpOnly browser cookie, authorization codes use PKCE S256, and upstream tokens are discarded after identity verification.

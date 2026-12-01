@@ -5,9 +5,11 @@ export const EntityId = z.uuid();
 export const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).refine(value => value !== 'all', 'Reserved handle');
 export const RequestKey = z.string().regex(/^[a-zA-Z0-9:_-]{1,128}$/);
 export const ExecutionTarget = z.union([z.literal('server'), z.string().regex(/^runner:[0-9a-f-]{36}$/)]);
-export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.enum(['model', 'agent']).default('model'), adapter: z.enum(['openai-compatible', 'claude-agent', 'codex']).default('openai-compatible'), executionTarget: ExecutionTarget.default('server'), providerRef: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), model: z.string().min(1).max(200), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.number().finite().min(0.000001).max(100).nullable().default(null)});
+const HistoricModelFields = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.enum(['model', 'agent']).default('model'), adapter: z.enum(['openai-compatible', 'claude-agent', 'codex', 'external-agent']).default('openai-compatible'), executionTarget: ExecutionTarget.default('server'), providerRef: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), model: z.string().min(1).max(200), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.number().finite().min(0.000001).max(100).nullable().default(null)});
+// Only externally operated agents can be registered. Historical rows remain readable.
+export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.literal('agent').default('agent'), adapter: z.literal('external-agent').default('external-agent'), executionTarget: z.string().regex(/^runner:[0-9a-f-]{36}$/), providerRef: z.literal('external').default('external'), model: z.literal('external').default('external'), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.null().default(null)});
 export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional()});
-export const ModelView = ModelCreate.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true)}).openapi('Model');
+export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true)}).openapi('Model');
 export const RoomLimits = z.strictObject({
   maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
   maxRunSeconds: z.number().int().min(1).max(600).default(defaults.maxRunSeconds),

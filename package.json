@@ -23,7 +23,6 @@
     "lint": "eslint . && node scripts/check-public.mjs && node scripts/check-boundaries.mjs",
     "test": "vitest run --project unit && node --test tests/*.test.mjs",
     "test:db": "vitest run --project database",
-    "test:spike": "vitest run --project spike",
     "db:generate": "pnpm --filter @synauta/server db:generate",
     "db:migrate": "pnpm --filter @synauta/server db:migrate",
     "dev": "pnpm --filter @synauta/server dev",
