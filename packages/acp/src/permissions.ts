@@ -1,0 +1,33 @@
+import { createInterface } from 'node:readline/promises';
+import { stripVTControlCharacters } from 'node:util';
+import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk';
+
+export type PermissionHandler = (request: RequestPermissionRequest, signal: AbortSignal) => Promise<RequestPermissionResponse>;
+const cancelled: RequestPermissionResponse = {outcome: {outcome: 'cancelled'}};
+export const printable = (value: string) => [...stripVTControlCharacters(value)].filter(char => char === '\n' || char === '\t' || (char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127)).join('').slice(0, 12000);
+export function serializePermissions(handler: PermissionHandler): PermissionHandler {
+  let queue = Promise.resolve();
+  return (request, signal) => {
+    const response = queue.then(() => signal.aborted ? cancelled : handler(request, signal));
+    queue = response.then(() => {}, () => {});
+    return response;
+  };
+}
+export const terminalPermission: PermissionHandler = serializePermissions(async (request, signal) => {
+  if (signal.aborted) return cancelled;
+  if (!process.stdin.isTTY || !process.stderr.isTTY) {
+    console.error('Agent permission requires an interactive terminal. Request cancelled.');
+    return cancelled;
+  }
+  const terminal = createInterface({input: process.stdin, output: process.stderr});
+  try {
+    console.error('\nAgent permission request: ' + printable(request.toolCall.title ?? 'Tool operation'));
+    if (request.toolCall.rawInput !== undefined) console.error(printable(JSON.stringify(request.toolCall.rawInput)));
+    request.options.forEach((option, index) => console.error(`${index + 1}. ${printable(option.name)} (${option.kind})`));
+    const choice = await terminal.question('Choose an option number, or Enter to cancel: ', {signal});
+    if (!/^[1-9][0-9]*$/.test(choice.trim())) return cancelled;
+    const option = request.options[Number(choice.trim()) - 1];
+    return option ? {outcome: {outcome: 'selected', optionId: option.optionId}} : cancelled;
+  } catch { return cancelled; }
+  finally { terminal.close(); }
+});

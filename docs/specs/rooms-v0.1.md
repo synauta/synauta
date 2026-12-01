@@ -31,7 +31,7 @@ Stop cancels the current delivery and pending chain requests and signals the con
 
 The server and transport share schemas, not execution implementations. A user-operated connection supplies participant IDs, reports capabilities, receives room messages and returns explicitly shared results. It does not need a repository, tools or new model credentials. Session references are opaque references to state owned by the external harness.
 
-A practical bridge to an existing working agent remains to be delivered. Protocol tests and the former SDK experiment do not establish that such a bridge exists. Evaluate ACP against the user's chosen agent harness: preserve its capabilities and permissions, and permit a fresh room conversation. Old-chat attachment is not an integration prerequisite.
+The development ACP client connects user-selected harness commands and has passed a bounded real Codex/Claude Code room check. Preserve each harness's capabilities and permissions, and permit a fresh room conversation. Old-chat attachment is not an integration prerequisite. Setup and current limits are documented in [the ACP guide](../acp.md); deployment trial and owner acceptance remain separate from implementation checks.
 
 ## Data and deployment
 
@@ -52,4 +52,4 @@ Upgrades must preserve historical messages, files and audit authors. Retired mod
 7. A fresh installation and a safe upgrade are reproducible; an independent restore preserves message IDs and file hashes.
 8. Every PR receives review by a different model. Code, UI, committed documentation and review records are English.
 
-The user-owned agent bridge and real two-agent acceptance are incomplete. Release readiness must not be inferred from the removed SDK experiment.
+The user-owned ACP bridge is implemented and has bounded two-agent integration evidence. Owner trial, remaining capability limitations and release decisions are tracked in [the acceptance ledger](../verification/v0.1.md). Release readiness must not be inferred from the removed SDK experiment or a single successful trial.

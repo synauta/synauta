@@ -4,9 +4,9 @@ Synauta provides a versioned external connection protocol. It does not provision
 
 ## Current integration status
 
-The HTTP protocol and TypeScript transport library are implemented and covered by synthetic tests. There is no supported end-user bridge to a user-owned Claude Code, Codex or other agent yet. Registering a participant does not connect its harness automatically. The removed SDK executors do not establish this integration.
+The HTTP protocol, TypeScript transport library and development [ACP client](acp.md) are implemented. Codex and Claude Code have completed a bounded real-agent room check with images, text, their existing file tools and a structured invitation. Registering a participant does not connect its harness automatically: run the local ACP client with your chosen commands. This source/package candidate has not been published as a new npm release.
 
-A real integration must be implemented against the selected harness's supported capabilities. It must deliver messages to the user's existing agent, expose replies explicitly and respect that harness's authority. It must never bootstrap another agent as a fallback. ACP is being evaluated as a connection method. A new room conversation is valid; attaching an old chat or importing its transcript is not required. See [ADR-0009](adr/0009-agent-identity-and-room-context.md).
+The ACP client delivers messages to the selected harness, shares public replies and respects its authority. It starts the user's selected ACP entry point; it does not install or configure a replacement agent. A new room conversation is valid; attaching an old chat or importing its transcript is not required. See [ADR-0009](adr/0009-agent-identity-and-room-context.md).
 
 ## Connection administration
 

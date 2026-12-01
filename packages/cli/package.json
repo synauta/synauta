@@ -13,6 +13,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
+    "@synauta/acp": "workspace:*",
     "@synauta/contracts": "workspace:*",
     "@synauta/runner": "workspace:*"
   }

@@ -5,6 +5,7 @@ import { version } from './index.mjs';
 const help = `Synauta — shared rooms for people and their independent agents
 
 Usage:
+  synauta acp check | connect --config FILE
   synauta runner list | create | rotate | revoke [options]
   synauta rooms --help
   synauta init [directory] [--name project-id] [--goal "Shared goal"]
@@ -12,7 +13,8 @@ Usage:
   synauta --version
 
 Runner and room commands require Node.js 24.22.1 or later in the 24.x line.
-Synauta does not launch agents or configure their models or credentials.
+ACP connections use your selected agent commands and their existing configuration.
+Synauta does not configure their models or credentials.
 Existing init/validate commands remain available.`;
 const args = process.argv.slice(2);
 const command = args[0];
@@ -21,7 +23,7 @@ if (args.length === 0 || command === '--help' || command === '-h')
 else if (command === '--version' && args.length === 1) console.log(version);
 else if (command === 'init' || command === 'validate')
   await import('./legacy-cli.mjs');
-else if (command === 'runner' || command === 'rooms') {
+else if (command === 'runner' || command === 'rooms' || command === 'acp') {
   const [major, minor, patch] = process.versions.node.split('.').map(Number);
   if (major !== 24 || minor < 22 || (minor === 22 && patch < 1)) {
     console.error(

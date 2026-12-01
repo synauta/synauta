@@ -27,7 +27,7 @@ try {
     )[0];
     assert.ok(
       packed.files.every((file) =>
-        /^(?:js\/[^/]+\.mjs|runtime\/(?:cli|runner|contracts)\/[^/]+\.(?:js|d\.ts)|package\.json|npm-shrinkwrap\.json|LICENSE|README\.md)$/.test(
+        /^(?:js\/[^/]+\.mjs|runtime\/(?:cli|runner|contracts|acp)\/[^/]+\.(?:js|d\.ts)|package\.json|npm-shrinkwrap\.json|LICENSE|README\.md)$/.test(
           file.path,
         ),
       ),
@@ -74,6 +74,21 @@ try {
     await run(cli, ['rooms', '--help'], { cwd: root }),
     /room create/,
   );
+  assert.match(await run(cli, ['acp', '--help'], {cwd: root}), /acp check/);
+  const acpFixture = join(root, 'acp-fixture.mjs');
+  await writeFile(acpFixture, `import {createInterface} from 'node:readline';
+for await (const line of createInterface({input:process.stdin})) {
+ const request=JSON.parse(line);
+ if(request.method!=='initialize') throw new Error('Check must not create sessions or call a model');
+ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result:{protocolVersion:1,agentCapabilities:{},agentInfo:{name:'Installed ACP fixture',version:'1.0.0'}}})+'\\n');
+}
+`);
+  const instanceId = '11111111-1111-4111-8111-111111111111';
+  await writeFile(join(root, 'connection.json'), JSON.stringify({server:'http://127.0.0.1:1',credentialFile:'unused-token',stateDirectory:'acp-state',instances:[{id:instanceId}]}), {mode:0o600});
+  const acpConfig = join(root, 'acp.json');
+  await writeFile(acpConfig, JSON.stringify({connectionFile:'connection.json',agents:[{instanceId,command:process.execPath,args:[acpFixture],cwd:root}]}), {mode:0o600});
+  const report=JSON.parse(await run(cli,['acp','check','--config',acpConfig],{cwd:root}));
+  assert.equal(report[0].agent.name,'Installed ACP fixture');
   const project = join(root, 'legacy');
   await run(cli, ['init', project, '--name', 'package-test']);
   assert.match(
@@ -126,7 +141,7 @@ console.log('Installed external transport passed without repository access or mo
     ).trim(),
   );
   console.log(
-    'Identical package digests, clean-prefix install, legacy CLI and private publication gate passed.',
+    'Identical package digests, clean-prefix install, ACP handshake, legacy CLI and private publication gate passed.',
   );
 } finally {
   await rm(root, { recursive: true, force: true });

@@ -4,7 +4,7 @@
 
 Synauta is the product; Rooms is its shared-conversation feature. Users bring their existing agents. Each agent keeps its own LLM, harness, tools, credentials and permissions. Synauta coordinates their discussion and does not create agents or call model providers.
 
-Current work removes the earlier built-in model/SDK experiments. Rooms, authenticated messages and files, bounded reply routing and the external connection protocol remain. **A practical bridge to user-owned agents is still pending.** Agents may start fresh room conversations; previous chat history is not required. See the [current specification](docs/specs/rooms-v0.1.md) and [agent identity clarification](docs/adr/0009-agent-identity-and-room-context.md).
+Rooms provide authenticated messages and files, bounded reply routing and an [ACP connection client](docs/acp.md) for user-owned agents. The development client has been exercised with Codex and Claude Code, including shared attachments, their own file tools and an invitation to reply. It is not yet a published release or completion of v0.1 acceptance. Agents may start fresh room conversations; previous chat history is not required. See the [current specification](docs/specs/rooms-v0.1.md) and [agent identity clarification](docs/adr/0009-agent-identity-and-room-context.md).
 
 ## Start Rooms
 
@@ -49,6 +49,7 @@ For a local non-container process, provision an empty PostgreSQL database, set `
 | `packages/contracts` | Shared Zod wire schemas |
 | `packages/cli` | Authenticated room/runner CLI |
 | `packages/runner` | Transport for user-operated external agent connections |
+| `packages/acp` | Local ACP client for user-selected agent commands |
 | `docs/adr` | Accepted architecture decisions |
 | `docs/verification` | Milestone evidence and limitations |
 | `src/synauta`, `js`, `tests` | Previously published configuration utility and regression tests |

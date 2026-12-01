@@ -13,6 +13,8 @@ import { RunnerStore } from '../../src/runner-store.js';
 import { applyMigrations } from '../../src/database.js';
 import { createApp } from '../../src/app.js';
 import { RunStreams } from '../../src/live.js';
+import {AcpExecutor} from '../../../../packages/acp/dist/adapter.js';
+import {fileURLToPath} from 'node:url';
 const url = process.env.TEST_DATABASE_URL;
 if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname))
   throw new Error('Dedicated TEST_DATABASE_URL required');
@@ -726,4 +728,34 @@ it('prevents retired seats from being re-enabled, retried or admitted by @all', 
   await expect(store.postMessage(room.id,'@remote No retired dispatch','retired-direct')).rejects.toMatchObject({code:'unknown_participant_handle'});
   await expect(store.updateParticipant(room.id,seat.id,{enabled:true})).rejects.toMatchObject({code:'integration_retired'});
   await expect(store.retry(message.runs[0]!.id,'retired-retry')).rejects.toMatchObject({code:'participant_unavailable'});
+});
+
+it('connects two ACP harnesses through room routing with a real scoped invitation and attachment download', async () => {
+  const root=await mkdtemp(join(tmpdir(),'synauta-acp-db-'));
+  const registration=await runners.create('Synthetic ACP connection');
+  const credentialFile=join(root,'credential');await writeFile(credentialFile,registration.credential,{mode:0o600});
+  const first=await store.createModel({name:'First ACP harness',kind:'agent',adapter:'external-agent',providerRef:'external',model:'user-owned',executionTarget:'runner:'+registration.runner.id});
+  const second=await store.createModel({name:'Second ACP harness',kind:'agent',adapter:'external-agent',providerRef:'external',model:'user-owned',executionTarget:'runner:'+registration.runner.id});
+  const connection={server:'http://localhost',credentialFile,stateDirectory:join(root,'state'),instances:[{id:first.id},{id:second.id}]};
+  const executor=new AcpExecutor({connection,agents:[first,second].map(instance=>({instanceId:instance.id,command:process.execPath,args:[fileURLToPath(new URL('../../../../packages/acp/test/fixture.mjs',import.meta.url))],cwd:root}))},async()=>({outcome:{outcome:'cancelled'}}));
+  const files=new AttachmentService(pool,store.ownerId,new LocalAttachmentStorage(join(root,'files')));
+  const app=createApp({ownerToken:'f'.repeat(64),store,attachments:files,ready:async()=>{}});
+  const fetcher:typeof fetch=async(input,init)=>app.request(String(input),init);
+  const client=new RunnerClient(connection,executor,fetcher);
+  try {
+    await executor.start();await client.register();
+    const room=await store.createRoom({title:'ACP room',mode:'collaborative'});
+    await store.addParticipant(room.id,{modelId:first.id,handle:'first',displayName:'First',position:0});
+    await store.addParticipant(room.id,{modelId:second.id,handle:'peer',displayName:'Peer',position:1});
+    const bytes=Buffer.from('Synthetic room attachment');
+    const file=await files.upload(room.id,'note.txt',bytes.length,new ReadableStream({start(controller){controller.enqueue(bytes);controller.close();}}));
+    await store.postMessage(room.id,'@first fixture:invite','acp-invite',[file.id]);
+    expect(await client.once()).toBe(true);expect(await client.once()).toBe(true);
+    const history=(await store.history(room.id)).messages;
+    const replies=history.filter(message=>message.authorKind==='participant');
+    expect(replies.map(reply=>reply.author)).toEqual(['first','peer']);
+    expect(history[0]!.attachments[0]!.id).toBe(file.id);
+    expect(JSON.stringify(replies)).not.toContain('PRIVATE_');
+    expect((await store.listRuns(room.id)).slice(0,2).every(run=>run.status==='succeeded')).toBe(true);
+  } finally {client.stop();await executor.close();await rm(root,{recursive:true,force:true});}
 });

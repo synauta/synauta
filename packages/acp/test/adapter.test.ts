@@ -1,0 +1,134 @@
+import {afterEach, beforeEach, expect, it} from 'vitest';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {randomUUID, createHash} from 'node:crypto';
+import {ModelView, RoomLimits, type RemoteWork} from '@synauta/contracts';
+import {AcpExecutor} from '../dist/adapter.js';
+import {loadAcpConfig, type AcpConfig} from '../dist/config.js';
+import type {PermissionHandler} from '../src/permissions.js';
+import {serializePermissions} from '../src/permissions.js';
+import {RoomTools} from '../src/room-tools.js';
+
+let root: string; let executor: AcpExecutor; let config: AcpConfig; let instance: ReturnType<typeof ModelView.parse>;
+const deny: PermissionHandler = async () => ({outcome:{outcome:'cancelled'}});
+beforeEach(async () => {
+  root=await mkdtemp(join(tmpdir(),'synauta-acp-'));
+  instance=ModelView.parse({id:randomUUID(),name:'Synthetic external agent',kind:'agent',adapter:'external-agent',providerRef:'external',model:'user-owned',executionTarget:'runner:'+randomUUID(),enabled:true});
+  config={connection:{server:'http://127.0.0.1:18790',credentialFile:join(root,'credential'),stateDirectory:join(root,'state'),instances:[{id:instance.id}]},
+    agents:[{instanceId:instance.id,command:process.execPath,args:[fileURLToPath(new URL('./fixture.mjs',import.meta.url)),join(root,'events.jsonl')],cwd:root}]};
+  executor=new AcpExecutor(config,deny);await executor.start();
+});
+afterEach(async()=>{await executor.close();await rm(root,{recursive:true,force:true});});
+const events=async()=> (await readFile(join(root,'events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line) as Record<string,unknown>);
+function work(body='Hello'): RemoteWork {
+  const messageId=randomUUID();
+  return {lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance,capabilities:executor.capabilities(instance.id),roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:true,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({}),context:{participants:['agent','peer'],fromSeq:1,uptoSeq:1,triggerMessageId:messageId,roomTitle:'Synthetic room',messages:[{id:messageId,seq:1,author:'Owner',body,late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
+}
+const noFiles=async()=>{throw new Error('Unexpected file request');};
+
+it('terminates a process closed during initialization and never publishes it as connected',async()=>{
+  await executor.close();
+  await writeFile(join(root,'events.jsonl'),'');
+  config.agents[0]!.args.push('--delay-initialize');
+  executor=new AcpExecutor(config,deny);
+  const started=executor.start();
+  const rejected=expect(started).rejects.toThrow('ACP connection failed');
+  await expect.poll(async()=>{try{return (await events()).some(e=>e.type==='initialize');}catch{return false;}}).toBe(true);
+  const pid=Number((await events())[0]!.pid);
+  await executor.close();await rejected;
+  expect(executor.reports()).toEqual([]);
+  await expect.poll(()=>{try{process.kill(pid,0);return false;}catch{return true;}}).toBe(true);
+});
+
+it('shares public replies only, preserves the agent working environment, and does not offer replacement tools',async()=>{
+  await writeFile(join(root,'user-capability.txt'),'Existing harness capability');
+  const output:string[]=[];
+  const result=await executor.execute(work('fixture:read'),new AbortController().signal,async text=>{output.push(text);},noFiles);
+  expect(result.text).toBe('Existing harness capability');expect(output.join('')).toBe(result.text);
+  expect(JSON.stringify(result)).not.toContain('PRIVATE_');
+  expect((await events())[0]?.capabilities).toEqual({});
+});
+it('keeps room conversations separate and supplies new shared messages on subsequent turns',async()=>{
+  const first=work();await executor.execute(first,new AbortController().signal,async()=>{},noFiles);
+  const next={...first,lease:{...first.lease,runId:randomUUID()},context:{...first.context,uptoSeq:2,messages:[...first.context.messages,{...first.context.messages[0]!,id:randomUUID(),seq:2,body:'Second turn'}]}};
+  await executor.execute(next,new AbortController().signal,async()=>{},noFiles);
+  await executor.execute(work('Different room'),new AbortController().signal,async()=>{},noFiles);
+  const records=await events();expect(records.filter(e=>e.type==='session')).toHaveLength(2);
+  const prompts=records.filter(e=>e.type==='prompt');expect(prompts[0]?.sessionId).toBe(prompts[1]?.sessionId);expect(prompts[2]?.sessionId).not.toBe(prompts[0]?.sessionId);
+  expect(String(prompts[1]?.input)).not.toContain('"body":"Hello"');expect(String(prompts[1]?.input)).toContain('Second turn');
+});
+it('uses the scoped MCP invitation tool and rejects invitations in a human-led room',async()=>{
+  const result=await executor.execute(work('fixture:invite'),new AbortController().signal,async()=>{},noFiles);
+  expect(result.replyRequests).toEqual([{type:'request_reply',target:'peer',reason:'Please check this response.'}]);
+  const result2=await executor.execute({...work('fixture:invite'),collaborative:false},new AbortController().signal,async()=>{},noFiles);
+  expect(result2.replyRequests).toEqual([]);
+});
+it('forwards permission choices without automatically allowing tools',async()=>{
+  const result=await executor.execute(work('fixture:permission'),new AbortController().signal,async()=>{},noFiles);
+  expect(result.text).toBe('Not approved');
+  const decision=(await events()).find(e=>e.type==='permission');expect(decision?.decision).toEqual({outcome:{outcome:'cancelled'}});
+});
+it('cancels a running turn and does not silently retry it',async()=>{
+  const controller=new AbortController();let emitted=false;
+  const result=executor.execute(work('fixture:wait'),controller.signal,async()=>{emitted=true;controller.abort();},noFiles);
+  await expect(result).rejects.toThrow('ACP turn failed or cancelled');expect(emitted).toBe(true);
+  expect((await events()).filter(e=>e.type==='prompt')).toHaveLength(1);
+});
+it('passes images without importing external credentials or unshared files',async()=>{
+  const value=work();const bytes=Buffer.from('Synthetic image bytes');
+  value.context.messages[0]!.attachments=[{id:randomUUID(),roomId:value.roomId,messageId:value.context.messages[0]!.id,direction:'in',filename:'image.png',mediaType:'image/png',size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),createdAt:new Date().toISOString()}];
+  await executor.execute(value,new AbortController().signal,async()=>{},async id=>{expect(id).toBe(value.context.messages[0]!.attachments[0]!.id);return bytes;});
+  expect((await events()).find(e=>e.type==='prompt')?.image).toBe(true);
+});
+it('accepts only local operator commands and rejects model, credential and environment overrides',async()=>{
+  const connection=join(root,'connection.json');await writeFile(connection,JSON.stringify(config.connection),{mode:0o600});
+  const input={connectionFile:connection,agents:config.agents};const file=join(root,'acp.json');
+  await writeFile(file,JSON.stringify(input),{mode:0o600});expect(loadAcpConfig(file).agents[0]?.cwd).toBe(root);
+  for(const forbidden of [{model:'replacement'},{authFile:'/must/not/read'},{env:{API_KEY:'must-not-load'}},{permissionMode:'bypassPermissions'}]) {
+    await writeFile(file,JSON.stringify({...input,agents:[{...config.agents[0],...forbidden}]}));
+    expect(()=>loadAcpConfig(file)).toThrow('Invalid ACP connection configuration');
+  }
+});
+
+it('identifies the queued trigger even when a later human message is already in room history',async()=>{
+  const value=work('Original request');value.context.uptoSeq=2;
+  value.context.messages.push({...value.context.messages[0]!,id:randomUUID(),seq:2,body:'Later different request'});
+  await executor.execute(value,new AbortController().signal,async()=>{},noFiles);
+  const input=String((await events()).find(e=>e.type==='prompt')?.input);
+  expect(input).toContain(`Respond to triggering message ${value.context.triggerMessageId} (sequence 1)`);
+  expect(input).toContain(`"id":"${value.context.messages[1]!.id}"`);
+});
+it('includes bounded text directly and omits over-budget attachments without downloading them',async()=>{
+  const value=work();const bytes=Buffer.from('Visible text without a filesystem tool');
+  const file={id:randomUUID(),roomId:value.roomId,messageId:value.context.triggerMessageId,direction:'in' as const,filename:'note.txt',mediaType:'text/plain',size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),createdAt:new Date().toISOString()};
+  value.context.messages[0]!.attachments=[file,{...file,id:randomUUID(),filename:'large.txt',size:20*1024*1024}];
+  const downloaded:string[]=[];
+  await executor.execute(value,new AbortController().signal,async()=>{},async id=>{downloaded.push(id);return bytes;});
+  expect(downloaded).toEqual([file.id]);const input=String((await events()).find(e=>e.type==='prompt')?.input);
+  expect(input).toContain('Visible text without a filesystem tool');expect(input).toContain('was not delivered');
+});
+it('serializes concurrent permission decisions so one answer cannot approve two operations',async()=>{
+  const asked:string[]=[];const answers:Array<(response:Awaited<ReturnType<PermissionHandler>>)=>void>=[];
+  const handler=serializePermissions(async request=>{asked.push(request.toolCall.toolCallId);return new Promise(resolve=>answers.push(resolve));});
+  const request={sessionId:'fixture',toolCall:{toolCallId:'first'},options:[{optionId:'yes',name:'Allow',kind:'allow_once' as const}]};
+  const first=handler(request,new AbortController().signal);
+  const second=handler({...request,toolCall:{toolCallId:'second'}},new AbortController().signal);
+  await Promise.resolve();expect(asked).toEqual(['first']);
+  answers[0]!({outcome:{outcome:'selected',optionId:'yes'}});await first;await Promise.resolve();
+  expect(asked).toEqual(['first','second']);answers[1]!({outcome:{outcome:'cancelled'}});
+  expect(await second).toEqual({outcome:{outcome:'cancelled'}});
+});
+it('rejects stale-turn, cross-target and unauthenticated room-tool calls',async()=>{
+  const tools=new RoomTools();await tools.start();const value=work();tools.begin(value);
+  const send=(body:object,token=tools.token)=>fetch(tools.url,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify(body)});
+  const request={type:'request_reply',turnId:value.lease.runId,target:'peer',reason:'Synthetic invitation'};
+  try {
+    expect((await send(request,'wrong')).status).toBe(403);
+    expect((await send({...request,turnId:randomUUID()})).status).toBe(400);
+    expect((await send({...request,target:'not-in-room'})).status).toBe(400);
+    expect((await send(request)).status).toBe(200);expect(tools.end()).toHaveLength(1);
+    expect((await send(request)).status).toBe(409);
+  } finally {await tools.close();}
+});

@@ -1,0 +1,41 @@
+import { RunnerClient } from '@synauta/runner';
+import { loadAcpConfig } from './config.js';
+import { AcpExecutor } from './adapter.js';
+import { terminalPermission } from './permissions.js';
+import {mkdir, lstat, writeFile, rm} from 'node:fs/promises';
+import {join} from 'node:path';
+export { AcpExecutor } from './adapter.js';
+export { loadAcpConfig } from './config.js';
+
+export async function runAcp(file: string, check = false) {
+  const config = loadAcpConfig(file);
+  const root = config.connection.stateDirectory;
+  let lock: string | undefined;
+  if (!check) {
+    await mkdir(root, {recursive: true, mode: 0o700});
+    const stat = await lstat(root);
+    if (!stat.isDirectory() || stat.mode & 0o077) throw new Error('ACP state directory must be private');
+    const path = join(root, 'acp.lock');
+    try {await mkdir(path, {mode: 0o700});} catch {throw new Error('ACP state is locked. Check for an active connection before removing a stale acp.lock directory.');}
+    lock = path;
+  }
+  const executor = new AcpExecutor(config, terminalPermission);
+  const client = new RunnerClient(config.connection, executor);
+  let stopped = false;
+  const stop = () => {stopped = true; client.stop(); void executor.close();};
+  process.once('SIGINT', stop); process.once('SIGTERM', stop);
+  try {
+    if (lock) await writeFile(join(lock, 'process.json'), JSON.stringify({pid: process.pid, startedAt: new Date().toISOString()}), {flag: 'wx', mode: 0o600});
+    await executor.start();
+    if (stopped) return;
+    if (check) {console.info(JSON.stringify(executor.reports(), null, 2)); return;}
+    await client.register();
+    if (stopped) return;
+    console.info('ACP agents connected. Keep this terminal open for agent permission requests. Press Ctrl+C to disconnect.');
+    await client.run();
+  } finally {
+    client.stop(); await executor.close();
+    if (lock) await rm(lock, {recursive: true});
+    process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop);
+  }
+}
