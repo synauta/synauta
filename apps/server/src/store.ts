@@ -210,7 +210,14 @@ export class RoomStore {
         WHERE p.room_id=$1 AND p.handle=$2 AND p.enabled AND t.enabled AND t.adapter='external-agent' AND t.owner_id=$3`, [room.id, pending.request.target, this.ownerId])).rows[0];
       if (!seat) { await this.event(client, pending.parentId, 'reply_request_rejected', {target: pending.request.target, code: 'participant_unavailable'}); continue; }
       const count = root.state.followups++;
-      const run = await this.enqueue(client, String(room.id), seat.id, pending.triggerId, chainId, `followup:${pending.parentId}:${root.state.startedAt}:${count}`, pending.parentId);
+      const source = (await client.query<{handle: string}>(`SELECT p.handle FROM runs r JOIN room_participants p ON p.id=r.participant_id
+        WHERE r.id=$1 AND r.room_id=$2`, [pending.parentId, room.id])).rows[0]!;
+      // The tool's reason may be absent from the public reply. Keep it visible
+      // in room history and pin it as the invited participant's trigger.
+      const invitation = await this.append(client, String(room.id), 'system', 'System',
+        `Participant @${source.handle} requested a reply from @${pending.request.target}:\n\n${pending.request.reason}`,
+        {replyTo: pending.triggerId, runId: pending.parentId});
+      const run = await this.enqueue(client, String(room.id), seat.id, invitation.id, chainId, `followup:${pending.parentId}:${root.state.startedAt}:${count}`, pending.parentId);
       await this.event(client, run.id, 'reply_requested', {target: pending.request.target, reason: pending.request.reason});
     }
     await this.saveChain(client, root.id, root.state);
