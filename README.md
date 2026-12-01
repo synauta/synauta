@@ -66,3 +66,5 @@ Read [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md), the [public repos
 [Apache License 2.0](LICENSE).
 
 Remote login preparation and the remaining Rev 2 acceptance work are described in [remote authentication](docs/remote-authentication.md).
+
+Optional browser notifications, private VAPID setup and remaining phone checks are described in [notifications](docs/notifications.md) and the [notification verification record](docs/verification/notifications.md).

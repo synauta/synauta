@@ -19,4 +19,6 @@ export async function databaseReady(pool: Pool): Promise<void> {
   await pool.query('SELECT id FROM runs LIMIT 0');
   await pool.query('SELECT passkeys FROM owners LIMIT 0');
   await pool.query('SELECT id FROM attachments LIMIT 0');
+  await pool.query('SELECT id FROM push_subscriptions LIMIT 0');
+  await pool.query('SELECT id FROM push_deliveries LIMIT 0');
 }

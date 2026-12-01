@@ -23,3 +23,8 @@
 .runner-card > small { display: block; overflow-wrap: anywhere; }
 .runner-card > div { display: flex; flex-wrap: wrap; gap: 12px; }
 .settings-form > form { display: grid; gap: 14px; }
+/* Notification preferences use the same spacing as the other dialog forms. */
+.notification-settings { padding: 0 24px 20px; }
+.notification-settings p { line-height: 1.5; margin: 0 0 16px; }
+.notification-settings p:first-child { margin-top: 4px; }
+.notification-settings > button { margin-bottom: 16px; }

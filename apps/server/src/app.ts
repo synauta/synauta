@@ -17,9 +17,11 @@ import { registerWeb } from './web-routes.js';
 import type { RunStreams } from './live.js';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { HTTPException } from 'hono/http-exception';
+import type { PushService } from './push.js';
+import { registerPush } from './push-routes.js';
 
-export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; providers?: Providers; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; credentials?: CredentialStore; authFetch?: typeof fetch; attachments?: AttachmentService }
-export function createApp({ownerToken, ready, store, providers = new Map(), publicOrigin = 'http://localhost', streams, webRoot, loginConfig, credentials, authFetch, attachments}: AppDependencies) {
+export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; providers?: Providers; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; credentials?: CredentialStore; authFetch?: typeof fetch; attachments?: AttachmentService; push?: PushService }
+export function createApp({ownerToken, ready, store, providers = new Map(), publicOrigin = 'http://localhost', streams, webRoot, loginConfig, credentials, authFetch, attachments, push}: AppDependencies) {
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
   const runners = store ? new RunnerStore(store, streams, attachments) : undefined;
   const auth = new BrowserAuth(ownerToken, publicOrigin);
@@ -64,6 +66,7 @@ export function createApp({ownerToken, ready, store, providers = new Map(), publ
   app.openAPIRegistry.registerComponent('securitySchemes', 'ownerBearer', {type: 'http', scheme: 'bearer'});
   registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, credentials, authFetch);
   registerWeb(app, auth, {store, providers, ownerToken, streams});
+  if (push) registerPush(app, push);
   if (attachments) registerAttachments(app, attachments);
   if (runners) registerRunners(app, runners);
   if (store) registerRooms(app, store, providers);

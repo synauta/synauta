@@ -50,11 +50,13 @@ services:
       OWNER_TOKEN_FILE: /run/secrets/owner-token
       MODEL_PROVIDERS_FILE: /run/synauta-providers/providers.json
       AUTH_CONFIG_FILE: /run/synauta-auth/auth.json
+      PUSH_CONFIG_FILE: "${PUSH_CONFIG_FILE:-}"
       ATTACHMENTS_DIR: /var/lib/synauta/attachments
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set the exact browser origin}
     volumes:
       - ./.local/providers:/run/synauta-providers:ro
       - ./.local/auth:/run/synauta-auth:ro
+      - ./.local/push:/run/synauta-push:ro
       - ./.local/attachments:/var/lib/synauta/attachments:rw
     secrets: [database-password, owner-token]
     ports: ["127.0.0.1:${SYNAUTA_PORT:?Set a loopback port}:18790"]

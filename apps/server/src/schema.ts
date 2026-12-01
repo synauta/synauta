@@ -76,3 +76,22 @@ export const nativeSessions = pgTable('native_sessions', {
   ownerId: uuid('owner_id').notNull().references(() => owners.id), runnerId: uuid('runner_id').notNull().references(() => runners.id),
   providerSessionId: text('provider_session_id').notNull(), deliveredUptoSeq: integer('delivered_upto_seq').notNull()
 });
+
+// Push endpoints and subscription keys are private capability data, never public API output.
+export const pushSubscriptions = pgTable('push_subscriptions', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  endpointHash: text('endpoint_hash').notNull().unique(), endpoint: text('endpoint').notNull(),
+  p256dh: text('p256dh').notNull(), auth: text('auth').notNull(), publicKey: text('public_key').notNull(),
+  generation: uuid('generation').defaultRandom().notNull(),
+  expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
+}, t => [index('push_subscriptions_owner').on(t.ownerId)]);
+export const pushDeliveries = pgTable('push_deliveries', {
+  id: uuid('id').defaultRandom().primaryKey(), subscriptionId: uuid('subscription_id').notNull().references(() => pushSubscriptions.id, {onDelete: 'cascade'}),
+  eventId: uuid('event_id').notNull().references(() => runEvents.id), roomId: uuid('room_id').notNull().references(() => rooms.id),
+  kind: text('kind').notNull(), state: text('state').default('pending').notNull(), attempts: integer('attempts').default(0).notNull(),
+  availableAt: timestamp('available_at', {withTimezone: true}).defaultNow().notNull(), leaseUntil: timestamp('lease_until', {withTimezone: true}),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
+}, t => [uniqueIndex('push_delivery_once').on(t.subscriptionId,t.eventId), index('push_delivery_ready').on(t.state,t.availableAt),
+  check('push_delivery_kind', sql`${t.kind} IN ('succeeded','chain_paused','failed','interrupted')`),
+  check('push_delivery_state', sql`${t.state} IN ('pending','sending','sent','failed')`),
+  check('push_delivery_attempts', sql`${t.attempts} BETWEEN 0 AND 6`)]);
