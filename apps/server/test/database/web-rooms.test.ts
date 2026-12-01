@@ -36,6 +36,28 @@ async function reply(requests: z.infer<typeof ReplyRequest>[] = [], costUsd: num
 }
 
 describe('Web room controls and bounded collaboration', () => {
+  it('delivers the structured invitation reason as the follow-up trigger exactly once', async () => {
+    const {room} = await setup();
+    await store.postMessage(room.id, '@alpha Review the proposal', 'invitation');
+    const first = (await store.claim())!;
+    const reason = 'Check the rollback plan and explain whether it preserves pending work.';
+    const outcome = {status: 'succeeded' as const, text: 'My initial review is complete.', replyRequests: [{...request(), reason}]};
+    await store.finish(first, outcome);
+    await store.finish(first, outcome);
+    const second = (await store.claim())!;
+    expect(second.handle).toBe('beta');
+    expect(second.run.parentRunId).toBe(first.run.id);
+    const trigger = second.context.messages.find(message => message.id === second.context.triggerMessageId);
+    expect(trigger?.body).toContain(reason);
+    expect(trigger?.body).toContain('@alpha');
+    expect(trigger?.body).toContain('@beta');
+    expect(second.context.messages.some(message => message.body === outcome.text)).toBe(true);
+    const history = (await store.history(room.id)).messages;
+    const invitation = history.filter(message => message.body.includes(reason));
+    expect(invitation).toHaveLength(1);
+    expect(invitation[0]).toMatchObject({id: second.run.triggerMessageId, authorKind: 'system', replyTo: history.find(message => message.body === outcome.text)!.id, runId: first.run.id});
+    expect(await store.listRuns(room.id)).toHaveLength(2);
+  });
   it('caps chained replies at three, persists the pause across restart, and continues only once per key', async () => {
     const {room} = await setup();
     const accepted = await store.postMessage(room.id, '@alpha Begin', 'start');
@@ -47,7 +69,9 @@ describe('Web room controls and bounded collaboration', () => {
     const chain = accepted.runs[0]!.chainId;
     await Promise.all([store.continueChain(room.id, chain, 'continue-once'), store.continueChain(room.id, chain, 'continue-once')]);
     expect(await store.listRuns(room.id)).toHaveLength(5);
-    await reply();
+    const continued = await reply();
+    expect(continued.context.messages.find(message => message.id === continued.context.triggerMessageId)?.body).toContain(request().reason);
+    expect((await store.history(room.id)).messages.filter(message => message.body.includes(request().reason))).toHaveLength(4);
     expect((await store.listChains(room.id))[0]?.status).toBe('completed');
     expect((await pool.query("SELECT id FROM run_events WHERE run_id=$1 AND type='chain_continued'", [accepted.runs[0]!.id])).rowCount).toBe(1);
   });
@@ -65,10 +89,12 @@ describe('Web room controls and bounded collaboration', () => {
     await store.postMessage(first.room.id, '@alpha Begin', 'human');
     expect((await reply([request()])).collaborative).toBe(false);
     expect(await store.listRuns(first.room.id)).toHaveLength(1);
+    expect((await store.history(first.room.id)).messages.some(message => message.body.includes(request().reason))).toBe(false);
     const second = await setup();
     await store.postMessage(second.room.id, '@alpha Begin', 'collaborative');
     await reply([request('missing'), request('all')]);
     expect(await store.listRuns(second.room.id)).toHaveLength(1);
+    expect((await store.history(second.room.id)).messages.some(message => message.body.includes(request().reason))).toBe(false);
     expect((await store.listChains(second.room.id))[0]?.status).toBe('completed');
   });
   it('keeps a chain allowance snapshot and applies edited limits only to new or explicitly continued work', async () => {
