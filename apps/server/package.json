@@ -21,10 +21,12 @@
     "@synauta/contracts": "workspace:*",
     "drizzle-orm": "0.45.4",
     "hono": "4.13.23",
-    "pg": "8.23.1"
+    "pg": "8.23.1",
+    "web-push": "4.0.0"
   },
   "devDependencies": {
     "@types/pg": "8.23.1",
+    "@types/web-push": "3.6.4",
     "drizzle-kit": "0.31.11"
   }
 }

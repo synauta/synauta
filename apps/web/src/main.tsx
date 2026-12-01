@@ -10,11 +10,13 @@ import { InstallApp, NetworkStatus } from './install.js';
 import { AttachmentList, saveBlob } from './attachments.js';
 import { RunnerSettings } from './runners.js';
 import { Login, Passkeys } from './auth.js';
+import { Notifications, PushSync } from './notifications.js';
+import { signOutWithPush, notificationRoom } from './push-client.js';
 import type { Session } from './auth.js';
 import './style.css';
 
 type RoomState = {room: Room; participants: RoomParticipant[]; runs: Run[]; chains: Chain[]};
-type Panel = 'room' | 'settings' | 'models' | 'participant' | 'security' | 'runners' | null;
+type Panel = 'room' | 'settings' | 'models' | 'participant' | 'security' | 'runners' | 'notifications' | null;
 const time = (date: string) => new Date(date).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
 const label = (value: string) => value.replaceAll('_', ' ');
 function Mark() { return <svg className="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 7h10v10H5zM17 15h10v10H17z" fill="currentColor"/><path d="M17 7h10v6H17zM5 19h10v6H5z" fill="currentColor" opacity=".4"/></svg>; }
@@ -63,10 +65,20 @@ function App() {
     window.addEventListener('synauta:unauthorized', expired);
     return () => window.removeEventListener('synauta:unauthorized', expired);
   }, []);
+  useEffect(() => {
+    const open = () => { const id = notificationRoom(window.location.hash); if (id) { setSelected(id); setMobileRooms(false); } };
+    const message = (event: MessageEvent<unknown>) => {
+      const data = event.data;
+      if (data && typeof data === 'object' && 'type' in data && data.type === 'synauta:open-room' && 'roomId' in data && typeof data.roomId === 'string' && notificationRoom('#room=' + data.roomId)) { setSelected(data.roomId); setMobileRooms(false); window.location.hash = 'room=' + data.roomId; }
+    };
+    window.addEventListener('hashchange', open); navigator.serviceWorker?.addEventListener('message', message);
+    return () => { window.removeEventListener('hashchange', open); navigator.serviceWorker?.removeEventListener('message', message); };
+  }, []);
   async function refresh() {
     const [newRooms, newModels, refs] = await Promise.all([api<Room[]>('/v1/rooms'), api<Model[]>('/v1/models'), api<string[]>('/v1/providers')]);
     setRooms(newRooms); setModels(newModels); setProviders(refs);
-    setSelected(current => current ?? newRooms.find(room => room.status === 'active')?.id ?? newRooms[0]?.id ?? null);
+    const target = notificationRoom(window.location.hash);
+    setSelected(current => target && newRooms.some(room => room.id === target) ? target : current ?? newRooms.find(room => room.status === 'active')?.id ?? newRooms[0]?.id ?? null);
   }
   useEffect(() => { if (session) void refresh().catch(e => setError(errorText(e))); }, [session]);
   useEffect(() => {
@@ -162,8 +174,8 @@ function App() {
       <button className="primary new-room" onClick={() => setPanel('room')}>+ New room</button>
       <label className="search"><span className="sr-only">Find a room</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Find a room"/></label>
       <div className="sidebar-heading"><span>Rooms</span><button className="text-button" onClick={() => void action(refresh)}>Refresh</button></div>
-      <nav aria-label="Rooms">{filtered.map(item => <button key={item.id} className={`room-link ${item.id === selected ? 'selected' : ''}`} onClick={() => { setSelected(item.id); setMobileRooms(false); }}><span className="room-symbol">#</span><span>{item.title}<small>{item.status === 'archived' ? 'Archived' : item.paused ? 'Paused' : item.mode === 'collaborative' ? 'Collaborative' : 'Human-led'}</small></span></button>)}{!filtered.length && <p className="sidebar-empty">Your next conversation starts here.</p>}</nav>
-      <div className="sidebar-bottom"><InstallApp/><label className="check"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)}/> Show archived</label><button className="sidebar-tool" onClick={() => setPanel('models')}>Model library <span>{models.length}</span></button><button className="sidebar-tool" onClick={() => setPanel('runners')}>Runners and agents</button><button className="sidebar-tool" onClick={() => setPanel('security')}>Passkeys</button><div className="owner"><span className="avatar owner-avatar">Y</span><span>You<small>Workspace owner</small></span><button className="text-button" onClick={() => void action(async () => { await api('/auth/logout', 'POST'); setSession(null); setCsrf(''); })}>Sign out</button></div></div>
+      <nav aria-label="Rooms">{filtered.map(item => <button key={item.id} className={`room-link ${item.id === selected ? 'selected' : ''}`} onClick={() => { setSelected(item.id); window.location.hash = 'room=' + item.id; setMobileRooms(false); }}><span className="room-symbol">#</span><span>{item.title}<small>{item.status === 'archived' ? 'Archived' : item.paused ? 'Paused' : item.mode === 'collaborative' ? 'Collaborative' : 'Human-led'}</small></span></button>)}{!filtered.length && <p className="sidebar-empty">Your next conversation starts here.</p>}</nav>
+      <div className="sidebar-bottom"><PushSync/><InstallApp/><button className="sidebar-tool" onClick={() => setPanel('notifications')}>Notifications</button><label className="check"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)}/> Show archived</label><button className="sidebar-tool" onClick={() => setPanel('models')}>Model library <span>{models.length}</span></button><button className="sidebar-tool" onClick={() => setPanel('runners')}>Runners and agents</button><button className="sidebar-tool" onClick={() => setPanel('security')}>Passkeys</button><div className="owner"><span className="avatar owner-avatar">Y</span><span>You<small>Workspace owner</small></span><button className="text-button" onClick={() => void action(async () => { const removed = await signOutWithPush(); setSession(null); setCsrf(''); if (!removed) setError('Signed out. Notification cleanup was incomplete; turn off notifications in your browser settings.'); })}>Sign out</button></div></div>
     </aside>
     <main className="room-main">
       <header className="room-header"><button className="mobile-only icon-button" aria-label="Open rooms" onClick={() => setMobileRooms(true)}>☰</button><div><div className="eyebrow">SHARED CONVERSATION</div><h1>{room?.title ?? (selected ? 'Opening room…' : 'A place to think together')}</h1></div><div className="header-actions">{room && <><span className={`connection ${connection}`} role="status">{connection === 'live' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Reconnecting'}</span><button onClick={() => void action(exportRoom)} disabled={busy}>Export</button><button onClick={() => setPanel('settings')}>Room settings</button><button className="seats-toggle" onClick={() => setShowSeats(!showSeats)}>Participants</button></>}</div></header>
@@ -191,6 +203,7 @@ function App() {
     {panel === 'room' && <Modal title="Create a room" close={() => setPanel(null)}><RoomForm save={async value => { const created = await api<Room>('/v1/rooms', 'POST', value); await refresh(); setSelected(created.id); setPanel(null); }}/></Modal>}
     {panel === 'settings' && room && <Modal title="Room settings" close={() => setPanel(null)}><RoomForm room={room} save={async value => { await api(`/v1/rooms/${room.id}`, 'PATCH', value); await refresh(); setPanel(null); }}/></Modal>}
     {panel === 'runners' && <Modal title="Runners and agents" close={() => setPanel(null)}><RunnerSettings changed={refresh}/></Modal>}
+    {panel === 'notifications' && <Modal title="Notifications" close={() => setPanel(null)}><Notifications/></Modal>}
     {panel === 'security' && <Modal title="Passkeys" close={() => setPanel(null)}><Passkeys/></Modal>}
     {panel === 'models' && <Modal title="Model library" close={() => setPanel(null)}><ModelForm models={models} providers={providers} update={async (id, patch) => { await api(`/v1/models/${id}`, 'PATCH', patch); await refresh(); }} save={async value => { await api('/v1/models', 'POST', value); await refresh(); }}/></Modal>}
     {panel === 'participant' && selected && <Modal title="Add a participant" close={() => setPanel(null)}><ParticipantForm models={models} nextPosition={(state?.participants.at(-1)?.position ?? -10) + 10} save={async value => { await api(`/v1/rooms/${selected}/participants`, 'POST', value); setPanel(null); }} openModels={() => setPanel('models')}/></Modal>}

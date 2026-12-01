@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { enqueuePush } from './push.js';
 import type { Pool, PoolClient } from 'pg';
 import { MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView } from '@synauta/contracts';
 import type { Limits, LimitsInput, Message, Model, Room, RoomParticipant, Run, Chain, Mode, RoomUpdate, SeatUpdate, ReplyRequest, Completion } from '@synauta/contracts';
@@ -39,7 +40,8 @@ export class RoomStore {
     return result.rows[0];
   }
   private async event(client: PoolClient, runId: string, type: string, payload: object = {}) {
-    await client.query('INSERT INTO run_events(run_id,type,payload) VALUES ($1,$2,$3)', [runId, type, JSON.stringify(payload)]);
+    const event = await client.query<{id: string}>('INSERT INTO run_events(run_id,type,payload) VALUES ($1,$2,$3) RETURNING id', [runId, type, JSON.stringify(payload)]);
+    await enqueuePush(client, event.rows[0]!.id, runId, type);
   }
   private async append(client: PoolClient, roomId: string, authorKind: 'human' | 'participant' | 'system', author: string, body: string, options: {replyTo?: string; runId?: string; late?: boolean; key?: string; hash?: string} = {}): Promise<Message> {
     const next = await client.query<{next_seq: number}>('UPDATE rooms SET next_seq=next_seq+1 WHERE id=$1 RETURNING next_seq', [roomId]);
@@ -324,6 +326,7 @@ export class RoomStore {
         const instances = runner.instances as {id: string; capabilities: {readOnlyEnforced: boolean}}[];
         if (!room.repository_binding_id || !(runner.repository_bindings as {id:string}[]).some(b=>b.id===room.repository_binding_id) || !instances.find(i => i.id === model.id)?.capabilities.readOnlyEnforced) {
           await client.query("UPDATE runs SET status='failed',error_code='repository_unavailable',finished_at=now() WHERE id=$1", [queued.id]);
+          await this.event(client, String(queued.id), 'failed', {code: 'repository_unavailable'});
           await this.append(client, String(room.id), 'system', 'System', 'Run failed: repository_unavailable.', {runId: String(queued.id)});
           await this.cancelSiblings(client, String(queued.chain_id));
           const blocked = await this.chain(client, String(queued.chain_id), room);
