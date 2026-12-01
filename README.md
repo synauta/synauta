@@ -4,7 +4,7 @@
 
 Synauta is the product; Rooms is its first shared-conversation feature, a self-hosted place for a human, models and independent agents to discuss a shared problem. Development follows the [Rooms v0.1 specification](docs/specs/rooms-v0.1.md), one milestone at a time.
 
-Current development milestone: **v0.0.3 Web**. Browser login, persistent rooms, model participants, streamed replies, bounded collaboration, Stop/Pause and Markdown export are implemented. Native agent runners arrive in v0.0.4. See [verification status](docs/verification/v0.0.3.md). The current development branch also adds [image/file input and installable-app preparation](docs/attachments-and-installation.md); remote-device acceptance remains pending.
+Current development milestone: **v0.0.4 Agents**. Synauta provides browser rooms, model participants, image/file messages, bounded collaboration and native Claude/Codex participants through outbound runners. Native repository agents currently require macOS and inspect committed snapshots with enforced read-only access. See the [runner guide](docs/runners.md), [verification status](docs/verification/v0.0.4.md) and [attachment/installable-app guide](docs/attachments-and-installation.md).
 
 ## Start Rooms
 
@@ -50,7 +50,8 @@ For a local non-container process, provision an empty PostgreSQL database, set `
 | `apps/web` | React browser interface, built and served by the same server |
 | `apps/server` | Hono service, configuration, PostgreSQL schema and migrations |
 | `packages/contracts` | Shared Zod wire schemas and provider-neutral adapter interface |
-| `packages/cli` | Authenticated model-room CLI |
+| `packages/cli` | Authenticated room/runner CLI |
+| `packages/runner` | Independent HTTP runner and native/model adapters |
 | `packages/sdk-spike` | Development-only SDK transport experiments |
 | `docs/adr` | Accepted architecture decisions |
 | `docs/verification` | Milestone evidence and limitations |

@@ -4,7 +4,7 @@ import { Claim, CompletePost, ContextRange, EventPost, Participant, ReplyRequest
 const runId = '4fc7adba-1732-4b3f-a875-27685de9c1e2';
 describe('v1 wire contracts', () => {
   it('accepts round-tripped fenced completion and rejects invalid terminal states', () => {
-    const wire = {runId, fencingToken: 1, status: 'succeeded', text: 'Example', nativeSession: null, usage: null};
+    const wire = {runId, fencingToken: 1, status: 'succeeded', text: 'Example', nativeSession: null, usage: null, resumed: false, replyRequests: [], attachmentIds: []};
     expect(CompletePost.parse(JSON.parse(JSON.stringify(wire)))).toEqual(wire);
     for (const patch of [{fencingToken: 0}, {status: 'running'}, {secret: 'not-a-real-secret'}, {usage: {costUsd: -1}}]) {
       expect(CompletePost.safeParse({...wire, ...patch}).success).toBe(false);

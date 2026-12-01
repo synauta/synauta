@@ -14,13 +14,14 @@ export const participantTemplates = pgTable('participant_templates', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   imageInput: boolean('image_input').default(false).notNull(), fileInput: boolean('file_input').default(false).notNull(),
   name: text('name').notNull(), kind: text('kind').default('model').notNull(), adapter: text('adapter').default('openai-compatible').notNull(),
+  executionTarget: text('execution_target').default('server').notNull(),
   providerRef: text('provider_ref').notNull(), model: text('model').notNull(), enabled: boolean('enabled').default(true).notNull(), estimatedRunCostUsd: numeric('estimated_run_cost_usd', {precision: 18, scale: 8})
-}, t => [check('model_only_templates', sql`${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible'`)]);
+}, t => [check('template_adapter_kind', sql`(${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible') OR (${t.kind} = 'agent' AND ${t.adapter} IN ('claude-agent','codex') AND ${t.executionTarget} <> 'server')`)]);
 export const rooms = pgTable('rooms', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
   status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
-  summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
+  repositoryBindingId: uuid('repository_binding_id'), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
 export const roomParticipants = pgTable('room_participants', {
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id),
@@ -37,6 +38,7 @@ export const runs = pgTable('runs', {
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id), participantId: uuid('participant_id').notNull().references(() => roomParticipants.id),
   triggerMessageId: uuid('trigger_message_id').notNull().references(() => messages.id), chainId: uuid('chain_id').notNull(), parentRunId: uuid('parent_run_id'),
   idempotencyKey: text('idempotency_key').notNull().unique(), queueSeq: integer('queue_seq').notNull(), status: text('status').default('queued').notNull(),
+  deadlineAt: timestamp('deadline_at', {withTimezone:true}), runnerId: uuid('runner_id'), claimRequestId: uuid('claim_request_id'), completionHash: text('completion_hash'), runnerEventSeq: integer('runner_event_seq').default(0).notNull(), runnerCapabilities: jsonb('runner_capabilities'),
   contextFromSeq: integer('context_from_seq'), contextUptoSeq: integer('context_upto_seq'), contextSnapshot: jsonb('context_snapshot'),
   leaseExpiresAt: timestamp('lease_expires_at', {withTimezone: true}), fencingToken: integer('fencing_token').default(0).notNull(),
   usage: jsonb('usage'), metering: text('metering').default('unmetered').notNull(), errorCode: text('error_code'), resultMessageId: uuid('result_message_id'),
@@ -52,12 +54,25 @@ export const runEvents = pgTable('run_events', {
 export const attachments = pgTable('attachments', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').notNull().references(() => rooms.id), messageId: uuid('message_id').references(() => messages.id),
+  runId: uuid('run_id').references(() => runs.id), uploadKey: uuid('upload_key'),
   direction: text('direction').default('in').notNull(), filename: text('filename').notNull(), mediaType: text('media_type').notNull(),
   size: integer('size').notNull(), sha256: text('sha256'), storageKey: uuid('storage_key').notNull().unique(),
   state: text('state').default('uploading').notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
-}, t => [index('attachments_message').on(t.messageId), index('attachments_owner').on(t.ownerId),
+}, t => [uniqueIndex('attachments_run_upload').on(t.runId,t.uploadKey), index('attachments_message').on(t.messageId), index('attachments_owner').on(t.ownerId),
   check('attachment_size', sql`${t.size} >= 0 AND ${t.size} <= 20971520`),
   check('attachment_direction', sql`${t.direction} IN ('in','out')`),
   check('attachment_state', sql`${t.state} IN ('uploading','ready') AND (${t.state} <> 'ready' OR (${t.sha256} IS NOT NULL AND ${t.sha256} ~ '^[a-f0-9]{64}$'))`),
   check('attachment_link_ready', sql`${t.messageId} IS NULL OR ${t.state} = 'ready'`),
   check('attachment_filename', sql`char_length(${t.filename}) BETWEEN 1 AND 255`)]);
+
+export const runners = pgTable('runners', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), name: text('name').notNull(),
+  credentialHash: text('credential_hash').notNull().unique(), previousHash: text('previous_hash'), previousUntil: timestamp('previous_until', {withTimezone: true}),
+  rotatedAt: timestamp('rotated_at', {withTimezone: true}).defaultNow().notNull(), lastHeartbeat: timestamp('last_heartbeat', {withTimezone: true}),
+  status: text('status').default('active').notNull(), instances: jsonb('instances').default([]).notNull(), repositoryBindings: jsonb('repository_bindings').default([]).notNull()
+}, t => [check('runner_status', sql`${t.status} IN ('active','revoked')`)]);
+export const nativeSessions = pgTable('native_sessions', {
+  participantId: uuid('participant_id').primaryKey().references(() => roomParticipants.id), roomId: uuid('room_id').notNull().references(() => rooms.id),
+  ownerId: uuid('owner_id').notNull().references(() => owners.id), runnerId: uuid('runner_id').notNull().references(() => runners.id),
+  providerSessionId: text('provider_session_id').notNull(), deliveredUptoSeq: integer('delivered_upto_seq').notNull()
+});

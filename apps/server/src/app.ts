@@ -1,3 +1,5 @@
+import { RunnerStore } from './runner-store.js';
+import { isRunnerRoute, registerRunners } from './runner-routes.js';
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import { API_VERSION, ROOMS_VERSION, StatusResponse, HealthResponse, ErrorResponse } from '@synauta/contracts';
 import { bodyLimit } from 'hono/body-limit';
@@ -19,8 +21,11 @@ import { HTTPException } from 'hono/http-exception';
 export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; providers?: Providers; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; credentials?: CredentialStore; authFetch?: typeof fetch; attachments?: AttachmentService }
 export function createApp({ownerToken, ready, store, providers = new Map(), publicOrigin = 'http://localhost', streams, webRoot, loginConfig, credentials, authFetch, attachments}: AppDependencies) {
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
+  const runners = store ? new RunnerStore(store, streams, attachments) : undefined;
   const auth = new BrowserAuth(ownerToken, publicOrigin);
   const apiLimit = new RateLimit(600);
+  const machineEvents = new RateLimit(1800);
+  const machineControl = new RateLimit(600);
   const unauthorizedLimit = new RateLimit(60);
   app.use('*', async (c, next) => {
     c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
@@ -30,13 +35,19 @@ export function createApp({ownerToken, ready, store, providers = new Map(), publ
   });
   app.onError((error, c) => error instanceof DomainError ? c.json({error: error.code}, error.status) : error instanceof SyntaxError || error instanceof HTTPException && error.status === 400 ? c.json({error: 'invalid_request'}, 400) : c.json({error: 'internal_error'}, 500));
   app.use('/v1/*', async (c, next) => {
+    if (runners && isRunnerRoute(c.req.method,c.req.path)) {
+      try { await runners.authenticate(c.req.raw); } catch { if (!unauthorizedLimit.allow()) return c.json({error:'rate_limited'},429); return c.json({error:'unauthorized'},401); }
+      if (!(c.req.path.endsWith('/events') ? machineEvents : machineControl).allow()) return c.json({error:'rate_limited'},429);
+      return next();
+    }
     const denied = auth.authorize(c.req.raw);
     if (!(denied ? unauthorizedLimit : apiLimit).allow()) { c.header('Retry-After', '60'); return c.json({error: 'rate_limited'}, 429); }
     if (denied) return c.json({error: denied === 401 ? 'unauthorized' : 'forbidden'}, denied);
     await next();
   });
   const smallBody = bodyLimit({maxSize: 65536, onError: c => c.json({error: 'request_too_large'}, 413)});
-  app.use('/v1/*', (c, next) => attachments && c.req.method === 'POST' && /^\/v1\/rooms\/[a-f0-9-]{36}\/attachments$/.test(c.req.path) ? next() : smallBody(c, next));
+  const runnerBody = bodyLimit({maxSize: 524288, onError:c=>c.json({error:'request_too_large'},413)});
+  app.use('/v1/*', (c, next) => isRunnerRoute(c.req.method,c.req.path) && /\/(events|complete)$/.test(c.req.path) ? runnerBody(c,next) : attachments && c.req.method === 'POST' && (/^\/v1\/rooms\/[a-f0-9-]{36}\/attachments$/.test(c.req.path) || /^\/v1\/runs\/[a-f0-9-]{36}\/files$/.test(c.req.path)) ? next() : smallBody(c, next));
   app.openapi(createRoute({method: 'get', path: '/health/live', responses: {200: {description: 'Process is alive', content: {'application/json': {schema: HealthResponse}}}}}),
     c => c.json({status: 'ok' as const}, 200));
   app.openapi(createRoute({method: 'get', path: '/health/ready', responses: {
@@ -49,11 +60,12 @@ export function createApp({ownerToken, ready, store, providers = new Map(), publ
   app.openapi(createRoute({method: 'get', path: '/v1/status', security: [{ownerBearer: []}], responses: {
     200: {description: 'Implemented milestone', content: {'application/json': {schema: StatusResponse}}},
     401: {description: 'Authentication required', content: {'application/json': {schema: ErrorResponse}}}
-  }}), c => c.json({apiVersion: API_VERSION, version: ROOMS_VERSION, milestone: 'web-rooms' as const}, 200));
+  }}), c => c.json({apiVersion: API_VERSION, version: ROOMS_VERSION, milestone: 'runner-agents' as const}, 200));
   app.openAPIRegistry.registerComponent('securitySchemes', 'ownerBearer', {type: 'http', scheme: 'bearer'});
   registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, credentials, authFetch);
   registerWeb(app, auth, {store, providers, ownerToken, streams});
   if (attachments) registerAttachments(app, attachments);
+  if (runners) registerRunners(app, runners);
   if (store) registerRooms(app, store, providers);
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {

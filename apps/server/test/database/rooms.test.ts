@@ -235,7 +235,7 @@ describe('persistent model rooms on PostgreSQL', () => {
     expect(history.nextAfterSeq).toBe(2); expect(history.hasMore).toBe(true);
     const schema = await (await app.request('/v1/openapi.json', {headers: auth})).json() as {paths: Record<string, unknown>};
     expect(schema.paths).toHaveProperty('/v1/rooms/{id}/messages');
-    expect(schema.paths).not.toHaveProperty('/v1/runs/claim');
+    expect(schema.paths).toHaveProperty('/v1/runs/claim');
   });
   it('supports a real CLI process over authenticated HTTP', async () => {
     const {room} = await roomWithModels();

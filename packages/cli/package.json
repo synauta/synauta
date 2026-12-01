@@ -1,5 +1,19 @@
 {
-  "name":"@synauta/rooms-cli", "version":"0.0.3", "private":true, "type":"module", "files":["dist"],
-  "bin":{"synauta-rooms":"dist/main.js"}, "scripts":{"build":"tsc -b"},
-  "dependencies":{"@synauta/contracts":"workspace:*"}
+  "name": "@synauta/rooms-cli",
+  "version": "0.0.4",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "bin": {
+    "synauta-rooms": "dist/main.js"
+  },
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@synauta/contracts": "workspace:*",
+    "@synauta/runner": "workspace:*"
+  }
 }

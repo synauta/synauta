@@ -36,6 +36,20 @@
       "when": 1796070861185,
       "tag": "0004_complex_tarot",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796083809047,
+      "tag": "0005_dark_jack_flag",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796085316970,
+      "tag": "0006_mean_supernaut",
+      "breakpoints": true
     }
   ]
 }

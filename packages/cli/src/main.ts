@@ -7,8 +7,13 @@ import { EntityId, MessageAccepted, RunView } from '@synauta/contracts';
 const help = `Synauta (Rooms development CLI)
 
   status | providers
+  runner --config FILE
+  runner list
+  runner create --name NAME --credential-out FILE
+  runner rotate --runner ID --credential-out FILE
+  runner revoke --runner ID
   model list
-  model add --name NAME --provider REF --model PROVIDER_MODEL
+  model add --name NAME --provider REF --model PROVIDER_MODEL [--runner ID --adapter KIND]
   room list
   room create --title TITLE
   participant list --room ID
@@ -30,11 +35,12 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     help: {type: 'boolean'}, name: {type: 'string'}, provider: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
+    config:{type:'string'}, runner: {type:'string'}, adapter:{type:'string'}, 'credential-out':{type:'string'}, 'repository-binding':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
   }});
   if (values.help || positionals.length === 0) { console.info(help); return; }
   const required = (key: keyof typeof values) => { const value = values[key]; if (typeof value !== 'string' || !value) throw new Error(`Missing --${key}`); return value; };
-  const id = (key: 'room' | 'run' | 'model') => EntityId.parse(required(key));
+  const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));
+  if(positionals.join(' ')==='runner' && values.config){await (await import('@synauta/runner')).startRunner(required('config'));return;}
   const url = new URL(process.env.SYNAUTA_URL ?? 'http://127.0.0.1:18790');
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !loopback)) throw new Error('Use HTTPS or a loopback URL without embedded credentials');
@@ -73,10 +79,20 @@ async function main() {
   switch (command) {
     case 'status': result = await request('/v1/status'); break;
     case 'providers': result = await request('/v1/providers'); break;
+    case 'runner list': result=await request('/v1/runners'); break;
+    case 'runner create':
+    case 'runner rotate': {
+      const output=required('credential-out');
+      // Reserve the private destination first so issuing a credential cannot overwrite one.
+      const file=await import('node:fs/promises').then(fs=>fs.open(output,'wx',0o600));
+      try{const value=await request(command==='runner create'?'/v1/runners':`/v1/runners/${id('runner')}/rotate`,command==='runner create'?{name:required('name')}:{}) as {runner:unknown;credential:string};await file.writeFile(value.credential+'\n');result=value.runner;}finally{await file.close();}
+      break;
+    }
+    case 'runner revoke': result=await request(`/v1/runners/${id('runner')}/revoke`,{}); break;
     case 'model list': result = await request('/v1/models'); break;
-    case 'model add': result = await request('/v1/models', {name: required('name'), providerRef: required('provider'), model: required('model')}); break;
+    case 'model add': result = await request('/v1/models', {name: required('name'), providerRef: required('provider'), model: required('model'),...(values.runner?{executionTarget:'runner:'+id('runner'),adapter:values.adapter??'openai-compatible',kind:values.adapter && values.adapter!=='openai-compatible'?'agent':'model'}:{})}); break;
     case 'room list': result = await request('/v1/rooms'); break;
-    case 'room create': result = await request('/v1/rooms', {title: required('title')}); break;
+    case 'room create': result = await request('/v1/rooms', {title: required('title'),...(values['repository-binding']?{repositoryBindingId:EntityId.parse(values['repository-binding'])}:{})}); break;
     case 'participant list': result = await request(`/v1/rooms/${id('room')}/participants`); break;
     case 'participant add': result = await request(`/v1/rooms/${id('room')}/participants`, {modelId: id('model'), handle: required('handle'), displayName: required('name'), position: Number(values.position ?? 0)}); break;
     case 'say': {

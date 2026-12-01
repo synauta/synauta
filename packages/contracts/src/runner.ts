@@ -1,0 +1,129 @@
+import { z } from '@hono/zod-openapi';
+import {
+  Capabilities,
+  Lease,
+  NativeSessionRef,
+  ReplyRequest,
+  RunEvent,
+  Usage,
+} from './adapter.js';
+import { AttachmentView, EntityId, ModelView, RoomLimits } from './rooms.js';
+
+export const RepositoryBinding = z.strictObject({
+  id: EntityId,
+  name: z.string().trim().min(1).max(100),
+});
+const Fence = z.strictObject({
+  runId: EntityId,
+  fencingToken: z.number().int().positive(),
+});
+export const RunnerCreate = z.strictObject({
+  name: z.string().trim().min(1).max(100),
+});
+export const RunnerView = z.strictObject({
+  id: EntityId,
+  name: z.string(),
+  status: z.enum(['active', 'revoked']),
+  online: z.boolean(),
+  lastHeartbeat: z.iso.datetime().nullable(),
+  rotatedAt: z.iso.datetime(),
+  repositoryBindings: z.array(RepositoryBinding).default([]),
+});
+export const RunnerSecret = z.strictObject({
+  runner: RunnerView,
+  credential: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export const RunnerRegister = z.strictObject({
+  protocol: z.literal('v1'),
+  instances: z
+    .array(z.strictObject({ id: EntityId, capabilities: Capabilities }))
+    .max(32),
+  repositoryBindings: z.array(RepositoryBinding).max(32),
+});
+export const RunnerRegistered = z.strictObject({
+  runner: RunnerView,
+  instances: z.array(ModelView).max(32),
+});
+export const Heartbeat = z.strictObject({
+  runnerId: EntityId,
+  leases: z.array(Fence).max(32),
+});
+export const RunnerControl = z.strictObject({
+  cancellations: z.array(EntityId).max(32),
+  leases: z.array(Lease).max(32),
+});
+export const Claim = z.strictObject({
+  runnerId: EntityId,
+  requestId: EntityId,
+  waitSeconds: z.number().int().min(0).max(25).default(0),
+});
+export const TranscriptContext = z.strictObject({
+  participants: z.array(z.string()).optional(),
+  fromSeq: z.number().int().nonnegative(),
+  uptoSeq: z.number().int().nonnegative(),
+  triggerMessageId: EntityId,
+  roomTitle: z.string(),
+  messages: z
+    .array(
+      z.strictObject({
+        id: EntityId,
+        seq: z.number().int().positive(),
+        author: z.string(),
+        body: z.string(),
+        late: z.boolean(),
+        attachments: z.array(AttachmentView),
+      }),
+    )
+    .max(129),
+  summary: z.unknown().nullable(),
+});
+export const RunnerWork = z.strictObject({
+  lease: Lease,
+  instance: ModelView,
+  capabilities: Capabilities,
+  roomId: EntityId,
+  participantId: EntityId,
+  handle: z.string(),
+  collaborative: z.boolean(),
+  deadlineAt: z.iso.datetime(),
+  limits: RoomLimits.extend({ maxRunSeconds: z.number().positive().max(600) }),
+  context: TranscriptContext,
+  nativeSession: z
+    .strictObject({
+      ref: NativeSessionRef,
+      deliveredUptoSeq: z.number().int().nonnegative(),
+    })
+    .nullable(),
+  repositoryBindingId: EntityId.nullable(),
+});
+export const ClaimResponse = z.strictObject({
+  work: RunnerWork.nullable(),
+  cancellations: z.array(EntityId),
+});
+export const EventPost = Fence.extend({
+  sequence: z.number().int().positive(),
+  event: RunEvent,
+});
+export const CompletePost = Fence.extend({
+  status: z.enum(['succeeded', 'failed', 'cancelled']),
+  text: z.string().max(65536).default(''),
+  errorCode: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,63}$/)
+    .optional(),
+  nativeSession: NativeSessionRef.nullable().default(null),
+  resumed: z.boolean().default(false),
+  usage: Usage.nullable().default(null),
+  replyRequests: z.array(ReplyRequest).max(16).default([]),
+  attachmentIds: z.array(EntityId).max(8).default([]),
+});
+export const RunnerFileHeaders = z.object({
+  'x-synauta-fence': z.coerce.number().int().positive(),
+  'x-synauta-file-key': EntityId,
+  'x-synauta-filename': z.string().max(2048),
+  'x-synauta-file-size': z.string().regex(/^(0|[1-9][0-9]{0,8})$/),
+});
+export type RemoteWork = z.infer<typeof RunnerWork>;
+export type Completion = z.infer<typeof CompletePost>;
+
+export type RunnerInfo = z.infer<typeof RunnerView>;
