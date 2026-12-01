@@ -68,7 +68,7 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {
     app.use('/assets/*', serveStatic({root: webRoot}));
-    for (const path of ['/sw.js', '/icons/icon-180.png', '/icons/icon-192.png', '/icons/icon-512.png']) app.get(path, async (c, next) => { c.header('Cache-Control', 'no-cache'); return serveStatic({path: `${webRoot}${path}`})(c, next); });
+    for (const path of ['/sw.js', '/favicon.svg', '/favicon.ico', '/icons/icon-180.png', '/icons/icon-192.png', '/icons/icon-512.png']) app.get(path, async (c, next) => { c.header('Cache-Control', 'no-cache'); return serveStatic({path: `${webRoot}${path}`})(c, next); });
     app.get('/', async (c, next) => { c.header('Cache-Control', 'no-cache'); return serveStatic({path: `${webRoot}/index.html`})(c, next); });
   }
   return app;
