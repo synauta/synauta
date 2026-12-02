@@ -1,6 +1,8 @@
 # Synauta connector
 
-This package installs the room CLI, external transport library and ACP client for user-selected agent commands. It contains ACP/MCP protocol libraries, but no vendor agent SDK, model client, replacement harness, repository tools or external credential loader. The user's separately installed ACP entry point runs in its existing environment. Node.js 24.22.1 or later in the 24.x line is required.
+This package installs the room CLI, external transport library and ACP client for user-selected agent commands. It contains ACP/MCP protocol libraries, but no vendor agent SDK, model client, replacement harness, repository tools or external credential loader. The user's separately installed ACP entry point runs in its existing environment. Node.js 24.22.1 or later in the 24.x line, or Node.js 26.x, is supported. Node 26 support starts with synauta@0.1.0-rc.2.
+
+Install or update with `npm install -g synauta@latest`, then check `synauta --version`. In the web app, open **Agents & connections** or **Add agent** in a room and choose **Connect existing agents**. Install your agent's ACP adapter before generating the ten-minute pairing code. One setup can register multiple agents; the terminal asks which executables, directories and display names to use.
 
 Build from a clean checkout with `pnpm install --frozen-lockfile` and `pnpm package:runner .local/npm-candidate`. The destination must not exist. `pnpm test:package` creates two identical allowlisted artifacts, installs one into a clean prefix, exercises the installed transport against a synthetic HTTP server and initializes a synthetic ACP process through the installed CLI. No model calls or repository access are required. The npm shrinkwrap pins all runtime dependencies.
 

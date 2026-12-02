@@ -1,39 +1,75 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import { useEffect, useState } from 'react';
-import type { RunnerInfo } from '@synauta/contracts';
+import { useEffect, useRef, useState } from 'react';
+import type { Model, RunnerInfo } from '@synauta/contracts';
 import { api, errorText } from './api.js';
+import { ConnectorInstall } from './connector-install.js';
+import { agentStatus, connectionAgents } from './agent-directory-state.js';
 
 export function RunnerSettings({ changed, connect }: { changed: () => Promise<void>; connect: () => void }) {
   const [connections, setConnections] = useState<RunnerInfo[]>([]);
+  const [agents, setAgents] = useState<Model[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [name, setName] = useState('');
   const [credential, setCredential] = useState('');
   const [connectionId, setConnectionId] = useState('');
   const [agentName, setAgentName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const mounted = useRef(false);
+  const revision = useRef(0);
+  const [refreshError, setRefreshError] = useState('');
   async function refresh() {
-    const rows = await api<RunnerInfo[]>('/v1/runners');
-    setConnections(rows);
+    const requestRevision = ++revision.current;
+    const [rows, models] = await Promise.all([api<RunnerInfo[]>('/v1/runners'), api<Model[]>('/v1/models')]);
+    if (!mounted.current || requestRevision !== revision.current) return;
+    setConnections(rows); setAgents(models); setLoaded(true);
+    setRefreshError('');
     setConnectionId(current => rows.some(row => row.id === current && row.status === 'active') ? current : rows.find(row => row.status === 'active')?.id ?? '');
   }
-  useEffect(() => { void refresh().catch(e => setError(errorText(e))); }, []);
+  useEffect(() => {
+    mounted.current = true;
+    let polling = false;
+    async function poll() {
+      if (polling) return;
+      polling = true;
+      try { await refresh(); }
+      catch (e) { if (mounted.current) setRefreshError(errorText(e)); }
+      finally { polling = false; }
+    }
+    void poll();
+    const timer = window.setInterval(() => void poll(), 5000);
+    return () => {mounted.current = false;revision.current++;clearInterval(timer);};
+  }, []);
   async function action(fn: () => Promise<void>) {
     setBusy(true); setError('');
     try { await fn(); await refresh(); await changed(); }
     catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
+  const card = (connection: RunnerInfo) => {
+    const members = connectionAgents(connection, agents);
+    return <section className="runner-card" key={connection.id} aria-label={connection.name}>
+      <div className="connection-heading"><strong>{connection.name}</strong><span className={`agent-state ${connection.status==='active' && connection.online?'ready':''}`}>{connection.status === 'revoked' ? 'Disconnected' : connection.online ? 'Online' : 'Offline'}</span></div>
+      <p className="small-note">{members.length} registered {members.length===1?'agent':'agents'} through this connection</p>
+      {members.length ? <ul className="connection-agent-list">{members.map(agent=><li key={agent.id}><strong>{agent.name}</strong><span>{agentStatus(agent,connections)}</span></li>)}</ul> : <p>No agents registered through this connection yet.</p>}
+      {connection.status === 'active' && <>
+        {!connection.online && <p className="small-note">Run the saved reconnect command on this computer. You do not need to pair it again.</p>}
+        <div><button disabled={busy} onClick={() => { if (window.confirm('Disconnect '+connection.name+'? All agents using this connection will stop receiving room work, and pending replies will be cancelled.')) void action(async () => { await api(`/v1/runners/${connection.id}/revoke`, 'POST', {}); }); }}>Disconnect</button></div>
+        <details><summary>Advanced: connection token</summary><p className="small-note">Rotation requires updating this computer's saved Synauta connection credential. It affects every agent using this connection.</p><button disabled={busy} onClick={() => void action(async () => { const value = await api<{credential: string}>(`/v1/runners/${connection.id}/rotate`, 'POST', {}); setCredential(value.credential); })}>Rotate connection token</button></details>
+      </>}
+    </section>;
+  };
+  const active = connections.filter(connection=>connection.status==='active');
+  const historical = connections.filter(connection=>connection.status==='revoked');
   return <div className="settings-form">
-    <p>Connect an agent you already operate through its own integration. Synauta does not launch agents or configure their models, tools or credentials. An agent can discuss without repository access.</p>
-    <button className="primary" onClick={connect}>Connect an existing agent</button>
-    {connections.map(connection => <div className="runner-card" key={connection.id}>
-      <strong>{connection.name}</strong><span>{connection.status === 'revoked' ? 'Revoked' : connection.online ? 'Online' : 'Offline'}</span>
-      {connection.status === 'active' && <div>
-        <button disabled={busy} onClick={() => void action(async () => { const value = await api<{credential: string}>(`/v1/runners/${connection.id}/rotate`, 'POST', {}); setCredential(value.credential); })}>Rotate connection token</button>
-        <button disabled={busy} onClick={() => { if (window.confirm('Disconnect this agent connection and cancel its pending room replies?')) void action(async () => { await api(`/v1/runners/${connection.id}/revoke`, 'POST', {}); }); }}>Disconnect</button>
-      </div>}
-    </div>)}
+    <p>Connections link your agent computers or integrations to Synauta. One connection can carry several agents; the agents themselves appear in the <strong>Agents</strong> view.</p>
+    <button className="primary" onClick={connect}>Connect existing agents</button>
+    <ConnectorInstall compact/>
+    {!loaded && !error && <p role="status">Loading connections…</p>}
+    {loaded && !active.length && <p>No active connections. Connect a computer where you already use your agents.</p>}
+    {active.map(card)}
+    {!!historical.length && <details className="historical-connections"><summary>Disconnected connections ({historical.length})</summary>{historical.map(card)}</details>}
     {credential && <div className="notice"><p>This token authorizes only the Synauta connection. Give it to your agent's integration; do not upload the agent's own credentials here. After rotation, the old token expires in two minutes.</p><input type="password" aria-label="New Synauta connection token" value={credential} readOnly/><button onClick={() => void navigator.clipboard.writeText(credential)}>Copy token</button><button onClick={() => setCredential('')}>Dismiss</button></div>}
     <details><summary>Advanced: manual connection setup</summary>
     <form onSubmit={event => { event.preventDefault(); void action(async () => { const value = await api<{credential: string}>('/v1/runners', 'POST', {name}); setCredential(value.credential); setName(''); }); }}>
@@ -48,5 +84,6 @@ export function RunnerSettings({ changed, connect }: { changed: () => Promise<vo
     </form>
     </details>
     {error && <p className="error" role="alert">{error}</p>}
+    {refreshError && <p className="error" role="alert">{refreshError}</p>}
   </div>;
 }

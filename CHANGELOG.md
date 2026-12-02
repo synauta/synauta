@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-rc.2
+
+- Support Node.js 26.x alongside Node.js 24.22.1+ in the 24.x line. The previous major-version check rejected Node 26 before loading the runtime; the locked runtime dependency engine declarations do not exclude Node 26. Add minimum/current Node 26 connector CI and clean-install checks.
+- Consolidate agent management into Agents & connections, with separate views for room agents and the connections carrying them. Show both directions of the relationship and collapse inactive history.
+- Show npm installation, Node/platform requirements, ACP adapter prerequisites and multiple-agent selection before pairing. Generate the short-lived code after installation, and use a plain-text copy command.
+- Preserve existing agent capabilities, permissions, accounts, configuration and billing. No schema migration or agent re-pairing is required by this update.
+
 ## 0.1.0-rc.1 — release preparation
 
 ### npm license transition

@@ -58,12 +58,31 @@ jobs:
           pnpm db:generate
           test -z "$(git status --porcelain -- apps/server/migrations)"
   connector-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24.22.1', '26.13.0']
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with: {node-version: '24.22.1'}
+        with: {node-version: '${{ matrix.node }}'}
+      - run: npm install --global pnpm@10.33.2
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build && pnpm exec vitest run --project unit packages/runner/test packages/acp/test
+      - run: pnpm test:package
+  connector-node26:
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['26.0.0', '26.13.0']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '${{ matrix.node }}'}
       - run: npm install --global pnpm@10.33.2
       - run: pnpm install --frozen-lockfile
       - run: pnpm build && pnpm exec vitest run --project unit packages/runner/test packages/acp/test

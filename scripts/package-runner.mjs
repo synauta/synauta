@@ -6,16 +6,19 @@ import { join, resolve, relative, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { checkLicenses } from './check-licenses.mjs';
+import { supportedNodeRange } from '../js/node-support.mjs';
 const sourceRoot = fileURLToPath(new URL('..', import.meta.url));
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'));
-export async function packageRunner(destination, version = '0.1.0-rc.1') {
+export async function packageRunner(destination, version) {
+  const source = await json(join(sourceRoot, 'package.json'));
+  version ??= source.version;
+  if (source.engines?.node !== supportedNodeRange) throw new Error('Node support policy and package engines disagree');
   const licenseErrors = checkLicenses(sourceRoot);
   if (licenseErrors.length) throw new Error(licenseErrors.join('\n'));
   if (!/^\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?$/.test(version))
     throw new Error('Invalid package version');
   const root = resolve(destination);
   await mkdir(root); // Refuse to replace an existing artifact.
-  const source = await json(join(sourceRoot, 'package.json'));
   const dependencies = {};
   const units = ['contracts', 'runner', 'acp', 'cli'];
   for (const unit of units) {
@@ -64,7 +67,7 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
     }
   }
   await mkdir(join(root, 'js'));
-  for (const file of ['cli.mjs', 'legacy-cli.mjs', 'index.mjs']) {
+  for (const file of ['cli.mjs', 'node-support.mjs', 'legacy-cli.mjs', 'index.mjs']) {
     let content = await readFile(join(sourceRoot, 'js', file), 'utf8');
     if (file === 'index.mjs')
       content = content.replace(
