@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
-import type { RemoteWork } from '@synauta/contracts';
+import { ROOMS_VERSION, type RemoteWork } from '@synauta/contracts';
 import type { Executor, AdapterResult } from '@synauta/runner';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { RoomTools } from './room-tools.js';
@@ -77,7 +77,7 @@ export class AcpExecutor implements Executor {
       .connect(acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>, {maxMessageBytes: 32 * 1024 * 1024}));
     child.once('exit', () => connection.close());
     try {
-      const info = await connection.agent.request('initialize', {protocolVersion: acp.PROTOCOL_VERSION, clientInfo: {name: 'synauta', version: '0.0.6'}, clientCapabilities: {}}, cancelOptions(AbortSignal.any([this.lifecycle.signal, AbortSignal.timeout(30000)])));
+      const info = await connection.agent.request('initialize', {protocolVersion: acp.PROTOCOL_VERSION, clientInfo: {name: 'synauta', version: ROOMS_VERSION}, clientCapabilities: {}}, cancelOptions(AbortSignal.any([this.lifecycle.signal, AbortSignal.timeout(30000)])));
       if (this.stopping) throw new Error('ACP connection is stopping');
       if (info.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error('Unsupported ACP protocol');
       state = {child, connection, info, sessions: new Map()};
@@ -117,7 +117,7 @@ export class AcpExecutor implements Executor {
         command: process.execPath, args: [fileURLToPath(new URL('./mcp.js', import.meta.url))], env: [
           {name: 'SYNAUTA_ROOM_TOOL_URL', value: tools.url}, {name: 'SYNAUTA_ROOM_TOOL_TOKEN', value: tools.token}]}]}, cancelOptions(signal));
       const session = {id: created.sessionId, delivered: 0, tools}; state.sessions.set(key, session); return session;
-    } catch {await tools.close(); throw new Error('ACP session unavailable; authenticate the agent using its normal tools');}
+    } catch {await tools.close(); throw new Error('ACP session unavailable. Check the agent\'s normal login and support for per-session MCP tools; initialization alone does not prove room compatibility.');}
   }
   private async cache(id: string, bytes: Uint8Array, checksum: string) {
     const root = this.config.connection.stateDirectory;

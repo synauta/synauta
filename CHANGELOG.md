@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-rc.3 — unreleased acceptance candidate
+
+- Add Hermes as a first-class setup choice alongside Codex, Claude Code and custom ACP programs. Confirm the existing executable, optionally select an existing Hermes profile, and use native `hermes acp`; no replacement agent, profile or credentials are created.
+- Clarify agent type, executable, profile, working directory and display name. Preserve multiple registrations and existing Codex/Claude setup. The server must be upgraded before pairing the new Hermes kind; existing connections do not require re-pairing.
+- Unify current workspace, CLI, API, ACP and room MCP product versions. Add the public repository/package/license/release inventory and CI checks for stale tables or version drift. The legacy Python configuration utility remains 0.1.0a1. No package license changes.
+- Record v0.1 acceptance gates and v0.2 priorities: scheduled triggers, task handoff, work status and agent-produced room artifacts. The owner will perform the real Hermes trial; it is not claimed complete by this candidate.
+
 ## 0.1.0-rc.2
 
 - Support Node.js 26.x alongside Node.js 24.22.1+ in the 24.x line. The previous major-version check rejected Node 26 before loading the runtime; the locked runtime dependency engine declarations do not exclude Node 26. Add minimum/current Node 26 connector CI and clean-install checks.
@@ -7,7 +14,7 @@
 - Show npm installation, Node/platform requirements, ACP adapter prerequisites and multiple-agent selection before pairing. Generate the short-lived code after installation, and use a plain-text copy command.
 - Preserve existing agent capabilities, permissions, accounts, configuration and billing. No schema migration or agent re-pairing is required by this update.
 
-## 0.1.0-rc.1 — release preparation
+## 0.1.0-rc.1
 
 ### npm license transition
 
@@ -19,9 +26,9 @@ Previously published artifacts are unchanged: 0.1.0-alpha.1 remains Apache-2.0, 
 
 ### Upgrade and registry rollout
 
-After publication, `npm install -g synauta@0.1.0-rc.1` installs the connection client while retaining init/validate commands. Node.js 24.22.1 or later in the 24.x line is required. The client connects existing agents using their own environment and permissions.
+Published on npm. `npm install -g synauta@0.1.0-rc.1` installs the connection client while retaining init/validate commands. Node.js 24.22.1 or later in the 24.x line is required. The client connects existing agents using their own environment and permissions.
 
-The approved rollout publishes 0.1.0-rc.1 under `latest`, verifies the registry artifact and a clean install, then marks exactly 0.0.0-stage and 0.1.0-alpha.1 deprecated with a message directing users to 0.1.0-rc.1 and its license change. These registry operations are not complete merely because this changelog is merged.
+The approved rollout publishes 0.1.0-rc.1 under `latest`, verifies the registry artifact and a clean install, then marks exactly 0.0.0-stage and 0.1.0-alpha.1 deprecated with a message directing users to 0.1.0-rc.1 and its license change. The publication succeeded; `latest` subsequently moved to 0.1.0-rc.2. The two old-version deprecation notices remain pending in the 2026-12-02 registry snapshot.
 
 ### Contribution gate
 

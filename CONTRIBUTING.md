@@ -8,8 +8,12 @@ Generate migrations with `pnpm db:generate`; review and commit SQL and Drizzle m
 
 Every PR must receive review from a different model than the implementation model. Record that review and resolve substantive findings. Passing local checks does not substitute for CI. Merge, tagging and publishing are distinct owner decisions; do not publish unfinished milestones.
 
-The existing npm and PyPI configuration alphas remain available. Workspace packages are private to prevent accidental publication; Rooms version numbers describe milestone progress rather than a downgrade of those already published alphas.
+The existing npm and PyPI configuration alphas remain available. Workspace packages are private to prevent accidental publication; starting with the 0.1.0-rc.3 candidate, all current product packages and runtime identities share one release version. See [the inventory](docs/packages-and-releases.md). After a version change, update the runtime constants and connector shrinkwrap, run `pnpm inventory:write`, and keep the dated published-artifact snapshot distinct from the next candidate. The legacy Python utility keeps its separate version.
 
 Synauta integrates users' existing agents while preserving their capabilities and permissions. Do not add Synauta-owned model clients, replacement-agent launchers, external credential readers or mandatory repository access. Fresh room conversations are allowed; old-chat attachment is not required. Evaluate ACP adapters by their behavior, not solely by whether they use an SDK or start a process. See [ADR-0008](docs/adr/0008-external-agent-ownership.md) and its clarification in [ADR-0009](docs/adr/0009-agent-identity-and-room-context.md).
 
 External contributions are currently blocked by the [CLA gate](docs/contributing/cla.md) while the agreement and signature-verification process are pending. An owner-only pass does not represent a signed external CLA. Do not accept external contributions or enable signing before that gate is ready.
+
+## Local workspace hygiene
+
+Use the canonical product checkout for sequential work and switch branches there. Do not create a new sibling checkout for every PR. If genuinely concurrent work requires an isolated worktree, keep it in an agreed development-worktree location and retire it when work is integrated. Before removing or moving one, check uncommitted files, ignored local state, active processes and runtime references; preserve required backups and configuration outside Git.

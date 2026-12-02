@@ -1,6 +1,6 @@
 {
   "name": "synauta",
-  "version": "0.1.0-rc.2",
+  "version": "0.1.0-rc.3",
   "private": true,
   "packageManager": "pnpm@10.33.2",
   "description": "Shared rooms for people and their independent agents.",
@@ -19,9 +19,9 @@
     "node": "^24.22.1 || ^26.0.0"
   },
   "scripts": {
-    "build": "pnpm check:licenses && pnpm -r build",
+    "build": "pnpm check:licenses && pnpm check:inventory && pnpm -r build",
     "typecheck": "pnpm run build && tsc -p tsconfig.tests.json",
-    "lint": "eslint . && node scripts/check-public.mjs && node scripts/check-boundaries.mjs && pnpm check:licenses",
+    "lint": "eslint . && node scripts/check-public.mjs && node scripts/check-boundaries.mjs && pnpm check:licenses && pnpm check:inventory",
     "test": "vitest run --project unit && node --test tests/*.test.mjs",
     "test:db": "vitest run --project database",
     "db:generate": "pnpm --filter @synauta/server db:generate",
@@ -31,7 +31,9 @@
     "setup:local": "node scripts/setup-local.mjs",
     "package:runner": "pnpm build && node scripts/package-runner.mjs",
     "test:package": "node scripts/test-runner-package.mjs",
-    "check:licenses": "node scripts/check-licenses.mjs"
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "check:inventory": "node scripts/check-product-inventory.mjs",
+    "inventory:write": "node scripts/check-product-inventory.mjs --write"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

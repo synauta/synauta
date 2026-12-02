@@ -48,6 +48,8 @@ jobs:
       - run: npm install --global pnpm@10.33.2
       - name: Verify package license policy
         run: node scripts/check-licenses.mjs && node --test tests/licenses.test.mjs
+      - name: Verify product versions and public package inventory
+        run: node scripts/check-product-inventory.mjs && node --test tests/product-inventory.test.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck && pnpm lint && pnpm test
       - run: pnpm test:package

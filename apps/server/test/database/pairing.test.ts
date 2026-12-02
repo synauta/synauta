@@ -94,20 +94,21 @@ it('requires owner auth and CSRF for approval; machine exceptions are exact and 
   const responses=[];for(let n=0;n<31;n++)responses.push((await post('/v1/agent-pairings/claim',p.input)).status);
   expect(responses.at(-1)).toBe(429);
 });
-it('recovers lost claim and approval responses, saves private local settings and connects registered agents',async()=>{
+it.each(['custom','hermes'] as const)('recovers lost responses and connects a paired %s agent with private local settings',async kind=>{
   const root=await mkdtemp(join(tmpdir(),'synauta-pairing-'));
   try {
     const app=createApp({ownerToken,ready:async()=>{},store,publicOrigin:origin});
     let loseClaim=true;
     const fetcher:typeof fetch=async(input,init)=>{const result=await app.request(String(input),init);if(String(input).endsWith('/claim')&&loseClaim){loseClaim=false;throw new Error('Synthetic lost response');}return result;};
     const p=await pairings.create(null), localId=randomUUID();
-    const directory=await startSetup(origin,p.code,'Existing computer',[{name:'Existing custom agent',kind:'custom',config:{instanceId:localId,command:process.execPath,args:[],cwd:root}}],root);
+    const directory=await startSetup(origin,p.code,'Existing computer',[{name:'Existing agent',kind,config:{instanceId:localId,command:process.execPath,args:[],cwd:root}}],root);
     await expect(claimSetup(directory,fetcher)).rejects.toThrow('Resume');
     // The browser can approve even when the terminal lost the initial response.
     const waiting=await pairings.get(p.id);await pairings.approve(p.id,waiting.fingerprint!);
     await pool.query("UPDATE agent_pairings SET expires_at=now()-interval '1 hour' WHERE id=$1",[p.id]);
     const claim=await claimSetup(directory,fetcher);expect(claim.id).toBe(p.id);
     const approved=await pairings.approve(p.id,claim.fingerprint);
+    expect(approved.registrations[0]!.kind).toBe(kind);
     const first=await pollSetup(directory,fetcher);const again=await pollSetup(directory,fetcher);expect(first.file).toBe(again.file);
     expect((await stat(join(directory,'credential'))).mode & 0o077).toBe(0);
     expect((await stat(first.file!)).mode & 0o077).toBe(0);
