@@ -208,5 +208,108 @@
         "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
       }
     }
+  },
+  {
+    "version": "0.1.0-rc.3",
+    "registryLicense": "AGPL-3.0-only",
+    "manifestLicense": "AGPL-3.0-only",
+    "tarball": "https://registry.npmjs.org/synauta/-/synauta-0.1.0-rc.3.tgz",
+    "integrity": "sha512-yTVEuKKZ9+TEpMqZNaMCHRqiXcyXvynHT2g8k5rXNzZzSZyHpF24dndchMOHVhXOb2Q0hfVLprbw6vGgzJoYpw==",
+    "files": [
+      "package/LICENSE",
+      "package/runtime/acp/LICENSE",
+      "package/runtime/cli/LICENSE",
+      "package/runtime/contracts/LICENSE",
+      "package/runtime/runner/LICENSE",
+      "package/NOTICE",
+      "package/runtime/acp/NOTICE",
+      "package/runtime/cli/NOTICE",
+      "package/runtime/contracts/NOTICE",
+      "package/runtime/runner/NOTICE",
+      "package/runtime/acp/adapter.js",
+      "package/runtime/contracts/adapter.js",
+      "package/runtime/runner/client.js",
+      "package/runtime/acp/config.js",
+      "package/runtime/runner/config.js",
+      "package/runtime/contracts/defaults.js",
+      "package/runtime/contracts/index.js",
+      "package/runtime/acp/main.js",
+      "package/runtime/cli/main.js",
+      "package/runtime/runner/main.js",
+      "package/runtime/acp/mcp.js",
+      "package/runtime/contracts/pairing.js",
+      "package/runtime/acp/permissions.js",
+      "package/runtime/runner/privacy.js",
+      "package/runtime/acp/room-tools.js",
+      "package/runtime/contracts/rooms.js",
+      "package/runtime/contracts/runner.js",
+      "package/runtime/acp/setup.js",
+      "package/npm-shrinkwrap.json",
+      "package/package.json",
+      "package/CHANGELOG.md",
+      "package/README.md",
+      "package/SOURCE.md",
+      "package/js/cli.mjs",
+      "package/js/index.mjs",
+      "package/js/legacy-cli.mjs",
+      "package/js/node-support.mjs",
+      "package/runtime/acp/adapter.d.ts",
+      "package/runtime/contracts/adapter.d.ts",
+      "package/runtime/runner/client.d.ts",
+      "package/runtime/acp/config.d.ts",
+      "package/runtime/runner/config.d.ts",
+      "package/runtime/contracts/defaults.d.ts",
+      "package/runtime/contracts/index.d.ts",
+      "package/runtime/acp/main.d.ts",
+      "package/runtime/cli/main.d.ts",
+      "package/runtime/runner/main.d.ts",
+      "package/runtime/acp/mcp.d.ts",
+      "package/runtime/contracts/pairing.d.ts",
+      "package/runtime/acp/permissions.d.ts",
+      "package/runtime/runner/privacy.d.ts",
+      "package/runtime/acp/room-tools.d.ts",
+      "package/runtime/contracts/rooms.d.ts",
+      "package/runtime/contracts/runner.d.ts",
+      "package/runtime/acp/setup.d.ts",
+      "package/LICENSES/AGPL-3.0-only.txt",
+      "package/LICENSES/Apache-2.0.txt"
+    ],
+    "licenseFiles": {
+      "package/LICENSE": {
+        "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+        "isApache2": false,
+        "isAgpl3": true
+      },
+      "package/runtime/acp/LICENSE": {
+        "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+        "isApache2": false,
+        "isAgpl3": true
+      },
+      "package/runtime/cli/LICENSE": {
+        "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+        "isApache2": false,
+        "isAgpl3": true
+      },
+      "package/runtime/contracts/LICENSE": {
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "isApache2": true,
+        "isAgpl3": false
+      },
+      "package/runtime/runner/LICENSE": {
+        "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+        "isApache2": false,
+        "isAgpl3": true
+      },
+      "package/LICENSES/AGPL-3.0-only.txt": {
+        "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+        "isApache2": false,
+        "isAgpl3": true
+      },
+      "package/LICENSES/Apache-2.0.txt": {
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "isApache2": true,
+        "isAgpl3": false
+      }
+    }
   }
 ]

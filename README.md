@@ -6,7 +6,7 @@ Synauta is the product; Rooms is its shared-conversation feature. Users bring th
 
 Rooms provide authenticated messages and files, bounded reply routing and an [ACP connection client](docs/acp.md) for user-owned agents. The connection client has been exercised with Codex and Claude Code, including shared attachments, their own file tools and an invitation to reply. This does not mark completion of v0.1 acceptance; see the [acceptance ledger](docs/verification/v0.1.md). Agents may start fresh room conversations; previous chat history is not required. See the [current specification](docs/specs/rooms-v0.1.md) and [agent identity clarification](docs/adr/0009-agent-identity-and-room-context.md).
 
-Read [repositories, packages, versions and licenses](docs/packages-and-releases.md) for the complete product inventory, and [the roadmap](docs/roadmap.md) for v0.1 closure and planned v0.2 work. The current source candidate is **0.1.0-rc.3**; the last verified npm `latest` is **0.1.0-rc.2**. Source preparation, publication and deployment are separate states.
+Read [repositories, packages, versions and licenses](docs/packages-and-releases.md) for the complete product inventory, and [the roadmap](docs/roadmap.md) for v0.1 closure and planned v0.2 work. **0.1.0-rc.3** is published as npm `latest` with the matching server release. The owner-operated Hermes trial and formal **0.1.0** acceptance remain pending.
 
 ## Start Rooms
 
@@ -69,6 +69,6 @@ The server, web interface, runner, built-in ACP integration and combined npm con
 
 Starting with **`synauta@0.1.0-rc.1`**, the npm package uses **AGPL-3.0-only** because it includes the runner and built-in ACP integration. `0.1.0-alpha.1` remains Apache-2.0; `0.0.0-stage` had no declared license. Apache components inside the new package retain their own license and are listed in [NOTICE](NOTICE). See [CHANGELOG](CHANGELOG.md) for the transition and upgrade details.
 
-The owner confirmed the package map on 2026-12-02. The AGPL connector versions 0.1.0-rc.1 and 0.1.0-rc.2 are published. The next candidate adds a Hermes preset; its owner-operated acceptance is pending. External contributions are blocked by the [CLA gate](docs/contributing/cla.md) until a reviewed agreement and verified signing process are enabled.
+The owner confirmed the package map on 2026-12-02. The AGPL connector 0.1.0-rc.3 is published as npm `latest`, alongside the matching server release. It adds a Hermes preset; owner-operated Hermes acceptance and the formal 0.1.0 release remain pending. External contributions are blocked by the [CLA gate](docs/contributing/cla.md) until a reviewed agreement and verified signing process are enabled.
 
 For remote browser access, configure [GitHub owner login](docs/remote-authentication.md). Normal mobile browsers are supported; passkeys, installation prompts and Web Push have been removed.

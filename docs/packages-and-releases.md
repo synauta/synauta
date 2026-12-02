@@ -17,7 +17,7 @@ For agent connections, install the **npm** package. `pip install synauta` does n
 
 ## Source package inventory
 
-The table below describes **this source checkout**, not a claim that its candidate has been published. Six npm workspace packages plus the private root workspace build the current product; one separate Python package retains its legacy version. No `@synauta/*` workspace package is separately published by this project. The `private: true` fields prevent accidental npm publication; they do not make this GitHub repository private.
+The table below describes **this source checkout**, publication is recorded separately below. Six npm workspace packages plus the private root workspace build the current product; one separate Python package retains its legacy version. No `@synauta/*` workspace package is separately published by this project. The `private: true` fields prevent accidental npm publication; they do not make this GitHub repository private.
 
 <!-- source-packages:start -->
 | Directory | Package | Source version | License | Distribution |
@@ -34,21 +34,20 @@ The table below describes **this source checkout**, not a claim that its candida
 
 Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in the Hermes milestone.
 
-## Published artifacts versus the next candidate
+## Published artifacts and formal release target
 
 Registry and GitHub snapshot checked on **2026-12-02**. This is a dated record; check the linked registry/release before installation.
 
 | Artifact | Last verified published version | Status |
 | --- | --- | --- |
-| npm connector | `0.1.0-rc.2` | `latest` points here; supports Node 24.22.1+ in 24.x and Node 26.x |
-| Server image / GitHub release | `server-v0.0.8-rc.1` | Published prerelease; earlier server milestones used a separate numbering series |
+| npm connector | `0.1.0-rc.3` | `latest` points here; supports Node 24.22.1+ in 24.x and Node 26.x |
+| Server image / GitHub release | `server-v0.1.0-rc.3` | Published prerelease from the same source as npm; earlier server milestones used a separate numbering series |
 | PyPI configuration utility | `0.1.0a1` | Published legacy alpha; not the current connector |
-| Current product candidate | `0.1.0-rc.3` | Source preparation for Hermes acceptance; not published by this document |
 | Formal product target | `0.1.0` | Pending the [acceptance ledger](verification/v0.1.md), including the owner's real Hermes trial |
 
 Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
 
-## One product version from this candidate onward
+## One product version from 0.1.0-rc.3 onward
 
 All six product workspace packages, the root connector version, CLI `--version`, authenticated server status, ACP client identity and room MCP identity use the same version. The combined npm artifact uses that version. The server keeps the recognizable tag prefix: connector `0.1.0-rc.3` pairs with `server-v0.1.0-rc.3`; formal `0.1.0` pairs with `server-v0.1.0`.
 
@@ -64,5 +63,6 @@ Upgrade the server before onboarding a Hermes preset with the new connector: ear
 | `0.1.0-alpha.1` | Apache-2.0 | Configuration utilities |
 | `0.1.0-rc.1` | AGPL-3.0-only, retaining Apache-2.0 components | First combined room/ACP connector |
 | `0.1.0-rc.2` | AGPL-3.0-only, retaining Apache-2.0 components | Node 26 and improved onboarding |
+| `0.1.0-rc.3` | AGPL-3.0-only, retaining Apache-2.0 components | Hermes preset and unified product version |
 
 Historical grants remain unchanged. See [ADR-0007](adr/0007-licensing.md), [NOTICE](../NOTICE), [CHANGELOG](../CHANGELOG.md) and [tarball evidence](verification/npm-license-history.json). Old placeholder/alpha registry deprecation notices were still pending at the snapshot; do not infer completion from the release procedure. External contributions remain blocked by the [CLA gate](contributing/cla.md) until reviewed agreement/signature support is enabled.
