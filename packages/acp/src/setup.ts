@@ -119,7 +119,12 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run setup in an interactive terminal on the agent computer.');
   if (process.platform === 'win32') throw new Error('This setup wizard currently supports macOS and Linux. Use manual ACP configuration for other platforms.');
   const terminal = createInterface({input:process.stdin,output:process.stdout});
-  const ask = async (question: string, fallback='') => (await terminal.question(question+(fallback ? ` [${fallback}]` : '')+': ')).trim() || fallback;
+  const cancelled = new AbortController(); let prompting=true;
+  const stop = () => {cancelled.abort();terminal.close();};
+  terminal.on('SIGINT',stop);terminal.on('close',()=>{if(prompting)stop();});
+  process.once('SIGINT',stop);process.once('SIGTERM',stop);process.once('SIGHUP',stop);
+  const fetcher:typeof fetch=(input,init)=>fetch(input,{...init,signal:AbortSignal.any([cancelled.signal,...init?.signal ? [init.signal] : []])});
+  const ask = async (question: string, fallback='') => (await terminal.question(question+(fallback ? ` [${fallback}]` : '')+': ',{signal:cancelled.signal})).trim() || fallback;
   let directory = options.resume ? resolve(options.resume) : '';
   try {
     if (!directory) {
@@ -156,13 +161,14 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
       directory = await startSetup(server,code,deviceName,agents,join(homedir(),'.local/share/synauta/connections'));
     }
     console.info('Resume if interrupted: synauta acp setup --resume '+quoteArgument(directory));
-    const claim = await claimSetup(directory);
+    const claim = await claimSetup(directory,fetcher);
     console.info(`Open ${claim.url}\nCompare fingerprint ${claim.fingerprint} in your browser, then approve the connection.`);
     // The normal browser may be on another computer; no browser or shell is launched here.
     let file: string | null = null;
     const deadline = Date.now()+10*60*1000;
     while (Date.now() < deadline) {
-      const result = await pollSetup(directory);
+      if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved resume command when ready.');
+      const result = await pollSetup(directory,fetcher);
       if (result.file) { file=result.file; break; }
       if (!['waiting','review'].includes(result.status)) throw new Error(`Pairing ${result.status}. Start a new pairing from Synauta.`);
       await new Promise(resolve => setTimeout(resolve,2000));
@@ -170,8 +176,9 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
     if (!file) throw new Error('Approval wait expired. Resume to recover a completed approval, or create a new pairing.');
     console.info('Connection saved. Reconnect with: synauta acp connect --config '+quoteArgument(file));
     const replyTest = (await ask('Send one short real reply check per agent? Uses their existing accounts and billing. yes/no','no')).toLowerCase() === 'yes';
-    terminal.close();
+    prompting=false;terminal.close();
     await checkSetup(file,replyTest);
+    if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved reconnect command when ready.');
     return file;
-  } finally { terminal.close(); }
+  } finally {prompting=false;terminal.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop);}
 }

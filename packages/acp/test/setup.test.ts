@@ -56,3 +56,30 @@ it.each(['SIGTERM','SIGHUP'] as const)('cleans up detached ACP children on %s du
     await expect.poll(()=>{try{process.kill(pid,0);return true;}catch{return false;}}).toBe(false);
   } finally {child.kill('SIGKILL');if(pid)try{process.kill(-pid,'SIGKILL');}catch{/* Already stopped. */}}
 });
+it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on %s while waiting for input',async signal=>{
+  const moduleUrl=new URL('../dist/setup.js',import.meta.url).href;
+  const child=spawn(process.execPath,['--input-type=module','-e',`import {setupAcp} from ${JSON.stringify(moduleUrl)}; process.stdin.isTTY=true;process.stdout.isTTY=true;try{await setupAcp({server:'https://example.invalid',code:'ABCD-1234-EF56'});}catch{process.exitCode=1;}`],{stdio:['pipe','pipe','pipe']});
+  let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
+  try{
+    await expect.poll(()=>output.includes('Existing agent:')).toBe(true);
+    const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));child.kill(signal);await exited;
+    expect(child.exitCode).toBe(1);
+  }finally{child.kill('SIGKILL');}
+});
+it.each(['interrupt','end input'] as const)('cancels an in-flight approval poll on terminal %s',async action=>{
+  const directory=await startSetup('https://example.invalid','ABCD-1234-EF56','Synthetic polling test',agents(),root);
+  const {pending}=await loadSetup(directory);
+  const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+  const moduleUrl=new URL('../dist/setup.js',import.meta.url).href;
+  const script=`import {setupAcp} from ${JSON.stringify(moduleUrl)};process.stdin.isTTY=true;process.stdout.isTTY=true;globalThis.fetch=async(input,init)=>{if(String(input).endsWith('/claim'))return Response.json({id:${JSON.stringify(randomUUID())},expiresAt:new Date().toISOString(),fingerprint:${JSON.stringify(fingerprint)}});console.log('Synthetic poll pending');return new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(new Error('cancelled')),{once:true}));};try{await setupAcp({resume:${JSON.stringify(directory)}});}catch{console.log('Synthetic wizard cancelled');process.exitCode=1;}`;
+  const child=spawn(process.execPath,['--input-type=module','-e',script],{stdio:['pipe','pipe','pipe']});
+  let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
+  try{
+    await expect.poll(()=>output.includes('Synthetic poll pending')).toBe(true);
+    const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));
+    if(action==='interrupt')child.stdin.write('\u0003');else child.stdin.end();
+    await expect.poll(()=>output.includes('Synthetic wizard cancelled'),{timeout:3000}).toBe(true);
+    // The test emulates a TTY over a pipe; close that pipe after cancellation.
+    child.stdin.end();await exited;expect(child.exitCode).toBe(1);
+  }finally{child.kill('SIGKILL');}
+});

@@ -9,11 +9,11 @@ The code and documentation preserve the owner's approved boundary: no replacemen
 ## Automated validation
 
 - Build/typecheck, lint, public-content check and server/client import boundaries pass.
-- 51 unit tests, 49 JavaScript compatibility/operations tests and 8 Python compatibility tests pass.
+- 56 unit tests, 49 JavaScript compatibility/operations tests and 8 Python compatibility tests pass.
 - 58 database tests pass against a dedicated disposable PostgreSQL 18.7 database. No production data is used.
 - Pairing tests cover competing claimants, concurrent approval/rejection, idempotency, expiry, owner isolation, wrong credentials, fingerprint mismatch, CSRF, exact machine-route matching, rate limits, allocation limits, revocation/rotation and private local file generation.
 - Recovery coverage includes a lost initial claim response, approval in the browser, expiry of the original ten-minute code and subsequent credential-proven recovery of the same registration.
-- Process tests interrupt a synthetic detached ACP child during initialization with SIGTERM and SIGHUP and verify it exits. Existing permission forwarding and cancellation regressions remain enabled.
+- Process tests interrupt a synthetic detached ACP child during initialization with SIGTERM and SIGHUP and verify it exits. The interactive wizard also cancels input and in-flight approval polling on terminal interrupt, EOF and process signals. Existing permission forwarding and cancellation regressions remain enabled.
 - Local-file tests reject symbolic links and shared-readable secret files, allow a user-owned 0755 container directory while creating a 0700 connection beneath it, and reject server-injected executable fields or mismatched agent registrations.
 - Clean-prefix package validation produces identical allowlisted artifacts, installs with scripts disabled, exposes `acp setup`, rejects noninteractive wizard use, initializes synthetic ACP and verifies the installed transport. The candidate remains private and unpublished.
 
