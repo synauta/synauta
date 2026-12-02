@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { randomUUID } from 'node:crypto';
 import { RoomStore } from '../../src/store.js';
 import { RunnerStore } from '../../src/runner-store.js';

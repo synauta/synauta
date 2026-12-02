@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
 import { DEFAULT_ROOM_LIMITS as defaults } from './defaults.js';
 

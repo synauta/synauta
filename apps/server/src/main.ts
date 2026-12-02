@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { serve } from '@hono/node-server';
 import pg from 'pg';
 import { AttachmentService } from './attachments.js';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { RunnerStore } from './runner-store.js';
 import { PairingStore } from './pairing-store.js';
 import { isPairingMachineRoute, registerPairings } from './pairing-routes.js';

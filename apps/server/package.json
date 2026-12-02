@@ -5,7 +5,9 @@
   "type": "module",
   "files": [
     "dist",
-    "migrations"
+    "migrations",
+    "LICENSE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -b",
@@ -25,5 +27,6 @@
   "devDependencies": {
     "@types/pg": "8.23.1",
     "drizzle-kit": "0.31.11"
-  }
+  },
+  "license": "AGPL-3.0-only"
 }

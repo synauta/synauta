@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 // Disposable acceptance drill: never reads the operator's .env, secrets or volumes.
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';

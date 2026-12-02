@@ -28,3 +28,14 @@
 
 !apps/web/public/
 !apps/web/public/**
+
+!LICENSE
+!NOTICE
+!LICENSES/
+!LICENSES/**
+!apps/server/LICENSE
+!apps/server/NOTICE
+!apps/web/LICENSE
+!apps/web/NOTICE
+!packages/contracts/LICENSE
+!packages/contracts/NOTICE

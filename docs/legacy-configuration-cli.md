@@ -87,3 +87,7 @@ npm test
 ## License
 
 Apache License 2.0. See [LICENSE](../LICENSE).
+
+## License
+
+The Python configuration package and retained JavaScript configuration utilities use Apache-2.0. Python distributions include their own Apache license and notices. They do not include the AGPL server, runner, ACP integration or product test suite.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 name: Rooms checks
 on:
   push:
@@ -25,6 +27,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with: {node-version: '24.22.1'}
       - run: npm install --global pnpm@10.33.2
+      - name: Verify package license policy
+        run: node scripts/check-licenses.mjs && node --test tests/licenses.test.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck && pnpm lint && pnpm test
       - run: pnpm test:package

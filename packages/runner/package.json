@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "files": [
-    "dist"
+    "dist",
+    "LICENSE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -b"
@@ -13,5 +15,6 @@
     "@synauta/contracts": "workspace:*",
     "zod": "4.6.7"
   },
-  "exports": "./dist/main.js"
+  "exports": "./dist/main.js",
+  "license": "AGPL-3.0-only"
 }

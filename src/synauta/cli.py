@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Create and validate configuration without launching agents."""
 import argparse
 import json

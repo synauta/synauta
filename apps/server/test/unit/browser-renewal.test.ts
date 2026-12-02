@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiError, request, setCsrf } from '../../../web/src/api.js';
 

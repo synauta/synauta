@@ -12,7 +12,8 @@
         "@hono/zod-openapi": "1.6.3",
         "@modelcontextprotocol/sdk": "1.32.2",
         "zod": "4.6.7"
-      }
+      },
+      "license": "AGPL-3.0-only"
     },
     "node_modules/@agentclientprotocol/sdk": {
       "version": "2.12.0",

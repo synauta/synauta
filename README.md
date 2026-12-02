@@ -61,6 +61,8 @@ Read [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md) and the [public re
 
 ## License
 
-[Apache License 2.0](LICENSE).
+The server, web interface, runner, built-in ACP integration and combined npm connector use [AGPL-3.0-only](LICENSE). The independently usable protocol package `@synauta/contracts` and legacy configuration utilities use [Apache-2.0](LICENSES/Apache-2.0.txt). See the authoritative [package-to-license table](docs/adr/0007-licensing.md), per-package `LICENSE` files and source SPDX identifiers. Historical published versions retain their original licensing; the temporary npm placeholder had no license declaration. Brand and third-party font notices remain separate.
+
+The license table is prepared for owner confirmation; npm connector publication remains disabled. External-contribution agreement review is still pending.
 
 For remote browser access, configure [GitHub owner login](docs/remote-authentication.md). Normal mobile browsers are supported; passkeys, installation prompts and Web Push have been removed.

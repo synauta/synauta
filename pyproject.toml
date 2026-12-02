@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 [build-system]
 requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
@@ -6,10 +7,10 @@ build-backend = "hatchling.build"
 name = "synauta"
 version = "0.1.0a1"
 description = "Initialize and validate shared project configurations for AI agent collaboration."
-readme = "README.md"
+readme = "docs/legacy-configuration-cli.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["src/synauta/LICENSE", "src/synauta/NOTICE"]
 authors = [{ name = "Synauta contributors" }]
 keywords = ["agents", "collaboration", "configuration", "cli"]
 classifiers = ["Development Status :: 3 - Alpha", "Environment :: Console", "Programming Language :: Python :: 3", "Programming Language :: Python :: 3 :: Only"]
@@ -26,4 +27,4 @@ synauta = "synauta.cli:main"
 packages = ["src/synauta"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
+include = ["/src", "/tests/test_config.py", "/docs/legacy-configuration-cli.md", "/pyproject.toml"]

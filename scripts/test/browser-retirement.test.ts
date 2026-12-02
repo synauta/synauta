@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import {afterEach,expect,it,vi} from 'vitest';
 import {retireBrowserFeatures} from '../../apps/web/src/retire-browser-features.js';
 afterEach(()=>vi.unstubAllGlobals());
