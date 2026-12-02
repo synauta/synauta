@@ -18,7 +18,8 @@ From a source checkout, replace `synauta` in the commands below with `node js/cl
 
 ```bash
 pnpm package:runner .local/npm-candidate
-npm install --prefix "$HOME/.local/share/synauta/client" --ignore-scripts --no-audit --no-fund ./.local/npm-candidate
+npm pack --ignore-scripts --pack-destination .local ./.local/npm-candidate
+npm install --prefix "$HOME/.local/share/synauta/client" --ignore-scripts --no-audit --no-fund ./.local/synauta-0.1.0-rc.1.tgz
 "$HOME/.local/share/synauta/client/node_modules/.bin/synauta" acp setup --help
 ```
 

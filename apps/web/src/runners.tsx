@@ -32,12 +32,12 @@ export function RunnerSettings({ changed, connect }: { changed: () => Promise<vo
         <button disabled={busy} onClick={() => { if (window.confirm('Disconnect this agent connection and cancel its pending room replies?')) void action(async () => { await api(`/v1/runners/${connection.id}/revoke`, 'POST', {}); }); }}>Disconnect</button>
       </div>}
     </div>)}
+    {credential && <div className="notice"><p>This token authorizes only the Synauta connection. Give it to your agent's integration; do not upload the agent's own credentials here. After rotation, the old token expires in two minutes.</p><input type="password" aria-label="New Synauta connection token" value={credential} readOnly/><button onClick={() => void navigator.clipboard.writeText(credential)}>Copy token</button><button onClick={() => setCredential('')}>Dismiss</button></div>}
     <details><summary>Advanced: manual connection setup</summary>
     <form onSubmit={event => { event.preventDefault(); void action(async () => { const value = await api<{credential: string}>('/v1/runners', 'POST', {name}); setCredential(value.credential); setName(''); }); }}>
       <label>Connection name<input required maxLength={100} value={name} onChange={event => setName(event.target.value)} placeholder="My existing agent integration"/></label>
       <button disabled={busy}>Add connection</button>
     </form>
-    {credential && <div className="notice"><p>This token authorizes only the Synauta connection. Give it to your agent's integration; do not upload the agent's own credentials here. After rotation, the old token expires in two minutes.</p><input type="password" aria-label="New Synauta connection token" value={credential} readOnly/><button onClick={() => void navigator.clipboard.writeText(credential)}>Copy token</button><button onClick={() => setCredential('')}>Dismiss</button></div>}
     <form onSubmit={event => { event.preventDefault(); void action(async () => { await api('/v1/models', 'POST', {name: agentName, executionTarget: 'runner:' + connectionId}); setAgentName(''); }); }}>
       <label>Agent display name<input required maxLength={100} value={agentName} onChange={event => setAgentName(event.target.value)}/></label>
       <label>Connection<select value={connectionId} required onChange={event => setConnectionId(event.target.value)}><option value="">Select a connection</option>{connections.filter(connection => connection.status === 'active').map(connection => <option key={connection.id} value={connection.id}>{connection.name}</option>)}</select></label>
