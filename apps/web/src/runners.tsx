@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { RunnerInfo } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 
-export function RunnerSettings({ changed }: { changed: () => Promise<void> }) {
+export function RunnerSettings({ changed, connect }: { changed: () => Promise<void>; connect: () => void }) {
   const [connections, setConnections] = useState<RunnerInfo[]>([]);
   const [name, setName] = useState('');
   const [credential, setCredential] = useState('');
@@ -24,6 +24,7 @@ export function RunnerSettings({ changed }: { changed: () => Promise<void> }) {
   }
   return <div className="settings-form">
     <p>Connect an agent you already operate through its own integration. Synauta does not launch agents or configure their models, tools or credentials. An agent can discuss without repository access.</p>
+    <button className="primary" onClick={connect}>Connect an existing agent</button>
     {connections.map(connection => <div className="runner-card" key={connection.id}>
       <strong>{connection.name}</strong><span>{connection.status === 'revoked' ? 'Revoked' : connection.online ? 'Online' : 'Offline'}</span>
       {connection.status === 'active' && <div>
@@ -31,6 +32,7 @@ export function RunnerSettings({ changed }: { changed: () => Promise<void> }) {
         <button disabled={busy} onClick={() => { if (window.confirm('Disconnect this agent connection and cancel its pending room replies?')) void action(async () => { await api(`/v1/runners/${connection.id}/revoke`, 'POST', {}); }); }}>Disconnect</button>
       </div>}
     </div>)}
+    <details><summary>Advanced: manual connection setup</summary>
     <form onSubmit={event => { event.preventDefault(); void action(async () => { const value = await api<{credential: string}>('/v1/runners', 'POST', {name}); setCredential(value.credential); setName(''); }); }}>
       <label>Connection name<input required maxLength={100} value={name} onChange={event => setName(event.target.value)} placeholder="My existing agent integration"/></label>
       <button disabled={busy}>Add connection</button>
@@ -42,6 +44,7 @@ export function RunnerSettings({ changed }: { changed: () => Promise<void> }) {
       <p className="small-note">Registration does not start an agent. Its existing harness must connect through the documented room protocol before it can reply.</p>
       <button disabled={busy || !connectionId}>Register existing agent</button>
     </form>
+    </details>
     {error && <p className="error" role="alert">{error}</p>}
   </div>;
 }

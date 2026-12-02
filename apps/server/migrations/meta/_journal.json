@@ -64,6 +64,13 @@
       "when": 1796104320419,
       "tag": "0008_petite_ender_wiggin",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1796179663797,
+      "tag": "0009_black_omega_red",
+      "breakpoints": true
     }
   ]
 }

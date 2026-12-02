@@ -1,4 +1,6 @@
 import { RunnerStore } from './runner-store.js';
+import { PairingStore } from './pairing-store.js';
+import { isPairingMachineRoute, registerPairings } from './pairing-routes.js';
 import { isRunnerRoute, registerRunners } from './runner-routes.js';
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import { API_VERSION, ROOMS_VERSION, StatusResponse, HealthResponse, ErrorResponse } from '@synauta/contracts';
@@ -25,6 +27,8 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
   const machineEvents = new RateLimit(1800);
   const machineControl = new RateLimit(600);
   const unauthorizedLimit = new RateLimit(60);
+  const pairingClaims = new RateLimit(30);
+  const pairingPolls = new RateLimit(600);
   app.use('*', async (c, next) => {
     c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
@@ -33,6 +37,11 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
   });
   app.onError((error, c) => error instanceof DomainError ? c.json({error: error.code}, error.status) : error instanceof SyntaxError || error instanceof HTTPException && error.status === 400 ? c.json({error: 'invalid_request'}, 400) : c.json({error: 'internal_error'}, 500));
   app.use('/v1/*', async (c, next) => {
+    if (runners && isPairingMachineRoute(c.req.method, c.req.path)) {
+      if (c.req.header('origin') && c.req.header('origin') !== publicOrigin) return c.json({error: 'forbidden'}, 403);
+      if (!(c.req.path.endsWith('/claim') ? pairingClaims : pairingPolls).allow()) return c.json({error: 'rate_limited'}, 429);
+      return next();
+    }
     if (runners && isRunnerRoute(c.req.method,c.req.path)) {
       try { await runners.authenticate(c.req.raw); } catch { if (!unauthorizedLimit.allow()) return c.json({error:'rate_limited'},429); return c.json({error:'unauthorized'},401); }
       if (!(c.req.path.endsWith('/events') ? machineEvents : machineControl).allow()) return c.json({error:'rate_limited'},429);
@@ -64,6 +73,7 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
   registerWeb(app, auth, {store, ownerToken, streams});
   if (attachments) registerAttachments(app, attachments);
   if (runners) registerRunners(app, runners);
+  if (runners) registerPairings(app, new PairingStore(runners));
   if (store) registerRooms(app, store);
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {
