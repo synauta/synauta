@@ -1,11 +1,16 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 // Produce an allowlisted install artifact; never copy the repository wholesale.
 import { readFile, writeFile, mkdir, readdir, chmod } from 'node:fs/promises';
 import { join, resolve, relative, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { checkLicenses } from './check-licenses.mjs';
 const sourceRoot = fileURLToPath(new URL('..', import.meta.url));
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'));
 export async function packageRunner(destination, version = '0.1.0-rc.1') {
+  const licenseErrors = checkLicenses(sourceRoot);
+  if (licenseErrors.length) throw new Error(licenseErrors.join('\n'));
   if (!/^\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?$/.test(version))
     throw new Error('Invalid package version');
   const root = resolve(destination);
@@ -28,6 +33,8 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
     const from = join(sourceRoot, 'packages', unit, 'dist');
     const to = join(root, 'runtime', unit);
     await mkdir(to, { recursive: true });
+    for (const file of ['LICENSE', 'NOTICE'])
+      await writeFile(join(to, file), await readFile(join(sourceRoot, 'packages', unit, file)));
     for (const item of await readdir(from, { withFileTypes: true })) {
       if (!item.isFile() || !/\.(?:js|d\.ts)$/.test(item.name))
         throw new Error('Unexpected compiled runtime entry');
@@ -71,6 +78,14 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
     join(root, 'LICENSE'),
     await readFile(join(sourceRoot, 'LICENSE')),
   );
+  await writeFile(join(root, 'NOTICE'), await readFile(join(sourceRoot, 'NOTICE')));
+  await writeFile(join(root, 'CHANGELOG.md'), await readFile(join(sourceRoot, 'CHANGELOG.md')));
+  await mkdir(join(root, 'LICENSES'));
+  for (const license of ['AGPL-3.0-only', 'Apache-2.0'])
+    await writeFile(join(root, 'LICENSES', license + '.txt'), await readFile(join(sourceRoot, 'LICENSES', license + '.txt')));
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: sourceRoot, encoding: 'utf8'}).trim();
+  const dirty = execFileSync('git', ['status', '--porcelain'], {cwd: sourceRoot, encoding: 'utf8'}).trim();
+  await writeFile(join(root, 'SOURCE.md'), `# Corresponding source\n\n${dirty ? 'Unpublished working-tree candidate. Local modifications are not represented by the base-revision links below; do not distribute this candidate.\n\n' : ''}Source revision: ${revision}\n\n[Browse source](https://github.com/synauta/synauta/tree/${revision}) or [download source](https://github.com/synauta/synauta/archive/${revision}.tar.gz).\n\nFor an exact package rebuild, clone the repository and check out the source revision above. Use Node.js 24.22.1 and pnpm 10.33.2. Run \`pnpm install --frozen-lockfile\`, then \`pnpm package:runner .local/npm-candidate ${version}\` from the source checkout. This builds the CLI, runner, contracts and ACP runtime using the committed source, build scripts and dependency locks.\n`);
   await writeFile(
     join(root, 'README.md'),
     await readFile(join(sourceRoot, 'docs', 'npm-runner.md')),
@@ -83,7 +98,7 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
     type: 'module',
     bin: { synauta: './js/cli.mjs' },
     exports: './js/index.mjs',
-    files: ['js/', 'runtime/', 'README.md', 'LICENSE', 'npm-shrinkwrap.json'],
+    files: ['js/', 'runtime/', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'LICENSES/', 'SOURCE.md', 'npm-shrinkwrap.json'],
     engines: source.engines,
     license: source.license,
     repository: source.repository,
@@ -92,11 +107,11 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
     dependencies: Object.fromEntries(Object.entries(dependencies).sort()),
     publishConfig: {
       access: 'public',
-      tag: 'next',
+      tag: 'latest',
       registry: 'https://registry.npmjs.org/',
     },
   };
-  // Publication remains disabled until the Rev 2 licence/CLA release gate is complete.
+  // Keep candidates private; the explicit release step follows owner approval.
   await writeFile(
     join(root, 'package.json'),
     JSON.stringify(manifest, null, 2) + '\n',

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createRoute, type z, type OpenAPIHono } from '@hono/zod-openapi';
 import { PairingCreate, PairingCreated, PairingClaim, PairingClaimed, PairingPoll, PairingPolled, PairingView, PairingApprove, IdParam, ErrorResponse } from '@synauta/contracts';
 import type { PairingStore } from './pairing-store.js';

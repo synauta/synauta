@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, readFile, stat } from 'node:fs/promises';

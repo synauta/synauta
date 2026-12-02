@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 """Restore the flat local object store; reject links, nested paths and oversized input."""
 import os
 import re

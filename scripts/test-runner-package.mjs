@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 // Clean-prefix distribution test. Uses synthetic Synauta credentials and an external transport stub.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -27,7 +29,7 @@ try {
     )[0];
     assert.ok(
       packed.files.every((file) =>
-        /^(?:js\/[^/]+\.mjs|runtime\/(?:cli|runner|contracts|acp)\/[^/]+\.(?:js|d\.ts)|package\.json|npm-shrinkwrap\.json|LICENSE|README\.md)$/.test(
+        /^(?:js\/[^/]+\.mjs|runtime\/(?:cli|runner|contracts|acp)\/(?:[^/]+\.(?:js|d\.ts)|LICENSE|NOTICE)|LICENSES\/(?:AGPL-3\.0-only|Apache-2\.0)\.txt|package\.json|npm-shrinkwrap\.json|LICENSE|NOTICE|SOURCE\.md|README\.md|CHANGELOG\.md)$/.test(
           file.path,
         ),
       ),
@@ -36,6 +38,16 @@ try {
       await readFile(join(directory, 'package.json'), 'utf8'),
     );
     assert.equal(manifest.private, true);
+    assert.equal(manifest.license, 'AGPL-3.0-only');
+    assert.equal(manifest.publishConfig.tag, 'latest');
+    assert.equal(await readFile(join(directory, 'LICENSE'), 'utf8'), await readFile(join(directory, 'LICENSES/AGPL-3.0-only.txt'), 'utf8'));
+    for (const unit of ['cli', 'runner', 'contracts', 'acp']) {
+      const license = unit === 'contracts' ? 'Apache-2.0' : 'AGPL-3.0-only';
+      for (const file of ['LICENSE', 'NOTICE']) assert.ok(packed.files.some(entry => entry.path === `runtime/${unit}/${file}`));
+      assert.equal(await readFile(join(directory, 'runtime', unit, 'LICENSE'), 'utf8'), await readFile(join(directory, 'LICENSES', license + '.txt'), 'utf8'));
+    }
+    assert.match(await readFile(join(directory, 'SOURCE.md'), 'utf8'), /Source revision: [a-f0-9]{40}/);
+    assert.equal(JSON.parse(await readFile(join(directory, 'npm-shrinkwrap.json'), 'utf8')).packages[''].license, manifest.license);
     assert.equal(manifest.scripts, undefined);
     assert.ok(!JSON.stringify(manifest).includes('workspace:'));
     artifacts.push({
@@ -61,6 +73,20 @@ try {
     artifacts[0].path,
   ]);
   const installed = join(prefix, 'node_modules', 'synauta');
+  for (const file of ['README.md', 'CHANGELOG.md']) {
+    const body = await readFile(join(installed, file), 'utf8');
+    assert.match(body, /synauta@0\.1\.0-rc\.1/);
+    assert.match(body, /AGPL-3\.0-only/);
+  }
+  const notice = await readFile(join(installed, 'NOTICE'), 'utf8');
+  for (const component of ['@synauta/contracts', 'js/index.mjs', 'js/legacy-cli.mjs']) assert.ok(notice.includes(component));
+  assert.equal(JSON.parse(await readFile(join(installed, 'package.json'), 'utf8')).license, 'AGPL-3.0-only');
+  for (const unit of ['cli', 'runner', 'contracts', 'acp']) {
+    const license = unit === 'contracts' ? 'Apache-2.0' : 'AGPL-3.0-only';
+    assert.equal(await readFile(join(installed, 'runtime', unit, 'LICENSE'), 'utf8'), await readFile(join(installed, 'LICENSES', license + '.txt'), 'utf8'));
+    assert.ok((await readFile(join(installed, 'runtime', unit, 'NOTICE'), 'utf8')).includes('Apache-2.0'));
+  }
+  assert.match(await readFile(join(installed, 'SOURCE.md'), 'utf8'), /Source revision: [a-f0-9]{40}/);
   const cli = join(prefix, 'node_modules', '.bin', 'synauta');
   assert.equal(
     (await run(cli, ['--version'], { cwd: root })).trim(),

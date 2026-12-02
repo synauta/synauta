@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 // Retire only Synauta's former worker and caches without permission prompts.
 export async function retireBrowserFeatures() {
   try {

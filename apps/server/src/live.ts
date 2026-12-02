@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 export interface Draft { runId: string; text: string }
 export class RunStreams {
   private readonly drafts = new Map<string, {roomId: string; text: string}>();

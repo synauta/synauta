@@ -1,0 +1,35 @@
+[
+  {
+    "version": "0.0.0-stage",
+    "registryLicense": null,
+    "manifestLicense": null,
+    "tarball": "https://registry.npmjs.org/synauta/-/synauta-0.0.0-stage.tgz",
+    "integrity": "sha512-sPb7Dvu89ALQtVhJ5u/8CeGbf2bNa7WSPn7khcGuoacM63z3iAoTwAnd6Sdm9jMOH8aDQ+ATRST58LvVMw4t/g==",
+    "files": [
+      "package",
+      "package/package.json",
+      "package/README.md"
+    ],
+    "licenseFiles": {}
+  },
+  {
+    "version": "0.1.0-alpha.1",
+    "registryLicense": "Apache-2.0",
+    "manifestLicense": "Apache-2.0",
+    "tarball": "https://registry.npmjs.org/synauta/-/synauta-0.1.0-alpha.1.tgz",
+    "integrity": "sha512-vVJXsBEP8iCskM14AteBz6Mvn6RZr/9j3ZWSHFla0tcQ28GwEtolBvgtC7aoTUOGnjWYwakjl+7jsVs/PiM8Mg==",
+    "files": [
+      "package/LICENSE",
+      "package/package.json",
+      "package/README.md",
+      "package/js/cli.mjs",
+      "package/js/index.mjs"
+    ],
+    "licenseFiles": {
+      "package/LICENSE": {
+        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "isApache2": true
+      }
+    }
+  }
+]

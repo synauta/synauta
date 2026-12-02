@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Dependency-free validation of the Synauta v1 configuration format."""
 import re
 

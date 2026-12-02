@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {POSTGRES_IMAGE,restoreVolume,attachmentPath,verifyRunningAttachments} from '../scripts/ops/restore-plan.mjs';

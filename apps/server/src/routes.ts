@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import { ErrorResponse, HistoryQuery, HistoryView, IdParam, MessageAccepted, MessagePost, ModelCreate, ModelPatch, ModelView, ParticipantAdd, ParticipantView, RequestHeaders, RoomCreate, RoomView, RunView } from '@synauta/contracts';

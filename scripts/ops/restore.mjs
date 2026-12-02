@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { randomUUID } from 'node:crypto';
 import { attachmentPath, restoreVolume } from './restore-plan.mjs';
 import { mkdir, open, readFile, readdir } from 'node:fs/promises';
