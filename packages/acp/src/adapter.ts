@@ -42,7 +42,9 @@ export class AcpExecutor implements Executor {
     if (existing && !existing.connection.signal.aborted) return existing;
     if (existing) await this.disconnect(agent.instanceId);
     // No shell, injected model options, credential readers or permission overrides.
-    const child = spawn(agent.command, agent.args, {cwd: agent.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
+    const env = {...process.env};
+    if (agent.harness) env[agent.harness.kind === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'] = agent.harness.executable;
+    const child = spawn(agent.command, agent.args, {cwd: agent.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
     this.connecting.add(child);
     child.stderr.resume();
     try {await new Promise<void>((accept, reject) => {child.once('spawn', accept); child.once('error', reject);});}

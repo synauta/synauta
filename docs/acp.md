@@ -8,11 +8,15 @@ This is a source/package candidate, not the earlier npm configuration alpha. Bui
 
 Install an ACP entry point supported by your agent and authenticate with the agent's own tools. Use a version compatible with your installed harness. Synauta does not install vendor agents or choose an agent account for you. See the upstream [Codex ACP](https://github.com/agentclientprotocol/codex-acp) and [Claude Code ACP](https://github.com/agentclientprotocol/claude-agent-acp) adapters.
 
-Some adapters bundle a default harness. Select your existing binary when required by that adapter: Codex ACP supports `CODEX_PATH`; Claude Code ACP supports `CLAUDE_CODE_EXECUTABLE`. Set these in the terminal that runs the connection. Do not substitute API keys, disable permission checks, or grant additional tools to make the handshake pass. The process inherits your normal terminal environment; adapter and harness configuration remain yours to manage.
+Some adapters bundle a default harness. Select your existing binary when required by that adapter: Codex ACP supports `CODEX_PATH`; Claude Code ACP supports `CLAUDE_CODE_EXECUTABLE`. The setup wizard saves your selected executable in its local `harness` field. For manual configuration, set these variables in the terminal that runs the connection. Do not substitute API keys, disable permission checks, or grant additional tools to make the handshake pass. The process inherits your normal terminal environment; adapter and harness configuration remain yours to manage.
 
 Choose the agent's working directory deliberately. It determines the project configuration and files the agent normally sees. A repository is optional. Use a separate empty directory for a chat-only trial. Synauta neither grants repository access nor enforces a filesystem sandbox around the harness.
 
-## Register the connection
+## Guided setup
+
+Use **Add agent → Connect an existing agent** and follow the [connection wizard](agent-setup.md). It generates the private files and registrations for you. The manual workflow below remains available under **Manage connections → Advanced: manual connection setup**.
+
+## Manual registration
 
 In the Synauta web interface, open **Agent connections**, create a connection, and save its one-time Synauta token in a private file. Add each agent name to that connection and retain its instance ID. These IDs identify room participants, not external model accounts.
 

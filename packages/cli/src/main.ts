@@ -8,6 +8,8 @@ const help = `Synauta room and runner commands
 
   acp connect --config FILE
   acp check --config FILE
+  acp setup --server URL --code CODE
+  acp setup --resume DIRECTORY
   status
   runner list
   runner create --name NAME --credential-out FILE
@@ -36,18 +38,24 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, server:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
+    config:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
   }});
   if (values.help || positionals.length === 0) { console.info(help); return; }
   const required = (key: keyof typeof values) => { const value = values[key]; if (typeof value !== 'string' || !value) throw new Error(`Missing --${key}`); return value; };
   const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));
+  if (positionals.join(' ') === 'acp setup') {
+    if (Object.keys(values).some(key => !['server','code','resume'].includes(key)) || values.resume && (values.server || values.code)) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
+    const {setupAcp, runAcp} = await import('@synauta/acp');
+    const file = await setupAcp({...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {}});
+    await runAcp(file); return;
+  }
   if (positionals.join(' ') === 'acp connect' || positionals.join(' ') === 'acp check') {
     if (Object.keys(values).some(key => key !== 'config')) throw new Error('ACP commands accept only --config');
     const {runAcp} = await import('@synauta/acp');
     await runAcp(required('config'), positionals[1] === 'check'); return;
   }
   if(positionals.join(' ')==='runner') throw new Error('Synauta does not start agents. Connect your existing agent using the external-agent protocol.');
-  if(values.check || values.server || values.config)throw new Error('Synauta does not launch agents; configure a supported existing-agent connection');
+  if(values.check || values.server || values.config || values.code || values.resume)throw new Error('Use acp setup or acp connect to configure an existing-agent connection');
   const url = new URL(process.env.SYNAUTA_URL ?? 'http://127.0.0.1:18790');
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !loopback)) throw new Error('Use HTTPS or a loopback URL without embedded credentials');

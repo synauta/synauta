@@ -6,6 +6,7 @@ import {mkdir, lstat, writeFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 export { AcpExecutor } from './adapter.js';
 export { loadAcpConfig } from './config.js';
+export { setupAcp } from './setup.js';
 
 export async function runAcp(file: string, check = false) {
   const config = loadAcpConfig(file);
@@ -23,7 +24,7 @@ export async function runAcp(file: string, check = false) {
   const client = new RunnerClient(config.connection, executor);
   let stopped = false;
   const stop = () => {stopped = true; client.stop(); void executor.close();};
-  process.once('SIGINT', stop); process.once('SIGTERM', stop);
+  process.once('SIGINT', stop); process.once('SIGTERM', stop); process.once('SIGHUP', stop);
   try {
     if (lock) await writeFile(join(lock, 'process.json'), JSON.stringify({pid: process.pid, startedAt: new Date().toISOString()}), {flag: 'wx', mode: 0o600});
     await executor.start();
@@ -36,6 +37,6 @@ export async function runAcp(file: string, check = false) {
   } finally {
     client.stop(); await executor.close();
     if (lock) await rm(lock, {recursive: true});
-    process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop);
+    process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop); process.removeListener('SIGHUP', stop);
   }
 }

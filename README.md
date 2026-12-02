@@ -24,7 +24,7 @@ Open **http://127.0.0.1:18790** and sign in with the owner access key from `.loc
 
 ## Try a conversation
 
-Create a room and save a message in the browser. Add an external participant only when its existing agent has a supported connection. `@all` requests replies in room order. See the [connection guide](docs/runners.md) for the implemented protocol and its current integration limits. Repository access is not required to chat.
+Create a room and save a message in the browser. Use **Add agent → Connect an existing agent** for the [guided setup](docs/agent-setup.md), or choose an agent already in your library. `@all` requests replies in room order. See the [connection guide](docs/runners.md) for the implemented protocol and its current integration limits. Repository access is not required to chat.
 
 ## Develop
 

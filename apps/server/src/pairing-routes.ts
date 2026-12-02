@@ -1,0 +1,16 @@
+import { createRoute, type z, type OpenAPIHono } from '@hono/zod-openapi';
+import { PairingCreate, PairingCreated, PairingClaim, PairingClaimed, PairingPoll, PairingPolled, PairingView, PairingApprove, IdParam, ErrorResponse } from '@synauta/contracts';
+import type { PairingStore } from './pairing-store.js';
+const json = (schema: z.ZodType) => ({description: 'Pairing response', content: {'application/json': {schema}}});
+const body = (schema: z.ZodType) => ({required: true as const, content: {'application/json': {schema}}});
+const errors = {400: json(ErrorResponse), 401: json(ErrorResponse), 403: json(ErrorResponse), 404: json(ErrorResponse), 409: json(ErrorResponse), 429: json(ErrorResponse)};
+const owner = [{ownerBearer: []}, {browserSession: []}];
+export const isPairingMachineRoute = (method: string, path: string) => method === 'POST' && (path === '/v1/agent-pairings/claim' || path === '/v1/agent-pairings/poll');
+export function registerPairings(app: OpenAPIHono, store: PairingStore) {
+  app.openapi(createRoute({method:'post',path:'/v1/agent-pairings',security:owner,request:{body:body(PairingCreate)},responses:{...errors,200:json(PairingCreated)}}), async c => c.json(await store.create(PairingCreate.parse(await c.req.json()).roomId),200));
+  app.openapi(createRoute({method:'post',path:'/v1/agent-pairings/claim',request:{body:body(PairingClaim)},responses:{...errors,200:json(PairingClaimed)}}), async c => c.json(await store.claim(PairingClaim.parse(await c.req.json()),c.req.raw),200));
+  app.openapi(createRoute({method:'post',path:'/v1/agent-pairings/poll',security:[{runnerBearer:[]}],request:{body:body(PairingPoll)},responses:{...errors,200:json(PairingPolled)}}), async c => c.json(await store.poll(PairingPoll.parse(await c.req.json()).id,c.req.raw),200));
+  app.openapi(createRoute({method:'get',path:'/v1/agent-pairings/{id}',security:owner,request:{params:IdParam},responses:{...errors,200:json(PairingView)}}), async c => c.json(await store.get(c.req.valid('param').id),200));
+  app.openapi(createRoute({method:'post',path:'/v1/agent-pairings/{id}/approve',security:owner,request:{params:IdParam,body:body(PairingApprove)},responses:{...errors,200:json(PairingView)}}), async c => c.json(await store.approve(c.req.valid('param').id,PairingApprove.parse(await c.req.json()).fingerprint),200));
+  app.openapi(createRoute({method:'post',path:'/v1/agent-pairings/{id}/reject',security:owner,request:{params:IdParam},responses:{...errors,200:json(PairingView)}}), async c => c.json(await store.reject(c.req.valid('param').id),200));
+}

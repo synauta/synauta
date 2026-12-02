@@ -28,3 +28,8 @@
 .notification-settings p { line-height: 1.5; margin: 0 0 16px; }
 .notification-settings p:first-child { margin-top: 4px; }
 .notification-settings > button { margin-bottom: 16px; }
+
+.setup-command { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--paper, #f6fbfa); padding: 1rem; border-radius: 8px; font-size: .85rem; }
+.pairing-fingerprint { font-size: 1.2rem; letter-spacing: .08em; overflow-wrap: anywhere; }
+.pairing-confirm { display: flex !important; align-items: flex-start; gap: .6rem; }
+.pairing-confirm input { width: auto; margin-top: .2rem; }

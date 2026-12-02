@@ -77,6 +77,19 @@ export const nativeSessions = pgTable('native_sessions', {
   providerSessionId: text('provider_session_id').notNull(), deliveredUptoSeq: integer('delivered_upto_seq').notNull()
 });
 
+export const agentPairings = pgTable('agent_pairings', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  roomId: uuid('room_id').references(() => rooms.id), codeHash: text('code_hash').notNull().unique(),
+  credentialHash: text('credential_hash').unique(), deviceName: text('device_name'), agents: jsonb('agents').default([]).notNull(),
+  status: text('status').default('waiting').notNull(), runnerId: uuid('runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
+  expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
+}, t => [index('agent_pairings_owner').on(t.ownerId),
+  check('agent_pairings_status', sql`${t.status} IN ('waiting','review','approved','rejected')`),
+  check('agent_pairings_code_hash', sql`${t.codeHash} ~ '^[a-f0-9]{64}$'`),
+  check('agent_pairings_credential_hash', sql`${t.credentialHash} IS NULL OR ${t.credentialHash} ~ '^[a-f0-9]{64}$'`),
+  check('agent_pairings_agents', sql`jsonb_typeof(${t.agents}) = 'array' AND jsonb_array_length(${t.agents}) <= 16`)
+]);
+
 // Push endpoints and subscription keys are private capability data, never public API output.
 export const pushSubscriptions = pgTable('push_subscriptions', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),

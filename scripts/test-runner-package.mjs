@@ -75,6 +75,8 @@ try {
     /room create/,
   );
   assert.match(await run(cli, ['acp', '--help'], {cwd: root}), /acp check/);
+  assert.match(await run(cli, ['acp', 'setup', '--help'], {cwd: root}), /acp setup --server/);
+  await assert.rejects(run(cli, ['acp', 'setup', '--server', 'https://example.invalid', '--code', 'ABCD-1234-EF56'], {cwd: root}), /interactive terminal/);
   const acpFixture = join(root, 'acp-fixture.mjs');
   await writeFile(acpFixture, `import {createInterface} from 'node:readline';
 for await (const line of createInterface({input:process.stdin})) {
