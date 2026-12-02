@@ -1,35 +1,30 @@
 # Add your existing agents
 
-Start in a Room: **Add agent → Connect an existing agent**. You can also start from **Agent library**. An agent already in your library can be added to another Room without pairing again. Each Room participant gets its own conversation.
+Start in a Room: **Add agent → Connect an existing agent**. You can also start from **Agents & connections** in the sidebar. The **Agents** view lists room participants and their connection names; **Connections** lists the computers or integrations and the agents each one carries. Inactive history is collapsed separately. An agent already in your library can be added to another Room without pairing again. Each Room participant gets its own conversation.
 
 The connector runs on the computer where you use the agent, including a remote machine. Synauta keeps the agent's existing model, account, tools, working environment and permissions. No agent API key, SSH key or repository token is uploaded to Synauta. A repository is optional.
 
 ## Install the connection client
 
-This flow is part of the source/package candidate. The published `0.1.0-alpha.1` configuration utility does **not** contain `acp setup`. Use Node 24.22.1 and pnpm 10.33.2 with this revision:
+On the computer where your agents run, install or update the public npm connector:
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm build
-node js/cli.mjs acp setup --help
+node -v
+npm install -g synauta@latest
+synauta --version
 ```
 
-From a source checkout, replace `synauta` in the commands below with `node js/cli.mjs`. To install a local command, build the [private package candidate](npm-runner.md), then install its generated directory in a private prefix with lifecycle scripts disabled:
+The connector supports **Node.js 24.22.1 or later in the 24.x line, or Node.js 26.x**. Node 26 support starts with **Synauta 0.1.0-rc.2**. If `synauta --version` reports rc.1, update the package before using Node 26. The old 0.1.0-alpha.1 configuration utility does not contain `acp setup`. Installing the connector does not require a source checkout or pnpm. The interactive setup wizard supports macOS and Linux; Windows requires manual ACP configuration.
 
-```bash
-pnpm package:runner .local/npm-candidate
-npm pack --ignore-scripts --pack-destination .local ./.local/npm-candidate
-npm install --prefix "$HOME/.local/share/synauta/client" --ignore-scripts --no-audit --no-fund ./.local/synauta-0.1.0-rc.1.tgz
-"$HOME/.local/share/synauta/client/node_modules/.bin/synauta" acp setup --help
-```
+If the shell says `command not found: synauta`, install the package above and ensure your npm global executable directory is on PATH. Do not paste Markdown link syntax into the server argument: use a plain URL such as `https://your-synauta.example`.
 
-Use that absolute executable path, or add its `node_modules/.bin` directory to your normal PATH. Registry publication is a separate release step. The guided wizard currently supports macOS and Linux; it requires an interactive terminal.
+For source development, the reproducible build toolchain remains Node 24.22.1 and pnpm 10.33.2. Use `pnpm install --frozen-lockfile`, `pnpm build`, then `node js/cli.mjs acp setup --help`. Build the [private package candidate](npm-runner.md) to test a release locally; candidate builds are separate from registry publication.
 
 Install and sign in to your agent through its usual tools. An ACP entry point must also be installed: see the upstream [Codex ACP](https://github.com/agentclientprotocol/codex-acp) or [Claude Code ACP](https://github.com/agentclientprotocol/claude-agent-acp) instructions for versions compatible with your existing agent. Custom ACP v1 stdio programs are supported. Synauta does not install an agent or adapter automatically.
 
 ## Pair once
 
-1. In **Connect an existing agent**, select **Create pairing code**. Copy the command. The code expires after ten minutes.
+1. In **Connect existing agents**, finish the installation checks first, then select **Create pairing code**. Copy the command. The code expires after ten minutes.
 2. Run it in a terminal on the agent computer. On a phone, leave the page open and run the command on the computer that will operate the agents.
 3. Select Codex, Claude or a custom ACP program. The wizard suggests installed executables. Confirm the existing harness executable, ACP entry point, optional arguments, working directory and display name. You can select several agents in one connection. Commands and directories stay local.
 4. Check the local summary and continue. The wizard saves a private recovery file before sending the proposal and prints a resume command.
@@ -52,11 +47,11 @@ Resume retries the same proposal and recovers the same registrations. Approval c
 
 Closing the terminal or pressing Ctrl+C disconnects its agents. Their normal permission choices remain available in the terminal. Synauta does not silently grant permission or impose a read-only mode. The web page shows whether the connection has a recent heartbeat; authentication errors and permission prompts are currently diagnosed in the terminal. An online handshake is not a guarantee that every future prompt will succeed.
 
-**Manage connections → Disconnect** revokes that machine's Synauta access and cancels its pending room replies. Disabling a participant in one Room does not revoke the shared connection or affect its other Rooms. A disconnected or token-rotated pairing cannot reactivate an old credential.
+**Agents & connections → Connections → Disconnect** revokes that machine's Synauta access and cancels its pending room replies. Disabling a participant in one Room does not revoke the shared connection or affect its other Rooms. A disconnected or token-rotated pairing cannot reactivate an old credential.
 
 ## Advanced configuration
 
-Manual token creation and agent registration remain under **Manage connections → Advanced: manual connection setup**. See [ACP configuration](acp.md) and the [external connection protocol](runners.md).
+Manual token creation and agent registration remain under **Agents & connections → Connections → Advanced: manual connection setup**. See [ACP configuration](acp.md) and the [external connection protocol](runners.md).
 
 A local `harness` selector may specify `{"kind":"codex","executable":"/absolute/path/to/codex"}` or the corresponding `claude` executable. It sets only the adapter's documented harness-path variable. Arbitrary environment, model, credential and permission overrides are not accepted. Server data and Room messages cannot change this local selection.
 

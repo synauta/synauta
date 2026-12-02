@@ -2,7 +2,7 @@
 
 Read the [public specification](docs/specs/rooms-v0.1.md), [ADRs](docs/adr/) and [public repository policy](docs/public-repository-policy.md). Work on one milestone at a time. Settled architecture changes require a new ADR approved by the owner. Keep code, comments, documentation and review text in English.
 
-Use Node 24.22.1 and pnpm 10.33.2. Install with `pnpm install --frozen-lockfile`. Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, the Python legacy tests, and `pnpm test:db` against a dedicated PostgreSQL database before opening a PR. Database tests require `TEST_DATABASE_URL` with a database name starting with `synauta_test` and refuse an ordinary application database.
+Use Node 24.22.1 and pnpm 10.33.2 for reproducible development builds. The distributed connector also supports Node 26.x; CI exercises the 26.0.0 minimum and a current 26.x release, including clean installs and ACP transport fixtures. Install with `pnpm install --frozen-lockfile`. Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, the Python legacy tests, and `pnpm test:db` against a dedicated PostgreSQL database before opening a PR. Database tests require `TEST_DATABASE_URL` with a database name starting with `synauta_test` and refuse an ordinary application database.
 
 Generate migrations with `pnpm db:generate`; review and commit SQL and Drizzle metadata. Never use schema push against a deployment. Record validation and known limitations in the milestone verification document. Do not suppress failing tests or use TypeScript `any` without an explicit explanation.
 

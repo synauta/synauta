@@ -8,6 +8,8 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { packageRunner } from './package-runner.mjs';
+import { version } from '../js/index.mjs';
+import { supportedNodeRange } from '../js/node-support.mjs';
 const exec = promisify(execFile);
 const root = await mkdtemp(join(tmpdir(), 'synauta-package-'));
 const run = async (file, args, options = {}) =>
@@ -38,6 +40,7 @@ try {
       await readFile(join(directory, 'package.json'), 'utf8'),
     );
     assert.equal(manifest.private, true);
+    assert.equal(manifest.engines.node, supportedNodeRange);
     assert.equal(manifest.license, 'AGPL-3.0-only');
     assert.equal(manifest.publishConfig.tag, 'latest');
     assert.equal(await readFile(join(directory, 'LICENSE'), 'utf8'), await readFile(join(directory, 'LICENSES/AGPL-3.0-only.txt'), 'utf8'));
@@ -90,7 +93,7 @@ try {
   const cli = join(prefix, 'node_modules', '.bin', 'synauta');
   assert.equal(
     (await run(cli, ['--version'], { cwd: root })).trim(),
-    '0.1.0-rc.1',
+    version,
   );
   assert.match(
     await run(cli, ['runner', '--help'], { cwd: root }),

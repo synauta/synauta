@@ -24,7 +24,9 @@ Open **http://127.0.0.1:18790** and sign in with the owner access key from `.loc
 
 ## Try a conversation
 
-Create a room and save a message in the browser. Use **Add agent → Connect an existing agent** for the [guided setup](docs/agent-setup.md), or choose an agent already in your library. `@all` requests replies in room order. See the [connection guide](docs/runners.md) for the implemented protocol and its current integration limits. Repository access is not required to chat.
+Create a room and save a message in the browser. Open **Agents & connections → Connect existing agents** for the [guided setup](docs/agent-setup.md). On the computer where your agents run, install the connector with `npm install -g synauta@latest`. The connector supports Node.js 24.22.1+ in the 24.x line or Node.js 26.x; Node 26 support starts with `synauta@0.1.0-rc.2`. The interactive setup wizard supports macOS and Linux and lets you select multiple existing agents for one connection.
+
+Inside a room, use **Add agent** to choose from your registered agents. `@all` requests replies in room order. See the [connection guide](docs/runners.md) for the implemented protocol and its current integration limits. Repository access is not required to chat.
 
 ## Develop
 

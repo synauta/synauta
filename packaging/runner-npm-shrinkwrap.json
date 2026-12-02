@@ -1,19 +1,22 @@
 {
   "name": "synauta",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.2",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "synauta",
-      "version": "0.1.0-rc.1",
+      "version": "0.1.0-rc.2",
       "dependencies": {
         "@agentclientprotocol/sdk": "2.12.0",
         "@hono/zod-openapi": "1.6.3",
         "@modelcontextprotocol/sdk": "1.32.2",
         "zod": "4.6.7"
       },
-      "license": "AGPL-3.0-only"
+      "license": "AGPL-3.0-only",
+      "engines": {
+        "node": "^24.22.1 || ^26.0.0"
+      }
     },
     "node_modules/@agentclientprotocol/sdk": {
       "version": "2.12.0",
