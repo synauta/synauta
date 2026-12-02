@@ -33,6 +33,7 @@ On 2026-12-02, [PR #21](https://github.com/synauta/synauta/pull/21) merged as `7
 
 - npm `synauta@0.1.0-rc.3` is published; `latest` points to it. Version-specific metadata, licenses and SHA-512 match the reviewed artifact: `sha512-yTVEuKKZ9+TEpMqZNaMCHRqiXcyXvynHT2g8k5rXNzZzSZyHpF24dndchMOHVhXOb2Q0hfVLprbw6vGgzJoYpw==`.
 - A clean registry installation on Node 26.13.0 passed CLI, license, synthetic ACP handshake and external transport checks without model calls.
+- After publication, exactly 0.0.0-stage and 0.1.0-alpha.1 received upgrade/deprecation notices pointing to rc.3. Both version-specific registry fields were verified; the placeholder still has no declared license, the alpha remains Apache-2.0, and rc.3 is not deprecated.
 - [Server release](https://github.com/synauta/synauta/releases/tag/server-v0.1.0-rc.3) and [container workflow](https://github.com/synauta/synauta/actions/runs/46955662435) published AMD64 and ARM64 images at immutable index `sha256:3c1398f09945873761e9955bc71d71fa58384c598fd15117ef5420b3d43c3285`. Version and source labels match the reviewed release.
 - The hosted upgrade passed backup-integrity, data/file preservation, authentication, readiness and pairing create/read/reject checks. Detailed host topology and private evidence stay in operations records. No agent was registered by the release checks.
 

@@ -30,7 +30,7 @@ Previously published artifacts are unchanged: 0.1.0-alpha.1 remains Apache-2.0, 
 
 Published on npm. `npm install -g synauta@0.1.0-rc.1` installs the connection client while retaining init/validate commands. Node.js 24.22.1 or later in the 24.x line is required. The client connects existing agents using their own environment and permissions.
 
-The approved rollout publishes 0.1.0-rc.1 under `latest`, verifies the registry artifact and a clean install, then marks exactly 0.0.0-stage and 0.1.0-alpha.1 deprecated with a message directing users to 0.1.0-rc.1 and its license change. The publication succeeded; `latest` subsequently moved to 0.1.0-rc.3. The two old-version deprecation notices remain pending in the 2026-12-02 registry snapshot.
+The approved rollout publishes 0.1.0-rc.1 under `latest`, verifies the registry artifact and a clean install, then marks exactly 0.0.0-stage and 0.1.0-alpha.1 deprecated with a message directing users to 0.1.0-rc.1 and its license change. The publication succeeded; `latest` subsequently moved to 0.1.0-rc.3. On 2026-12-02, exactly 0.0.0-stage and 0.1.0-alpha.1 received deprecation notices directing users to 0.1.0-rc.3, explaining the AGPL-3.0-only connector transition and preserving the alpha's existing Apache-2.0 grant. Both registry notices were read back and verified.
 
 ### Contribution gate
 
