@@ -53,7 +53,7 @@ export function AgentPairingFlow({id, roomId, identify, done}: {id:string|null;r
     </>}
     {pairing?.status==='review' && <>
       <h3>3. Approve this computer and its agents</h3><p>Computer: <strong>{pairing.deviceName}</strong></p>
-      <ul>{pairing.agents.map(agent=><li key={agent.localId}>{agent.name} · {agent.kind==='custom'?'Custom ACP':agent.kind==='codex'?'Codex':'Claude'}</li>)}</ul>
+      <ul>{pairing.agents.map(agent=><li key={agent.localId}>{agent.name} · {{codex:'Codex',claude:'Claude Code',hermes:'Hermes',custom:'Custom ACP'}[agent.kind]}</li>)}</ul>
       <p>Compare this fingerprint with the one in your terminal:</p><p className="pairing-fingerprint mono">{pairing.fingerprint}</p>
       <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>The fingerprint and selected agents match my terminal.</label>
       <p className="small-note">Approve only a computer you operate. This grants the connection access to room work assigned to these agents. Commands and working directories stay on that computer.</p>

@@ -6,15 +6,19 @@ import { join, resolve, relative, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { checkLicenses } from './check-licenses.mjs';
+import { checkProductInventory } from './check-product-inventory.mjs';
 import { supportedNodeRange } from '../js/node-support.mjs';
 const sourceRoot = fileURLToPath(new URL('..', import.meta.url));
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'));
 export async function packageRunner(destination, version) {
   const source = await json(join(sourceRoot, 'package.json'));
   version ??= source.version;
+  if (version !== source.version) throw new Error('Release version must match the reviewed source version');
   if (source.engines?.node !== supportedNodeRange) throw new Error('Node support policy and package engines disagree');
   const licenseErrors = checkLicenses(sourceRoot);
   if (licenseErrors.length) throw new Error(licenseErrors.join('\n'));
+  const inventoryErrors = checkProductInventory(sourceRoot);
+  if (inventoryErrors.length) throw new Error(inventoryErrors.join('\n'));
   if (!/^\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?$/.test(version))
     throw new Error('Invalid package version');
   const root = resolve(destination);

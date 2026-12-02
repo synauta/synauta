@@ -7,7 +7,7 @@ import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
-import { PairingClaim, PairingClaimed, PairingCode, PairingPolled, RoomLimits, ModelView, type RemoteWork } from '@synauta/contracts';
+import { AgentKind, PairingClaim, PairingClaimed, PairingCode, PairingPolled, RoomLimits, ModelView, type PairingAgentInput, type RemoteWork } from '@synauta/contracts';
 import { agentConfigSchema, loadAcpConfig, type AgentConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
@@ -45,7 +45,46 @@ async function savePrivate(path: string, value: string) {
   const temporary = path + '.' + randomUUID();
   await writeFile(temporary, value, {flag:'wx',mode:0o600}); await rename(temporary, path);
 }
-export async function startSetup(server: string, code: string, deviceName: string, agents: {name: string; kind: 'codex'|'claude'|'custom'; config: AgentConfig}[], root: string) {
+type SelectedAgent = {name: string; kind: PairingAgentInput['kind']; config: AgentConfig};
+type Ask = (question: string, fallback?: string) => Promise<string>;
+
+// Selection is local. Finding a program does not run it or inspect its account.
+export async function selectAgent(ask: Ask, find = findExecutable): Promise<SelectedAgent> {
+  const kind = AgentKind.parse(await ask('Agent type: codex, claude, hermes, or custom','codex'));
+  let harness: AgentConfig['harness'];
+  let suggested = '';
+  let defaultArgs: string[] = [];
+  if (kind === 'codex' || kind === 'claude') {
+    const found = await find(process.env[kind === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'] ?? kind);
+    const selected = await ask('Existing '+kind+' executable (absolute path)',found ?? '');
+    const binary = isAbsolute(selected) ? await find(selected) : null;
+    if (!binary) throw new Error('Select an existing executable by its absolute path. Sign in to that agent normally before connecting.');
+    harness = {kind,executable:binary};
+    const adapter = kind === 'codex' ? 'codex-acp' : 'claude-agent-acp';
+    suggested = await find(adapter) ?? await find(join(homedir(),'.local/share/synauta/acp-adapters/node_modules/.bin',adapter)) ?? '';
+    if (!suggested) console.info(`ACP adapter not found: ${adapter}. Install the adapter for your existing agent using its official instructions, then run setup again. Synauta does not install or replace the agent.`);
+  } else if (kind === 'hermes') {
+    suggested = await find('hermes') ?? '';
+    console.info('Hermes provides its own ACP entry point. Use an existing Hermes installation with ACP support. No separate Synauta adapter is needed.');
+    console.info('An explicit profile selects an existing Hermes configuration. Leave it blank to keep Hermes\' own profile selection; Synauta does not create profiles.');
+  }
+  const commandInput = await ask(kind === 'hermes' ? 'Existing Hermes executable (absolute path)' : 'ACP executable (absolute path)',suggested);
+  const command = isAbsolute(commandInput) ? await find(commandInput) : null;
+  if (!command) throw new Error('Select an installed ACP executable by its absolute path.');
+  if (kind === 'hermes') {
+    const profile = z.string().max(100).regex(/^[^\p{Cc}]*$/u).parse(await ask('Existing Hermes profile (optional; Enter keeps Hermes selection)'));
+    defaultArgs = profile ? ['--profile',profile,'acp'] : ['acp'];
+    console.info('If ACP is unavailable, follow https://hermes-agent.nousresearch.com/docs/user-guide/features/acp using your existing installation.');
+  }
+  const args = z.array(z.string().max(4096)).max(64).parse(JSON.parse(await ask('ACP arguments as a JSON array',JSON.stringify(defaultArgs))));
+  const cwd = resolve(await ask('Working directory for this agent',process.cwd()));
+  if (!(await lstat(cwd)).isDirectory() || args.some(a => a.includes('\0'))) throw new Error('Invalid local agent configuration.');
+  console.info('The display name is a label in Synauta. It does not select an account or profile.');
+  const name = await ask('Name shown in Synauta',{codex:'Codex',claude:'Claude Code',hermes:'Hermes',custom:'My agent'}[kind]);
+  return {name,kind,config:{instanceId:randomUUID(),command,args,cwd,...(harness ? {harness} : {})}};
+}
+
+export async function startSetup(server: string, code: string, deviceName: string, agents: SelectedAgent[], root: string) {
   const origin = setupOrigin(server);
   const token = randomBytes(32).toString('hex');
   const claim = PairingClaim.parse({code, deviceName, credentialHash:createHash('sha256').update(token).digest('hex'), agents:agents.map(a => ({localId:a.config.instanceId,name:a.name,kind:a.kind}))});
@@ -132,29 +171,10 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
     if (!directory) {
       const server = setupOrigin(options.server ?? await ask('Synauta server URL'));
       const code = PairingCode.parse((options.code ?? await ask('Pairing code from Add agent in Synauta')).toUpperCase());
-      const agents: {name:string; kind:'codex'|'claude'|'custom';config:AgentConfig}[] = [];
+      const agents: SelectedAgent[] = [];
+      console.info('Select an agent type, then confirm its local program and working directory. You can add multiple agents, including more than one of the same type.');
       do {
-        const kind = z.enum(['codex','claude','custom']).parse(await ask('Existing agent: codex, claude, or custom','codex'));
-        let harness: AgentConfig['harness'];
-        let suggested = '';
-        if (kind !== 'custom') {
-          const found = await findExecutable(process.env[kind === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'] ?? kind);
-          const selected = await ask('Existing '+kind+' executable',found ?? '');
-          const binary = isAbsolute(selected) ? await findExecutable(selected) : null;
-          if (!binary) throw new Error('Select an existing executable by its absolute path. Sign in to that agent normally before connecting.');
-          harness = {kind,executable:binary};
-          const adapter = kind === 'codex' ? 'codex-acp' : 'claude-agent-acp';
-          suggested = await findExecutable(adapter) ?? await findExecutable(join(homedir(),'.local/share/synauta/acp-adapters/node_modules/.bin',adapter)) ?? '';
-          if (!suggested) console.info(`ACP adapter not found: ${adapter}. Install the adapter for your existing agent using its official instructions, then run setup again. Synauta does not install or replace the agent.`);
-        }
-        const commandInput = await ask('ACP executable (absolute path)',suggested);
-        const command = isAbsolute(commandInput) ? await findExecutable(commandInput) : null;
-        if (!command) throw new Error('Select an installed ACP executable by its absolute path.');
-        const args = z.array(z.string().max(4096)).max(64).parse(JSON.parse(await ask('ACP arguments as a JSON array','[]')));
-        const cwd = resolve(await ask('Working directory for this agent',process.cwd()));
-        if (!(await lstat(cwd)).isDirectory() || args.some(a => a.includes('\0'))) throw new Error('Invalid local agent configuration.');
-        const name = await ask('Name shown in Synauta',kind === 'custom' ? 'My agent' : kind === 'codex' ? 'Codex' : 'Claude');
-        agents.push({name,kind,config:{instanceId:randomUUID(),command,args,cwd,...(harness ? {harness} : {})}});
+        agents.push(await selectAgent(ask));
       } while (agents.length < 16 && (await ask('Add another existing agent? yes/no','no')).toLowerCase() === 'yes');
       const deviceName = await ask('Connection name',hostname());
       for(const agent of agents)console.info(JSON.stringify({name:agent.name,kind:agent.kind,command:agent.config.command,args:agent.config.args,cwd:agent.config.cwd,harness:agent.config.harness},null,2));

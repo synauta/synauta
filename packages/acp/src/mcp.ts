@@ -3,13 +3,14 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { ROOMS_VERSION } from '@synauta/contracts';
 import { fileURLToPath } from 'node:url';
 
 export async function serveRoomTools() {
   const url = new URL(process.env.SYNAUTA_ROOM_TOOL_URL ?? '');
   const token = process.env.SYNAUTA_ROOM_TOOL_TOKEN ?? '';
   if (url.origin !== `http://127.0.0.1:${url.port}` || url.username || url.password || url.pathname !== '/request-reply' || url.search || url.hash || !/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid room tool connection');
-  const server = new McpServer({name: 'synauta-room', version: '0.0.6'});
+  const server = new McpServer({name: 'synauta-room', version: ROOMS_VERSION});
   server.registerTool('request_reply', {
     description: 'Invite another participant in the current Synauta room to reply after your response. Only available in collaborative rooms. This does not grant work permissions.',
     inputSchema: {turnId: z.uuid().describe('The current Synauta turn ID supplied with the room message.'), target: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), reason: z.string().min(1).max(2000)},
