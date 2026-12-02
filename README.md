@@ -52,6 +52,7 @@ For a local non-container process, provision an empty PostgreSQL database, set `
 | `packages/acp` | Local ACP client for user-selected agent commands |
 | `docs/adr` | Accepted architecture decisions |
 | `docs/verification` | Milestone evidence and limitations |
+| `brand` | SVG masters, PNG exports, favicon and visual identity guide |
 | `src/synauta`, `js`, `tests` | Previously published configuration utility and regression tests |
 
 The workspace is private and cannot be accidentally published to npm. Existing `synauta@0.1.0-alpha.1` and Python `synauta==0.1.0a1` remain configuration utilities; neither installs Rooms. Their usage is documented in the [legacy CLI guide](docs/legacy-configuration-cli.md).
