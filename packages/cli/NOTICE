@@ -6,6 +6,16 @@ The licensing update changes the terms for subsequent revisions as specified
 by each package LICENSE and each source file SPDX identifier. It does not
 withdraw rights in previously distributed versions.
 
+Apache-2.0 components included in the npm connector:
+- @synauta/contracts: packages/contracts/src, distributed as runtime/contracts.
+- Legacy configuration library: js/index.mjs.
+- Legacy configuration commands: js/legacy-cli.mjs.
+These components retain Apache-2.0; their inclusion does not relicense them
+as AGPL. The combined npm package uses AGPL-3.0-only starting with 0.1.0-rc.1.
+
+The separate Python configuration package in src/synauta is also Apache-2.0;
+it is not bundled into the npm connector.
+
 Apache-licensed components remain separately identified. Their license text
 is retained in LICENSES/Apache-2.0.txt in the repository and npm connector.
 Third-party dependencies retain their respective copyright and license notices.

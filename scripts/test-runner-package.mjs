@@ -29,7 +29,7 @@ try {
     )[0];
     assert.ok(
       packed.files.every((file) =>
-        /^(?:js\/[^/]+\.mjs|runtime\/(?:cli|runner|contracts|acp)\/(?:[^/]+\.(?:js|d\.ts)|LICENSE|NOTICE)|LICENSES\/(?:AGPL-3\.0-only|Apache-2\.0)\.txt|package\.json|npm-shrinkwrap\.json|LICENSE|NOTICE|SOURCE\.md|README\.md)$/.test(
+        /^(?:js\/[^/]+\.mjs|runtime\/(?:cli|runner|contracts|acp)\/(?:[^/]+\.(?:js|d\.ts)|LICENSE|NOTICE)|LICENSES\/(?:AGPL-3\.0-only|Apache-2\.0)\.txt|package\.json|npm-shrinkwrap\.json|LICENSE|NOTICE|SOURCE\.md|README\.md|CHANGELOG\.md)$/.test(
           file.path,
         ),
       ),
@@ -39,6 +39,7 @@ try {
     );
     assert.equal(manifest.private, true);
     assert.equal(manifest.license, 'AGPL-3.0-only');
+    assert.equal(manifest.publishConfig.tag, 'latest');
     assert.equal(await readFile(join(directory, 'LICENSE'), 'utf8'), await readFile(join(directory, 'LICENSES/AGPL-3.0-only.txt'), 'utf8'));
     for (const unit of ['cli', 'runner', 'contracts', 'acp']) {
       const license = unit === 'contracts' ? 'Apache-2.0' : 'AGPL-3.0-only';
@@ -72,6 +73,13 @@ try {
     artifacts[0].path,
   ]);
   const installed = join(prefix, 'node_modules', 'synauta');
+  for (const file of ['README.md', 'CHANGELOG.md']) {
+    const body = await readFile(join(installed, file), 'utf8');
+    assert.match(body, /synauta@0\.1\.0-rc\.1/);
+    assert.match(body, /AGPL-3\.0-only/);
+  }
+  const notice = await readFile(join(installed, 'NOTICE'), 'utf8');
+  for (const component of ['@synauta/contracts', 'js/index.mjs', 'js/legacy-cli.mjs']) assert.ok(notice.includes(component));
   assert.equal(JSON.parse(await readFile(join(installed, 'package.json'), 'utf8')).license, 'AGPL-3.0-only');
   for (const unit of ['cli', 'runner', 'contracts', 'acp']) {
     const license = unit === 'contracts' ? 'Apache-2.0' : 'AGPL-3.0-only';

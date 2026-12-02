@@ -20,11 +20,19 @@ The historical npm inventory consists of `0.0.0-stage` (no declared license or l
 - 58 database tests passed against a dedicated disposable PostgreSQL database.
 - Clean-prefix npm package installation passed: deterministic tarballs, installed AGPL/Apache license texts, CLI, ACP handshake and synthetic external transport.
 - Python wheel and sdist built, passed Twine validation and passed metadata/text/source inventory inspection.
-- Policy failures tested include changed package license, newly added/unmapped package, removed table row, missing/modified license text, wrong/missing source header, missing SQL sidecar, Python license-file leakage stale connector shrinkwrap metadata and an Apache package importing the AGPL runner. Source archives without Git metadata remain checkable.
+- Policy failures tested include changed package license, newly added/unmapped package, removed table row, missing/modified license text, wrong/missing source header, missing SQL sidecar, Python license-file leakage, stale connector shrinkwrap metadata and an Apache package importing the AGPL runner. Source archives without Git metadata remain checkable.
 - No real model calls, deployment, agent reconfiguration, external-contribution signing or package publication occurred.
 
 GPT-6.1 Sol independently reviewed the changes. Two findings were fixed: broad Python sdist test inclusion and an installer-generated dependency-build placeholder. The reviewer reran the license checker, all 13 policy tests, Python archive checks and whitespace checks, then reported no remaining substantive findings. This was a technical consistency review, not a legal certification. Remote CI results are recorded on the pull request.
 
-## Remaining owner step
+## Release follow-up
 
-Confirm the ADR package map before merge/publication. Workspace and generated npm manifests remain private. Then rebuild the approved clean revision, renew npm CLI authentication, publish the authorized connector prerelease and verify the installed registry artifact. This migration does not authorize deployment of a new server release. The external CLA recipient and agreement review remain pending for future external contributions.
+The owner confirmed the ADR package map on 2026-12-02 and authorized merging PR #18 after the requested release notices and CLA gate are ready. Workspace and generated npm manifests remain private. Then rebuild the approved clean revision, renew npm CLI authentication, publish the authorized connector prerelease and verify the installed registry artifact. This migration does not authorize deployment of a new server release. The external CLA recipient and agreement review remain pending for future external contributions.
+
+## Owner-confirmed release preparation
+
+The owner confirmed the table and authorized the supplemental release work on 2026-12-02. README, npm README and CHANGELOG name 0.1.0-rc.1 as the first AGPL-3.0-only combined npm package; NOTICE explicitly identifies the embedded Apache contracts and legacy JavaScript components. CHANGELOG is included and checked in the installed npm artifact. The generated publishConfig now targets latest; registry preflight and exact-version deprecation steps are documented in docs/npm-release.md. No registry mutation is claimed by these documents.
+
+The CLA implementation adds a read-only PR preflight and a trusted-base workflow that writes an exact-head required status. External contributions remain blocked while legal agreement/signature review is pending. The checker verifies the complete attribution list, invalidates prior status before initial lookup, handles pagination and rejects missing/unlinked/co-authored attribution, API failures and concurrent changes. All 22 CLA tests passed. GPT-6.1 Sol independently reviewed the supplement and reran these tests; both findings (initial-lookup failure handling and premature enforcement wording) were resolved. Repository rule activation and the post-merge trusted-workflow result must be verified separately before reporting the gate active.
+
+The supplemental build/typecheck, lint, unit/Node/Python tests and clean-install npm checks passed locally. Remote CI runs and exact-head merge protection are checked before the authorized merge. The v0.2 guest-agent runner/ACP licensing question is recorded without changing either license now.

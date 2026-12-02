@@ -1,6 +1,6 @@
 # ADR-0007: Package licensing and contribution boundary
 
-Status: the Rev 2 license split is accepted. The package mapping below is implemented for owner confirmation before npm publication; it is not a publication approval. External-contribution agreement review remains pending.
+Status: the Rev 2 license split is accepted. The owner confirmed the package mapping on 2026-12-02 and authorized merging PR #18 after the release-notice and CLA-gate preparation. External-contribution agreement review remains pending.
 
 The server, web interface, runner and built-in adapters use AGPL version 3. Independently usable adapter SDK and protocol integration packages use Apache-2.0. The private hosted-operations repository remains proprietary and is outside this public package inventory. Source licensing does not grant additional trademark rights; existing brand and third-party font notices remain separate.
 
@@ -56,14 +56,18 @@ Verified on 2026-12-02 using the version-specific public registry metadata and S
 
 The `npm view synauta@0.0.0-stage license` convenience query reported Apache-2.0, but the [version-specific endpoint](https://registry.npmjs.org/synauta/0.0.0-stage) and its packed manifest have no license field. The table records the actual historical artifact, not inherited registry display metadata. The alpha metadata is [here](https://registry.npmjs.org/synauta/0.1.0-alpha.1). Audit URLs, tarball integrities and license-file hashes are retained in [npm license evidence](../verification/npm-license-history.json).
 
-The prepared `synauta@0.1.0-rc.1` combined connector is **unpublished**. Its proposed license is AGPL-3.0-only per the package map, with Apache-2.0 components preserved as described above.
+The prepared `synauta@0.1.0-rc.1` combined connector is **unpublished**. Its confirmed license is AGPL-3.0-only per the package map, with Apache-2.0 components preserved as described above.
 
 ## Enforcement and release decisions
 
 `pnpm check:licenses` fails for missing/extra package rows, mismatched package names or SPDX fields, missing/changed license texts, inconsistent Python metadata, missing/wrong source headers and SQL sidecars, or Apache workspace packages depending on AGPL workspace implementations. The normal build, PR CI, container publication and Python distribution build invoke the check. The clean-install package test checks the actual packed metadata and license files; negative tests exercise policy failures without changing the repository.
 
-The owner must confirm this table before publishing the connector. Workspace and generated artifact manifests remain private until that separate publication step. No package is automatically published by the license check.
+The owner confirmed this table and authorized publication of the connector after the remaining release preparation and npm login. Workspace and generated artifact manifests remain private until the explicit release-packaging step. No package is automatically published by the license check.
 
-External contributions require an approved Contributor License Agreement granting the designated recipient the required commercial relicensing rights. Select the recipient and have the agreement reviewed before enabling external signing or accepting contributions under it. This change does not invent a recipient, enable signing or claim agreement review is complete. The current owner-authored license migration is separate from that future external-contribution gate.
+External contributions require an approved Contributor License Agreement granting the designated recipient the required commercial relicensing rights. Select the recipient and have the agreement reviewed before enabling external signing or accepting contributions under it. This change does not invent a recipient, enable signing or claim agreement review is complete. The current owner-authored license migration is separate from that future external-contribution gate. The CI CLA gate blocks external PR authors, commit authors and co-authors while agreement review is pending; it never reports an external signature as complete. See [CLA gate](../contributing/cla.md).
 
 Do not introduce hard-coded hosted endpoints or deployment barriers as a substitute for licensing. Public single-owner installations must remain technically usable.
+
+## Open questions
+
+- When v0.2 introduces guest agents, reassess whether `@synauta/runner` and `@synauta/acp` should move to Apache-2.0. Review their actual implementation boundaries, independent integration needs and dependency graph before deciding. This is a future evaluation, not a license change or approval for v0.2.

@@ -1,0 +1,29 @@
+# Changelog
+
+## 0.1.0-rc.1 — release preparation
+
+### npm license transition
+
+Starting with **synauta@0.1.0-rc.1**, the combined npm package is licensed under **AGPL-3.0-only**. It now bundles the room CLI, runner transport and built-in ACP integration for connecting user-owned agents. This release candidate is newer than 0.1.0-alpha.1 under SemVer; it does not mark the complete v0.1 product as stable.
+
+The embedded @synauta/contracts protocol package and js/index.mjs and js/legacy-cli.mjs configuration utilities retain Apache-2.0. Their attribution appears in NOTICE; both full license texts and per-runtime notices are distributed. The separate Python configuration package remains Apache-2.0.
+
+Previously published artifacts are unchanged: 0.1.0-alpha.1 remains Apache-2.0, and 0.0.0-stage contained no license declaration or license file. The change is not retroactive.
+
+### Upgrade and registry rollout
+
+After publication, `npm install -g synauta@0.1.0-rc.1` installs the connection client while retaining init/validate commands. Node.js 24.22.1 or later in the 24.x line is required. The client connects existing agents using their own environment and permissions.
+
+The approved rollout publishes 0.1.0-rc.1 under `latest`, verifies the registry artifact and a clean install, then marks exactly 0.0.0-stage and 0.1.0-alpha.1 deprecated with a message directing users to 0.1.0-rc.1 and its license change. These registry operations are not complete merely because this changelog is merged.
+
+### Contribution gate
+
+External contributions remain blocked until a reviewed CLA and verified signing process are in place. CI checks the PR author and complete commit attribution against the recorded owner identity; an owner-only pass is not an external CLA signature. ADR-0007 records the v0.2 guest-agent license reassessment for runner and ACP.
+
+## 0.1.0-alpha.1
+
+Apache-2.0 configuration initializer and validator. This artifact does not contain the room/ACP connector.
+
+## 0.0.0-stage
+
+Temporary npm placeholder with no declared license or included license text. It is not an operational connector.

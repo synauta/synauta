@@ -8,6 +8,24 @@ on:
 permissions:
   contents: read
 jobs:
+  cla-preflight:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '24.22.1'}
+      - run: node --test tests/cla.test.mjs
+      - name: Read-only contribution preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-cla.mjs --pr "$PR_NUMBER" --expected-head "$EXPECTED_HEAD"
   checks:
     runs-on: ubuntu-latest
     services:

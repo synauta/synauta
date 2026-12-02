@@ -79,6 +79,7 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
     await readFile(join(sourceRoot, 'LICENSE')),
   );
   await writeFile(join(root, 'NOTICE'), await readFile(join(sourceRoot, 'NOTICE')));
+  await writeFile(join(root, 'CHANGELOG.md'), await readFile(join(sourceRoot, 'CHANGELOG.md')));
   await mkdir(join(root, 'LICENSES'));
   for (const license of ['AGPL-3.0-only', 'Apache-2.0'])
     await writeFile(join(root, 'LICENSES', license + '.txt'), await readFile(join(sourceRoot, 'LICENSES', license + '.txt')));
@@ -97,7 +98,7 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
     type: 'module',
     bin: { synauta: './js/cli.mjs' },
     exports: './js/index.mjs',
-    files: ['js/', 'runtime/', 'README.md', 'LICENSE', 'NOTICE', 'LICENSES/', 'SOURCE.md', 'npm-shrinkwrap.json'],
+    files: ['js/', 'runtime/', 'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'LICENSES/', 'SOURCE.md', 'npm-shrinkwrap.json'],
     engines: source.engines,
     license: source.license,
     repository: source.repository,
@@ -106,11 +107,11 @@ export async function packageRunner(destination, version = '0.1.0-rc.1') {
     dependencies: Object.fromEntries(Object.entries(dependencies).sort()),
     publishConfig: {
       access: 'public',
-      tag: 'next',
+      tag: 'latest',
       registry: 'https://registry.npmjs.org/',
     },
   };
-  // Owner confirmation of ADR-0007's mapping and publication is still required.
+  // Keep candidates private; the explicit release step follows owner approval.
   await writeFile(
     join(root, 'package.json'),
     JSON.stringify(manifest, null, 2) + '\n',
