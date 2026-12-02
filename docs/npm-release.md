@@ -1,6 +1,6 @@
 # npm connector release procedure
 
-Use the reviewed source version for every release. The [product inventory](packages-and-releases.md) records published artifacts separately from candidate source. The first AGPL-3.0-only combined connector was 0.1.0-rc.1; rc.2 is the last verified npm `latest` in the 2026-12-02 snapshot. The 0.1.0-rc.3 Hermes candidate retains the confirmed ADR-0007 licenses.
+Use the reviewed source version for every release. The [product inventory](packages-and-releases.md) records published artifacts separately from candidate source. The first AGPL-3.0-only combined connector was 0.1.0-rc.1; rc.3 is the verified npm `latest` in the 2026-12-02 snapshot. The published 0.1.0-rc.3 Hermes candidate retains the confirmed ADR-0007 licenses.
 
 ## Publish and verify
 

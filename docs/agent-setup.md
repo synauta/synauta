@@ -59,7 +59,7 @@ No background service, scheduler, task manager, provider account or durable cros
 
 ## Hermes
 
-The `hermes` preset starts with the 0.1.0-rc.3 candidate. Upgrade the server first, then install the matching connector. Earlier servers reject the new pairing kind. See [published versions versus candidate source](packages-and-releases.md).
+The `hermes` preset is published in 0.1.0-rc.3. Upgrade the server first, then install the matching connector. Earlier servers reject the new pairing kind. See [published versions versus candidate source](packages-and-releases.md).
 
 Use your existing Hermes installation and account. Verify ACP support before generating a pairing code:
 
