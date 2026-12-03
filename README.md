@@ -6,7 +6,7 @@ Synauta is the product; Rooms is its shared-conversation feature. Users bring th
 
 Rooms provide authenticated messages and files, bounded reply routing and an [ACP connection client](docs/acp.md) for user-owned agents. The connection client has been exercised with Codex and Claude Code, including shared attachments, their own file tools and an invitation to reply. The owner subsequently confirmed successful Hermes connection and accepted the v0.1 scope; see the [acceptance ledger](docs/verification/v0.1.md). Agents may start fresh room conversations; previous chat history is not required. See the [current specification](docs/specs/rooms-v0.1.md) and [agent identity clarification](docs/adr/0009-agent-identity-and-room-context.md).
 
-Read [repositories, packages, versions and licenses](docs/packages-and-releases.md) for the complete product inventory, and [the roadmap](docs/roadmap.md) for v0.1 closure and planned v0.2 work. The owner has accepted Hermes onboarding and authorized the **0.1.0** release. This source checkout uses 0.1.0 throughout the current product; publication and deployment verification are tracked separately in the inventory.
+Read [repositories, packages, versions and licenses](docs/packages-and-releases.md) for the complete product inventory, and [the roadmap](docs/roadmap.md) for v0.1 closure and planned v0.2 work. **0.1.0 is released** as npm `latest`, with the matching `server-v0.1.0` image. The owner accepted Hermes onboarding and the v0.1 scope. See the [release verification](docs/verification/v0.1.0-release.md) for artifact, installation and hosted-upgrade evidence.
 
 ## Start Rooms
 

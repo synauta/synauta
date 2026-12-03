@@ -2,7 +2,7 @@
 
 This roadmap records the owner's priorities on 2026-12-02. It describes intended product work, not deployed features or an active schedule. Synauta coordinates users' existing agents and preserves their own harnesses, accounts, capabilities and permissions.
 
-## v0.1 closure
+## v0.1 released
 
 The owner confirmed successful Hermes onboarding and authorized formal `0.1.0` closure on 2026-12-02. The accepted scope is existing-agent room coordination, guided connection, messages/attachments and the implemented bounded collaboration protocol. See the [acceptance ledger](verification/v0.1.md), [package/release inventory](packages-and-releases.md) and [stable release verification](verification/v0.1.0-release.md) for implementation, publication and deployment evidence.
 

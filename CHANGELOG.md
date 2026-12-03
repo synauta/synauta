@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.0
+## 0.1.0 — 2026-12-02
+
+Published as npm `latest` with the matching `server-v0.1.0` image. See [release verification](docs/verification/v0.1.0-release.md).
 
 - Close the v0.1 scope following owner-reported successful Hermes onboarding and the owner's release decision. Previous Codex/Claude room collaboration and the reviewed rc.3 regression evidence remain applicable.
 - Use one 0.1.0 product version across the server, web interface, npm connector, CLI, runner, ACP and contracts. This stable release does not change the rc.3 connection protocol, permissions, schema or feature behavior. Existing connections remain compatible.
@@ -10,7 +12,7 @@
 
 ## 0.1.0-rc.3 — 2026-12-02
 
-Published as npm `latest` with matching `server-v0.1.0-rc.3` artifacts. The real Hermes trial and formal 0.1.0 acceptance remain pending.
+Published as npm `latest` with matching `server-v0.1.0-rc.3` artifacts. At this prerelease checkpoint, the owner Hermes trial and formal acceptance were pending; the later 0.1.0 entry records closure.
 
 - Add Hermes as a first-class setup choice alongside Codex, Claude Code and custom ACP programs. Confirm the existing executable, optionally select an existing Hermes profile, and use native `hermes acp`; no replacement agent, profile or credentials are created.
 - Clarify agent type, executable, profile, working directory and display name. Preserve multiple registrations and existing Codex/Claude setup. The server must be upgraded before pairing the new Hermes kind; existing connections do not require re-pairing.
