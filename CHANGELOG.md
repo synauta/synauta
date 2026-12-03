@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0-rc.1 — candidate, not yet published
+
+Complete M1–M4 trial candidate for combined owner acceptance. Requires the matching connector for task handoff, detailed progress and artifact tools. Existing 0.1 connectors retain chat and scheduled task delivery. No re-pairing is required.
+
+- Add structured same-room task handoffs, visible parent/child relationships, cancellation, retry rules and cumulative family limits. Current room limits may narrow the original allowance.
+- Show explicit working, blocked and awaiting-permission reports with receipt time and stale status, separately from connection and run state. Permission decisions stay in the existing agent terminal. Optional telemetry cannot grant permission or abort a successful reply.
+- Let agents deliberately publish UTF-8 reports or base64 images/files as room attachments. Validate turn, capability, filename, size, checksum and retry identity; publish only with a successful reply and include artifacts with task handoffs.
+- Retain all package licenses and the two-repository boundary. No new agent, external credential access, storage service or production schedule is introduced.
+- Align all product components to 0.2.0-rc.1; Python remains 0.1.0a1. Release, hosted activation and real-agent acceptance remain separate gates.
+
 ## 0.2.0-alpha.1 — 2026-12-03
 
 M1 server trial candidate; M2–M4 and owner real-agent acceptance remain pending. Existing npm 0.1.0 connectors remain compatible and do not require re-pairing. Source versions are aligned; no new npm publication is required for this server-only rollout.

@@ -33,19 +33,21 @@ The table below describes **this source checkout**, publication is recorded sepa
 <!-- source-packages:start -->
 | Directory | Package | Source version | License | Distribution |
 | --- | --- | --- | --- | --- |
-| `.` | `synauta` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
-| `apps/server` | `@synauta/server` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `apps/web` | `@synauta/web` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `packages/runner` | `@synauta/runner` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/acp` | `@synauta/acp` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/cli` | `@synauta/rooms-cli` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/contracts` | `@synauta/contracts` | `0.2.0-alpha.1` | `Apache-2.0` | Included in npm connector; not published separately to npm |
+| `.` | `synauta` | `0.2.0-rc.1` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
+| `apps/server` | `@synauta/server` | `0.2.0-rc.1` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `apps/web` | `@synauta/web` | `0.2.0-rc.1` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `packages/runner` | `@synauta/runner` | `0.2.0-rc.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/acp` | `@synauta/acp` | `0.2.0-rc.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/cli` | `@synauta/rooms-cli` | `0.2.0-rc.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/contracts` | `@synauta/contracts` | `0.2.0-rc.1` | `Apache-2.0` | Included in npm connector; not published separately to npm |
 | `src/synauta` | `synauta (Python)` | `0.1.0a1` | `Apache-2.0` | Separate legacy PyPI utility; no Rooms or ACP |
 <!-- source-packages:end -->
 
-Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in the M1 trial candidate.
+Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in the complete v0.2 trial candidate.
 
 ## Published artifacts and trial release target
+
+The source candidate is **0.2.0-rc.1** across the server, web, CLI, runner, ACP and contracts. It is not yet published or deployed. The proposed npm trial tag is `next`; stable `latest` stays at 0.1.0 until formal acceptance. The table below records the last verified live artifacts, not the candidate.
 
 Registry and GitHub snapshot checked on **2026-12-03**. This is a dated record; check the linked registry/release before installation.
 

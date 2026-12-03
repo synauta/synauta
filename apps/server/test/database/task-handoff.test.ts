@@ -75,3 +75,12 @@ it('retains completed run estimates across child chains and narrows current room
   await store.updateRoom(next.room.id,{limits:{...next.room.limits,maxInvocations:1,maxFollowups:0}});
   expect(await claim(next.b.executionTarget)).toBeNull();expect((await detail(next.room.id,task.id)).children[0]!.reason).toBe('task_family_invocation_limit');
 });
+
+it('holds a cancelled root schedule slot until its running descendant stops',async()=>{
+ const {room,a,b,request}=await setup();const schedule=await store.tasks.saveSchedule(room.id,null,ScheduleDefinition.parse({request,calendar:{kind:'daily',timezone:'UTC',time:'09:00'}}),randomUUID());const parent=await store.tasks.create(room.id,{scheduleId:schedule.id},randomUUID());
+ await finish(await claim(a.executionTarget),[handoff()]);const child=await claim(b.executionTarget);
+ await store.tasks.action(room.id,parent.id,'cancel',randomUUID());expect((await detail(room.id,parent.id)).task).toMatchObject({state:'cancelled',reason:'cancellation_pending',active:true});
+ await expect(store.tasks.create(room.id,{scheduleId:schedule.id},randomUUID())).rejects.toMatchObject({code:'schedule_task_active'});
+ await runners.complete(b.executionTarget.slice(7),CompletePost.parse({runId:child.lease.runId,fencingToken:child.lease.fencingToken,status:'cancelled'}));expect((await detail(room.id,parent.id)).task.active).toBe(false);
+ expect((await store.tasks.create(room.id,{scheduleId:schedule.id},randomUUID())).active).toBe(true);
+});

@@ -93,7 +93,8 @@ export class TaskStore {
       const attempts=(await c.query<{chain_id:string}>('SELECT chain_id FROM task_attempts WHERE task_id=$1',[task.id])).rows;
       for(const attempt of attempts)await this.store.stopLocked(c,attempt.chain_id,room,'task_cancelled');
       const running=Boolean((await c.query("SELECT 1 FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id WHERE a.task_id=$1 AND q.status='running'",[task.id])).rowCount);
-      await this.change(c,task,'cancelled',running?'cancellation_pending':'owner_cancelled',running);
+      const childActive=Boolean((await c.query('SELECT 1 FROM tasks WHERE parent_task_id=$1 AND active',[task.id])).rowCount);
+      const active=running||childActive;await this.change(c,task,'cancelled',active?'cancellation_pending':'owner_cancelled',active);
     }
   }
   private async event(c: PoolClient, type: string, task: Row | null, scheduleId: unknown, detail: object = {}) {
