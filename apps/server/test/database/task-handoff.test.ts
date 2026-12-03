@@ -65,3 +65,13 @@ it('limits family breadth and depth without replenishing allowance by creating c
 it('never resets the active-time allowance when a child waits offline',async()=>{
   const {room,a,b,request}=await setup({maxChainSeconds:2});const root=await store.tasks.create(room.id,{request},randomUUID());const w=await claim(a.executionTarget);await finish(w,[handoff()]);await pool.query("UPDATE runs SET started_at=finished_at-interval '3 seconds' WHERE id=$1",[w.lease.runId]);expect(await claim(b.executionTarget)).toBeNull();const p=await detail(room.id,root.id);expect(p.children[0]!.state).toBe('needs_attention');expect(p.task.active).toBe(false);
 });
+
+it('retains completed run estimates across child chains and narrows current room limits',async()=>{
+  const {room,a,b,request}=await setup({maxChainCostUsd:1});
+  await pool.query('UPDATE participant_templates SET estimated_run_cost_usd=0.6 WHERE id=ANY($1::uuid[])',[[a.id,b.id]]);
+  const root=await store.tasks.create(room.id,{request},randomUUID());await finish(await claim(a.executionTarget),[handoff()]);
+  expect(await claim(b.executionTarget)).toBeNull();expect((await detail(room.id,root.id)).children[0]!.reason).toBe('task_family_cost_limit');
+  const next=await setup({maxInvocations:4,maxFollowups:4});const task=await store.tasks.create(next.room.id,{request:next.request},randomUUID());await finish(await claim(next.a.executionTarget),[handoff()]);
+  await store.updateRoom(next.room.id,{limits:{...next.room.limits,maxInvocations:1,maxFollowups:0}});
+  expect(await claim(next.b.executionTarget)).toBeNull();expect((await detail(next.room.id,task.id)).children[0]!.reason).toBe('task_family_invocation_limit');
+});

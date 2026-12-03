@@ -22,6 +22,10 @@ const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enable
 /** Uses RoomStore's room locks, transcript, enqueue, chain and fencing pipeline. */
 export class TaskStore {
   constructor(readonly store: RoomStore) {}
+  private familyLimits(root:Row,room:Row) {
+    const original=RoomLimits.parse(root.work_limits ?? room.limits),current=RoomLimits.parse(room.limits);
+    return {...original,maxInvocations:Math.min(original.maxInvocations,current.maxInvocations),maxChainSeconds:Math.min(original.maxChainSeconds,current.maxChainSeconds),maxChainCostUsd:Math.min(original.maxChainCostUsd,current.maxChainCostUsd),maxFollowups:Math.min(original.maxFollowups,current.maxFollowups)};
+  }
   async workContext(chainId: string) {
     const t=(await this.store.pool.query<Row>('SELECT t.* FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND t.owner_id=$2',[chainId,this.store.ownerId])).rows[0];
     return t ? {id:String(t.id),rootId:String(t.root_task_id ?? t.id),parentId:t.parent_task_id?String(t.parent_task_id):null,title:(t.request as TaskInput).title,depth:Number(t.depth)} : null;
@@ -34,10 +38,10 @@ export class TaskStore {
   }
   private async taskBudget(c:PoolClient,task:Row,estimate=0) {
     const root=await this.task(c,String(task.room_id),String(task.root_task_id ?? task.id));
-    const room=await this.store.room(c,String(task.room_id));const limits=RoomLimits.parse(root.work_limits ?? room.limits);
+    const room=await this.store.room(c,String(task.room_id));const limits=this.familyLimits(root,room);
     const totals=(await c.query<{count:string;seconds:string;cost:string}>(`SELECT count(*) FILTER (WHERE q.started_at IS NOT NULL)::text AS count,
       coalesce(sum(greatest(0,extract(epoch FROM coalesce(q.finished_at,clock_timestamp())-q.started_at))) FILTER (WHERE q.started_at IS NOT NULL),0)::text AS seconds,
-      coalesce(sum(coalesce((q.usage->>'costUsd')::numeric,CASE WHEN q.status IN ('running','queued') THEN q.reserved_cost_usd END,0)),0)::text AS cost
+      coalesce(sum(coalesce((q.usage->>'costUsd')::numeric,q.reserved_cost_usd,0)),0)::text AS cost
       FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id JOIN tasks t ON t.id=a.task_id WHERE coalesce(t.root_task_id,t.id)=$1`,[root.id])).rows[0]!;
     const remainingSeconds=limits.maxChainSeconds-Number(totals.seconds);
     const reason=Number(totals.count)>=limits.maxInvocations?'task_family_invocation_limit':remainingSeconds<=0?'task_family_duration_limit':Number(totals.cost)+estimate>limits.maxChainCostUsd+1e-9?'task_family_cost_limit':null;
@@ -58,7 +62,7 @@ export class TaskStore {
       let child:Row|undefined;
       if(!code && parent && target) {
         const root=await this.task(c,roomId,String(parent.root_task_id ?? parent.id));
-        const limits=RoomLimits.parse(root.work_limits ?? room.limits);
+        const limits=this.familyLimits(root,room);
         const count=Number((await c.query<{count:string}>('SELECT count(*) FROM tasks WHERE coalesce(root_task_id,id)=$1',[root.id])).rows[0]!.count);
         if(Number(parent.depth)>=4 || count>=Math.min(8,limits.maxFollowups+1))code='handoff_limit';
         else if((await this.familyBudget(c,String(run.chain_id))).reason)code='task_family_allowance_exhausted';
@@ -247,7 +251,7 @@ export class TaskStore {
       else if(active) await this.change(c,row,'running',childActive?'waiting_for_child':null,true);
       else if(childFailure || row.handoff_failed) await this.change(c,row,'needs_attention',row.handoff_failed?'handoff_rejected':'child_needs_attention',false);
       else if(latest.length && latest.every(r=>r.status==='succeeded') && !latest.some(r=>r.chain_state && ChainState.parse(r.chain_state).status==='stopped')) await this.change(c,row,'reply_received',null,false);
-      else await this.change(c,row,'needs_attention',String(latest.find(r=>r.status!=='succeeded')?.error_code ?? 'execution_stopped'),false);
+      else {const state=latest.find(r=>r.chain_state)?.chain_state;const familyReason=state?ChainState.parse(state).reason:null;await this.change(c,row,'needs_attention',familyReason?.startsWith('task_family_')?familyReason:String(latest.find(r=>r.status!=='succeeded')?.error_code ?? 'execution_stopped'),false);}
     }
   }
   /** Bounded catch-up: at most one occurrence and one missed-range event per schedule. */
