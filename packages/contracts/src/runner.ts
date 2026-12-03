@@ -8,6 +8,7 @@ import {
   RunEvent,
   Usage,
 } from './adapter.js';
+import { HandoffRequest, WorkFeatures, WorkTask } from './work.js';
 import { AttachmentView, EntityId, ModelView, RoomLimits } from './rooms.js';
 
 export const RepositoryBinding = z.strictObject({
@@ -36,12 +37,14 @@ export const RunnerSecret = z.strictObject({
 });
 export const RunnerRegister = z.strictObject({
   protocol: z.literal('v1'),
+  features: WorkFeatures.optional(),
   instances: z
     .array(z.strictObject({ id: EntityId, capabilities: Capabilities }))
     .max(32),
   repositoryBindings: z.array(RepositoryBinding).max(32),
 });
 export const RunnerRegistered = z.strictObject({
+  features: WorkFeatures.optional(),
   runner: RunnerView,
   instances: z.array(ModelView).max(32),
 });
@@ -79,6 +82,8 @@ export const TranscriptContext = z.strictObject({
   summary: z.unknown().nullable(),
 });
 export const RunnerWork = z.strictObject({
+  features: WorkFeatures.optional(),
+  task: WorkTask.nullable().optional(),
   lease: Lease,
   instance: ModelView,
   capabilities: Capabilities,
@@ -106,6 +111,7 @@ export const EventPost = Fence.extend({
   event: RunEvent,
 });
 export const CompletePost = Fence.extend({
+  handoffs: z.array(HandoffRequest).max(4).refine(v => new Set(v.map(x => x.requestId)).size === v.length, 'Duplicate handoff').optional(),
   status: z.enum(['succeeded', 'failed', 'cancelled']),
   text: z.string().max(65536).default(''),
   errorCode: z
@@ -121,6 +127,7 @@ export const CompletePost = Fence.extend({
 export const RunnerFileHeaders = z.object({
   'x-synauta-fence': z.coerce.number().int().positive(),
   'x-synauta-file-key': EntityId,
+  'x-synauta-file-sha256':z.string().regex(/^[a-f0-9]{64}$/).optional(),
   'x-synauta-filename': z.string().max(2048),
   'x-synauta-file-size': z.string().regex(/^(0|[1-9][0-9]{0,8})$/),
 });

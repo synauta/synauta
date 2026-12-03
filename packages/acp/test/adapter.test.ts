@@ -134,3 +134,45 @@ it('rejects stale-turn, cross-target and unauthenticated room-tool calls',async(
     expect((await send(request)).status).toBe(409);
   } finally {await tools.close();}
 });
+
+it('offers task handoff only for negotiated sessions and deduplicates the active turn request',async()=>{
+  const legacy=await executor.execute(work('fixture:handoff'),new AbortController().signal,async()=>{},noFiles);expect(legacy.handoffs).toEqual([]);
+  expect((await events()).find(e=>e.type==='tools')?.names).not.toContain('handoff_task');
+  const w=work('fixture:handoff');w.features=['task-handoff'];w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic task',depth:0};
+  const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles);expect(result.handoffs).toHaveLength(1);expect(result.handoffs?.[0]).toMatchObject({target:'peer',title:'Synthetic review'});
+  expect((await events()).find(e=>e.type==='handoff')).toMatchObject({isError:false,replayError:false,conflictError:true});
+  const human=await executor.execute({...w,roomId:randomUUID(),collaborative:false},new AbortController().signal,async()=>{},noFiles);expect(human.handoffs).toEqual([]);
+});
+
+it('reports a permission wait without granting permission or exposing request arguments',async()=>{
+ const reports:unknown[]=[];const w={...work('fixture:permission'),features:['work-status' as const]};
+ const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);});
+ expect(result.text).toBe('Not approved');expect(reports).toEqual([{state:'awaiting_permission',summary:'Waiting for permission in the agent’s own terminal.'},{state:'working',summary:'Permission prompt resolved; agent turn resumed.'}]);
+});
+it('accepts explicit progress in human-led rooms and rejects cross-turn and inactive reports',async()=>{
+ const tools=new RoomTools();await tools.start();const w={...work(),collaborative:false,features:['work-status' as const]},reports:unknown[]=[];tools.begin(w,async report=>{reports.push(report);});
+ const send=(turnId:string)=>fetch(tools.url,{method:'POST',headers:{authorization:'Bearer '+tools.token,'content-type':'application/json'},body:JSON.stringify({type:'work_status',turnId,state:'blocked',summary:'token='+tools.token})});
+ try {expect((await send(randomUUID())).status).toBe(400);expect((await send(w.lease.runId)).status).toBe(200);expect(JSON.stringify(reports)).not.toContain(tools.token);tools.end();expect((await send(w.lease.runId)).status).toBe(409);}finally{await tools.close();}
+});
+
+it('preserves permission handling and final reply after explicit reports exhaust the shared allowance',async()=>{
+ let count=0;const w={...work('fixture:progress-limit'),features:['work-status' as const]};
+ const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async()=>{count++;});
+ expect(count).toBe(120);expect(result.text).toBe('Not approved');expect((await events()).find(e=>e.type==='permission')?.decision).toEqual({outcome:{outcome:'cancelled'}});
+});
+
+it('queues immutable explicitly supplied artifact bytes and rejects paths, invalid base64, conflicts, size and count overflow',async()=>{
+ const tools=new RoomTools();await tools.start();const w={...work(),collaborative:false,features:['artifacts' as const],limits:{...work().limits,maxAttachmentMb:1}};tools.begin(w);
+ const input={type:'publish_artifact',turnId:w.lease.runId,requestId:randomUUID(),filename:'report.md',encoding:'utf8',content:'# Report'};
+ const send=(changes:Record<string,unknown>={})=>fetch(tools.url,{method:'POST',headers:{authorization:'Bearer '+tools.token,'content-type':'application/json'},body:JSON.stringify({...input,...changes})});
+ try {
+  expect((await send()).status).toBe(200);expect((await send()).status).toBe(200);expect((await send({content:'Conflict'})).status).toBe(400);
+  for(const filename of ['../private.txt','folder/report.md','C:\\private.txt'])expect((await send({requestId:randomUUID(),filename})).status).toBe(400);
+  expect((await send({requestId:randomUUID(),encoding:'base64',content:'invalid!'})).status).toBe(400);
+  expect((await send({requestId:randomUUID(),content:'x'.repeat(1024*1024+1)})).status).toBe(400);
+  for(let n=1;n<8;n++)expect((await send({requestId:randomUUID(),filename:`report-${n}.txt`})).status).toBe(200);
+  expect((await send({requestId:randomUUID()})).status).toBe(400);
+  const result=tools.finish();expect(result.files).toHaveLength(8);expect(result.files[0]!.bytes.toString()).toBe('# Report');expect((await send()).status).toBe(409);
+  tools.begin({...w,features:[]});expect((await send()).status).toBe(400);
+ }finally{await tools.close();}
+});

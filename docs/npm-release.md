@@ -14,6 +14,10 @@ Use the reviewed source version for every release. The [product inventory](packa
 
 The historical `alpha` tag may continue identifying its alpha. The default `latest` must identify the current connector. Deprecation may require separate npm account verification; record it as pending if unfinished. Do not republish an already published artifact to finish a tag or deprecation step.
 
+## Prerelease trial tags
+
+For the complete 0.2.0-rc.1 trial, publish the reviewed exact tarball with `--tag next`, not `latest`. Verify both `next` and `latest` afterward: `next` should select the candidate, while `latest` remains the owner-accepted stable release. Only advance `latest` as part of a separately authorized stable release. Do not repeat completed historical deprecations for every prerelease.
+
 ## Server and acceptance coordination
 
 Starting with 0.1.0-rc.3, build the server tag as `server-v` plus the same source version. Publish from the reviewed mainline commit. Upgrade the server before onboarding a Hermes-kind registration, then give the owner the exact released connector version and pairing instructions. Publication, deployment and the owner's real Hermes acceptance are separate evidence.

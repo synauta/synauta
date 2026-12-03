@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+import { z } from '@hono/zod-openapi';
+import { EntityId, Handle } from './rooms.js';
+import { TaskRequest } from './tasks.js';
+
+export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts']);
+export const WorkFeatures = z.array(WorkFeature).max(3).refine(v => new Set(v).size === v.length, 'Duplicate feature');
+export const HandoffRequest = TaskRequest.omit({participantId: true}).extend({requestId: EntityId, target: Handle});
+export const WorkTask = z.strictObject({id: EntityId, rootId: EntityId, parentId: EntityId.nullable(), title: z.string(), depth: z.number().int().min(0).max(4)});
+export type Handoff = z.infer<typeof HandoffRequest>;
+export type Feature = z.infer<typeof WorkFeature>;
+
+export const WorkReport = z.strictObject({state:z.enum(['working','blocked','awaiting_permission']),summary:z.string().trim().min(1).max(300)});
+export const WorkStatusView = z.strictObject({runId:EntityId,participantId:EntityId,taskId:EntityId.nullable(),supported:z.boolean(),active:z.boolean(),report:WorkReport.extend({receivedAt:z.iso.datetime(),stale:z.boolean()}).nullable()});
+export type WorkReportInput = z.infer<typeof WorkReport>;
+export type WorkStatus = z.infer<typeof WorkStatusView>;
+// Defense in depth for public progress summaries, not a general secret detector.
+export function publicWorkSummary(value:string):string {
+  return value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g,'[redacted]')
+    .replace(/Bearer\s+[^\s]+/gi,'Bearer [redacted]')
+    .replace(/\b(?:sk-|gh[pousr]_|github_pat_|npm_)[A-Za-z0-9_-]{8,}/g,'[redacted]')
+    .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*)[^\s,;]+/gi,'$1[redacted]')
+    .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi,'$1[redacted]@')
+    .replace(/(?:file:\/\/|\/(?:Users|home|tmp|private|var)\/|[A-Za-z]:\\)[^\s]+/g,'[local path]')
+    .split('').map(ch=>ch.charCodeAt(0)<32||ch.charCodeAt(0)===127?' ':ch).join('').trim().slice(0,300) || 'Progress updated.';
+}
+
+export const ArtifactRequest = z.strictObject({requestId:EntityId,filename:z.string().trim().min(1).max(255).refine(v=>!/[\\/]/.test(v)&&v!=='.'&&v!=='..'&&![...v].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127),'Use a filename, not a path').transform(v=>v.normalize('NFC')),encoding:z.enum(['utf8','base64']),content:z.string().max(28*1024*1024)});

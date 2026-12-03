@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { randomUUID } from 'node:crypto';
+import { mkdtemp,writeFile,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect,it } from 'vitest';
+import { RunnerClient,type Executor } from '../src/client.js';
+
+it('falls back to unchanged registration on a legacy server without retrying an agent',async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'synauta-feature-test-'));const file=join(directory,'credential');await writeFile(file,'a'.repeat(64),{mode:0o600});
+  try {
+    const calls:Record<string,unknown>[]=[];
+    const fetcher:typeof fetch=async(_input,init)=>{const body=JSON.parse(String(init?.body)) as Record<string,unknown>;calls.push(body);return body.features?new Response('{}',{status:400}):Response.json({runner:{id:randomUUID(),name:'Fixture',status:'active',online:true,lastHeartbeat:null,rotatedAt:new Date().toISOString()},instances:[]});};
+    const executor:Executor={features:()=>['task-handoff'],capabilities:()=>{throw new Error('No instances');},execute:async()=>{throw new Error('Must not execute');}};
+    const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:file,stateDirectory:directory,instances:[]},executor,fetcher);
+    await client.register();expect(calls).toHaveLength(2);expect(calls[0]?.features).toEqual(['task-handoff']);expect(calls[1]).not.toHaveProperty('features');
+  }finally{await rm(directory,{recursive:true,force:true});}
+});

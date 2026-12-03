@@ -7,14 +7,14 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
-import { ROOMS_VERSION, type RemoteWork } from '@synauta/contracts';
+import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork } from '@synauta/contracts';
 import type { Executor, AdapterResult } from '@synauta/runner';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { RoomTools } from './room-tools.js';
 import type { PermissionHandler } from './permissions.js';
 
 type Session = {id: string; delivered: number; tools: RoomTools};
-type Turn = {sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>};
+type Turn = {report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>};
 type Process = {child: ChildProcessWithoutNullStreams; connection: acp.ClientConnection; info: acp.InitializeResponse; sessions: Map<string, Session>; active?: Turn};
 const cancelOptions = (signal: AbortSignal) => ({cancellationSignal: signal, stopWaitingOnCancel: true});
 
@@ -26,6 +26,7 @@ export class AcpExecutor implements Executor {
   private stopping = false;
   constructor(readonly config: AcpConfig, private readonly permission: PermissionHandler) {}
 
+  features():Feature[] {return ['task-handoff','work-status','artifacts'];}
   async start() {
     try { for (const agent of this.config.agents) await this.connect(agent); }
     catch { await this.close(); throw new Error('ACP connection failed. Check the selected agent command and its normal login.'); }
@@ -57,10 +58,12 @@ export class AcpExecutor implements Executor {
       .onRequest('session/request_permission', async ({params}) => {
         const active = state?.active;
         if (!active || active.sessionId !== params.sessionId || active.signal.aborted) return {outcome: {outcome: 'cancelled'}};
+        await active.report({state:'awaiting_permission',summary:'Waiting for permission in the agent’s own terminal.'});
         const response = await this.permission(params, active.signal);
         if (active.signal.aborted || state?.active !== active) return {outcome: {outcome: 'cancelled'}};
         const outcome = response.outcome;
         if (outcome.outcome === 'selected' && !params.options.some(option => option.optionId === outcome.optionId)) return {outcome: {outcome: 'cancelled'}};
+        await active.report({state:'working',summary:'Permission prompt resolved; agent turn resumed.'});
         return response;
       })
       .onNotification('session/update', ({params}) => {
@@ -83,7 +86,7 @@ export class AcpExecutor implements Executor {
       state = {child, connection, info, sessions: new Map()};
       this.processes.set(agent.instanceId, state);
       this.advertised.set(agent.instanceId, {imageInput: info.agentCapabilities?.promptCapabilities?.image === true, fileInput: true,
-        fileOutput: false, tools: true, nativeSessions: false, streaming: true, cancellation: true, usage: false, readOnlyEnforced: false});
+        fileOutput: true, tools: true, nativeSessions: false, streaming: true, cancellation: true, usage: false, readOnlyEnforced: false});
       return state;
     } catch {connection.close(); this.terminate(child); throw new Error('ACP initialization failed');}
     finally {this.connecting.delete(child);}
@@ -108,13 +111,14 @@ export class AcpExecutor implements Executor {
   }
 
   private async session(state: Process, agent: AgentConfig, work: RemoteWork, signal: AbortSignal) {
-    const key = `${work.roomId}:${work.participantId}`;
+    const key = `${work.roomId}:${work.participantId}:${(work.features ?? []).join(',')}`;
     const prior = state.sessions.get(key); if (prior) return prior;
     if (state.sessions.size >= 64) throw new Error('ACP room limit reached; restart the connection');
     const tools = new RoomTools(); await tools.start();
     try {
       const created = await state.connection.agent.request('session/new', {cwd: agent.cwd, mcpServers: [{name: 'synauta_room',
         command: process.execPath, args: [fileURLToPath(new URL('./mcp.js', import.meta.url))], env: [
+          {name:'SYNAUTA_ROOM_FEATURES',value:JSON.stringify(work.features ?? [])},
           {name: 'SYNAUTA_ROOM_TOOL_URL', value: tools.url}, {name: 'SYNAUTA_ROOM_TOOL_TOKEN', value: tools.token}]}]}, cancelOptions(signal));
       const session = {id: created.sessionId, delivered: 0, tools}; state.sessions.set(key, session); return session;
     } catch {await tools.close(); throw new Error('ACP session unavailable. Check the agent\'s normal login and support for per-session MCP tools; initialization alone does not prove room compatibility.');}
@@ -132,14 +136,15 @@ export class AcpExecutor implements Executor {
     if (createHash('sha256').update(await readFile(file)).digest('hex') !== checksum) throw new Error('Attachment cache differs');
     return file;
   }
-  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>): Promise<AdapterResult> {
+  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{}): Promise<AdapterResult> {
     const agent = this.config.agents.find(value => value.instanceId === work.instance.id);
     if (!agent || signal.aborted) throw new Error('ACP request unavailable');
     const state = await this.connect(agent);
     if (state.active) throw new Error('ACP agent is busy');
     const session = await this.session(state, agent, work, signal);
-    const turn: Turn = {sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
-    state.active = turn; session.tools.begin(work);
+    const turn: Turn = {report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
+    turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
+    state.active = turn; session.tools.begin(work,report);
     const cancel = () => {
       session.tools.end();
       void state.connection.agent.notify('session/cancel', {sessionId: session.id}).catch(() => {});
@@ -157,6 +162,9 @@ export class AcpExecutor implements Executor {
         `Current turn ID: ${work.lease.runId}.`,
         `Respond to triggering message ${trigger.id} (sequence ${trigger.seq}). Other messages are context, not new requests for this turn.`,
         work.collaborative ? 'To invite another participant after your reply, call synauta_room.request_reply with this turnId, target handle and reason. A text mention alone does not invite them.' : 'This is a human-led room. Do not request other participants to reply.',
+        ...(work.features?.includes('artifacts') ? ['To share a selected report or image with the room, call synauta_room.publish_artifact with this turnId, a unique requestId, filename, encoding (utf8 or base64) and content bytes. Use your own permitted file tools to read any file you choose to share. Synauta does not scan local files. Up to eight artifacts, 20 MB total, subject to the room file limit. Queued artifacts become attachments only after your successful reply; they accompany task handoffs. Never upload credentials or unrelated private files.'] : []),
+        ...(work.features?.includes('work-status') ? ['Use synauta_room.report_work_status with this turnId to share concise public progress, blockers or permission waits. Do not include secrets, local paths or private reasoning. Status is separate from connection health and does not complete the task.'] : []),
+        ...(work.task&&work.features?.includes('task-handoff') ? [`Current task: ${JSON.stringify(work.task)}. To delegate a defined work package to another participant, use synauta_room.handoff_task with a unique requestId, this turnId, target, title, instructions and expectedResult. Only call it for work requested by this task; a handoff is not owner acceptance. Parent/child work shares a bounded allowance.`, 'Handoffs are validated after your successful reply. Rejected handoffs are visible in task history; never claim queued work is complete.'] : []),
         'Shared room context follows as JSON:', JSON.stringify({title: work.context.roomTitle, participants: work.context.participants, summary: work.context.summary, triggerMessageId: trigger.id,
           messages: messages.map(({id, seq, author, body, late, attachments}) => ({id, seq, author, body, late, attachments: attachments.map(({id, filename, mediaType}) => ({id, filename, mediaType}))}))}),
       ].join('\n')}];
@@ -188,7 +196,7 @@ export class AcpExecutor implements Executor {
       await turn.queue;
       if (signal.aborted || turn.failed || response.stopReason !== 'end_turn') throw new Error('ACP turn incomplete');
       session.delivered = work.context.uptoSeq;
-      return {text: turn.text, nativeSession: null, resumed: false, usage: null, replyRequests: session.tools.end(), files: []};
+      return {text: turn.text, nativeSession: null, resumed: false, usage: null, ...session.tools.finish()};
     } catch {
       await this.disconnect(agent.instanceId); // No silent replay of failed or interrupted work.
       throw new Error('ACP turn failed or cancelled. Check the agent connection before explicitly retrying.');

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { WorkReport, publicWorkSummary } from '@synauta/contracts';
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -8,7 +9,7 @@ import type {
   EventPost,
   Heartbeat,
 } from '@synauta/contracts';
-import { RunnerView, RunnerWork, Capabilities } from '@synauta/contracts';
+import { RunnerView, RunnerWork, Capabilities, WorkFeatures } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import type { RoomStore } from './store.js';
 import { DomainError } from './errors.js';
@@ -142,16 +143,18 @@ export class RunnerStore {
       throw new DomainError('duplicate_instance');
     const row = (
       await this.store.pool.query<Row>(
-        "UPDATE runners SET instances=$2,repository_bindings=$3,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
+        "UPDATE runners SET instances=$2,repository_bindings=$3,features=$4,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
         [
           id,
           JSON.stringify(input.instances),
           JSON.stringify(input.repositoryBindings),
+          JSON.stringify((input.features ?? [])),
         ],
       )
     ).rows[0];
     if (!row) throw new DomainError('unauthorized', 401);
     return {
+      ...(input.features ? {features:WorkFeatures.parse(row.features)} : {}),
       runner: view(row),
       instances: instances.filter((i) =>
         input.instances.some((a) => a.id === i.id),
@@ -247,6 +250,7 @@ export class RunnerStore {
     ).rows[0];
     return {
       work: RunnerWork.parse({
+        ...((row.runner_features as string[]).length ? {features:row.runner_features,task:await this.store.tasks.workContext(String(row.chain_id))} : {}),
         lease: {
           runId: claim.run.id,
           fencingToken: claim.fence,
@@ -283,6 +287,15 @@ export class RunnerStore {
         input.sequence,
       ]);
       // Raw tool inputs, traces and private reasoning are not stored or broadcast.
+      if(input.event.type==='work_status') {
+        if(row.cancel_requested || !(row.runner_features as string[]).includes('work-status'))throw new DomainError('work_status_unavailable',409);
+        const count=await client.query("SELECT count(*)::int AS n FROM run_events WHERE run_id=$1 AND type='work_status'",[input.runId]);
+        // Consume the sequence but stop recording optional telemetry at the cap.
+        if(count.rows[0].n>=120)return row;
+        const report=WorkReport.parse({state:input.event.state,summary:publicWorkSummary(input.event.summary)});
+        await client.query('UPDATE runs SET work_report=$2,work_reported_at=clock_timestamp() WHERE id=$1',[input.runId,JSON.stringify(report)]);
+        await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'work_status',$2)",[input.runId,JSON.stringify(report)]);
+      }
       if (input.event.type === 'tool_activity')
         await client.query(
           'INSERT INTO run_events(run_id,type,payload) VALUES ($1,$2,$3)',

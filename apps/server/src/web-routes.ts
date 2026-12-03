@@ -7,6 +7,8 @@ import { ChainView, EntityId, ErrorResponse, IdParam, ParticipantPatch, Particip
 import type { BrowserAuth } from './browser-auth.js';
 import type { RoomStore } from './store.js';
 import type { RunStreams, Draft } from './live.js';
+import { workStatus } from './work-status.js';
+import { WorkStatusView } from '@synauta/contracts';
 import { markdownExport } from './export.js';
 
 const error = {description: 'Request rejected', content: {'application/json': {schema: ErrorResponse}}};
@@ -20,6 +22,7 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
   app.openAPIRegistry.registerComponent('securitySchemes', 'browserSession', {type: 'apiKey', in: 'cookie', name: 'synauta_session'});
   const {store, streams} = deps;
   if (!store) return;
+  app.openapi(createRoute({method:'get',path:'/v1/rooms/{id}/work-status',security,request:{params:IdParam},responses:{...errors,200:json(z.array(WorkStatusView))}}),async c=>c.json(await workStatus(store,c.req.valid('param').id),200));
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}', security, request: {params: IdParam, body: {required: true, content: {'application/json': {schema: RoomPatch}}}}, responses: {...errors, 200: json(RoomView)}}), async c => c.json(await store.updateRoom(c.req.valid('param').id, c.req.valid('json')), 200));
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}/participants/{participant}', security, request: {params: z.object({id: EntityId, participant: EntityId}), body: {required: true, content: {'application/json': {schema: ParticipantPatch}}}}, responses: {...errors, 200: json(ParticipantView)}}), async c => {
     const p = c.req.valid('param'); return c.json(await store.updateParticipant(p.id, p.participant, c.req.valid('json')), 200);
@@ -59,7 +62,7 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
             const history = await store.history(id, after, 200);
             if (history.messages.length) { after = history.nextAfterSeq; await stream.writeSSE({event: 'messages', id: String(after), data: JSON.stringify(history.messages)}); }
             const [room, participants, runs, chains, tasks] = await Promise.all([store.getRoom(id), store.participants(id), store.listRuns(id), store.listChains(id), store.tasks.cards(id)]);
-            const state = JSON.stringify({room, participants, runs, chains, tasks});
+            const state = JSON.stringify({room, participants, runs, chains, tasks,workStatus:await workStatus(store,id)});
             if (state !== previous) { await stream.writeSSE({event: 'state', data: state}); previous = state; }
             nextPoll = history.hasMore ? 0 : Date.now() + 1000;
           }

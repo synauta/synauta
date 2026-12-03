@@ -345,7 +345,9 @@ export class RoomStore {
       const root = await this.chain(client, String(queued.chain_id), room);
       const costs = await this.costs(client, String(queued.chain_id));
       const estimate = model.estimated_run_cost_usd == null ? null : Number(model.estimated_run_cost_usd);
-      const remainingSeconds = root.state.limits.maxChainSeconds - (Date.now() - Date.parse(root.state.startedAt)) / 1000;
+      const family=await this.tasks.familyBudget(client,String(queued.chain_id),estimate ?? 0);
+      if(family.reason){await this.stopLocked(client,String(queued.chain_id),room,family.reason);return null;}
+      const remainingSeconds = Math.min(family.remainingSeconds,root.state.limits.maxChainSeconds - (Date.now() - Date.parse(root.state.startedAt)) / 1000);
       const reason = remainingSeconds <= 0 ? 'chain_duration_limit' : root.state.invocations >= root.state.limits.maxInvocations ? 'invocation_limit' :
         costs.spent + costs.reserved - root.state.costBase + (estimate ?? 0) > root.state.limits.maxChainCostUsd + 1e-9 ? 'cost_limit' : null;
       if (reason) { await this.pauseChain(client, root, String(room.id), reason); return null; }
@@ -381,7 +383,7 @@ export class RoomStore {
         await client.query("INSERT INTO task_events(task_id,type,detail) VALUES ($1,'missed','{\"reason\":\"start_window_expired\"}')",[expiredTask.id]);
         root.state.status='stopped';root.state.reason='start_window_expired';await this.saveChain(client,root.id,root.state);return null;
       }
-      const result = await client.query<Row>(`UPDATE runs SET status='running',fencing_token=fencing_token+1,lease_expires_at=now()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=now(),reserved_cost_usd=$6,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id)]);
+      const result = await client.query<Row>(`UPDATE runs SET status='running',fencing_token=fencing_token+1,lease_expires_at=now()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=now(),reserved_cost_usd=$6,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_features=(SELECT features FROM runners WHERE id=$7),runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id)]);
       await client.query('UPDATE rooms SET summary=$2,summary_upto_seq=$3 WHERE id=$1', [room.id, context.summary ? JSON.stringify(context.summary) : null, context.summary ? context.uptoSeq : null]);
       root.state.invocations++; await this.saveChain(client, root.id, root.state);
       await this.event(client, String(queued.id), 'running', {contextFromSeq: context.fromSeq, contextUptoSeq: context.uptoSeq});
@@ -471,8 +473,11 @@ export class RoomStore {
       const message = outcome.status === 'succeeded' && outcome.text ?
         await this.append(client, claim.run.roomId, 'participant', claim.handle, outcome.text, {replyTo: claim.run.triggerMessageId, runId: claim.run.id}) :
         await this.append(client, claim.run.roomId, 'system', 'System', `Run ${outcome.status}: ${outcome.errorCode ?? 'model_unavailable'}.`, {runId: claim.run.id});
-      if (remote?.completion.attachmentIds.length) await client.query('UPDATE attachments SET message_id=$2 WHERE id=ANY($1::uuid[]) AND run_id=$3 AND message_id IS NULL', [remote.completion.attachmentIds, message.id, claim.run.id]);
+      if (outcome.status==='succeeded' && remote?.completion.attachmentIds.length) await client.query('UPDATE attachments SET message_id=$2 WHERE id=ANY($1::uuid[]) AND run_id=$3 AND message_id IS NULL', [remote.completion.attachmentIds, message.id, claim.run.id]);
       await client.query('UPDATE runs SET status=$2,usage=$3,metering=$4,error_code=$5,result_message_id=$6,finished_at=now(),lease_expires_at=NULL WHERE id=$1', [claim.run.id, outcome.status, outcome.usage ? JSON.stringify(outcome.usage) : null, outcome.usage?.costUsd != null ? 'metered' : 'unmetered', outcome.errorCode ?? null, message.id]);
+      if(outcome.status==='succeeded'&&remote?.completion.attachmentIds.length) {
+        await client.query("INSERT INTO task_events(task_id,type,detail) SELECT a.task_id,'artifacts_published',$2::jsonb FROM task_attempts a WHERE a.chain_id=$1",[claim.run.chainId,JSON.stringify({runId:claim.run.id,messageId:message.id,attachmentIds:remote.completion.attachmentIds})]);
+      }
       await this.event(client, claim.run.id, outcome.status, outcome.errorCode ? {code: outcome.errorCode} : {});
       if (outcome.status !== 'succeeded') { await this.cancelSiblings(client, claim.run.chainId); root.state.pending = []; }
       if (outcome.status === 'succeeded' && root.state.status === 'active' && claim.collaborative && room.mode === 'collaborative') {
@@ -482,6 +487,7 @@ export class RoomStore {
         }
         await this.admitPending(client, room, claim.run.chainId, root);
       }
+      if(remote?.completion.handoffs?.length && outcome.status==='succeeded' && root.state.status!=='stopped') await this.tasks.handoffs(client,{...current,chain_accepting:root.state.status==='active'&&claim.collaborative},remote.completion.handoffs,message.id,remote.completion.attachmentIds);
       const costs = await this.costs(client, claim.run.chainId);
       if (root.state.status === 'active' && costs.spent + costs.reserved - root.state.costBase > root.state.limits.maxChainCostUsd + 1e-9) await this.pauseChain(client, root, claim.run.roomId, 'cost_overrun');
       if (root.state.status === 'active' && ['run_timeout','output_limit_exceeded','input_limit_exceeded'].includes(outcome.errorCode ?? '')) await this.pauseChain(client, root, claim.run.roomId, outcome.errorCode!);

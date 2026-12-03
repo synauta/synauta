@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { boolean, check, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
@@ -40,8 +41,8 @@ export const runs = pgTable('runs', {
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id), participantId: uuid('participant_id').notNull().references(() => roomParticipants.id),
   triggerMessageId: uuid('trigger_message_id').notNull().references(() => messages.id), chainId: uuid('chain_id').notNull(), parentRunId: uuid('parent_run_id'),
   idempotencyKey: text('idempotency_key').notNull().unique(), queueSeq: integer('queue_seq').notNull(), status: text('status').default('queued').notNull(),
-  deadlineAt: timestamp('deadline_at', {withTimezone:true}), runnerId: uuid('runner_id'), claimRequestId: uuid('claim_request_id'), completionHash: text('completion_hash'), runnerEventSeq: integer('runner_event_seq').default(0).notNull(), runnerCapabilities: jsonb('runner_capabilities'),
-  contextFromSeq: integer('context_from_seq'), contextUptoSeq: integer('context_upto_seq'), contextSnapshot: jsonb('context_snapshot'),
+  deadlineAt: timestamp('deadline_at', {withTimezone:true}), runnerId: uuid('runner_id'), claimRequestId: uuid('claim_request_id'), completionHash: text('completion_hash'), runnerEventSeq: integer('runner_event_seq').default(0).notNull(), runnerCapabilities: jsonb('runner_capabilities'), runnerFeatures: jsonb('runner_features').default([]).notNull(),
+  contextFromSeq: integer('context_from_seq'), contextUptoSeq: integer('context_upto_seq'), contextSnapshot: jsonb('context_snapshot'), workReport:jsonb('work_report'), workReportedAt:timestamp('work_reported_at',{withTimezone:true}),
   leaseExpiresAt: timestamp('lease_expires_at', {withTimezone: true}), fencingToken: integer('fencing_token').default(0).notNull(),
   usage: jsonb('usage'), metering: text('metering').default('unmetered').notNull(), errorCode: text('error_code'), resultMessageId: uuid('result_message_id'),
   chainState: jsonb('chain_state'), cancelRequested: boolean('cancel_requested').default(false).notNull(), reservedCostUsd: numeric('reserved_cost_usd', {precision: 18, scale: 8}),
@@ -71,6 +72,7 @@ export const runners = pgTable('runners', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), name: text('name').notNull(),
   credentialHash: text('credential_hash').notNull().unique(), previousHash: text('previous_hash'), previousUntil: timestamp('previous_until', {withTimezone: true}),
   rotatedAt: timestamp('rotated_at', {withTimezone: true}).defaultNow().notNull(), lastHeartbeat: timestamp('last_heartbeat', {withTimezone: true}),
+  features: jsonb('features').default([]).notNull(),
   status: text('status').default('active').notNull(), instances: jsonb('instances').default([]).notNull(), repositoryBindings: jsonb('repository_bindings').default([]).notNull()
 }, t => [check('runner_status', sql`${t.status} IN ('active','revoked')`)]);
 export const nativeSessions = pgTable('native_sessions', {
@@ -124,12 +126,15 @@ export const scheduleRevisions = pgTable('schedule_revisions', {
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[uniqueIndex('schedule_revision_unique').on(t.scheduleId,t.revision)]);
 export const tasks = pgTable('tasks', {
+  parentTaskId:uuid('parent_task_id').references(():AnyPgColumn=>tasks.id),rootTaskId:uuid('root_task_id').references(():AnyPgColumn=>tasks.id),
+  sourceRunId:uuid('source_run_id').references(()=>runs.id),handoffKey:uuid('handoff_key'),depth:integer('depth').default(0).notNull(),
+  workLimits:jsonb('work_limits'),handoffFailed:boolean('handoff_failed').default(false).notNull(),
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),roomId:uuid('room_id').notNull().references(()=>rooms.id),
   participantId:uuid('participant_id').notNull().references(()=>roomParticipants.id),scheduleId:uuid('schedule_id').references(()=>taskSchedules.id),revision:integer('revision'),request:jsonb('request').notNull(),
   state:text('state').default('waiting').notNull(),reason:text('reason'),active:boolean('active').default(true).notNull(),
   dueAt:timestamp('due_at',{withTimezone:true}).notNull(),startBy:timestamp('start_by',{withTimezone:true}).notNull(),triggerMessageId:uuid('trigger_message_id').notNull().references(()=>messages.id),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),updatedAt:timestamp('updated_at',{withTimezone:true}).defaultNow().notNull(),
-},t=>[index('tasks_room_page').on(t.roomId,t.createdAt,t.id),index('tasks_waiting').on(t.state,t.startBy),uniqueIndex('one_active_schedule_task').on(t.scheduleId).where(sql`${t.active}`),check('tasks_state',sql`${t.state} IN ('waiting','running','reply_received','needs_attention','completed','cancelled','missed','skipped')`)]);
+},t=>[index('tasks_family').on(t.rootTaskId),uniqueIndex('task_handoff_once').on(t.sourceRunId,t.handoffKey),check('task_depth',sql`${t.depth} BETWEEN 0 AND 4`),index('tasks_room_page').on(t.roomId,t.createdAt,t.id),index('tasks_waiting').on(t.state,t.startBy),uniqueIndex('one_active_schedule_task').on(t.scheduleId).where(sql`${t.active}`),check('tasks_state',sql`${t.state} IN ('waiting','running','reply_received','needs_attention','completed','cancelled','missed','skipped')`)]);
 export const taskAttempts = pgTable('task_attempts', {
   id:uuid('id').defaultRandom().primaryKey(),taskId:uuid('task_id').notNull().references(()=>tasks.id),chainId:uuid('chain_id').notNull().unique(),rootRunId:uuid('root_run_id').notNull().references(()=>runs.id),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),

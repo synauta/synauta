@@ -76,3 +76,7 @@ For remote browser access, configure [GitHub owner login](docs/remote-authentica
 ## Trial candidate: 0.2 M1
 
 The reviewed [0.2 plan](docs/specs/v0.2-plan.md) has four milestones: scheduled room tasks, task handoff, work status and agent artifacts. [Room tasks and schedules](docs/room-tasks.md) describes the M1 candidate. It uses existing agents and defaults to a 24-hour offline wait. The published [server trial](docs/verification/v0.2-m1-release.md) is `0.2.0-alpha.1`; it does not claim the full 0.2 release. Existing npm `synauta@0.1.0` connectors remain compatible. No reinstall or re-pairing is required. Artifact publication is recorded separately in the [inventory](docs/packages-and-releases.md).
+
+### Complete v0.2 trial
+
+The 0.2.0-rc.1 source candidate combines scheduled room tasks, structured agent handoffs, explicit progress and shared artifacts. It is not yet published or deployed. See the [owner trial guide](docs/tasks-and-collaboration.md) and [verification status](docs/verification/v0.2-candidate.md). Existing agent accounts, capabilities and permissions remain with their own systems.
