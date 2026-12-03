@@ -12,6 +12,9 @@ import {
   type Completion,
   type Capabilities,
   type Feature,
+  type WorkReportInput,
+  type RunEvent,
+  publicWorkSummary,
 } from '@synauta/contracts';
 import type { z } from 'zod';
 import type { Config } from './config.js';
@@ -38,6 +41,7 @@ export interface Executor {
     signal: AbortSignal,
     emit: (text: string) => Promise<void>,
     download: (attachmentId: string) => Promise<Uint8Array>,
+    report?: (report:WorkReportInput)=>Promise<void>,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -238,6 +242,11 @@ export class RunnerClient {
       () => controller.abort(),
       Math.max(1, Date.parse(work.deadlineAt) - Date.now()),
     );
+    let eventQueue=Promise.resolve();
+    const event=(value:z.infer<typeof RunEvent>)=> {
+      const next=eventQueue.then(async()=>{apply(await this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:++sequence,event:value},controller.signal));});
+      eventQueue=next;void next.catch(()=>controller.abort());return next;
+    };
     let pendingDelta = '';
     let lastDelta = 0;
     const flush = async (force = false) => {
@@ -249,13 +258,7 @@ export class RunnerClient {
       const text = pendingDelta;
       pendingDelta = '';
       lastDelta = Date.now();
-      apply(
-        await this.retry(
-          '/v1/runs/' + work.lease.runId + '/events',
-          { ...fences, sequence: ++sequence, event: { type: 'delta', text } },
-          controller.signal,
-        ),
-      );
+      await event({type:'delta',text});
     };
     try {
       if (controller.signal.aborted) throw new Error('Cancelled');
@@ -267,8 +270,10 @@ export class RunnerClient {
           await flush();
         },
         (id) => this.download(work, id, controller.signal),
+        async report=>{if(work.features?.includes('work-status'))await event({type:'work_status',...report,summary:publicWorkSummary(report.summary.replaceAll(readSecret(this.config.credentialFile),'[redacted]'))});},
       );
       await flush(true);
+      await eventQueue;
       if (controller.signal.aborted) throw new Error('Cancelled');
       const attachmentIds: string[] = [];
       for (const file of result.files) {

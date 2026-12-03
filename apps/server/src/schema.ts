@@ -42,7 +42,7 @@ export const runs = pgTable('runs', {
   triggerMessageId: uuid('trigger_message_id').notNull().references(() => messages.id), chainId: uuid('chain_id').notNull(), parentRunId: uuid('parent_run_id'),
   idempotencyKey: text('idempotency_key').notNull().unique(), queueSeq: integer('queue_seq').notNull(), status: text('status').default('queued').notNull(),
   deadlineAt: timestamp('deadline_at', {withTimezone:true}), runnerId: uuid('runner_id'), claimRequestId: uuid('claim_request_id'), completionHash: text('completion_hash'), runnerEventSeq: integer('runner_event_seq').default(0).notNull(), runnerCapabilities: jsonb('runner_capabilities'), runnerFeatures: jsonb('runner_features').default([]).notNull(),
-  contextFromSeq: integer('context_from_seq'), contextUptoSeq: integer('context_upto_seq'), contextSnapshot: jsonb('context_snapshot'),
+  contextFromSeq: integer('context_from_seq'), contextUptoSeq: integer('context_upto_seq'), contextSnapshot: jsonb('context_snapshot'), workReport:jsonb('work_report'), workReportedAt:timestamp('work_reported_at',{withTimezone:true}),
   leaseExpiresAt: timestamp('lease_expires_at', {withTimezone: true}), fencingToken: integer('fencing_token').default(0).notNull(),
   usage: jsonb('usage'), metering: text('metering').default('unmetered').notNull(), errorCode: text('error_code'), resultMessageId: uuid('result_message_id'),
   chainState: jsonb('chain_state'), cancelRequested: boolean('cancel_requested').default(false).notNull(), reservedCostUsd: numeric('reserved_cost_usd', {precision: 18, scale: 8}),

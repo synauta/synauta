@@ -143,3 +143,14 @@ it('offers task handoff only for negotiated sessions and deduplicates the active
   expect((await events()).find(e=>e.type==='handoff')).toMatchObject({isError:false,replayError:false,conflictError:true});
   const human=await executor.execute({...w,roomId:randomUUID(),collaborative:false},new AbortController().signal,async()=>{},noFiles);expect(human.handoffs).toEqual([]);
 });
+
+it('reports a permission wait without granting permission or exposing request arguments',async()=>{
+ const reports:unknown[]=[];const w={...work('fixture:permission'),features:['work-status' as const]};
+ const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);});
+ expect(result.text).toBe('Not approved');expect(reports).toEqual([{state:'awaiting_permission',summary:'Waiting for permission in the agent’s own terminal.'},{state:'working',summary:'Permission prompt resolved; agent turn resumed.'}]);
+});
+it('accepts explicit progress in human-led rooms and rejects cross-turn and inactive reports',async()=>{
+ const tools=new RoomTools();await tools.start();const w={...work(),collaborative:false,features:['work-status' as const]},reports:unknown[]=[];tools.begin(w,async report=>{reports.push(report);});
+ const send=(turnId:string)=>fetch(tools.url,{method:'POST',headers:{authorization:'Bearer '+tools.token,'content-type':'application/json'},body:JSON.stringify({type:'work_status',turnId,state:'blocked',summary:'token='+tools.token})});
+ try {expect((await send(randomUUID())).status).toBe(400);expect((await send(w.lease.runId)).status).toBe(200);expect(JSON.stringify(reports)).not.toContain(tools.token);tools.end();expect((await send(w.lease.runId)).status).toBe(409);}finally{await tools.close();}
+});

@@ -47,6 +47,11 @@ export function RoomTasks({room,participants,messages,initialTaskId}:{room:Room;
   }
   async function openTask(id:string) {setDetail(await api<Detail>(`${base}/tasks/${id}`));setHistory(null);setRetryConsent(false);}
   useEffect(()=>{if(initialTaskId)void openTask(initialTaskId).catch(e=>setError(errorText(e)));},[initialTaskId]);
+  useEffect(()=>{
+    const id=detail?.task.id;if(!id)return;let alive=true,loading=false;
+    const timer=setInterval(()=>{if(working.current||loading)return;loading=true;const epoch=loadEpoch.current;void api<Detail>(`${base}/tasks/${id}`).then(value=>{if(alive&&epoch===loadEpoch.current)setDetail(old=>old?.task.id===id?{...value,events:old.events.length>value.events.length?old.events:value.events}:old);}).catch(e=>{if(alive)setError(errorText(e));}).finally(()=>{loading=false;});},5000);
+    return()=>{alive=false;clearInterval(timer);};
+  },[detail?.task.id,base]);
   async function taskAction(action:'complete'|'retry'|'cancel') {if(!detail)return;await mutate(`${base}/tasks/${detail.task.id}/actions`,'POST',{action});await openTask(detail.task.id);await refresh();}
   async function scheduleAction(s:Schedule,action:'pause'|'resume'|'archive') {await mutate(`${base}/schedules/${s.id}/actions`,'POST',{action});await refresh();}
   async function more(kind:'tasks'|'schedules') {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
 export * from './rooms.js';
+import { WorkReport } from './work.js';
 
 export const API_VERSION = 'v1' as const;
 export const ROOMS_VERSION = '0.2.0-alpha.1' as const;
@@ -30,6 +31,7 @@ export const ReplyRequest = z.strictObject({
   type: z.literal('request_reply'), target: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).refine(t => t !== 'all'), reason: z.string().min(1).max(2000)
 });
 export const RunEvent = z.discriminatedUnion('type', [
+  WorkReport.extend({type:z.literal('work_status')}),
   z.strictObject({type: z.literal('delta'), text: z.string().max(65536)}),
   z.strictObject({type: z.literal('tool_activity'), tool: key, phase: z.enum(['started', 'finished'])}),
   z.strictObject({type: z.literal('usage'), usage: Usage}),

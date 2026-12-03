@@ -3,7 +3,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { HandoffRequest, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
+import { HandoffRequest, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
 import { fileURLToPath } from 'node:url';
 
 export async function serveRoomTools() {
@@ -30,6 +30,14 @@ export async function serveRoomTools() {
     try {
       const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'handoff_task'})});
       return {content:[{type:'text',text:response.ok?'Task handoff queued for validation with your successful reply. Inspect the room task history for acceptance or rejection.':'Task handoff unavailable for this turn.'}],isError:!response.ok};
+    }catch{return {content:[{type:'text',text:'Room connection unavailable.'}],isError:true};}
+  });
+  if(features.includes('work-status'))server.registerTool('report_work_status',{
+    description:'Report concise public progress for the current turn: working, blocked, or awaiting permission. Do not include secrets, local paths, private reasoning or tool arguments. This never approves permissions or completes a task.',
+    inputSchema:{...WorkReport.shape,turnId:z.uuid()},
+  },async input=>{
+    try {const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(35000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'work_status'})});
+      return {content:[{type:'text',text:response.ok?'Public progress reported.':'Progress report unavailable for this turn.'}],isError:!response.ok};
     }catch{return {content:[{type:'text',text:'Room connection unavailable.'}],isError:true};}
   });
   await server.connect(new StdioServerTransport());

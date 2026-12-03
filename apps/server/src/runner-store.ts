@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { WorkReport, publicWorkSummary } from '@synauta/contracts';
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -147,7 +148,7 @@ export class RunnerStore {
           id,
           JSON.stringify(input.instances),
           JSON.stringify(input.repositoryBindings),
-          JSON.stringify((input.features ?? []).filter(f=>f==='task-handoff')),
+          JSON.stringify((input.features ?? []).filter(f=>f==='task-handoff'||f==='work-status')),
         ],
       )
     ).rows[0];
@@ -286,6 +287,14 @@ export class RunnerStore {
         input.sequence,
       ]);
       // Raw tool inputs, traces and private reasoning are not stored or broadcast.
+      if(input.event.type==='work_status') {
+        if(row.cancel_requested || !(row.runner_features as string[]).includes('work-status'))throw new DomainError('work_status_unavailable',409);
+        const count=await client.query("SELECT count(*)::int AS n FROM run_events WHERE run_id=$1 AND type='work_status'",[input.runId]);
+        if(count.rows[0].n>=120)throw new DomainError('work_status_limit',429);
+        const report=WorkReport.parse({state:input.event.state,summary:publicWorkSummary(input.event.summary)});
+        await client.query('UPDATE runs SET work_report=$2,work_reported_at=clock_timestamp() WHERE id=$1',[input.runId,JSON.stringify(report)]);
+        await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'work_status',$2)",[input.runId,JSON.stringify(report)]);
+      }
       if (input.event.type === 'tool_activity')
         await client.query(
           'INSERT INTO run_events(run_id,type,payload) VALUES ($1,$2,$3)',
