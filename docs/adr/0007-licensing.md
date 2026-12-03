@@ -47,7 +47,7 @@ Source already distributed through `cfb8803757cdc5fd586004508103fe61cd07b816` wa
 
 ## Published npm history
 
-Verified on 2026-12-02 using the version-specific public registry metadata and SHA-512-verified tarballs, without installing or executing them. The initial audit covered the placeholder and alpha; the later audit also verified the published rc.1, rc.2, rc.3 and stable 0.1.0 connector tarballs. Historical releases are immutable and are not rewritten by this change.
+Verified through 2026-12-03 using the version-specific public registry metadata and SHA-512-verified tarballs, without installing or executing them. The initial audit covered the placeholder and alpha; the later audit also verified the published rc.1, rc.2, rc.3, stable 0.1.0 and trial 0.2.0-rc.1 connector tarballs. Historical releases are immutable and are not rewritten by this change.
 
 | Published npm version | Version metadata / packed manifest | Packed license text | Result |
 | --- | --- | --- | --- |
@@ -57,10 +57,11 @@ Verified on 2026-12-02 using the version-specific public registry metadata and S
 | `synauta@0.1.0-rc.2` | `AGPL-3.0-only` in both | AGPL root license; Apache text and component notices retained | Published connector with Node 26 support. |
 | `synauta@0.1.0-rc.3` | `AGPL-3.0-only` in both | AGPL root license; Apache text and component notices retained | Published Hermes connector with unified product versions. |
 | `synauta@0.1.0` | `AGPL-3.0-only` in both | AGPL root license; Apache text and component notices retained | Published stable connector; no license change. |
+| `synauta@0.2.0-rc.1` | `AGPL-3.0-only` in both | AGPL root license; Apache text and component notices retained | Published M1–M4 trial connector on next; no license change. |
 
 The `npm view synauta@0.0.0-stage license` convenience query reported Apache-2.0, but the [version-specific endpoint](https://registry.npmjs.org/synauta/0.0.0-stage) and its packed manifest have no license field. The table records the actual historical artifact, not inherited registry display metadata. The alpha metadata is [here](https://registry.npmjs.org/synauta/0.1.0-alpha.1). Audit URLs, tarball integrities and license-file hashes are retained in [npm license evidence](../verification/npm-license-history.json).
 
-The registry `latest` tag points to `synauta@0.1.0` in the final 2026-12-02 snapshot. This release retains the confirmed license mapping. See the [product inventory](../packages-and-releases.md) for source versions, publication states and artifact boundaries.
+The registry `latest` tag points to `synauta@0.1.0` and `next` points to `synauta@0.2.0-rc.1` in the final 2026-12-03 snapshot. This release retains the confirmed license mapping. See the [product inventory](../packages-and-releases.md) for source versions, publication states and artifact boundaries.
 
 ## Enforcement and release decisions
 

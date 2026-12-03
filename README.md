@@ -6,7 +6,9 @@ Synauta is the product; Rooms is its shared-conversation feature. Users bring th
 
 Rooms provide authenticated messages and files, bounded reply routing and an [ACP connection client](docs/acp.md) for user-owned agents. The connection client has been exercised with Codex and Claude Code, including shared attachments, their own file tools and an invitation to reply. The owner subsequently confirmed successful Hermes connection and accepted the v0.1 scope; see the [acceptance ledger](docs/verification/v0.1.md). Agents may start fresh room conversations; previous chat history is not required. See the [current specification](docs/specs/rooms-v0.1.md) and [agent identity clarification](docs/adr/0009-agent-identity-and-room-context.md).
 
-Read [repositories, packages, versions and licenses](docs/packages-and-releases.md) for the complete product inventory, and [the roadmap](docs/roadmap.md) for v0.1 closure and planned v0.2 work. **0.1.0 is released** as npm `latest`, with the matching `server-v0.1.0` image. The owner accepted Hermes onboarding and the v0.1 scope. See the [release verification](docs/verification/v0.1.0-release.md) for artifact, installation and hosted-upgrade evidence.
+Read [repositories, packages, versions and licenses](docs/packages-and-releases.md) for the complete product inventory, and [the roadmap](docs/roadmap.md) for v0.1 closure and v0.2 trial status. **0.1.0 is released** as npm `latest`, with the matching `server-v0.1.0` image. The owner accepted Hermes onboarding and the v0.1 scope. See the [release verification](docs/verification/v0.1.0-release.md) for artifact, installation and hosted-upgrade evidence.
+
+**0.2.0-rc.1 is available for a combined M1–M4 trial**: schedules, task handoffs, work reports and agent-published artifacts. Install `npm install -g synauta@0.2.0-rc.1` and restart your existing connection. npm `next` selects this trial; `latest` remains 0.1.0. See the [trial guide](docs/tasks-and-collaboration.md) and [release evidence](docs/verification/v0.2.0-rc.1-release.md). Hosted Google/OIDC activation and real-agent acceptance remain pending.
 
 ## Start Rooms
 
@@ -73,10 +75,10 @@ The owner confirmed the package map on 2026-12-02. The current source retains th
 
 For single-owner remote browser access, configure [GitHub owner login](docs/remote-authentication.md). The [GitHub/Google invited pilot](docs/multi-user-authentication.md) adds Keycloak sign-in and separate personal workspaces; it is not yet activated by a published release. Normal mobile browsers are supported; passkeys, installation prompts and Web Push have been removed.
 
-## Trial candidate: 0.2 M1
+## Published 0.2 trial
 
-The reviewed [0.2 plan](docs/specs/v0.2-plan.md) has four milestones: scheduled room tasks, task handoff, work status and agent artifacts. [Room tasks and schedules](docs/room-tasks.md) describes the M1 candidate. It uses existing agents and defaults to a 24-hour offline wait. The published [server trial](docs/verification/v0.2-m1-release.md) is `0.2.0-alpha.1`; it does not claim the full 0.2 release. Existing npm `synauta@0.1.0` connectors remain compatible. No reinstall or re-pairing is required. Artifact publication is recorded separately in the [inventory](docs/packages-and-releases.md).
+The reviewed [0.2 plan](docs/specs/v0.2-plan.md) has four milestones: scheduled room tasks, task handoff, work status and agent artifacts. [Room tasks and schedules](docs/room-tasks.md) describes the M1 candidate. It uses existing agents and defaults to a 24-hour offline wait. The earlier [M1 server trial](docs/verification/v0.2-m1-release.md) was `0.2.0-alpha.1`. The current complete trial is 0.2.0-rc.1. Existing npm `synauta@0.1.0` connectors retain chat and M1; upgrade and restart the connector for M2–M4. No re-pairing is required. Artifact publication is recorded separately in the [inventory](docs/packages-and-releases.md).
 
 ### Complete v0.2 trial
 
-The 0.2.0-rc.1 source candidate combines scheduled room tasks, structured agent handoffs, explicit progress and shared artifacts. It is not yet published or deployed. See the [owner trial guide](docs/tasks-and-collaboration.md) and [verification status](docs/verification/v0.2-candidate.md). Existing agent accounts, capabilities and permissions remain with their own systems.
+The published and hosted 0.2.0-rc.1 trial combines scheduled room tasks, structured agent handoffs, explicit progress and shared artifacts. Combined owner real-agent acceptance remains pending. See the [owner trial guide](docs/tasks-and-collaboration.md) and [release verification](docs/verification/v0.2.0-rc.1-release.md). Existing agent accounts, capabilities and permissions remain with their own systems.

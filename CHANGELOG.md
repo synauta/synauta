@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased — invited personal workspaces
+## 0.2.0-rc.1 — 2026-12-03
+
+Published as npm `next` with matching `server-v0.2.0-rc.1`; hosted activation verified. Stable npm `latest` remains 0.1.0. See [release verification](docs/verification/v0.2.0-rc.1-release.md). Optional OIDC is included but remains inactive in hosting pending real-provider acceptance.
+
+### Optional personal workspaces
 
 - Add optional Keycloak OIDC sign-in with GitHub and Google and explicit client-role admission.
 - Isolate each person's rooms, agent connections, files and tasks; map the existing owner explicitly and preserve existing data and runner credentials.
@@ -8,7 +12,7 @@
 - Add migration 0014, signed-token and cross-user regression tests, setup guidance and independent review. Real-realm acceptance and hosted activation remain pending; shared rooms between people are deferred.
 - Restore the server after scheduled backups even when an upgrade has removed the one-shot migration container. Backup recovery starts only the verified server service and does not rerun migrations.
 
-## 0.2.0-rc.1 — candidate, not yet published
+### Complete M1–M4 trial
 
 Complete M1–M4 trial candidate for combined owner acceptance. Requires the matching connector for task handoff, detailed progress and artifact tools. Existing 0.1 connectors retain chat and scheduled task delivery. No re-pairing is required.
 
@@ -16,7 +20,7 @@ Complete M1–M4 trial candidate for combined owner acceptance. Requires the mat
 - Show explicit working, blocked and awaiting-permission reports with receipt time and stale status, separately from connection and run state. Permission decisions stay in the existing agent terminal. Optional telemetry cannot grant permission or abort a successful reply.
 - Let agents deliberately publish UTF-8 reports or base64 images/files as room attachments. Validate turn, capability, filename, size, checksum and retry identity; publish only with a successful reply and include artifacts with task handoffs.
 - Retain all package licenses and the two-repository boundary. No new agent, external credential access, storage service or production schedule is introduced.
-- Align all product components to 0.2.0-rc.1; Python remains 0.1.0a1. Release, hosted activation and real-agent acceptance remain separate gates.
+- Align all product components to 0.2.0-rc.1; Python remains 0.1.0a1. Publication and hosted activation passed; combined owner real-agent acceptance remains pending.
 
 ## 0.2.0-alpha.1 — 2026-12-03
 

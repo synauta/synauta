@@ -1,5 +1,7 @@
 # OIDC and personal workspace verification
 
+Historical implementation evidence. For the subsequent authorized publication and hosted activation, see [0.2.0-rc.1 release verification](v0.2.0-rc.1-release.md). Real-agent and real-provider acceptance remain separate.
+
 Date: 2026-12-03. Source branch: `feat/oidc-user-workspaces`, based on the reviewed
 M1-M4 candidate at `6b96fba`. No version, package tag or hosted activation is
 asserted by this record.

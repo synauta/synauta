@@ -45,22 +45,24 @@ The table below describes **this source checkout**, publication is recorded sepa
 
 Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in the complete v0.2 trial candidate.
 
-## Published artifacts and trial release target
+## Published artifacts and trial release
 
-The source candidate is **0.2.0-rc.1** across the server, web, CLI, runner, ACP and contracts. It is not yet published or deployed. The proposed npm trial tag is `next`; stable `latest` stays at 0.1.0 until formal acceptance. The table below records the last verified live artifacts, not the candidate.
+The published trial is **0.2.0-rc.1** across the server, web, CLI, runner, ACP and contracts. npm `next` selects this trial; stable `latest` stays at 0.1.0 until formal acceptance. The hosted service runs the matching server. See [release verification](verification/v0.2.0-rc.1-release.md).
 
 Registry and GitHub snapshot checked on **2026-12-03**. This is a dated record; check the linked registry/release before installation.
 
 | Artifact | Last verified published version | Status |
 | --- | --- | --- |
-| npm connector | `0.1.0` | `latest` points here; supports Node 24.22.1+ in 24.x and Node 26.x |
-| Server image / GitHub release | `server-v0.2.0-alpha.1` | Published M1 server trial; stable `server-v0.1.0` remains available. Existing npm 0.1.0 clients are compatible |
+| npm connector | `0.2.0-rc.1` (`next`); `0.1.0` (`latest`) | Trial and stable channels; both support Node 24.22.1+ in 24.x and Node 26.x |
+| Server image / GitHub release | `server-v0.2.0-rc.1` | Published M1–M4 trial; hosted activation verified. Stable `server-v0.1.0` remains available |
 | PyPI configuration utility | `0.1.0a1` | Published legacy alpha; not the current connector |
 | Stable release | `0.1.0` | Owner accepted the scope; npm/server publication, clean installation and hosted preservation verified. See [release evidence](verification/v0.1.0-release.md) |
 
 Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
 
-The currently deployed **M1 server trial** is 0.2.0-alpha.1, published as `server-v0.2.0-alpha.1`; see [M1 release evidence](verification/v0.2-m1-release.md). That earlier server-only rollout did not publish a new npm connector: published 0.1.0 clients remain compatible. The complete **0.2.0-rc.1 source candidate** now adds M2–M4 and requires its matching connector for those optional tools. Candidate publication, activation and the combined owner real-agent trial remain pending. A source version is not evidence of registry publication.
+The **0.2.0-rc.1 trial** includes M1 schedules, M2 structured handoffs, M3 explicit work reports and M4 agent-published artifacts. Its matching connector is required for M2–M4 tools: install `npm install -g synauta@0.2.0-rc.1`, then restart the existing connection without re-pairing. Older 0.1 connectors retain chat and M1 task delivery. Follow the [combined trial guide](tasks-and-collaboration.md); owner real-agent acceptance is still pending.
+
+Optional OIDC personal-workspace support ships in this source, but hosted Google/OIDC activation remains gated on real-provider and operator acceptance. The current hosted login remains direct GitHub. Publication is not acceptance of the invited multi-user pilot.
 
 ## One product version from 0.1.0-rc.3 onward
 
@@ -80,5 +82,6 @@ Upgrade the server before onboarding a Hermes preset with the new connector: ear
 | `0.1.0-rc.2` | AGPL-3.0-only, retaining Apache-2.0 components | Node 26 and improved onboarding |
 | `0.1.0-rc.3` | AGPL-3.0-only, retaining Apache-2.0 components | Hermes preset and unified product version |
 | `0.1.0` | AGPL-3.0-only, retaining Apache-2.0 components | Stable release of the accepted v0.1 scope |
+| `0.2.0-rc.1` | AGPL-3.0-only, retaining Apache-2.0 components | M1–M4 trial connector; no license change |
 
 Historical grants remain unchanged. See [ADR-0007](adr/0007-licensing.md), [NOTICE](../NOTICE), [CHANGELOG](../CHANGELOG.md) and [tarball evidence](verification/npm-license-history.json). Exactly 0.0.0-stage and 0.1.0-alpha.1 now carry verified registry deprecation notices pointing to 0.1.0-rc.3; no historical version was unpublished or relicensed. External contributions remain blocked by the [CLA gate](contributing/cla.md) until reviewed agreement/signature support is enabled.
