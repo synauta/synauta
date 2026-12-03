@@ -60,7 +60,7 @@ Registry and GitHub snapshot checked on **2026-12-03**. This is a dated record; 
 
 Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
 
-The current source candidate is **0.2.0-alpha.1**, implementing M1 scheduled room tasks only. Its published server image uses `server-v0.2.0-alpha.1`; see [M1 release evidence](verification/v0.2-m1-release.md). This server-only rollout does not publish a new npm connector: the published `0.1.0` client remains compatible with the unchanged v1 protocol. A source version is not evidence of registry publication. M2–M4 and the owner real-agent scheduling trial remain pending.
+The currently deployed **M1 server trial** is 0.2.0-alpha.1, published as `server-v0.2.0-alpha.1`; see [M1 release evidence](verification/v0.2-m1-release.md). That earlier server-only rollout did not publish a new npm connector: published 0.1.0 clients remain compatible. The complete **0.2.0-rc.1 source candidate** now adds M2–M4 and requires its matching connector for those optional tools. Candidate publication, activation and the combined owner real-agent trial remain pending. A source version is not evidence of registry publication.
 
 ## One product version from 0.1.0-rc.3 onward
 
