@@ -14,9 +14,18 @@ npm install -g synauta@latest
 synauta --version
 ```
 
+For the stable connector on macOS or Linux, Homebrew is an alternative:
+
+```bash
+brew install synauta/tap/synauta
+synauta --version
+```
+
+The [Synauta tap](https://github.com/synauta/homebrew-tap) currently installs 0.1.0 and manages Node for this command. Choose npm or Homebrew, not both on the same PATH; use `command -v synauta` to confirm which copy runs. The M1–M4 trial requires `npm install -g synauta@0.2.0-rc.1` for its matching connector. See [installation methods and upgrades](npm-runner.md#install).
+
 The connector supports **Node.js 24.22.1 or later in the 24.x line, or Node.js 26.x**. Node 26 support starts with **Synauta 0.1.0-rc.2**. If `synauta --version` reports rc.1, update the package before using Node 26. The old 0.1.0-alpha.1 configuration utility does not contain `acp setup`. Installing the connector does not require a source checkout or pnpm. The interactive setup wizard supports macOS and Linux; Windows requires manual ACP configuration.
 
-If the shell says `command not found: synauta`, install the package above and ensure your npm global executable directory is on PATH. Do not paste Markdown link syntax into the server argument: use a plain URL such as `https://your-synauta.example`.
+If the shell says `command not found: synauta`, install the connector above and ensure your package manager's executable directory is on PATH. Do not paste Markdown link syntax into the server argument: use a plain URL such as `https://your-synauta.example`.
 
 For source development, the reproducible build toolchain remains Node 24.22.1 and pnpm 10.33.2. Use `pnpm install --frozen-lockfile`, `pnpm build`, then `node js/cli.mjs acp setup --help`. Build the [private package candidate](npm-runner.md) to test a release locally; candidate builds are separate from registry publication.
 

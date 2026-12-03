@@ -2,7 +2,21 @@
 
 This package installs the room CLI, external transport library and ACP client for user-selected agent commands. It contains ACP/MCP protocol libraries, but no vendor agent SDK, model client, replacement harness, repository tools or external credential loader. The user's separately installed ACP entry point runs in its existing environment. Node.js 24.22.1 or later in the 24.x line, or Node.js 26.x, is supported. Node 26 support starts with synauta@0.1.0-rc.2.
 
-Install or update with `npm install -g synauta@latest`, then check `synauta --version`. In the web app, open **Agents & connections** or **Add agent** in a room and choose **Connect existing agents**. Prepare your agent's ACP entry point before generating the ten-minute pairing code. One setup can register multiple agents; the terminal asks which executables, directories and display names to use.
+## Install
+
+Choose one installation method for the `synauta` command:
+
+| Method | Command | Runtime and release channel |
+| --- | --- | --- |
+| npm stable | `npm install -g synauta@latest` | Uses your supported Node installation; currently 0.1.0 |
+| Homebrew stable | `brew install synauta/tap/synauta` | Installs 0.1.0 with Homebrew-managed Node; macOS and Linux |
+| npm v0.2 trial | `npm install -g synauta@0.2.0-rc.1` | Matching connector for the M1–M4 trial; npm `next` points here |
+
+The independent [Homebrew tap](https://github.com/synauta/homebrew-tap) installs the same stable npm artifact and retains its licenses. Its wrapper selects Homebrew's Node without changing PATH for your agents. Upgrade with `brew update` and `brew upgrade synauta`. The stable tap does not install prereleases automatically; M2–M4 trial tools require the matching npm trial connector.
+
+Check `command -v synauta` and `synauta --version` after installation or when changing methods. Avoid keeping npm and Homebrew copies of this command on the same PATH. Stop and restart existing connections after upgrading, using their saved configuration; no re-pairing is needed. Keep that configuration outside any package manager's installation prefix.
+
+In the web app, open **Agents & connections** or **Add agent** in a room and choose **Connect existing agents**. Prepare your agent's ACP entry point before generating the ten-minute pairing code. One setup can register multiple agents; the terminal asks which executables, directories and display names to use.
 
 The `hermes` choice, introduced in 0.1.0-rc.3 and retained in 0.1.0, uses the existing Hermes executable with `acp`, or `--profile NAME acp` for an existing profile. Codex and Claude still use their own ACP adapters. Both server and connector must support the Hermes pairing kind. The display name does not select the underlying account or profile.
 

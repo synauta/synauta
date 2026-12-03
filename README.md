@@ -28,7 +28,7 @@ Open **http://127.0.0.1:18790** and sign in with the owner access key from `.loc
 
 ## Try a conversation
 
-Create a room and save a message in the browser. Open **Agents & connections → Connect existing agents** for the [guided setup](docs/agent-setup.md). On the computer where your agents run, install the connector with `npm install -g synauta@latest`. The connector supports Node.js 24.22.1+ in the 24.x line or Node.js 26.x; Node 26 support starts with `synauta@0.1.0-rc.2`. The interactive setup wizard supports macOS and Linux and lets you select multiple existing agents for one connection.
+Create a room and save a message in the browser. Open **Agents & connections → Connect existing agents** for the [guided setup](docs/agent-setup.md). On the computer where your agents run, install the stable connector with `npm install -g synauta@latest`, or use `brew install synauta/tap/synauta` on macOS/Linux. Choose one installation method; both currently install 0.1.0. Homebrew manages Node for its copy. npm requires Node.js 24.22.1+ in the 24.x line or Node.js 26.x; Node 26 support starts with `synauta@0.1.0-rc.2`. The interactive setup wizard supports macOS and Linux and lets you select multiple existing agents for one connection. See [installation methods and the v0.2 trial channel](docs/npm-runner.md#install).
 
 Inside a room, use **Add agent** to choose from your registered agents. `@all` requests replies in room order. The setup wizard supports `hermes` alongside `codex`, `claude` and `custom`, with an optional existing Hermes profile. Upgrade the server before pairing the new Hermes kind. See the [connection guide](docs/runners.md) for the implemented protocol and its current integration limits. Repository access is not required to chat.
 

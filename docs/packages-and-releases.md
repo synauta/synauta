@@ -2,29 +2,33 @@
 
 Synauta has one public product repository, [synauta/synauta](https://github.com/synauta/synauta). The server, web interface, connection client and runner are built here. **Runner is a component, not another repository or another agent.** It transports work between a Synauta server and the agents you already operate.
 
-The hosted service also uses a separate private operations repository for its deployment configuration and runbooks. That repository contains no alternative product implementation, is not an installable package and is not required for self-hosting. Its contents are proprietary, not covered by the public product license. Real host topology belongs there; credentials, conversations, databases, backups and attachment bytes belong in neither repository. Local development worktrees are additional checkouts, not additional products or repositories.
+[synauta/homebrew-tap](https://github.com/synauta/homebrew-tap) is a second public repository for Homebrew packaging and installation checks. It installs the existing npm connector; it adds no product implementation or separately versioned runner. It is independent, with its own history. The personal [jessysw/homebrew-tap](https://github.com/jessysw/homebrew-tap) retains Contitext and can host other projects.
+
+The hosted service also uses a separate private operations repository for deployment configuration and runbooks: three Synauta repositories in total, two public and one private. The operations repository contains no alternative product implementation, is not an installable package and is not required for self-hosting. Its contents are proprietary, not covered by the public product license. Real host topology belongs there; credentials, conversations, databases, backups and attachment bytes belong in none of these repositories. Local development worktrees are additional checkouts, not additional products or repositories.
 
 ## What users install
 
 | Artifact | Purpose | Source | License |
 | --- | --- | --- | --- |
 | npm `synauta` | Connector on the computer where existing agents run; includes CLI, runner, ACP integration and contracts | This repository | AGPL-3.0-only, with retained Apache-2.0 components in NOTICE |
+| Homebrew `synauta/tap/synauta` | Installs the stable npm connector with a Homebrew-managed Node runtime | `synauta/homebrew-tap`; product code from this repository | Formula/tooling AGPL-3.0-only; installed connector retains its licenses and notices |
 | `ghcr.io/synauta/synauta` | Self-hosted HTTP service and web interface; uses PostgreSQL | This repository | AGPL-3.0-only, with retained component notices |
 | PyPI `synauta` | Legacy project configuration initializer/validator only | `src/synauta` in this repository | Apache-2.0 |
 | Browser interface | Served by the server; no separate desktop client installation | `apps/web` in this repository | AGPL-3.0-only |
 
-For agent connections, install the **npm** package. `pip install synauta` does not install Rooms, the runner or ACP. Both historical CLIs use the command name `synauta`; if both are installed, check which executable your shell resolves. Your existing Codex, Claude Code, Hermes and their ACP entry points are separate upstream software, with their own versions, licenses, configuration and accounts. Synauta does not bundle or relicense them.
+For agent connections, install the connector through **npm or Homebrew**, choosing one installation method for the `synauta` command. `pip install synauta` does not install Rooms, the runner or ACP. Both historical CLIs use the command name `synauta`; if both are installed, check which executable your shell resolves. Your existing Codex, Claude Code, Hermes and their ACP entry points are separate upstream software, with their own versions, licenses, configuration and accounts. Synauta does not bundle or relicense them.
 
 ## Repository and component map
 
 | Repository or component | What belongs here | Release and license boundary |
 | --- | --- | --- |
 | Public `synauta/synauta` | Product source, generic setup/deployment tools, tests and English documentation | One product release; package licenses are listed below and enforced by ADR-0007 |
+| Public `synauta/homebrew-tap` | Homebrew formula, installation CI and packaging instructions | Formula/tooling AGPL-3.0-only; tracks the packaged stable connector version, with no independent product SemVer |
 | Private hosted operations repository | Site-specific configuration and deployment/backup runbooks | Records the public release, immutable image digest and Git revision; no independent product package or public license grant |
 | Runner and ACP | `packages/runner` and `packages/acp` inside the public repository | Included in the combined npm connector; AGPL-3.0-only |
 | Contracts | `packages/contracts` inside the public repository | Apache-2.0; included with retained notices in npm and server artifacts |
 
-Runtime credentials, external-agent configuration, private conversation data, databases, backups and attachment files are excluded from both repositories. The public repository documents portable configuration; real operator paths, hostnames and deployment records stay private. Local worktrees do not create additional repositories or package versions.
+Runtime credentials, external-agent configuration, private conversation data, databases, backups and attachment files are excluded from all three repositories. The public repositories document portable configuration; real operator paths, hostnames and deployment records stay private. Local worktrees do not create additional repositories or package versions.
 
 ## Source package inventory
 
@@ -54,6 +58,7 @@ Registry and GitHub snapshot checked on **2026-12-03**. This is a dated record; 
 | Artifact | Last verified published version | Status |
 | --- | --- | --- |
 | npm connector | `0.2.0-rc.1` (`next`); `0.1.0` (`latest`) | Trial and stable channels; both support Node 24.22.1+ in 24.x and Node 26.x |
+| Homebrew `synauta/tap/synauta` | `0.1.0` | Stable npm connector packaged by the independent project tap; updates use reviewed PRs, not automatic promotion from npm `next` |
 | Server image / GitHub release | `server-v0.2.0-rc.1` | Published M1–M4 trial; hosted activation verified. Stable `server-v0.1.0` remains available |
 | PyPI configuration utility | `0.1.0a1` | Published legacy alpha; not the current connector |
 | Stable release | `0.1.0` | Owner accepted the scope; npm/server publication, clean installation and hosted preservation verified. See [release evidence](verification/v0.1.0-release.md) |
@@ -68,7 +73,7 @@ Optional OIDC personal-workspace support ships in this source, but hosted Google
 
 All six product workspace packages, the root connector version, CLI `--version`, authenticated server status, ACP client identity and room MCP identity use the same version. The combined npm artifact uses that version. The server keeps the recognizable tag prefix: connector `0.1.0-rc.3` pairs with `server-v0.1.0-rc.3`; formal `0.1.0` pairs with `server-v0.1.0`.
 
-These prefixes identify artifacts, not different products. The external connection API remains `v1`; an API protocol version is independent of the product release version. The private operations repository records deployments by commit and public artifact digest, without its own product SemVer. The legacy Python utility stays at `0.1.0a1` until it receives a separately reviewed change.
+These prefixes identify artifacts, not different products. The external connection API remains `v1`; an API protocol version is independent of the product release version. The private operations repository records deployments by commit and public artifact digest, without its own product SemVer. The Homebrew tap records the packaged connector version and checksum; it does not introduce another runner version. The legacy Python utility stays at `0.1.0a1` until it receives a separately reviewed change.
 
 Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [v0.2 roadmap](roadmap.md) separates the M1 trial from M2–M4; the alpha is not a completed 0.2 release.
 
