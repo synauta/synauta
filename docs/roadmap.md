@@ -10,6 +10,8 @@ The owner's report establishes successful Hermes connection; it is not a claim t
 
 ## v0.2 priorities
 
+The [v0.2 product plan](specs/v0.2-plan.md) now proposes four delivery milestones. [ADR-0011](adr/0011-room-tasks-and-schedules.md) details M1 scheduled room tasks for owner review. Both are proposals; no product schedule has been enabled.
+
 | Priority | Capability | What exists today | Planned outcome |
 | --- | --- | --- | --- |
 | 1 | Scheduled triggers | Configurable operational backup scheduling; no product scheduler for agent work | A room-linked recurring trigger can ask an existing participant to perform a weekly review and propose the next cycle without a manual wake-up |
