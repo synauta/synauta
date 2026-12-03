@@ -6,6 +6,7 @@
 - Isolate each person's rooms, agent connections, files and tasks; map the existing owner explicitly and preserve existing data and runner credentials.
 - Route agent pairing and background schedules by owner, and revoke old browser sessions when switching accounts.
 - Add migration 0014, signed-token and cross-user regression tests, setup guidance and independent review. Real-realm acceptance and hosted activation remain pending; shared rooms between people are deferred.
+- Restore the server after scheduled backups even when an upgrade has removed the one-shot migration container. Backup recovery starts only the verified server service and does not rerun migrations.
 
 ## 0.2.0-rc.1 — candidate, not yet published
 

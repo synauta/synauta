@@ -32,9 +32,13 @@ try {
   const file=await (await call(source,`/v1/rooms/${room.id}/attachments`,{method:'POST',headers:{'x-synauta-filename':'test.txt','x-synauta-file-size':String(bytes.length)},body:bytes})).json();
   await call(source,`/v1/rooms/${room.id}/messages`,{method:'POST',headers:{'content-type':'application/json','idempotency-key':'recovery-message'},body:JSON.stringify({body:'Durable synthetic note',attachmentIds:[file.id]})});
   const backupRoot=resolve(root,'backups');await mkdir(backupRoot,{mode:0o700});
+  // Match upgraded deployments: the one-shot migration container was removed.
+  await source.compose('rm','--force','migrate');
+  assert.equal(await source.compose('ps','--all','--quiet','migrate'),'');
   const schedule=resolve(root,'backup-job.json');await writeFile(schedule,JSON.stringify({version:1,deploymentDirectory:source.root,backupDirectory:backupRoot}),{mode:0o600});
   const {directory:destination}=await scheduledBackup(schedule);assert.equal((await backupStatus(schedule)).healthy,true);console.log('Scheduled consistent backup and source readiness passed.');
   assert.equal((await call(source,'/health/ready')).status,200);
+  assert.equal(await source.compose('ps','--all','--quiet','migrate'),'');
   // The source is disposable. Remove it after verifying restart readiness to simulate
   // losing the original instance and keep the drill within one database's disk budget.
   await source.compose('down','--volumes','--remove-orphans');

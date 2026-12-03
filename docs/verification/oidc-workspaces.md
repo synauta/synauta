@@ -84,3 +84,15 @@ browser acceptance remain deployment gates. Disposable provider acceptance is no
 production cutover evidence. No production service, account mapping or login
 configuration was changed. A local session can outlive role removal for up to
 eight hours; this limitation is explicit in the deployment guide.
+
+## Release preflight backup regression
+
+Release preflight found that `docker compose start --wait server` could fail after
+an upgrade removed the one-shot migration container, leaving the server stopped
+after an otherwise complete backup. Recovery now uses `up -d --no-deps --wait`
+for the verified server alone. The deployment regression explicitly removes the
+migration container before backup and verifies it remains absent after recovery.
+The isolated Docker test passed with the published M1 image: scheduled backup,
+source readiness, restore into an empty volume, message and attachment equality,
+checksum rejection, overwrite refusal and restart persistence. GPT-6.1 Sol
+independently reviewed the change and regression with no blockers.
