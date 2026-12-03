@@ -56,9 +56,31 @@ per-peer rate-limit regression, with no blocker found.
 
 ## Remaining acceptance
 
-Remote CI is recorded by the PR, not implied by local results. A real Keycloak
-realm, GitHub and Google broker login, the verified operator subject, two-account
-browser acceptance, retained-owner data and existing-runner continuity remain
-deployment gates. No production service, account mapping or login configuration
-was changed. No real agent was invoked. A local session can outlive role removal
-for up to eight hours; this limitation is explicit in the deployment guide.
+The added `pnpm test:identity` harness passed both end-to-end protocol tests on
+Node 24.22.1 and Node 26.13.0 with disposable real Keycloak 26.8.0 and PostgreSQL
+18.7. Its HTTPS discovery, authorization-code/PKCE exchange, ID-token signatures
+and role claims use the actual provider implementation. The realm frontend URL
+overrides a different fixed server hostname; discovery, login and token endpoints
+remain on the expected realm origin.
+
+Two admitted synthetic users receive isolated workspaces; an uninvited user is
+denied. Existing bootstrap rooms and runner credentials survive OIDC enrollment,
+and switching accounts revokes the initiating local session. A scheduled task
+runs through the workspace router using the ACP fixture, reports progress,
+publishes a report, hands it to another participant and reaches owner acceptance.
+Only its owner can download the report. The fixture schedules and final acceptance
+are set through store methods; this is not browser UI acceptance. No installed
+user agent is invoked. Temporary services and TLS material are removed afterward.
+
+The first run's collaboration assertion mistakenly selected the newest child task
+after execution. Selecting the parent before execution fixed that test; no product
+change was needed. Typecheck, lint, license/inventory checks and whitespace checks
+passed. GPT-6.1 Sol independently reviewed the harness, tests and CI addition with
+no blockers. CI now includes a separate `identity-integration` job.
+
+Remote CI is recorded by the PR, not implied by local results. Real GitHub and
+Google broker consent/linking, the verified operator subject and two-real-account
+browser acceptance remain deployment gates. Disposable provider acceptance is not
+production cutover evidence. No production service, account mapping or login
+configuration was changed. A local session can outlive role removal for up to
+eight hours; this limitation is explicit in the deployment guide.

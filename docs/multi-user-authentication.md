@@ -82,6 +82,20 @@ because browser login changes.
 
 ## Pilot acceptance and operating limits
 
+Before configuring real accounts, run `pnpm build && pnpm test:identity` with
+Docker and OpenSSL available. The integration harness creates disposable,
+loopback-only Keycloak 26.8.0 and PostgreSQL 18.7 containers and a temporary HTTPS
+certificate trusted only by the test process. It removes its containers, volumes
+and temporary files afterward. It never imports real OAuth credentials or invokes
+an installed agent. This check also runs in CI.
+
+The check exercises real discovery, PKCE authorization codes and signed ID tokens,
+two admitted identities, an uninvited identity, preserved bootstrap ownership and
+runner credentials, account switching, and M1-M4 through the workspace router.
+Synthetic ACP processes publish a report and pass it to a reviewer; another owner
+cannot download that report. Upstream Google/GitHub consent and secure account
+linking still require the operator's real-provider acceptance below.
+
 Verify the existing owner sees their original rooms, attachments and connections.
 Then admit a second account and verify both accounts can independently create a
 room and pair an existing agent. A copied room, task, connection, pairing or
