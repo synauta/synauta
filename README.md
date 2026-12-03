@@ -71,7 +71,7 @@ Starting with **`synauta@0.1.0-rc.1`**, the npm package uses **AGPL-3.0-only** b
 
 The owner confirmed the package map on 2026-12-02. The current source retains that confirmed license map, including the Hermes preset accepted by the owner. Published artifact status is recorded in the inventory. External contributions are blocked by the [CLA gate](docs/contributing/cla.md) until a reviewed agreement and verified signing process are enabled.
 
-For remote browser access, configure [GitHub owner login](docs/remote-authentication.md). Normal mobile browsers are supported; passkeys, installation prompts and Web Push have been removed.
+For single-owner remote browser access, configure [GitHub owner login](docs/remote-authentication.md). The [GitHub/Google invited pilot](docs/multi-user-authentication.md) adds Keycloak sign-in and separate personal workspaces; it is not yet activated by a published release. Normal mobile browsers are supported; passkeys, installation prompts and Web Push have been removed.
 
 ## Trial candidate: 0.2 M1
 

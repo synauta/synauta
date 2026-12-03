@@ -21,3 +21,15 @@ it('renews then retries an expired API request exactly once', async () => {
   vi.stubGlobal('fetch', fetcher);
   expect((await request('/v1/status')).status).toBe(200); expect(fetcher).toHaveBeenCalledTimes(3); expect(dispatch).not.toHaveBeenCalled();
 });
+it('reloads instead of reusing workspace state after an account switch in another tab', async () => {
+  const replace = vi.fn(); vi.stubGlobal('window', {dispatchEvent: vi.fn(), location: {replace}}); setCsrf('old-session');
+  for (const duringRenewal of [false, true]) {
+    const fetcher = vi.fn();
+    if (duringRenewal) fetcher.mockResolvedValueOnce(Response.json({error: 'unauthorized'}, {status: 401}));
+    fetcher.mockResolvedValueOnce(Response.json({error: 'session_changed'}, {status: 409}));
+    vi.stubGlobal('fetch', fetcher); replace.mockClear();
+    await expect(request('/v1/rooms')).rejects.toBeInstanceOf(ApiError);
+    expect(replace).toHaveBeenCalledWith('/');
+    expect(fetcher.mock.calls[0]![1].headers['x-synauta-csrf']).toBe('old-session');
+  }
+});

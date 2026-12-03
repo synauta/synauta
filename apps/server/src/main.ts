@@ -2,15 +2,13 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { serve } from '@hono/node-server';
 import pg from 'pg';
-import { AttachmentService } from './attachments.js';
 import { LocalAttachmentStorage } from './attachment-storage.js';
 import { loadLoginConfig } from './auth-config.js';
-import { RunStreams } from './live.js';
-import { createApp } from './app.js';
 import { databaseConfig, serverConfig } from './config.js';
 import { databaseReady } from './database.js';
-import { ensureOwner, RoomStore } from './store.js';
+import { ensureOwner } from './store.js';
 import { startTaskScheduler } from './task-scheduler.js';
+import { createWorkspaces } from './workspaces.js';
 
 let pool: pg.Pool | undefined;
 try {
@@ -19,13 +17,12 @@ try {
   pool = new pg.Pool({...databaseConfig(process.env), max: 10});
   const database = pool;
   pool.on('error', () => console.error('Database connection unavailable'));
-  const store = new RoomStore(pool, await ensureOwner(pool));
-  const attachments = new AttachmentService(pool, store.ownerId, new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'));
-  await attachments.recover();
-  const streams = new RunStreams();
   await databaseReady(database);
-  const maintenance = startTaskScheduler(store);
-  const app = createApp({attachments, ownerToken: config.ownerToken, loginConfig, ready: async () => { if (!maintenance.ready()) throw new Error('maintenance_unavailable'); await databaseReady(database); }, store, publicOrigin: config.publicOrigin, webRoot: config.webRoot, streams});
+  const workspaces = createWorkspaces({pool, bootstrapOwner: await ensureOwner(pool), storage: new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'),
+    ownerToken: config.ownerToken, loginConfig, ready: async () => { if (!maintenance.ready()) throw new Error('maintenance_unavailable'); await databaseReady(database); }, publicOrigin: config.publicOrigin, webRoot: config.webRoot});
+  await workspaces.recover();
+  const maintenance = startTaskScheduler(() => workspaces.maintain());
+  const app = workspaces.app;
   const server = serve({fetch: app.fetch, port: config.port, hostname: config.host}, () => { console.info('Synauta listening');  });
   let closing = false;
   const shutdown = () => {

@@ -5,18 +5,36 @@ import { dirname, resolve } from 'node:path';
 import { z } from '@hono/zod-openapi';
 
 export interface GitHubConfig { clientId: string; clientSecret: string; ownerId: string }
-export interface LoginConfig { ownerKeyLogin: boolean; github?: GitHubConfig }
+export interface OidcConfig {
+  issuer: string; clientId: string; clientSecret: string;
+  bootstrapSubject: string; accessRole: string; maxWorkspaces: number;
+  providers: {github: string; google: string};
+}
+export interface LoginConfig { ownerKeyLogin: boolean; github?: GitHubConfig; oidc?: OidcConfig }
+const identifier = z.string().min(1).max(255).regex(/^[!-~]+$/);
+const oidcFile = z.strictObject({
+  issuer: z.url().refine(value => { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && !value.endsWith('/'); }),
+  clientId: identifier, clientSecretFile: z.string().min(1), bootstrapSubject: identifier,
+  accessRole: identifier.default('synauta-user'), maxWorkspaces: z.number().int().min(1).max(1000).default(100),
+  providers: z.strictObject({github: identifier, google: identifier}).default({github: 'github', google: 'google'})
+});
 const FileConfig = z.strictObject({ownerKeyLogin: z.boolean().optional(), github: z.strictObject({
   clientId: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/), clientSecretFile: z.string().min(1), ownerId: z.string().regex(/^[1-9][0-9]{0,19}$/)
-}).optional()});
+}).optional(), oidc: oidcFile.optional()}).refine(config => !(config.github && config.oidc));
 export function loadLoginConfig(file: string | undefined, origin: string): LoginConfig {
   const ownerKeyLogin = new URL(origin).protocol === 'http:';
   if (!file) {
-    if (!ownerKeyLogin) throw new Error('Configure GitHub login or explicitly enable owner-key login before serving a remote browser');
+    if (!ownerKeyLogin) throw new Error('Configure browser login before serving a remote browser');
     return {ownerKeyLogin};
   }
   try {
     const parsed = FileConfig.parse(JSON.parse(readFileSync(file, 'utf8')));
+    if (parsed.oidc) {
+      const {clientSecretFile, ...oidc} = parsed.oidc;
+      const clientSecret = readFileSync(resolve(dirname(file), clientSecretFile), 'utf8').trim();
+      if (!/^[\x21-\x7e]{20,1024}$/.test(clientSecret)) throw new Error('Invalid');
+      return {ownerKeyLogin: parsed.ownerKeyLogin ?? false, oidc: {...oidc, clientSecret}};
+    }
     if (!parsed.github) {
       if (!(parsed.ownerKeyLogin ?? ownerKeyLogin)) throw new Error('No browser login method');
       return {ownerKeyLogin: true};

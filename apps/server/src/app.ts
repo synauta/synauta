@@ -20,12 +20,13 @@ import { registerWeb } from './web-routes.js';
 import type { RunStreams } from './live.js';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { HTTPException } from 'hono/http-exception';
+import type { IdentityResolver } from './oidc.js';
 
-export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; }
-export function createApp({ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments}: AppDependencies) {
+export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; browserAuth?: BrowserAuth; resolveIdentity?: IdentityResolver; registerLogin?: boolean }
+export function createApp({ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments, browserAuth, resolveIdentity, registerLogin = true}: AppDependencies) {
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
   const runners = store ? new RunnerStore(store, streams, attachments) : undefined;
-  const auth = new BrowserAuth(ownerToken, publicOrigin);
+  const auth = browserAuth ?? new BrowserAuth(ownerToken, publicOrigin, store?.ownerId);
   const apiLimit = new RateLimit(600);
   const machineEvents = new RateLimit(1800);
   const machineControl = new RateLimit(600);
@@ -50,7 +51,7 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
       if (!(c.req.path.endsWith('/events') ? machineEvents : machineControl).allow()) return c.json({error:'rate_limited'},429);
       return next();
     }
-    const denied = auth.authorize(c.req.raw);
+    const denied = auth.authorize(c.req.raw, browserAuth ? store?.ownerId : undefined);
     if (!(denied ? unauthorizedLimit : apiLimit).allow()) { c.header('Retry-After', '60'); return c.json({error: 'rate_limited'}, 429); }
     if (denied) return c.json({error: denied === 401 ? 'unauthorized' : 'forbidden'}, denied);
     await next();
@@ -72,7 +73,7 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
     401: {description: 'Authentication required', content: {'application/json': {schema: ErrorResponse}}}
   }}), c => c.json({apiVersion: API_VERSION, version: ROOMS_VERSION, milestone: 'external-agents' as const}, 200));
   app.openAPIRegistry.registerComponent('securitySchemes', 'ownerBearer', {type: 'http', scheme: 'bearer'});
-  registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, authFetch);
+  if (registerLogin) registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, authFetch, resolveIdentity);
   registerWeb(app, auth, {store, ownerToken, streams});
   if (attachments) registerAttachments(app, attachments);
   if (runners) registerRunners(app, runners);

@@ -23,6 +23,7 @@
     "@synauta/contracts": "workspace:*",
     "drizzle-orm": "0.45.4",
     "hono": "4.13.23",
+    "openid-client": "6.9.1",
     "pg": "8.23.1"
   },
   "devDependencies": {

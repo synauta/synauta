@@ -13,6 +13,13 @@ export const owners = pgTable('owners', {
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, table => [check('owners_passkeys_array', sql`jsonb_typeof(${table.passkeys}) = 'array' AND jsonb_array_length(${table.passkeys}) <= 16`), check('owners_display_name_length', sql`char_length(${table.displayName}) between 1 and 100`)]);
 
+export const loginIdentities = pgTable('login_identities', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  issuer: text('issuer').notNull(), subject: text('subject').notNull(),
+  ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
+}, t => [uniqueIndex('login_issuer_subject').on(t.issuer, t.subject), uniqueIndex('login_owner_issuer').on(t.ownerId, t.issuer)]);
+
 export const participantTemplates = pgTable('participant_templates', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   imageInput: boolean('image_input').default(false).notNull(), fileInput: boolean('file_input').default(false).notNull(),

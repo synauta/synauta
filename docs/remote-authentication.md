@@ -1,6 +1,9 @@
 # Remote authentication setup
 
-Synauta supports GitHub owner login and explicitly configured owner-key login. Passkeys have been removed.
+This guide describes the retained single-owner GitHub and explicitly configured
+owner-key login modes. For the new GitHub/Google invited pilot with separate user
+workspaces, see [multi-user authentication](multi-user-authentication.md).
+Passkeys have been removed.
 
 ## Application configuration
 
