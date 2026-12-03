@@ -34,7 +34,9 @@ export async function backup(deploymentPath, destination) {
     await mkdir(output,{mode:0o700}); await rename(partial,output);
     return manifest;
   } finally {
-    try { if (stopped) await app.compose('start','--wait','--wait-timeout','120','server'); }
+    // Deployments may remove the one-shot migration container after an upgrade.
+    // Resume only the already-verified server image, without requiring that job.
+    try { if (stopped) await app.compose('up','-d','--no-deps','--wait','--wait-timeout','120','server'); }
     finally { await rm(lock,{recursive:true,force:true}); }
   }
 }

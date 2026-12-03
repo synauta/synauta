@@ -9,6 +9,7 @@ import type { BrowserAuth } from './browser-auth.js';
 import { equal, RateLimit, readCookie } from './browser-auth.js';
 import type { LoginConfig } from './auth-config.js';
 import { DomainError } from './errors.js';
+import { OidcLogin, type IdentityResolver } from './oidc.js';
 
 const LoginBody = z.strictObject({token: z.string().min(1).max(256)});
 const SessionView = z.object({csrf: z.string(), expiresAt: z.number()});
@@ -17,7 +18,7 @@ const rejection = {description: 'Request rejected', content: {'application/json'
 const errors = {400: rejection, 401: rejection, 403: rejection, 404: rejection, 409: rejection, 429: rejection};
 const COOKIE = 'synauta_auth_flow';
 const TTL = 5 * 60 * 1000;
-interface Flow { kind: 'github'; expires: number; challenge: string; verifier?: string; nonce?: string; name?: string; protected: boolean }
+interface Flow { kind: 'github' | 'oidc'; expires: number; challenge: string; verifier?: string; nonce?: string; name?: string; protected: boolean; sessionNonce?: string }
 const sessionView = (s: {csrf: string; exp: number}) => ({csrf: s.csrf, expiresAt: s.exp});
 const fail = () => new DomainError('authentication_failed', 401);
 
@@ -37,7 +38,8 @@ async function githubJSON(url: string, init: RequestInit, fetcher: typeof fetch)
   } finally { await reader.cancel(); }
 }
 
-export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginConfig, fetcher: typeof fetch = fetch) {
+export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginConfig, fetcher: typeof fetch = fetch, resolveIdentity?: IdentityResolver) {
+  const oidc = config.oidc && resolveIdentity ? new OidcLogin(config.oidc, auth.origin, fetcher) : undefined;
   const flows = new Map<string, Flow>();
   const ownerRate = new RateLimit(120);
   const peers = new Map<string, {limit: RateLimit; expires: number}>();
@@ -55,12 +57,13 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
   function begin(request: Request, flow: Omit<Flow, 'expires' | 'protected'>) {
     for (const [id, value] of flows) if (value.expires <= Date.now()) flows.delete(id);
     const old = readCookie(request, COOKIE); if (old) flows.delete(old);
-    const protectedFlow = !!auth.session(request);
+    const previousSession = auth.session(request, true);
+    const protectedFlow = !!previousSession;
     const capacity = protectedFlow ? 32 : 128;
     const group = [...flows].filter(([, value]) => value.protected === protectedFlow);
     if (group.length >= capacity) flows.delete(group[0]![0]);
     const id = randomBytes(32).toString('base64url');
-    flows.set(id, {...flow, protected: protectedFlow, expires: Date.now() + TTL}); return flowCookie(id);
+    flows.set(id, {...flow, ...(previousSession ? {sessionNonce: previousSession.nonce} : {}), protected: protectedFlow, expires: Date.now() + TTL}); return flowCookie(id);
   }
   function consume(request: Request, kind: Flow['kind']) {
     const id = readCookie(request, COOKIE); const flow = id ? flows.get(id) : undefined;
@@ -70,6 +73,7 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
   }
   app.use('/auth/*', bodyLimit({maxSize: 32768, onError: c => c.json({error: 'request_too_large'}, 413)}));
   app.use('/auth/*', async (c, next) => {
+    if (auth.changed(c.req.raw)) return c.json({error: 'session_changed'}, 409);
     let peer = 'in-process';
     try { peer = getConnInfo(c).remote.address ?? peer; } catch { /* Direct app.request has no network peer. */ }
     const category = c.req.path === '/auth/methods' ? 'metadata' : c.req.path.endsWith('/options') || c.req.path.endsWith('/start') ? 'begin' : 'verify';
@@ -78,7 +82,7 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
     if (c.req.method !== 'GET' && !auth.sameOrigin(c.req.raw)) return c.json({error: 'forbidden'}, 403);
     await next();
   });
-  app.openapi(createRoute({method: 'get', path: '/auth/methods', responses: {...errors, 200: jsonResponse(z.object({github: z.boolean(), ownerKey: z.boolean()}))}}), c => c.json({github: !!config.github, ownerKey: config.ownerKeyLogin}, 200));
+  app.openapi(createRoute({method: 'get', path: '/auth/methods', responses: {...errors, 200: jsonResponse(z.object({github: z.boolean(), google: z.boolean().optional(), ownerKey: z.boolean()}))}}), c => c.json({github: !!config.github || !!oidc, ...(oidc ? {google: true} : {}), ownerKey: config.ownerKeyLogin}, 200));
   app.openapi(createRoute({method: 'post', path: '/auth/login', request: {body: {required: true, content: {'application/json': {schema: LoginBody}}}}, responses: {...errors, 200: jsonResponse(SessionView)}}), async c => {
     if (!config.ownerKeyLogin) return c.json({error: 'login_method_disabled'}, 403);
     const result = auth.login(c.req.raw, c.req.valid('json').token);
@@ -101,6 +105,31 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
     if (!auth.refresh(c.req.raw)) return c.json({error: 'forbidden'}, 403);
     auth.logout(c.req.raw); c.header('Set-Cookie', auth.clearCookie()); return c.json({ok: true as const}, 200);
   });
+  for (const provider of ['github', 'google'] as const) app.post(`/auth/${provider}/start`, async (c, next) => {
+    if (!oidc) return next();
+    const verifier = randomBytes(32).toString('base64url'), nonce = randomBytes(32).toString('base64url'), state = randomBytes(32).toString('base64url');
+    const url = await oidc.start(provider, {verifier, nonce, state});
+    c.header('Set-Cookie', begin(c.req.raw, {kind: 'oidc', challenge: state, verifier, nonce}));
+    return c.json({url});
+  });
+  app.get('/auth/oidc/callback', async c => {
+    c.header('Set-Cookie', flowCookie('', true));
+    try {
+      if (!oidc || !resolveIdentity) throw fail();
+      const flow = consume(c.req.raw, 'oidc');
+      if (!flow.verifier || !flow.nonce || c.req.url.length > 8192) throw fail();
+      const url = new URL(`${auth.origin}/auth/oidc/callback`);
+      url.search = new URL(c.req.url).search;
+      const identity = await oidc.finish(url, {verifier: flow.verifier, nonce: flow.nonce, state: flow.challenge});
+      const ownerId = await resolveIdentity(identity);
+      // The Strict session cookie may be absent on a cross-site callback. The
+      // server-held flow, not callback cookies, identifies the session to revoke.
+      auth.revoke(flow.sessionNonce);
+      auth.logout(c.req.raw);
+      c.header('Set-Cookie', auth.issue(ownerId).cookie, {append: true});
+      return c.redirect('/');
+    } catch (error) { return c.redirect(error instanceof DomainError && error.code === 'access_not_granted' ? '/?login=access_required' : '/?login=failed'); }
+  });
   app.post('/auth/github/start', c => {
     if (!config.github) return c.json({error: 'login_method_disabled'}, 404);
     const state = randomBytes(32).toString('base64url'); const verifier = randomBytes(32).toString('base64url');
@@ -122,6 +151,8 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
       const identity = await githubJSON('https://api.github.com/user', {headers: {authorization: `Bearer ${token.access_token}`, accept: 'application/vnd.github+json', 'user-agent': 'Synauta-Rooms', 'x-github-api-version': '2022-11-28'}}, fetcher);
       const user = z.object({id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER)}).parse(identity);
       if (String(user.id) !== config.github.ownerId) throw fail();
+      auth.revoke(flow.sessionNonce);
+      auth.logout(c.req.raw);
       c.header('Set-Cookie', auth.issue().cookie, {append: true});
       return c.redirect('/');
     } catch { return c.redirect('/?login=failed'); }

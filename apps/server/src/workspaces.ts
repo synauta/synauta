@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { createHash } from 'node:crypto';
+import type { Pool } from 'pg';
+import { OpenAPIHono } from '@hono/zod-openapi';
+import { PairingClaim, PairingPoll } from '@synauta/contracts';
+import { createApp, type AppDependencies } from './app.js';
+import { BrowserAuth, RateLimit } from './browser-auth.js';
+import { RoomStore } from './store.js';
+import { AttachmentService } from './attachments.js';
+import type { AttachmentStorage } from './attachment-storage.js';
+import { RunStreams } from './live.js';
+import { IdentityStore } from './identity-store.js';
+import { isPairingMachineRoute } from './pairing-routes.js';
+import { isRunnerRoute } from './runner-routes.js';
+import { DomainError } from './errors.js';
+
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const credential = (request: Request) => request.headers.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+async function pairingBody(request: Request): Promise<unknown> {
+  const reader = request.clone().body?.getReader();
+  if (!reader) throw new DomainError('invalid_request');
+  const parts: Uint8Array[] = []; let size = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read(); if (chunk.done) break;
+      size += chunk.value.length;
+      if (size > 65536) throw new DomainError('request_too_large', 413);
+      parts.push(chunk.value);
+    }
+    return JSON.parse(Buffer.concat(parts).toString('utf8')) as unknown;
+  } finally { void reader.cancel(); }
+}
+
+/** A credential selects one owner before entering the existing scoped routes. */
+export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachments'> & {
+  pool: Pool; bootstrapOwner: string; storage: AttachmentStorage;
+}) {
+  const {pool, bootstrapOwner, storage} = deps;
+  const origin = deps.publicOrigin ?? 'http://localhost';
+  const auth = deps.browserAuth ?? new BrowserAuth(deps.ownerToken, origin, bootstrapOwner);
+  const identities = deps.loginConfig?.oidc ? new IdentityStore(pool, deps.loginConfig.oidc, bootstrapOwner) : undefined;
+  const publicApp = createApp({...deps, browserAuth: auth, ...(identities ? {resolveIdentity: identity => identities.resolve(identity)} : {})});
+  const contexts = new Map<string, {app: ReturnType<typeof createApp>; store: RoomStore; attachments: AttachmentService}>();
+  function context(ownerId: string) {
+    let found = contexts.get(ownerId);
+    if (!found) {
+      const store = new RoomStore(pool, ownerId), attachments = new AttachmentService(pool, ownerId, storage);
+      // Active spaces remain resident so upload locks, SSE limits and transient
+      // drafts cannot be reset by cache eviction. Enrollment is operator-bounded.
+      if (contexts.size >= 1000) throw new DomainError('workspace_capacity', 503);
+      found = {store, attachments, app: createApp({...deps, store, attachments, browserAuth: auth, streams: new RunStreams(), registerLogin: false})};
+      contexts.set(ownerId, found);
+    }
+    return found;
+  }
+  const app = new OpenAPIHono();
+  const machineRate = new RateLimit(2400), pairingRate = new RateLimit(120), rejected = new RateLimit(120);
+  app.all('*', async c => {
+    if (!c.req.path.startsWith('/v1/')) return publicApp.fetch(c.req.raw, c.env);
+    c.header('Cache-Control', 'no-store');
+    c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
+    try {
+      let ownerId: string | undefined;
+      if (isPairingMachineRoute(c.req.method, c.req.path)) {
+        if (!pairingRate.allow()) throw new DomainError('rate_limited', 429);
+        if (c.req.header('origin') && c.req.header('origin') !== origin) throw new DomainError('forbidden', 403);
+        const body = await pairingBody(c.req.raw);
+        if (c.req.path.endsWith('/claim')) {
+          const input = PairingClaim.safeParse(body); if (!input.success) throw new DomainError('invalid_request');
+          const matches = (await pool.query<{owner_id: string}>('SELECT owner_id FROM agent_pairings WHERE code_hash=$1 LIMIT 2', [digest(input.data.code)])).rows;
+          if (matches.length === 1) ownerId = matches[0]!.owner_id;
+        } else {
+          const input = PairingPoll.safeParse(body), token = credential(c.req.raw);
+          if (!input.success || !token) throw new DomainError('unauthorized', 401);
+          ownerId = (await pool.query<{owner_id: string}>('SELECT owner_id FROM agent_pairings WHERE id=$1 AND credential_hash=$2', [input.data.id, digest(token)])).rows[0]?.owner_id;
+        }
+      } else if (isRunnerRoute(c.req.method, c.req.path)) {
+        if (!machineRate.allow()) throw new DomainError('rate_limited', 429);
+        const token = credential(c.req.raw);
+        if (!token) throw new DomainError('unauthorized', 401);
+        const matches = (await pool.query<{owner_id: string}>("SELECT owner_id FROM runners WHERE status='active' AND (credential_hash=$1 OR (previous_hash=$1 AND previous_until>now()))", [digest(token)])).rows;
+        if (matches.length === 1) ownerId = matches[0]!.owner_id;
+      } else {
+        if (auth.changed(c.req.raw)) throw new DomainError('session_changed', 409);
+        const denied = auth.authorize(c.req.raw);
+        if (denied) throw new DomainError(denied === 401 ? 'unauthorized' : 'forbidden', denied);
+        ownerId = auth.owner(c.req.raw);
+      }
+      if (!ownerId) throw new DomainError('unauthorized', 401);
+      return context(ownerId).app.fetch(c.req.raw, c.env);
+    } catch (error) {
+      if (!rejected.allow()) return c.json({error: 'rate_limited'}, 429);
+      if (error instanceof DomainError) return c.json({error: error.code}, error.status);
+      return c.json({error: error instanceof SyntaxError ? 'invalid_request' : 'internal_error'}, error instanceof SyntaxError ? 400 : 500);
+    }
+  });
+  return {app, auth,
+    async recover() {
+      for (const row of (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows) {
+        await new AttachmentService(pool, row.id, storage).recover();
+      }
+    },
+    async maintain() {
+      // Query durable owners, not signed-in contexts: schedules survive logout
+      // and restart and also run before the first browser request.
+      const rows = (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows;
+      let failed = false;
+      for (const row of rows) {
+        try { const store = new RoomStore(pool, row.id); await store.recoverExpired(); await store.tasks.tick(); }
+        catch { failed = true; }
+      }
+      if (failed) throw new Error('Workspace maintenance unavailable');
+    }
+  };
+}

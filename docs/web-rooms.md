@@ -1,6 +1,6 @@
 # Web rooms
 
-The single-owner browser workspace shares the server's PostgreSQL history and external-agent delivery protocol. It creates no agents and configures no models.
+The browser workspace shares the server's PostgreSQL history and external-agent delivery protocol. It creates no agents and configures no models. Local installations retain single-owner setup; the [invited OIDC pilot](multi-user-authentication.md) gives each admitted person a separate workspace.
 
 ## Open a local workspace
 
@@ -15,7 +15,7 @@ Open [the local workspace](http://127.0.0.1:18790). Enter the owner access key s
 pbcopy < .local/secrets/owner-token
 ```
 
-The key is not placed in a URL or browser storage. Successful login creates a signed eight-hour HttpOnly, SameSite=Strict cookie. Mutating requests also require a matching Origin and session CSRF value. Remote origins must use HTTPS, which also enables Secure cookies. Sign out clears the current browser cookie; rotating the owner key revokes all sessions. This is a single-owner deployment, not a multi-user identity system.
+The key is not placed in a URL or browser storage. Successful login creates an opaque, server-held session referenced by an HttpOnly, SameSite=Strict cookie, with an eight-hour absolute lifetime. Mutating requests also require a matching Origin and session CSRF value. Remote origins must use HTTPS, which also enables Secure cookies. Sign out revokes the current session; restarting the server revokes all local sessions. The local owner key accesses only the bootstrap workspace.
 
 Register an existing participant through [Agent connections](runners.md). A practical integration with an existing working session is still required; registration alone does not create or connect an agent.
 

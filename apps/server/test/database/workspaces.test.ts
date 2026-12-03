@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { randomUUID, randomBytes, createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import pg from 'pg';
+import { ScheduleDefinition } from '@synauta/contracts';
+import { applyMigrations } from '../../src/database.js';
+import type { RoomStore } from '../../src/store.js';
+import { IdentityStore } from '../../src/identity-store.js';
+import { createWorkspaces } from '../../src/workspaces.js';
+import { LocalAttachmentStorage } from '../../src/attachment-storage.js';
+import { AttachmentService } from '../../src/attachments.js';
+import type { OidcConfig } from '../../src/auth-config.js';
+import { ProtocolRoomStore } from './fixtures.js';
+
+const url = process.env.TEST_DATABASE_URL;
+if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
+const pool = new pg.Pool({connectionString: url, max: 12});
+const origin = 'https://rooms.example.invalid', ownerToken = 'a'.repeat(64);
+let first: string, second: string, storage: LocalAttachmentStorage, workspaces: ReturnType<typeof createWorkspaces>;
+const dirs: string[] = [];
+const config = (): OidcConfig => ({issuer: `https://auth.example.invalid/${randomUUID()}`, clientId: 'synauta-web', clientSecret: 'synthetic-secret', bootstrapSubject: 'owner-sub', accessRole: 'synauta-user', maxWorkspaces: 1000, providers: {github: 'github', google: 'google'}});
+async function newOwner() { return (await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Synthetic owner',$1) RETURNING id", [randomUUID()])).rows[0]!.id; }
+beforeAll(async () => { await applyMigrations(pool); });
+beforeEach(async () => {
+  first = await newOwner(); second = await newOwner();
+  const dir = await mkdtemp(join(tmpdir(), 'synauta-workspaces-')); dirs.push(dir); storage = new LocalAttachmentStorage(dir);
+  workspaces = createWorkspaces({pool, bootstrapOwner: first, storage, ownerToken, publicOrigin: origin, ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
+});
+afterAll(async () => { await pool.end(); await Promise.all(dirs.map(dir => rm(dir, {recursive: true, force: true}))); });
+function headers(id: string) {
+  const session = workspaces.auth.issue(id);
+  return {cookie: session.cookie, origin, 'x-synauta-csrf': session.session.csrf, 'content-type': 'application/json'};
+}
+const post = (value: unknown, auth: Record<string, string>) => ({method: 'POST', headers: auth, body: JSON.stringify(value)});
+
+it('enrolls by issuer and subject atomically and maps only the explicit bootstrap identity to existing data', async () => {
+  const cfg = config(), identities = new IdentityStore(pool, cfg, first);
+  const friend = {issuer: cfg.issuer, subject: 'friend-sub', name: 'Same display name'};
+  const ids = await Promise.all(Array.from({length: 5}, () => identities.resolve(friend)));
+  expect(new Set(ids).size).toBe(1); expect(ids[0]).not.toBe(first);
+  expect(await identities.resolve({...friend, subject: cfg.bootstrapSubject})).toBe(first);
+  expect(await identities.resolve({...friend, subject: 'another-sub'})).not.toBe(ids[0]);
+  await expect(identities.resolve({...friend, issuer: 'https://other.invalid'})).rejects.toMatchObject({code: 'authentication_failed'});
+  const changed = new IdentityStore(pool, {...cfg, bootstrapSubject: 'replacement'}, first);
+  await expect(changed.resolve({...friend, subject: 'replacement'})).rejects.toMatchObject({code: 'identity_mapping_conflict'});
+  await expect(new IdentityStore(pool, {...cfg, maxWorkspaces: 1}, first).resolve({...friend, subject: 'over-capacity'})).rejects.toMatchObject({code: 'workspace_limit'});
+});
+
+it('isolates rooms, messages, SSE, tasks, models and attachment bytes between browser accounts', async () => {
+  const a = headers(first), b = headers(second), app = workspaces.app;
+  const ra = await app.request('/v1/rooms', post({title: 'First private room'}, a));
+  const rb = await app.request('/v1/rooms', post({title: 'Second private room'}, b));
+  expect(ra.status).toBe(200); expect(rb.status).toBe(200);
+  const roomA = await ra.json() as {id: string}, roomB = await rb.json() as {id: string};
+  const listed = await (await app.request('/v1/rooms', {headers: b})).json() as {id: string}[];
+  expect(listed.map(r => r.id)).toEqual([roomB.id]);
+  for (const suffix of ['', '/messages', '/participants', '/runs', '/chains', '/export', '/events', '/tasks', '/schedules', '/work-status', '/attachments']) {
+    expect((await app.request(`/v1/rooms/${roomA.id}${suffix}`, {headers: b})).status, suffix).toBe(404);
+  }
+  expect((await app.request('/v1/rooms', post({title: 'No CSRF'}, {cookie: a.cookie, origin, 'content-type': 'application/json'}))).status).toBe(403);
+  expect((await app.request('/v1/rooms')).status).toBe(401);
+  const switched = await app.request('/v1/rooms', {headers: {...a, cookie: b.cookie}});
+  expect(switched.status).toBe(409); expect(await switched.json()).toEqual({error: 'session_changed'});
+  const admin = await (await app.request('/v1/rooms', {headers: {authorization: 'Bearer ' + ownerToken}})).json() as {id: string}[];
+  expect(admin.map(r => r.id)).toEqual([roomA.id]);
+  const files = new AttachmentService(pool, first, storage), bytes = Buffer.from('Private synthetic report');
+  const file = await files.upload(roomA.id, 'report.txt', bytes.length, new ReadableStream({start(c) {c.enqueue(bytes);c.close();}}));
+  expect((await app.request(`/v1/attachments/${file.id}`, {headers: b})).status).toBe(404);
+  expect(await (await app.request(`/v1/attachments/${file.id}`, {headers: a})).text()).toBe(bytes.toString());
+  expect(await (await app.request('/v1/models', {headers: b})).json()).toEqual([]);
+});
+
+it('routes pairing and runner credentials to their owner without granting browser access', async () => {
+  const a = headers(first), b = headers(second), app = workspaces.app;
+  const pairing = await (await app.request('/v1/agent-pairings', post({}, b))).json() as {id: string; code: string};
+  const token = randomBytes(32).toString('hex');
+  const claim = await app.request('/v1/agent-pairings/claim', post({code: pairing.code, credentialHash: createHash('sha256').update(token).digest('hex'), deviceName: 'Friend computer', agents: [{localId: randomUUID(), name: 'Friend agent', kind: 'custom'}]}, {'content-type': 'application/json'}));
+  expect(claim.status).toBe(200);
+  const claimed = await claim.json() as {fingerprint: string};
+  expect((await app.request(`/v1/agent-pairings/${pairing.id}`, {headers: a})).status).toBe(404);
+  expect((await app.request(`/v1/agent-pairings/${pairing.id}/approve`, post({fingerprint: claimed.fingerprint}, a))).status).toBe(404);
+  expect((await app.request(`/v1/agent-pairings/${pairing.id}/approve`, post({fingerprint: claimed.fingerprint}, b))).status).toBe(200);
+  const machine = {authorization: 'Bearer ' + token, 'content-type': 'application/json'};
+  const poll = await app.request('/v1/agent-pairings/poll', post({id: pairing.id}, machine));
+  expect(poll.status).toBe(200); const registered = await poll.json() as {status: string; runnerId: string}; expect(registered.status).toBe('approved');
+  expect((await app.request('/v1/agent-pairings/poll', post({id: pairing.id}, {...machine, authorization: 'Bearer ' + 'b'.repeat(64)}))).status).toBe(401);
+  expect((await app.request('/v1/rooms', {headers: machine})).status).toBe(401);
+  expect(await (await app.request('/v1/runners', {headers: a})).json()).toEqual([]);
+  expect(await (await app.request('/v1/models', {headers: b})).json()).toHaveLength(1);
+  expect((await app.request('/v1/runs/claim', post({runnerId: registered.runnerId, requestId: randomUUID()}, machine))).status).toBe(200);
+});
+
+it('maintains every durable owner after restart without requiring an open browser', async () => {
+  const rooms: {store: RoomStore; id: string}[] = [];
+  for (const ownerId of [first, second]) {
+    const store = new ProtocolRoomStore(pool, ownerId), room = await store.createRoom({title: 'Scheduled private room'});
+    const model = await store.createModel({name: 'Synthetic participant', providerRef: 'external', model: 'user-owned'});
+    const seat = await store.addParticipant(room.id, {modelId: model.id, handle: 'worker', displayName: 'Worker', position: 0});
+    const definition = ScheduleDefinition.parse({request: {title: 'Private scheduled work', instructions: 'Produce a synthetic report', expectedResult: 'A report', participantId: seat.id}, calendar: {kind: 'once', timezone: 'UTC', localDateTime: new Date(Date.now() + 86400000).toISOString().slice(0, 16)}, unavailable: 'wait'});
+    const schedule = await store.tasks.saveSchedule(room.id, null, definition, randomUUID());
+    const due = new Date(Date.now() - 120000); due.setUTCSeconds(0, 0);
+    await pool.query('UPDATE task_schedules SET definition=$2,next_due_at=$3 WHERE id=$1', [schedule.id, JSON.stringify({...definition, calendar: {kind: 'once', timezone: 'UTC', localDateTime: due.toISOString().slice(0, 16), offsetChoice: 'reject'}}), due]);
+    rooms.push({store, id: room.id});
+  }
+  await workspaces.maintain();
+  for (const {store, id} of rooms) expect((await store.tasks.list(id, 'tasks', {limit: 10})).items).toHaveLength(1);
+});

@@ -22,7 +22,7 @@ it('fails closed for absent, unreadable and malformed credentials without reveal
 
 it('loads OAuth credentials only from a separate private file and fails closed for partial setup', async () => {
   const {loadLoginConfig} = await import('../../src/auth-config.js');
-  expect(() => loadLoginConfig(undefined, 'https://rooms.example.invalid')).toThrow('Configure GitHub login');
+  expect(() => loadLoginConfig(undefined, 'https://rooms.example.invalid')).toThrow('Configure browser login');
   expect(loadLoginConfig(undefined, 'http://localhost')).toEqual({ownerKeyLogin: true});
   const dir = await mkdtemp(join(tmpdir(), 'synauta-auth-')); dirs.push(dir);
   const file = join(dir, 'auth.json');
@@ -33,5 +33,21 @@ it('loads OAuth credentials only from a separate private file and fails closed f
   await writeFile(join(dir, 'github-secret'), 'synthetic-secret-for-tests');
   expect(loadLoginConfig(file, 'https://rooms.example.invalid')).toMatchObject({ownerKeyLogin: false, github: {ownerId: '123'}});
   await writeFile(file, JSON.stringify({github: {clientId: 'example', ownerId: 'username-not-id', clientSecretFile: 'github-secret'}}));
+  expect(() => loadLoginConfig(file, 'https://rooms.example.invalid')).toThrow('Login configuration unavailable or invalid');
+});
+
+it('validates OIDC configuration and reads the application secret separately from provider credentials', async () => {
+  const {loadLoginConfig} = await import('../../src/auth-config.js');
+  const dir = await mkdtemp(join(tmpdir(), 'synauta-oidc-config-')); dirs.push(dir);
+  const file = join(dir, 'auth.json');
+  await writeFile(join(dir, 'client-secret'), 'synthetic-oidc-client-secret');
+  const oidc = {issuer: 'https://auth.example.invalid/realms/synauta', clientId: 'synauta-web', clientSecretFile: 'client-secret', bootstrapSubject: 'verified-owner-subject'};
+  await writeFile(file, JSON.stringify({oidc}));
+  expect(loadLoginConfig(file, 'https://rooms.example.invalid')).toMatchObject({ownerKeyLogin: false, oidc: {issuer: oidc.issuer, accessRole: 'synauta-user', maxWorkspaces: 100}});
+  for (const patch of [{issuer: 'http://auth.example.invalid'}, {issuer: oidc.issuer + '/'}, {issuer: oidc.issuer + '?x=1'}, {bootstrapSubject: ''}, {clientSecretFile: 'absent'}, {maxWorkspaces: 1001}]) {
+    await writeFile(file, JSON.stringify({oidc: {...oidc, ...patch}}));
+    expect(() => loadLoginConfig(file, 'https://rooms.example.invalid')).toThrow('Login configuration unavailable or invalid');
+  }
+  await writeFile(file, JSON.stringify({oidc, github: {clientId: 'example', ownerId: '123', clientSecretFile: 'client-secret'}}));
   expect(() => loadLoginConfig(file, 'https://rooms.example.invalid')).toThrow('Login configuration unavailable or invalid');
 });
