@@ -8,7 +8,7 @@ import type {
   EventPost,
   Heartbeat,
 } from '@synauta/contracts';
-import { RunnerView, RunnerWork, Capabilities } from '@synauta/contracts';
+import { RunnerView, RunnerWork, Capabilities, WorkFeatures } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import type { RoomStore } from './store.js';
 import { DomainError } from './errors.js';
@@ -142,16 +142,18 @@ export class RunnerStore {
       throw new DomainError('duplicate_instance');
     const row = (
       await this.store.pool.query<Row>(
-        "UPDATE runners SET instances=$2,repository_bindings=$3,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
+        "UPDATE runners SET instances=$2,repository_bindings=$3,features=$4,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
         [
           id,
           JSON.stringify(input.instances),
           JSON.stringify(input.repositoryBindings),
+          JSON.stringify((input.features ?? []).filter(f=>f==='task-handoff')),
         ],
       )
     ).rows[0];
     if (!row) throw new DomainError('unauthorized', 401);
     return {
+      ...(input.features ? {features:WorkFeatures.parse(row.features)} : {}),
       runner: view(row),
       instances: instances.filter((i) =>
         input.instances.some((a) => a.id === i.id),
@@ -247,6 +249,7 @@ export class RunnerStore {
     ).rows[0];
     return {
       work: RunnerWork.parse({
+        ...((row.runner_features as string[]).length ? {features:row.runner_features,task:await this.store.tasks.workContext(String(row.chain_id))} : {}),
         lease: {
           runId: claim.run.id,
           fencingToken: claim.fence,

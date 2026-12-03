@@ -134,3 +134,12 @@ it('rejects stale-turn, cross-target and unauthenticated room-tool calls',async(
     expect((await send(request)).status).toBe(409);
   } finally {await tools.close();}
 });
+
+it('offers task handoff only for negotiated sessions and deduplicates the active turn request',async()=>{
+  const legacy=await executor.execute(work('fixture:handoff'),new AbortController().signal,async()=>{},noFiles);expect(legacy.handoffs).toEqual([]);
+  expect((await events()).find(e=>e.type==='tools')?.names).not.toContain('handoff_task');
+  const w=work('fixture:handoff');w.features=['task-handoff'];w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic task',depth:0};
+  const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles);expect(result.handoffs).toHaveLength(1);expect(result.handoffs?.[0]).toMatchObject({target:'peer',title:'Synthetic review'});
+  expect((await events()).find(e=>e.type==='handoff')).toMatchObject({isError:false,replayError:false,conflictError:true});
+  const human=await executor.execute({...w,roomId:randomUUID(),collaborative:false},new AbortController().signal,async()=>{},noFiles);expect(human.handoffs).toEqual([]);
+});

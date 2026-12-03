@@ -11,6 +11,7 @@ import {
   type RemoteWork,
   type Completion,
   type Capabilities,
+  type Feature,
 } from '@synauta/contracts';
 import type { z } from 'zod';
 import type { Config } from './config.js';
@@ -26,9 +27,11 @@ export type AdapterResult = {
   resumed: boolean;
   usage: Completion['usage'];
   replyRequests: Completion['replyRequests'];
+  handoffs?: Completion['handoffs'];
   files: { filename: string; bytes: Uint8Array }[];
 };
 export interface Executor {
+  features?(): Feature[];
   capabilities(instanceId: string): z.infer<typeof Capabilities>;
   execute(
     work: RemoteWork,
@@ -130,16 +133,22 @@ export class RunnerClient {
     throw last;
   }
   async register() {
-    const response = RunnerRegistered.parse(
-      await this.retry('/v1/runners/register', {
-        protocol: 'v1',
+    const features=this.executor.features?.() ?? [];
+    const registration = {
+        protocol: 'v1' as const,
         instances: this.config.instances.map((i) => ({
           id: i.id,
           capabilities: this.executor.capabilities(i.id),
         })),
         repositoryBindings: [],
-      }),
-    );
+    };
+    let data:unknown;
+    try {data=await this.retry('/v1/runners/register',{...registration,...(features.length?{features}:{})});}
+    catch(error) {
+      if(!features.length || !(error instanceof ProtocolError) || error.status!==400)throw error;
+      data=await this.retry('/v1/runners/register',registration);
+    }
+    const response=RunnerRegistered.parse(data);
     this.runnerId = response.runner.id;
     for (const instance of response.instances) {
       if (instance.adapter !== 'external-agent' || !this.config.instances.some(i => i.id === instance.id))
@@ -286,6 +295,7 @@ export class RunnerClient {
         resumed: result.resumed,
         usage: result.usage,
         replyRequests: result.replyRequests,
+        ...(work.features?.includes('task-handoff') && result.handoffs?.length ? {handoffs:result.handoffs} : {}),
         attachmentIds,
       });
     } catch {

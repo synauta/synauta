@@ -3,7 +3,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { ROOMS_VERSION } from '@synauta/contracts';
+import { HandoffRequest, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
 import { fileURLToPath } from 'node:url';
 
 export async function serveRoomTools() {
@@ -21,6 +21,16 @@ export async function serveRoomTools() {
         body: JSON.stringify({type: 'request_reply', turnId, target, reason})});
       return {content: [{type: 'text', text: response.ok ? 'Reply invitation queued for the current room.' : 'Reply invitation unavailable for this turn.'}], isError: !response.ok};
     } catch { return {content: [{type: 'text', text: 'Room connection unavailable.'}], isError: true}; }
+  });
+  const features=WorkFeatures.parse(JSON.parse(process.env.SYNAUTA_ROOM_FEATURES ?? '[]'));
+  if(features.includes('task-handoff'))server.registerTool('handoff_task', {
+    description:'Queue a defined task for another participant after this task turn succeeds. Collaborative task turns only. The server validates and records acceptance or rejection; this does not grant permissions or complete the parent task.',
+    inputSchema:{...HandoffRequest.shape,turnId:z.uuid()},
+  },async input=>{
+    try {
+      const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'handoff_task'})});
+      return {content:[{type:'text',text:response.ok?'Task handoff queued for validation with your successful reply. Inspect the room task history for acceptance or rejection.':'Task handoff unavailable for this turn.'}],isError:!response.ok};
+    }catch{return {content:[{type:'text',text:'Room connection unavailable.'}],isError:true};}
   });
   await server.connect(new StdioServerTransport());
 }

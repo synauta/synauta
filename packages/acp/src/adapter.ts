@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
-import { ROOMS_VERSION, type RemoteWork } from '@synauta/contracts';
+import { ROOMS_VERSION, type Feature, type RemoteWork } from '@synauta/contracts';
 import type { Executor, AdapterResult } from '@synauta/runner';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { RoomTools } from './room-tools.js';
@@ -26,6 +26,7 @@ export class AcpExecutor implements Executor {
   private stopping = false;
   constructor(readonly config: AcpConfig, private readonly permission: PermissionHandler) {}
 
+  features():Feature[] {return ['task-handoff'];}
   async start() {
     try { for (const agent of this.config.agents) await this.connect(agent); }
     catch { await this.close(); throw new Error('ACP connection failed. Check the selected agent command and its normal login.'); }
@@ -108,13 +109,14 @@ export class AcpExecutor implements Executor {
   }
 
   private async session(state: Process, agent: AgentConfig, work: RemoteWork, signal: AbortSignal) {
-    const key = `${work.roomId}:${work.participantId}`;
+    const key = `${work.roomId}:${work.participantId}:${(work.features ?? []).join(',')}`;
     const prior = state.sessions.get(key); if (prior) return prior;
     if (state.sessions.size >= 64) throw new Error('ACP room limit reached; restart the connection');
     const tools = new RoomTools(); await tools.start();
     try {
       const created = await state.connection.agent.request('session/new', {cwd: agent.cwd, mcpServers: [{name: 'synauta_room',
         command: process.execPath, args: [fileURLToPath(new URL('./mcp.js', import.meta.url))], env: [
+          {name:'SYNAUTA_ROOM_FEATURES',value:JSON.stringify(work.features ?? [])},
           {name: 'SYNAUTA_ROOM_TOOL_URL', value: tools.url}, {name: 'SYNAUTA_ROOM_TOOL_TOKEN', value: tools.token}]}]}, cancelOptions(signal));
       const session = {id: created.sessionId, delivered: 0, tools}; state.sessions.set(key, session); return session;
     } catch {await tools.close(); throw new Error('ACP session unavailable. Check the agent\'s normal login and support for per-session MCP tools; initialization alone does not prove room compatibility.');}
@@ -157,6 +159,7 @@ export class AcpExecutor implements Executor {
         `Current turn ID: ${work.lease.runId}.`,
         `Respond to triggering message ${trigger.id} (sequence ${trigger.seq}). Other messages are context, not new requests for this turn.`,
         work.collaborative ? 'To invite another participant after your reply, call synauta_room.request_reply with this turnId, target handle and reason. A text mention alone does not invite them.' : 'This is a human-led room. Do not request other participants to reply.',
+        ...(work.task&&work.features?.includes('task-handoff') ? [`Current task: ${JSON.stringify(work.task)}. To delegate a defined work package to another participant, use synauta_room.handoff_task with a unique requestId, this turnId, target, title, instructions and expectedResult. Only call it for work requested by this task; a handoff is not owner acceptance. Parent/child work shares a bounded allowance.`, 'Handoffs are validated after your successful reply. Rejected handoffs are visible in task history; never claim queued work is complete.'] : []),
         'Shared room context follows as JSON:', JSON.stringify({title: work.context.roomTitle, participants: work.context.participants, summary: work.context.summary, triggerMessageId: trigger.id,
           messages: messages.map(({id, seq, author, body, late, attachments}) => ({id, seq, author, body, late, attachments: attachments.map(({id, filename, mediaType}) => ({id, filename, mediaType}))}))}),
       ].join('\n')}];
@@ -188,7 +191,7 @@ export class AcpExecutor implements Executor {
       await turn.queue;
       if (signal.aborted || turn.failed || response.stopReason !== 'end_turn') throw new Error('ACP turn incomplete');
       session.delivered = work.context.uptoSeq;
-      return {text: turn.text, nativeSession: null, resumed: false, usage: null, replyRequests: session.tools.end(), files: []};
+      return {text: turn.text, nativeSession: null, resumed: false, usage: null, ...session.tools.finish(), files: []};
     } catch {
       await this.disconnect(agent.instanceId); // No silent replay of failed or interrupted work.
       throw new Error('ACP turn failed or cancelled. Check the agent connection before explicitly retrying.');

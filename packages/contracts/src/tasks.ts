@@ -18,13 +18,14 @@ export const CalendarRule = z.discriminatedUnion('kind', [
 export const ScheduleDefinition = z.strictObject({request: TaskRequest, calendar: CalendarRule, unavailable: z.enum(['wait', 'skip']).default('wait')});
 export const TaskState = z.enum(['waiting','running','reply_received','needs_attention','completed','cancelled','missed','skipped']);
 export const TaskView = TaskRequest.extend({
+  parentTaskId: EntityId.nullable(), rootTaskId: EntityId, depth: z.number().int().min(0).max(4),
   id: EntityId, roomId: EntityId, scheduleId: EntityId.nullable(), revision: z.number().int().nullable(),
   state: TaskState, reason: z.string().nullable(), active: z.boolean(), dueAt: z.iso.datetime(), startBy: z.iso.datetime(),
   triggerMessageId: EntityId, createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('Task');
 export const TaskAttemptView = z.strictObject({id: EntityId, taskId: EntityId, chainId: EntityId, createdAt: z.iso.datetime(), runs: z.array(RunView)});
 export const TaskEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(),z.unknown()), createdAt: z.iso.datetime()});
-export const TaskDetail = z.strictObject({task: TaskView, attempts: z.array(TaskAttemptView), messages: z.array(MessageView), events: z.array(TaskEventView), nextEventCursor: EntityId.nullable(), nextRunCursor: EntityId.nullable()});
+export const TaskDetail = z.strictObject({task: TaskView, children: z.array(TaskView).max(8), parent: TaskView.nullable(), attempts: z.array(TaskAttemptView), messages: z.array(MessageView), events: z.array(TaskEventView), nextEventCursor: EntityId.nullable(), nextRunCursor: EntityId.nullable()});
 export const TaskPage = z.strictObject({items: z.array(TaskView), nextCursor: EntityId.nullable()});
 export const ScheduleView = z.strictObject({id: EntityId, roomId: EntityId, revision: z.number().int().positive(), definition: ScheduleDefinition, status: z.enum(['active','paused','archived','finished']), reason: z.string().nullable(), nextDueAt: z.iso.datetime().nullable(), createdAt: z.iso.datetime()}).openapi('Schedule');
 export const SchedulePage = z.strictObject({items: z.array(ScheduleView), nextCursor: EntityId.nullable()});

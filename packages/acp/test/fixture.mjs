@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 // A deterministic ACP harness. It has no model client or external credentials.
+import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline';
 import {readFile, appendFile} from 'node:fs/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
@@ -40,6 +41,17 @@ async function handle(message) {
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
       await record({type:'permission',decision});
       text(params.sessionId,decision.outcome.outcome==='selected'&&decision.outcome.optionId==='yes'?'Allowed by user':'Not approved');
+    } else if(requested.includes('fixture:handoff')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      const tools=await session.client.listTools();await record({type:'tools',names:tools.tools.map(t=>t.name)});
+      if(tools.tools.some(t=>t.name==='handoff_task')) {
+        const args={turnId,requestId:randomUUID(),target:'peer',title:'Synthetic review',instructions:'Review this work.',expectedResult:'Review notes'};
+        const result=await session.client.callTool({name:'handoff_task',arguments:args});
+        const replay=await session.client.callTool({name:'handoff_task',arguments:args});
+        const conflict=await session.client.callTool({name:'handoff_task',arguments:{...args,instructions:'Different work'}});
+        await record({type:'handoff',isError:result.isError??false,replayError:replay.isError??false,conflictError:conflict.isError??false});
+      }
+      text(params.sessionId,'Synthetic handoff result');
     } else if(requested.includes('fixture:invite')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
       const result=await session.client.callTool({name:'request_reply',arguments:{turnId,target:'peer',reason:'Please check this response.'}});

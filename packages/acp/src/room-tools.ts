@@ -2,16 +2,18 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createServer, type Server } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { EntityId, ReplyRequest, type Completion, type RemoteWork } from '@synauta/contracts';
+import { z } from 'zod';
+import { EntityId, HandoffRequest, ReplyRequest, type Completion, type RemoteWork } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
   private server: Server | undefined;
-  private active: {work: RemoteWork; requests: Completion['replyRequests']} | undefined;
+  private active: {work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
   url = '';
-  begin(work: RemoteWork) { this.active = {work, requests: []}; }
-  end() { const requests = this.active?.requests ?? []; this.active = undefined; return requests; }
+  begin(work: RemoteWork) { this.active = {work, requests: [], handoffs: []}; }
+  finish() {const result={replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? []};this.active=undefined;return result;}
+  end() {return this.finish().replyRequests;}
   async start() {
     const server = createServer(async (req, res) => {
       try {
@@ -20,16 +22,22 @@ export class RoomTools {
         if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected) || req.headers.origin || req.method !== 'POST' || req.url !== '/request-reply') {
           res.writeHead(403).end(); return;
         }
-        // Capture the current turn before reading. Cancellation/new turns cannot retarget a call.
         const active = this.active;
         if (!active || !active.work.collaborative) {res.writeHead(409).end(); return;}
         const chunks: Buffer[] = []; let length = 0;
-        for await (const bytes of req) { length += bytes.length; if (length > 10000) throw new Error(); chunks.push(bytes); }
-        const raw = Buffer.concat(chunks).toString('utf8');
-        const {turnId, ...reply} = ReplyRequest.extend({turnId: EntityId}).parse(JSON.parse(raw));
-        if (this.active !== active || active.requests.length >= 16 || reply.target === active.work.handle ||
-            turnId !== active.work.lease.runId || !active.work.context.participants?.includes(reply.target)) throw new Error();
-        active.requests.push(reply);
+        for await (const bytes of req) { length += bytes.length; if (length > 20000) throw new Error(); chunks.push(bytes); }
+        const value=z.union([ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        if(this.active!==active || value.turnId!==active.work.lease.runId || value.target===active.work.handle || !active.work.context.participants?.includes(value.target))throw new Error();
+        if(value.type==='request_reply') {
+          if(active.requests.length>=16)throw new Error();
+          const {turnId: _turn,...reply}=value;void _turn;active.requests.push(reply);
+        } else {
+          if(!active.work.features?.includes('task-handoff') || !active.work.task)throw new Error();
+          const {turnId: _turn,type: _type,...handoff}=value;void _turn;void _type;
+          const prior=active.handoffs.find(h=>h.requestId===handoff.requestId);
+          if(prior && JSON.stringify(prior)!==JSON.stringify(handoff))throw new Error();
+          if(!prior){if(active.handoffs.length>=4)throw new Error();active.handoffs.push(handoff);}
+        }
         res.writeHead(200, {'content-type': 'application/json'}).end('{"queued":true}');
       } catch { if (!res.headersSent) res.writeHead(400); res.end(); }
     });
