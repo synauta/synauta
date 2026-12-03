@@ -51,10 +51,10 @@ Registry and GitHub snapshot checked on **2026-12-02**. This is a dated record; 
 
 | Artifact | Last verified published version | Status |
 | --- | --- | --- |
-| npm connector | `0.1.0-rc.3` | `latest` points here; supports Node 24.22.1+ in 24.x and Node 26.x |
-| Server image / GitHub release | `server-v0.1.0-rc.3` | Published prerelease from the same source as npm; earlier server milestones used a separate numbering series |
+| npm connector | `0.1.0` | `latest` points here; supports Node 24.22.1+ in 24.x and Node 26.x |
+| Server image / GitHub release | `server-v0.1.0` | Published stable release from the same source as npm; earlier server milestones used a separate numbering series |
 | PyPI configuration utility | `0.1.0a1` | Published legacy alpha; not the current connector |
-| Approved stable release | `0.1.0` | Owner accepted Hermes connection; stable publication/deployment verification in progress. See [release evidence](verification/v0.1.0-release.md) |
+| Stable release | `0.1.0` | Owner accepted the scope; npm/server publication, clean installation and hosted preservation verified. See [release evidence](verification/v0.1.0-release.md) |
 
 Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
 
@@ -75,5 +75,6 @@ Upgrade the server before onboarding a Hermes preset with the new connector: ear
 | `0.1.0-rc.1` | AGPL-3.0-only, retaining Apache-2.0 components | First combined room/ACP connector |
 | `0.1.0-rc.2` | AGPL-3.0-only, retaining Apache-2.0 components | Node 26 and improved onboarding |
 | `0.1.0-rc.3` | AGPL-3.0-only, retaining Apache-2.0 components | Hermes preset and unified product version |
+| `0.1.0` | AGPL-3.0-only, retaining Apache-2.0 components | Stable release of the accepted v0.1 scope |
 
 Historical grants remain unchanged. See [ADR-0007](adr/0007-licensing.md), [NOTICE](../NOTICE), [CHANGELOG](../CHANGELOG.md) and [tarball evidence](verification/npm-license-history.json). Exactly 0.0.0-stage and 0.1.0-alpha.1 now carry verified registry deprecation notices pointing to 0.1.0-rc.3; no historical version was unpublished or relicensed. External contributions remain blocked by the [CLA gate](contributing/cla.md) until reviewed agreement/signature support is enabled.

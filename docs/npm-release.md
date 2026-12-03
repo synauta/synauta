@@ -1,6 +1,6 @@
 # npm connector release procedure
 
-Use the reviewed source version for every release. The [product inventory](packages-and-releases.md) records published artifacts separately from candidate source. The first AGPL-3.0-only combined connector was 0.1.0-rc.1; rc.3 is the verified npm `latest` in the 2026-12-02 snapshot. The published 0.1.0-rc.3 Hermes candidate retains the confirmed ADR-0007 licenses.
+Use the reviewed source version for every release. The [product inventory](packages-and-releases.md) records published artifacts separately from candidate source. The first AGPL-3.0-only combined connector was 0.1.0-rc.1; 0.1.0 is the verified npm `latest` in the final 2026-12-02 snapshot. The stable connector retains the confirmed ADR-0007 licenses.
 
 ## Publish and verify
 
@@ -18,4 +18,4 @@ The historical `alpha` tag may continue identifying its alpha. The default `late
 
 Starting with 0.1.0-rc.3, build the server tag as `server-v` plus the same source version. Publish from the reviewed mainline commit. Upgrade the server before onboarding a Hermes-kind registration, then give the owner the exact released connector version and pairing instructions. Publication, deployment and the owner's real Hermes acceptance are separate evidence.
 
-After owner acceptance and the remaining [v0.1 gates](verification/v0.1.md), prepare 0.1.0 in every current product manifest/runtime identity/shrinkwrap, regenerate the public inventory, and publish matching npm/server artifacts through this procedure. Do not change the legacy Python package version or existing licenses as a side effect.
+The owner-accepted 0.1.0 release completed these steps; see the [v0.1 ledger](verification/v0.1.md). For subsequent reviewed releases, update every current product manifest/runtime identity/shrinkwrap, regenerate the public inventory, and publish matching npm/server artifacts through this procedure. Do not change the legacy Python package version or existing licenses as a side effect.
