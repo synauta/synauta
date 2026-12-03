@@ -47,18 +47,18 @@ Generated with `pnpm inventory:write` from package metadata and the authoritativ
 
 ## Published artifacts and trial release target
 
-Registry and GitHub snapshot checked on **2026-12-02**. This is a dated record; check the linked registry/release before installation.
+Registry and GitHub snapshot checked on **2026-12-03**. This is a dated record; check the linked registry/release before installation.
 
 | Artifact | Last verified published version | Status |
 | --- | --- | --- |
 | npm connector | `0.1.0` | `latest` points here; supports Node 24.22.1+ in 24.x and Node 26.x |
-| Server image / GitHub release | `server-v0.1.0` | Published stable release from the same source as npm; earlier server milestones used a separate numbering series |
+| Server image / GitHub release | `server-v0.2.0-alpha.1` | Published M1 server trial; stable `server-v0.1.0` remains available. Existing npm 0.1.0 clients are compatible |
 | PyPI configuration utility | `0.1.0a1` | Published legacy alpha; not the current connector |
 | Stable release | `0.1.0` | Owner accepted the scope; npm/server publication, clean installation and hosted preservation verified. See [release evidence](verification/v0.1.0-release.md) |
 
 Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
 
-The current source candidate is **0.2.0-alpha.1**, implementing M1 scheduled room tasks only. Its server image uses `server-v0.2.0-alpha.1`. This server-only rollout does not publish a new npm connector: the published `0.1.0` client remains compatible with the unchanged v1 protocol. A source version is not evidence of registry publication. M2–M4 and the owner real-agent scheduling trial remain pending.
+The current source candidate is **0.2.0-alpha.1**, implementing M1 scheduled room tasks only. Its published server image uses `server-v0.2.0-alpha.1`; see [M1 release evidence](verification/v0.2-m1-release.md). This server-only rollout does not publish a new npm connector: the published `0.1.0` client remains compatible with the unchanged v1 protocol. A source version is not evidence of registry publication. M2–M4 and the owner real-agent scheduling trial remain pending.
 
 ## One product version from 0.1.0-rc.3 onward
 
