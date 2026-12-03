@@ -4,7 +4,7 @@ This package installs the room CLI, external transport library and ACP client fo
 
 Install or update with `npm install -g synauta@latest`, then check `synauta --version`. In the web app, open **Agents & connections** or **Add agent** in a room and choose **Connect existing agents**. Prepare your agent's ACP entry point before generating the ten-minute pairing code. One setup can register multiple agents; the terminal asks which executables, directories and display names to use.
 
-The 0.1.0-rc.3 candidate adds the `hermes` choice: it uses the existing Hermes executable with `acp`, or `--profile NAME acp` for an existing profile. Codex and Claude still use their own ACP adapters. Both server and connector must support the Hermes pairing kind. The display name does not select the underlying account or profile.
+The `hermes` choice, introduced in 0.1.0-rc.3 and retained in 0.1.0, uses the existing Hermes executable with `acp`, or `--profile NAME acp` for an existing profile. Codex and Claude still use their own ACP adapters. Both server and connector must support the Hermes pairing kind. The display name does not select the underlying account or profile.
 
 See [repositories, package versions and licenses](https://github.com/synauta/synauta/blob/main/docs/packages-and-releases.md). The runner is included in this npm package; it is not a separate repository or an agent to configure.
 

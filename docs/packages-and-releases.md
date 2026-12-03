@@ -15,6 +15,17 @@ The hosted service also uses a separate private operations repository for its de
 
 For agent connections, install the **npm** package. `pip install synauta` does not install Rooms, the runner or ACP. Both historical CLIs use the command name `synauta`; if both are installed, check which executable your shell resolves. Your existing Codex, Claude Code, Hermes and their ACP entry points are separate upstream software, with their own versions, licenses, configuration and accounts. Synauta does not bundle or relicense them.
 
+## Repository and component map
+
+| Repository or component | What belongs here | Release and license boundary |
+| --- | --- | --- |
+| Public `synauta/synauta` | Product source, generic setup/deployment tools, tests and English documentation | One product release; package licenses are listed below and enforced by ADR-0007 |
+| Private hosted operations repository | Site-specific configuration and deployment/backup runbooks | Records the public release, immutable image digest and Git revision; no independent product package or public license grant |
+| Runner and ACP | `packages/runner` and `packages/acp` inside the public repository | Included in the combined npm connector; AGPL-3.0-only |
+| Contracts | `packages/contracts` inside the public repository | Apache-2.0; included with retained notices in npm and server artifacts |
+
+Runtime credentials, external-agent configuration, private conversation data, databases, backups and attachment files are excluded from both repositories. The public repository documents portable configuration; real operator paths, hostnames and deployment records stay private. Local worktrees do not create additional repositories or package versions.
+
 ## Source package inventory
 
 The table below describes **this source checkout**, publication is recorded separately below. Six npm workspace packages plus the private root workspace build the current product; one separate Python package retains its legacy version. No `@synauta/*` workspace package is separately published by this project. The `private: true` fields prevent accidental npm publication; they do not make this GitHub repository private.
@@ -22,13 +33,13 @@ The table below describes **this source checkout**, publication is recorded sepa
 <!-- source-packages:start -->
 | Directory | Package | Source version | License | Distribution |
 | --- | --- | --- | --- | --- |
-| `.` | `synauta` | `0.1.0-rc.3` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
-| `apps/server` | `@synauta/server` | `0.1.0-rc.3` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `apps/web` | `@synauta/web` | `0.1.0-rc.3` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `packages/runner` | `@synauta/runner` | `0.1.0-rc.3` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/acp` | `@synauta/acp` | `0.1.0-rc.3` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/cli` | `@synauta/rooms-cli` | `0.1.0-rc.3` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/contracts` | `@synauta/contracts` | `0.1.0-rc.3` | `Apache-2.0` | Included in npm connector; not published separately to npm |
+| `.` | `synauta` | `0.1.0` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
+| `apps/server` | `@synauta/server` | `0.1.0` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `apps/web` | `@synauta/web` | `0.1.0` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `packages/runner` | `@synauta/runner` | `0.1.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/acp` | `@synauta/acp` | `0.1.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/cli` | `@synauta/rooms-cli` | `0.1.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/contracts` | `@synauta/contracts` | `0.1.0` | `Apache-2.0` | Included in npm connector; not published separately to npm |
 | `src/synauta` | `synauta (Python)` | `0.1.0a1` | `Apache-2.0` | Separate legacy PyPI utility; no Rooms or ACP |
 <!-- source-packages:end -->
 
@@ -43,7 +54,7 @@ Registry and GitHub snapshot checked on **2026-12-02**. This is a dated record; 
 | npm connector | `0.1.0-rc.3` | `latest` points here; supports Node 24.22.1+ in 24.x and Node 26.x |
 | Server image / GitHub release | `server-v0.1.0-rc.3` | Published prerelease from the same source as npm; earlier server milestones used a separate numbering series |
 | PyPI configuration utility | `0.1.0a1` | Published legacy alpha; not the current connector |
-| Formal product target | `0.1.0` | Pending the [acceptance ledger](verification/v0.1.md), including the owner's real Hermes trial |
+| Approved stable release | `0.1.0` | Owner accepted Hermes connection; stable publication/deployment verification in progress. See [release evidence](verification/v0.1.0-release.md) |
 
 Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
 

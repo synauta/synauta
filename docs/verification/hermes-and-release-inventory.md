@@ -1,5 +1,7 @@
 # Hermes preset and release inventory verification
 
+The owner reported successful Hermes connection and authorized the stable release on 2026-12-02. See the [0.1.0 release record](v0.1.0-release.md); pending owner-trial statements below describe the earlier rc.3 checkpoint.
+
 ## Scope
 
 The 0.1.0-rc.3 acceptance candidate adds `hermes` to the existing local setup choices. It resolves the existing executable, optionally names an existing profile, and uses native `hermes acp`. The local configuration retains the selected path, arguments and directory; the server receives only the existing pairing identity fields and the new `hermes` kind. Browser approval labels Hermes correctly. No agent, profile, model account or permission policy is created or changed.
