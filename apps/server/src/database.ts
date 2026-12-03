@@ -20,4 +20,5 @@ export async function applyMigrations(pool: Pool): Promise<void> {
 export async function databaseReady(pool: Pool): Promise<void> {
   await pool.query('SELECT id FROM runs LIMIT 0');
   await pool.query('SELECT id FROM attachments LIMIT 0');
+  await pool.query('SELECT id FROM task_schedules LIMIT 0');
 }

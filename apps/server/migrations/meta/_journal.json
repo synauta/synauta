@@ -71,6 +71,20 @@
       "when": 1796179663797,
       "tag": "0009_black_omega_red",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796277128253,
+      "tag": "0010_sudden_toro",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796277963856,
+      "tag": "0011_premium_eternity",
+      "breakpoints": true
     }
   ]
 }

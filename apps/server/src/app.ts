@@ -9,6 +9,7 @@ import { API_VERSION, ROOMS_VERSION, StatusResponse, HealthResponse, ErrorRespon
 import { bodyLimit } from 'hono/body-limit';
 import type { RoomStore } from './store.js';
 import { registerRooms } from './routes.js';
+import { registerTasks } from './task-routes.js';
 import { DomainError } from './errors.js';
 import { BrowserAuth, RateLimit } from './browser-auth.js';
 import { registerAttachments } from './attachment-routes.js';
@@ -76,7 +77,7 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
   if (attachments) registerAttachments(app, attachments);
   if (runners) registerRunners(app, runners);
   if (runners) registerPairings(app, new PairingStore(runners));
-  if (store) registerRooms(app, store);
+  if (store) { registerRooms(app, store); registerTasks(app, store); }
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {
     app.use('/assets/*', serveStatic({root: webRoot}));

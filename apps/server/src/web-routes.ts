@@ -58,8 +58,8 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
           if (Date.now() >= nextPoll) {
             const history = await store.history(id, after, 200);
             if (history.messages.length) { after = history.nextAfterSeq; await stream.writeSSE({event: 'messages', id: String(after), data: JSON.stringify(history.messages)}); }
-            const [room, participants, runs, chains] = await Promise.all([store.getRoom(id), store.participants(id), store.listRuns(id), store.listChains(id)]);
-            const state = JSON.stringify({room, participants, runs, chains});
+            const [room, participants, runs, chains, tasks] = await Promise.all([store.getRoom(id), store.participants(id), store.listRuns(id), store.listChains(id), store.tasks.cards(id)]);
+            const state = JSON.stringify({room, participants, runs, chains, tasks});
             if (state !== previous) { await stream.writeSSE({event: 'state', data: state}); previous = state; }
             nextPoll = history.hasMore ? 0 : Date.now() + 1000;
           }
