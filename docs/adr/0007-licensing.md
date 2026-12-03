@@ -27,6 +27,8 @@ The npm connector bundles compiled code from `packages/contracts`, `packages/run
 
 ## File-level boundaries and notices
 
+The separate public [synauta/homebrew-tap](https://github.com/synauta/homebrew-tap) repository uses AGPL-3.0-only for its formula and tooling. It distributes the existing npm connector with its original license texts and Apache-2.0 component notices intact. It is a packaging repository, not another workspace package, so it has no row in the machine-checked source-package table above and introduces no product license change.
+
 Package-owned source and tests use the corresponding package SPDX identifier. Repository tooling, deployment configuration and new product code default to the root AGPL-3.0-only license. These retained standalone configuration files are explicit exceptions:
 
 <!-- source-license-overrides:start -->

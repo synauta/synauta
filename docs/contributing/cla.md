@@ -9,8 +9,9 @@ The complete PR commit list must be available (up to GitHub's 250-commit endpoin
 ## CI and merge enforcement
 
 - `cla-preflight` tests and evaluates the policy on every PR with read-only permissions. It is not the trusted merge signal.
-- `.github/workflows/cla.yml` runs on `pull_request_target` or a main-only manual recheck. It checks out the trusted default-branch revision, never the contributor's head, installs no PR dependencies and executes no PR code.
+- `.github/workflows/cla.yml` runs after `Rooms checks` through `workflow_run`, or as a main-only manual recheck. It checks out the trusted default-branch revision, never the contributor's head, installs no PR dependencies, consumes no PR artifacts/caches and executes no PR code. This preserves GitHub's default restriction on `pull_request_target`.
 - The trusted workflow reads PR/commit metadata and writes only the `CLA / contributor gate` status for the exact checked head. Its permissions are limited to repository/pull-request reads and commit-status writes.
+- Missing PR association or an obsolete head leaves the required gate blocked. A maintainer can dispatch the trusted workflow from main with the PR number and exact head SHA; this rechecks the same policy and does not bypass it.
 - Required repository configuration: an active main-branch ruleset must require a PR and this status, with no bypass actors. Verify the effective repository rules before treating the gate as enforced; adding the workflow alone does not enable merge protection. A skipped/missing gate is not a passing external contribution.
 - PR #18 bootstraps the new workflow: its read-only CI preflight and independent review must pass, then the reviewed checker reports its owner-only result before the required-status rule is enabled. After merging, dispatch the trusted workflow from main and verify the same result before any external contribution is accepted.
 

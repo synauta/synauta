@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 name: CLA gate
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_run:
+    workflows: [Rooms checks]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pull_request:
@@ -20,11 +20,14 @@ permissions:
   statuses: write
 jobs:
   contribution-policy:
-    if: github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Never check out or execute the PR head in this privileged workflow.
+      # workflow_run uses the default branch workflow and commit, never the PR head.
+      # Do not download PR artifacts, use its caches or execute contributor-controlled code.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
@@ -34,7 +37,7 @@ jobs:
       - name: Verify CLA policy and report the exact PR revision
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request }}
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || inputs.expected_head }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number || inputs.pull_request }}
+          EXPECTED_HEAD: ${{ github.event.workflow_run.head_sha || inputs.expected_head }}
         run: |
           node scripts/check-cla.mjs --pr "$PR_NUMBER" --expected-head "$EXPECTED_HEAD" --report
