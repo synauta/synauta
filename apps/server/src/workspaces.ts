@@ -56,7 +56,7 @@ export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachme
   const app = new OpenAPIHono();
   const machineRate = new RateLimit(2400), pairingRate = new RateLimit(120), rejected = new RateLimit(120);
   app.all('*', async c => {
-    if (!c.req.path.startsWith('/v1/')) return publicApp.fetch(c.req.raw);
+    if (!c.req.path.startsWith('/v1/')) return publicApp.fetch(c.req.raw, c.env);
     c.header('Cache-Control', 'no-store');
     c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
     try {
@@ -87,7 +87,7 @@ export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachme
         ownerId = auth.owner(c.req.raw);
       }
       if (!ownerId) throw new DomainError('unauthorized', 401);
-      return context(ownerId).app.fetch(c.req.raw);
+      return context(ownerId).app.fetch(c.req.raw, c.env);
     } catch (error) {
       if (!rejected.allow()) return c.json({error: 'rate_limited'}, 429);
       if (error instanceof DomainError) return c.json({error: error.code}, error.status);

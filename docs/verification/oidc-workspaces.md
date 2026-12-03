@@ -26,6 +26,10 @@ are preserved. Public package licenses and versions are unchanged.
   and stale-CSRF regression. Migration tests now expect 15 migrations.
 - The 11 focused OIDC/configuration/browser-renewal tests passed on Node 26.13.0.
   All eight legacy Python tests passed.
+- A focused request-forwarding regression passed after preserving the Node
+  request environment: one synthetic network peer exhausting its authentication
+  metadata allowance does not consume another peer's allowance. No database call
+  is made for that public metadata request. Server build and lint passed again.
 - OIDC fixtures use locally generated RSA keys and synthetic discovery/token/JWKS
   responses. They reject wrong signature, issuer, audience, expiry, nonce, state,
   absent flow binding and missing client role. They verify replay rejection and
@@ -46,6 +50,9 @@ and verifies the previous session and SSE authorization predicate are invalidate
 The reviewer confirmed the finding resolved, then reviewed the final API renewal
 and configuration-test changes with no new blockers. The reviewer did not run
 tests or access live providers or secrets.
+
+The reviewer also checked the final request-environment forwarding fix and its
+per-peer rate-limit regression, with no blocker found.
 
 ## Remaining acceptance
 
