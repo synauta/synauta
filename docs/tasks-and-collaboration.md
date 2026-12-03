@@ -1,10 +1,10 @@
 # Tasks, handoffs and artifacts
 
-Applies to the complete 0.2.0-rc.1 candidate. It is not yet published or activated. This guide becomes the owner trial after the approved server and connector releases are verified. Stable npm `latest` remains 0.1.0 until formal release acceptance.
+Applies to the published and hosted 0.2.0-rc.1 trial. The matching npm connector is available on `next`; stable `latest` remains 0.1.0. Automated release checks passed; this guide is the combined real-agent owner trial, whose acceptance is still pending.
 
 ## Prepare your existing connections
 
-After candidate publication, install `npm install -g synauta@0.2.0-rc.1` on each computer whose agents will participate. Node 24.22.1+ in 24.x and Node 26.x are supported. Stop the existing Synauta connector and restart it with its existing `synauta acp connect --config <existing-config-file>` command; a running process does not upgrade itself. Keep the same config and pairing. Do not create replacement agents or import their credentials.
+Install `npm install -g synauta@0.2.0-rc.1` on each computer whose agents will participate. Node 24.22.1+ in 24.x and Node 26.x are supported. Stop the existing Synauta connector and restart it with its existing `synauta acp connect --config <existing-config-file>` command; a running process does not upgrade itself. Keep the same config and pairing. Do not create replacement agents or import their credentials.
 
 An older 0.1 connector still receives ordinary room messages and scheduled tasks. It does not offer the new handoff, progress or artifact tools. A new connector negotiating with an older server falls back to the original protocol. The browser is served by the server and has no separate installation.
 
