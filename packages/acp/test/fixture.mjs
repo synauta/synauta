@@ -37,10 +37,25 @@ async function handle(message) {
     update(params.sessionId,{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'PRIVATE_REASONING_SENTINEL'}});
     update(params.sessionId,{sessionUpdate:'tool_call',toolCallId:'private',title:'Private tool',kind:'read',status:'completed',rawOutput:'PRIVATE_TOOL_SENTINEL'});
     if(requested.includes('fixture:wait')) {text(params.sessionId,'Waiting');return;}
-    if(requested.includes('fixture:permission')) {
+    if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
+      if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
       await record({type:'permission',decision});
       text(params.sessionId,decision.outcome.outcome==='selected'&&decision.outcome.optionId==='yes'?'Allowed by user':'Not approved');
+     } else if(requested.includes('fixture:artifacts')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Writing the synthetic proposal'}});
+      const args={turnId,requestId:randomUUID(),filename:'proposal.md',encoding:'utf8',content:'# Synthetic proposal\nReady for review.\n'};
+      const artifact=await session.client.callTool({name:'publish_artifact',arguments:args});
+      const replay=await session.client.callTool({name:'publish_artifact',arguments:args});
+      const conflict=await session.client.callTool({name:'publish_artifact',arguments:{...args,content:'Changed'}});
+      const handoff=await session.client.callTool({name:'handoff_task',arguments:{turnId,requestId:randomUUID(),target:'peer',title:'Review proposal',instructions:'fixture:review-artifact',expectedResult:'Review of the attached proposal'}});
+      await record({type:'artifacts',artifact:artifact.isError??false,replay:replay.isError??false,conflict:conflict.isError??false,handoff:handoff.isError??false});
+      text(params.sessionId,'Proposal attached; review requested.');
+    } else if(requested.includes('fixture:review-artifact')) {
+      const attachment=context.messages.flatMap(m=>m.attachments).find(a=>a.filename==='proposal.md');
+      if(!attachment)throw new Error('Missing handoff artifact');
+      text(params.sessionId,'Reviewed the shared proposal attachment.');
     } else if(requested.includes('fixture:handoff')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
       const tools=await session.client.listTools();await record({type:'tools',names:tools.tools.map(t=>t.name)});

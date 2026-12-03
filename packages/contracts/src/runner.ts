@@ -127,6 +127,7 @@ export const CompletePost = Fence.extend({
 export const RunnerFileHeaders = z.object({
   'x-synauta-fence': z.coerce.number().int().positive(),
   'x-synauta-file-key': EntityId,
+  'x-synauta-file-sha256':z.string().regex(/^[a-f0-9]{64}$/).optional(),
   'x-synauta-filename': z.string().max(2048),
   'x-synauta-file-size': z.string().regex(/^(0|[1-9][0-9]{0,8})$/),
 });

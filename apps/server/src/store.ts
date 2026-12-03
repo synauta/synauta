@@ -473,8 +473,11 @@ export class RoomStore {
       const message = outcome.status === 'succeeded' && outcome.text ?
         await this.append(client, claim.run.roomId, 'participant', claim.handle, outcome.text, {replyTo: claim.run.triggerMessageId, runId: claim.run.id}) :
         await this.append(client, claim.run.roomId, 'system', 'System', `Run ${outcome.status}: ${outcome.errorCode ?? 'model_unavailable'}.`, {runId: claim.run.id});
-      if (remote?.completion.attachmentIds.length) await client.query('UPDATE attachments SET message_id=$2 WHERE id=ANY($1::uuid[]) AND run_id=$3 AND message_id IS NULL', [remote.completion.attachmentIds, message.id, claim.run.id]);
+      if (outcome.status==='succeeded' && remote?.completion.attachmentIds.length) await client.query('UPDATE attachments SET message_id=$2 WHERE id=ANY($1::uuid[]) AND run_id=$3 AND message_id IS NULL', [remote.completion.attachmentIds, message.id, claim.run.id]);
       await client.query('UPDATE runs SET status=$2,usage=$3,metering=$4,error_code=$5,result_message_id=$6,finished_at=now(),lease_expires_at=NULL WHERE id=$1', [claim.run.id, outcome.status, outcome.usage ? JSON.stringify(outcome.usage) : null, outcome.usage?.costUsd != null ? 'metered' : 'unmetered', outcome.errorCode ?? null, message.id]);
+      if(outcome.status==='succeeded'&&remote?.completion.attachmentIds.length) {
+        await client.query("INSERT INTO task_events(task_id,type,detail) SELECT a.task_id,'artifacts_published',$2::jsonb FROM task_attempts a WHERE a.chain_id=$1",[claim.run.chainId,JSON.stringify({runId:claim.run.id,messageId:message.id,attachmentIds:remote.completion.attachmentIds})]);
+      }
       await this.event(client, claim.run.id, outcome.status, outcome.errorCode ? {code: outcome.errorCode} : {});
       if (outcome.status !== 'succeeded') { await this.cancelSiblings(client, claim.run.chainId); root.state.pending = []; }
       if (outcome.status === 'succeeded' && root.state.status === 'active' && claim.collaborative && room.mode === 'collaborative') {

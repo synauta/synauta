@@ -229,9 +229,10 @@ export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
             false,
           );
           if (run.cancel_requested) throw new DomainError('run_cancelled', 409);
+          if(!(run.runner_capabilities as {fileOutput?:boolean})?.fileOutput)throw new DomainError('file_output_unavailable',409);
           await client.query(
             'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
-            [`run-file:${runId}:${headers['x-synauta-file-key']}`],
+            [`run-file:${runId}`],
           );
           const prior = (
             await client.query<{ id: string }>(
@@ -239,9 +240,14 @@ export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
               [runId, headers['x-synauta-file-key']],
             )
           ).rows[0];
-          if (prior)
-            return (await runners.files!.get(prior.id, String(run.room_id)))
-              .attachment;
+          if (prior) {
+            const previous=(await runners.files!.get(prior.id,String(run.room_id))).attachment;
+            if(previous.filename!==filename||previous.size!==Number(headers['x-synauta-file-size'])||(headers['x-synauta-file-sha256']&&previous.sha256!==headers['x-synauta-file-sha256']))throw new DomainError('file_key_conflict',409);
+            const current=await runners.held(client,id,runId,headers['x-synauta-fence']);if(current.cancel_requested)throw new DomainError('run_cancelled',409);
+            return previous;
+          }
+          const totals=(await client.query<{count:number;bytes:string}>('SELECT count(*)::int AS count,coalesce(sum(size),0)::text AS bytes FROM attachments WHERE run_id=$1',[runId])).rows[0]!;
+          if(totals.count>=8||Number(totals.bytes)+Number(headers['x-synauta-file-size'])>20*1024*1024)throw new DomainError('artifact_limit',409);
           const file = await runners.files!.upload(
             String(run.room_id),
             filename,
@@ -255,6 +261,7 @@ export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
             { runId, uploadKey: headers['x-synauta-file-key'] },
           );
           try {
+            if(headers['x-synauta-file-sha256']&&file.sha256!==headers['x-synauta-file-sha256'])throw new DomainError('file_checksum_mismatch',409);
             const current = await runners.held(
               client,
               id,

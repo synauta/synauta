@@ -3,16 +3,21 @@
 import { createServer, type Server } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { EntityId, HandoffRequest, ReplyRequest, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork } from '@synauta/contracts';
+import { ArtifactRequest, EntityId, HandoffRequest, ReplyRequest, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
   private server: Server | undefined;
-  private active: {report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
+  private active: {files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
   url = '';
-  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{}) { this.active = {work, requests: [], handoffs: [],report,reportCount:0}; }
-  finish() {const result={replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? []};this.active=undefined;return result;}
+  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{}) { this.active = {work, requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
+  finish() {const result={replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
+  async reportProgress(report:WorkReportInput) {
+    const active=this.active;if(!active||!active.work.features?.includes('work-status')||active.reportCount>=120)return false;
+    active.reportCount++;
+    try {await active.report({state:report.state,summary:publicWorkSummary(report.summary.replaceAll(this.token,'[redacted]'))});return true;}catch{return false;}
+  }
   end() {return this.finish().replyRequests;}
   async start() {
     const server = createServer(async (req, res) => {
@@ -25,12 +30,21 @@ export class RoomTools {
         const active = this.active;
         if (!active) {res.writeHead(409).end(); return;}
         const chunks: Buffer[] = []; let length = 0;
-        for await (const bytes of req) { length += bytes.length; if (length > 20000) throw new Error(); chunks.push(bytes); }
-        const value=z.union([WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        for await (const bytes of req) { length += bytes.length; if (length > (active.work.features?.includes('artifacts')?29*1024*1024:20000)) throw new Error(); chunks.push(bytes); }
+        const value=z.union([ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         if(this.active!==active || value.turnId!==active.work.lease.runId)throw new Error();
+        if(value.type==='publish_artifact') {
+          if(!active.work.features?.includes('artifacts'))throw new Error();
+          const bytes=Buffer.from(value.content,value.encoding==='base64'?'base64':'utf8');
+          if(value.encoding==='base64'&&bytes.toString('base64')!==value.content)throw new Error();
+          if(bytes.length>Math.min(20,active.work.limits.maxAttachmentMb)*1024*1024)throw new Error();
+          const prior=active.files.find(f=>f.uploadKey===value.requestId);
+          if(prior&&(prior.filename!==value.filename||!prior.bytes.equals(bytes)))throw new Error();
+          if(!prior){if(active.files.length>=8||active.fileBytes+bytes.length>20*1024*1024)throw new Error();active.files.push({filename:value.filename,bytes,uploadKey:value.requestId});active.fileBytes+=bytes.length;}
+          res.writeHead(200,{'content-type':'application/json'}).end('{"queued":true}');return;
+        }
         if(value.type==='work_status') {
-          if(!active.work.features?.includes('work-status')||++active.reportCount>120)throw new Error();
-          await active.report({state:value.state,summary:publicWorkSummary(value.summary.replaceAll(this.token,'[redacted]'))});
+          if(!await this.reportProgress(value))throw new Error();
           res.writeHead(200,{'content-type':'application/json'}).end('{"reported":true}');return;
         }
         if(!active.work.collaborative || value.target===active.work.handle || !active.work.context.participants?.includes(value.target))throw new Error();

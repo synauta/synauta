@@ -33,3 +33,11 @@ it('rejects unsupported, stale, out-of-order, cancelled and terminal reports',as
  const y=await setup();await runners.complete(y.runner,CompletePost.parse({runId:y.work.lease.runId,fencingToken:y.work.lease.fencingToken,status:'succeeded',text:'Done'}));await expect(y.report(1)).rejects.toMatchObject({code:'stale_lease'});
 });
 it('does not expose another owner room status',async()=>{const x=await setup();const other=new ProtocolRoomStore(pool,randomUUID());await expect(workStatus(other,x.room.id)).rejects.toMatchObject({code:'room_not_found'});});
+
+it('keeps the running report ahead of newer queued work and accepts reply events after report cap',async()=>{
+ const x=await setup();await x.report(1);await store.postMessage(x.room.id,'@agent Another request',randomUUID());
+ expect((await workStatus(store,x.room.id))[0]!.runId).toBe(x.work.lease.runId);
+ for(let sequence=2;sequence<=121;sequence++)await x.report(sequence);
+ await runners.event(x.runner,EventPost.parse({runId:x.work.lease.runId,fencingToken:x.work.lease.fencingToken,sequence:122,event:{type:'delta',text:'Final reply still streams'}}));
+ expect((await pool.query("SELECT count(*)::int AS n FROM run_events WHERE run_id=$1 AND type='work_status'",[x.work.lease.runId])).rows[0].n).toBe(120);
+});

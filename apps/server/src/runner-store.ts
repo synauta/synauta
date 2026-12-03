@@ -148,7 +148,7 @@ export class RunnerStore {
           id,
           JSON.stringify(input.instances),
           JSON.stringify(input.repositoryBindings),
-          JSON.stringify((input.features ?? []).filter(f=>f==='task-handoff'||f==='work-status')),
+          JSON.stringify((input.features ?? [])),
         ],
       )
     ).rows[0];
@@ -290,7 +290,8 @@ export class RunnerStore {
       if(input.event.type==='work_status') {
         if(row.cancel_requested || !(row.runner_features as string[]).includes('work-status'))throw new DomainError('work_status_unavailable',409);
         const count=await client.query("SELECT count(*)::int AS n FROM run_events WHERE run_id=$1 AND type='work_status'",[input.runId]);
-        if(count.rows[0].n>=120)throw new DomainError('work_status_limit',429);
+        // Consume the sequence but stop recording optional telemetry at the cap.
+        if(count.rows[0].n>=120)return row;
         const report=WorkReport.parse({state:input.event.state,summary:publicWorkSummary(input.event.summary)});
         await client.query('UPDATE runs SET work_report=$2,work_reported_at=clock_timestamp() WHERE id=$1',[input.runId,JSON.stringify(report)]);
         await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'work_status',$2)",[input.runId,JSON.stringify(report)]);

@@ -24,3 +24,5 @@ export function publicWorkSummary(value:string):string {
     .replace(/(?:file:\/\/|\/(?:Users|home|tmp|private|var)\/|[A-Za-z]:\\)[^\s]+/g,'[local path]')
     .split('').map(ch=>ch.charCodeAt(0)<32||ch.charCodeAt(0)===127?' ':ch).join('').trim().slice(0,300) || 'Progress updated.';
 }
+
+export const ArtifactRequest = z.strictObject({requestId:EntityId,filename:z.string().trim().min(1).max(255).refine(v=>!/[\\/]/.test(v)&&v!=='.'&&v!=='..'&&![...v].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127),'Use a filename, not a path').transform(v=>v.normalize('NFC')),encoding:z.enum(['utf8','base64']),content:z.string().max(28*1024*1024)});

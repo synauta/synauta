@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   ClaimResponse,
+  AttachmentView,
   RunnerRegistered,
   RunnerControl,
   CompletePost,
@@ -31,7 +32,7 @@ export type AdapterResult = {
   usage: Completion['usage'];
   replyRequests: Completion['replyRequests'];
   handoffs?: Completion['handoffs'];
-  files: { filename: string; bytes: Uint8Array }[];
+  files: { filename: string; bytes: Uint8Array; uploadKey?:string }[];
 };
 export interface Executor {
   features?(): Feature[];
@@ -242,9 +243,13 @@ export class RunnerClient {
       () => controller.abort(),
       Math.max(1, Date.parse(work.deadlineAt) - Date.now()),
     );
-    let eventQueue=Promise.resolve();
+    let eventQueue=Promise.resolve(),eventsUnavailable=false;let reportCount=0;
     const event=(value:z.infer<typeof RunEvent>)=> {
-      const next=eventQueue.then(async()=>{apply(await this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:++sequence,event:value},controller.signal));});
+      const next=eventQueue.then(async()=>{
+        if(eventsUnavailable)return;
+        try {apply(await this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:++sequence,event:value},controller.signal));}
+        catch(error){if(value.type!=='work_status')throw error;eventsUnavailable=true;}
+      });
       eventQueue=next;void next.catch(()=>controller.abort());return next;
     };
     let pendingDelta = '';
@@ -270,15 +275,17 @@ export class RunnerClient {
           await flush();
         },
         (id) => this.download(work, id, controller.signal),
-        async report=>{if(work.features?.includes('work-status'))await event({type:'work_status',...report,summary:publicWorkSummary(report.summary.replaceAll(readSecret(this.config.credentialFile),'[redacted]'))});},
+        async report=>{if(work.features?.includes('work-status')&&reportCount++<120)await event({type:'work_status',...report,summary:publicWorkSummary(report.summary.replaceAll(readSecret(this.config.credentialFile),'[redacted]'))});},
       );
       await flush(true);
       await eventQueue;
       if (controller.signal.aborted) throw new Error('Cancelled');
       const attachmentIds: string[] = [];
+      if(result.files.length>8||result.files.reduce((n,f)=>n+f.bytes.length,0)>20*1024*1024)throw new Error('Artifact limit exceeded');
       for (const file of result.files) {
-        const key = randomUUID();
-        const uploaded = (await this.retry(
+        const key = file.uploadKey ?? randomUUID();
+        const hash=createHash('sha256').update(file.bytes).digest('hex');
+        const uploaded = AttachmentView.parse(await this.retry(
           '/v1/runs/' + work.lease.runId + '/files',
           file.bytes,
           controller.signal,
@@ -288,8 +295,10 @@ export class RunnerClient {
             'x-synauta-file-key': key,
             'x-synauta-filename': encodeURIComponent(file.filename),
             'x-synauta-file-size': String(file.bytes.length),
+            'x-synauta-file-sha256':hash,
           },
-        )) as { id: string };
+        ));
+        if(uploaded.sha256!==hash||uploaded.size!==file.bytes.length||uploaded.roomId!==work.roomId||uploaded.direction!=='out'||uploaded.filename!==file.filename)throw new Error('Artifact upload differs');
         attachmentIds.push(uploaded.id);
       }
       completion = CompletePost.parse({

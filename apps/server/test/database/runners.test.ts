@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { workStatus } from '../../src/work-status.js';
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import pg from 'pg';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,7 +10,7 @@ import { join } from 'node:path';
 import { AttachmentService } from '../../src/attachments.js';
 import { RunnerClient } from '../../../../packages/runner/src/client.js';
 import { LocalAttachmentStorage } from '../../src/attachment-storage.js';
-import { CompletePost } from '@synauta/contracts';
+import { CompletePost, TaskRequest, ScheduleDefinition } from '@synauta/contracts';
 import { RoomStore } from '../../src/store.js';
 import { RunnerStore } from '../../src/runner-store.js';
 import { applyMigrations } from '../../src/database.js';
@@ -50,7 +51,7 @@ beforeEach(async () => {
 afterAll(async () => {
   await pool.end();
 });
-async function setup() {
+async function setup(fileOutput=false) {
   const runner = await runners.create('Test runner');
   const instance = await store.createModel({
     name: 'External agent',
@@ -61,7 +62,7 @@ async function setup() {
   });
   await runners.register(runner.runner.id, {
     protocol: 'v1',
-    instances: [{ id: instance.id, capabilities: caps }],
+    instances: [{ id: instance.id, capabilities: {...caps,fileOutput} }],
     repositoryBindings: [],
   });
   const room = await store.createRoom({ title: 'Runner room' });
@@ -375,7 +376,7 @@ it('accepts a maximum Unicode completion and isolates event traffic from owner S
   ).toBe(200);
 });
 it('keeps streaming output uploads off the heartbeat lock and links output to exactly one message', async () => {
-  const { runner, room } = await setup();
+  const { runner, room } = await setup(true);
   const root = await mkdtemp(join(tmpdir(), 'synauta-run-files-'));
   try {
     const files = new AttachmentService(
@@ -624,7 +625,7 @@ it('runs the standalone client over HTTP contracts and replays lost responses wi
         ],
       },
       {
-        capabilities: () => caps,
+        capabilities: () => ({...caps,fileOutput:true}),
         async execute(_work, _signal, emit) {
           executions++;
           await emit('A streamed reply');
@@ -690,7 +691,7 @@ it('does not start an adapter when shutdown races a successful claim response', 
         ],
       },
       {
-        capabilities: () => caps,
+        capabilities: () => ({...caps,fileOutput:true}),
         async execute() {
           executions++;
           throw new Error('Must not execute');
@@ -760,4 +761,54 @@ it('connects two ACP harnesses through room routing with a real scoped invitatio
     expect(JSON.stringify(replies)).not.toContain('PRIVATE_');
     expect((await store.listRuns(room.id)).slice(0,2).every(run=>run.status==='succeeded')).toBe(true);
   } finally {client.stop();await executor.close();await rm(root,{recursive:true,force:true});}
+});
+
+it('runs a scheduled ACP task through progress, artifact publication, handoff and owner acceptance',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'synauta-v02-flow-'));const registration=await runners.create('Synthetic full flow');const credentialFile=join(root,'credential');await writeFile(credentialFile,registration.credential,{mode:0o600});
+ const models=[];for(const name of ['Author','Reviewer'])models.push(await store.createModel({name,kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:'runner:'+registration.runner.id}));
+ const connection={server:'http://localhost',credentialFile,stateDirectory:join(root,'state'),instances:models.map(m=>({id:m.id}))};
+ const executor=new AcpExecutor({connection,agents:models.map(m=>({instanceId:m.id,command:process.execPath,args:[fileURLToPath(new URL('../../../../packages/acp/test/fixture.mjs',import.meta.url))],cwd:root}))},async()=>({outcome:{outcome:'cancelled'}}));
+ const files=new AttachmentService(pool,store.ownerId,new LocalAttachmentStorage(join(root,'files'))),app=createApp({ownerToken:'f'.repeat(64),store,attachments:files,ready:async()=>{}});
+ let lostFile=false;const fetcher:typeof fetch=async(input,init)=>{const response=await app.request(String(input),init);if(String(input).endsWith('/files')&&!lostFile){lostFile=true;throw new Error('Lost upload response');}return response;};const client=new RunnerClient(connection,executor,fetcher);
+ try {
+  await executor.start();await client.register();const room=await store.createRoom({title:'Complete 0.2 fixture',mode:'collaborative'});
+  const author=await store.addParticipant(room.id,{modelId:models[0]!.id,handle:'author',displayName:'Author',position:0});await store.addParticipant(room.id,{modelId:models[1]!.id,handle:'peer',displayName:'Reviewer',position:1});
+  const schedule=await store.tasks.saveSchedule(room.id,null,ScheduleDefinition.parse({request:TaskRequest.parse({title:'Weekly proposal',instructions:'fixture:artifacts',participantId:author.id}),calendar:{kind:'daily',time:'09:00',timezone:'UTC'}}),randomUUID());
+  // Advance only this synthetic schedule to a due instant; the real scheduler admits it.
+  const due=new Date(Math.floor((Date.now()-120000)/60000)*60000);const definition={...schedule.definition,calendar:{kind:'once',timezone:'UTC',localDateTime:due.toISOString().slice(0,16)}};await pool.query('UPDATE task_schedules SET next_due_at=$2,definition=$3 WHERE id=$1',[schedule.id,due,JSON.stringify(definition)]);await store.tasks.tick();
+  const task=(await store.tasks.list(room.id,'tasks',{limit:50})).items[0]!;expect(await client.once()).toBe(true);
+  let detail=await store.tasks.detail(room.id,task.id,{limit:50});expect(detail.children).toHaveLength(1);expect(detail.task.active).toBe(true);
+  const reply=detail.messages.find(m=>m.authorKind==='participant')!;expect(reply.attachments).toHaveLength(1);expect((await files.bytes(reply.attachments[0]!.id)).bytes.toString()).toContain('# Synthetic proposal');expect(detail.children[0]!.attachmentIds).toEqual([reply.attachments[0]!.id]);
+  expect((await workStatus(store,room.id)).find(w=>w.participantId===author.id)!.report!.summary).toBe('Writing the synthetic proposal');expect(detail.events.some(e=>e.type==='artifacts_published')).toBe(true);
+  expect(await client.once()).toBe(true);detail=await store.tasks.detail(room.id,task.id,{limit:50});expect(detail.task.state).toBe('reply_received');await store.tasks.action(room.id,task.id,'complete',randomUUID());expect((await store.tasks.detail(room.id,task.id,{limit:50})).task.state).toBe('completed');
+  expect((await store.history(room.id)).messages.some(m=>m.body==='Reviewed the shared proposal attachment.')).toBe(true);
+ }finally{client.stop();await executor.close();await rm(root,{recursive:true,force:true});}
+});
+it('validates artifact checksums, upload replay identity, output capability and successful publication',async()=>{
+ const {runner}=await setup(true);const root=await mkdtemp(join(tmpdir(),'synauta-artifact-test-'));const files=new AttachmentService(pool,store.ownerId,new LocalAttachmentStorage(root));const app=createApp({ownerToken:'f'.repeat(64),store,attachments:files,ready:async()=>{}});const work=(await runners.claim(runner.runner.id,randomUUID())).work!;
+ const key=randomUUID(),bytes=Buffer.from('Report'),hash=createHash('sha256').update(bytes).digest('hex');
+ const upload=(changes:Record<string,string>={})=>app.request(`/v1/runs/${work.lease.runId}/files`,{method:'POST',headers:{authorization:'Bearer '+runner.credential,'x-synauta-fence':String(work.lease.fencingToken),'x-synauta-file-key':key,'x-synauta-filename':'report.txt','x-synauta-file-size':String(bytes.length),'x-synauta-file-sha256':hash,...changes},body:bytes});
+ try {
+  expect((await upload({'x-synauta-file-sha256':'0'.repeat(64)})).status).toBe(409);const response=await upload();expect(response.status).toBe(200);const file=await response.json() as {id:string};expect((await upload()).status).toBe(200);expect((await upload({'x-synauta-file-sha256':'1'.repeat(64)})).status).toBe(409);
+  await runners.complete(runner.runner.id,CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'failed',attachmentIds:[file.id]}));expect((await files.get(file.id)).attachment.messageId).toBeNull();expect((await upload()).status).toBe(409);
+  const legacy=await setup();const lw=(await runners.claim(legacy.runner.runner.id,randomUUID())).work!;const rejected=await app.request(`/v1/runs/${lw.lease.runId}/files`,{method:'POST',headers:{authorization:'Bearer '+legacy.runner.credential,'x-synauta-fence':String(lw.lease.fencingToken),'x-synauta-file-key':randomUUID(),'x-synauta-filename':'report.txt','x-synauta-file-size':'0'},body:''});expect(rejected.status).toBe(409);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
+it('serializes concurrent progress and reply events and keeps optional report failure from aborting work',async()=>{
+ for(const rejectReport of [false,true]) {
+  const {runner,instance,room}=await setup();const root=await mkdtemp(join(tmpdir(),'synauta-progress-queue-'));const credentialFile=join(root,'credential');await writeFile(credentialFile,runner.credential,{mode:0o600});
+  const app=createApp({ownerToken:'f'.repeat(64),store,ready:async()=>{}});let rejected=false;
+  const fetcher:typeof fetch=async(input,init)=>{if(rejectReport&&!rejected&&String(input).endsWith('/events')&&JSON.parse(String(init?.body)).event.type==='work_status'){rejected=true;return new Response('{}',{status:409});}return app.request(String(input),init);};
+  const client=new RunnerClient({server:'http://localhost',credentialFile,stateDirectory:root,instances:[{id:instance.id}]},{features:()=>['work-status'],capabilities:()=>caps,execute:async(_w,signal,emit,_download,report)=>{
+   await Promise.all([emit('Public text'),report!({state:'working',summary:'In progress'}),report!({state:'blocked',summary:'Waiting for feedback'}),emit(' More text')]);expect(signal.aborted).toBe(false);
+   return {text:'Successful result',nativeSession:null,resumed:false,usage:null,replyRequests:[],files:[]};
+  }},fetcher);
+  try{await client.register();expect(await client.once()).toBe(true);expect((await store.listRuns(room.id))[0]!.status).toBe('succeeded');}finally{client.stop();await rm(root,{recursive:true,force:true});}
+ }
+});
+it('enforces per-turn artifact count and total bytes before accepting another upload',async()=>{
+ const {runner}=await setup(true),root=await mkdtemp(join(tmpdir(),'synauta-artifact-limits-'));const files=new AttachmentService(pool,store.ownerId,new LocalAttachmentStorage(root));const app=createApp({ownerToken:'f'.repeat(64),store,attachments:files,ready:async()=>{}});const work=(await runners.claim(runner.runner.id,randomUUID())).work!;
+ const send=(size='0')=>app.request(`/v1/runs/${work.lease.runId}/files`,{method:'POST',headers:{authorization:'Bearer '+runner.credential,'x-synauta-fence':String(work.lease.fencingToken),'x-synauta-file-key':randomUUID(),'x-synauta-filename':'empty.txt','x-synauta-file-size':size},body:''});
+ try{expect((await send(String(21*1024*1024))).status).toBe(409);for(let i=0;i<8;i++)expect((await send()).status).toBe(200);expect((await send()).status).toBe(409);}finally{await rm(root,{recursive:true,force:true});}
 });
