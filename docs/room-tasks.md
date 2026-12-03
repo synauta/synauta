@@ -1,6 +1,6 @@
 # Room tasks and schedules (M1 candidate)
 
-This feature is under development for Synauta 0.2. It is not part of released 0.1.0 until a reviewed candidate is deployed. It uses existing room participants and the v1 connector protocol. No new agent, account, model or credentials are created.
+This feature is included in the Synauta 0.2.0-alpha.1 server trial candidate, not the stable 0.1.0 server. It uses existing room participants and the v1 connector protocol. No new agent, account, model or credentials are created.
 
 ## Create a request
 

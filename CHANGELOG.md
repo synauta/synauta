@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased — 0.2 M1 candidate
+## 0.2.0-alpha.1 — 2026-12-03
+
+M1 server trial candidate; M2–M4 and owner real-agent acceptance remain pending. Existing npm 0.1.0 connectors remain compatible and do not require re-pairing. Source versions are aligned; no new npm publication is required for this server-only rollout.
 
 - Add owner-created room tasks and once/daily/weekly schedules with named timezones, previews and a default 24-hour offline wait.
 - Keep waiting tasks outside the run FIFO; reuse existing agent connections, room limits, fenced claims and collaboration chains.
