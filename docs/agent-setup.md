@@ -84,7 +84,7 @@ Shell aliases/functions are not executable paths. Select the real installed comm
 
 ### Owner-operated acceptance
 
-The preset and synthetic tests are implementation evidence. Real compatibility is accepted only after the owner completes these steps with their own Hermes:
+The preset and synthetic tests are implementation evidence. On 2026-12-02 the owner reported successful Hermes connection and accepted the v0.1 release scope; see the [release record](verification/v0.1.0-release.md). That report does not claim every reply/collaboration check below was completed. For a fuller compatibility check with your own Hermes:
 
 - Hermes appears by its chosen name and type in browser pairing approval.
 - A real reply check succeeds, and a room message receives a reply from the intended Hermes configuration.

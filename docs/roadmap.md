@@ -2,11 +2,11 @@
 
 This roadmap records the owner's priorities on 2026-12-02. It describes intended product work, not deployed features or an active schedule. Synauta coordinates users' existing agents and preserves their own harnesses, accounts, capabilities and permissions.
 
-## Finish v0.1
+## v0.1 closure
 
-The release target is `0.1.0`. The current acceptance candidate is `0.1.0-rc.3`. Finish the Hermes connection preset and owner-operated room trial, reconcile the [package/release inventory](packages-and-releases.md), pass the existing regression and independent-review gates, then make the formal release decision using the [acceptance ledger](verification/v0.1.md). Normal patch releases can follow as `0.1.x`.
+The owner confirmed successful Hermes onboarding and authorized formal `0.1.0` closure on 2026-12-02. The accepted scope is existing-agent room coordination, guided connection, messages/attachments and the implemented bounded collaboration protocol. See the [acceptance ledger](verification/v0.1.md), [package/release inventory](packages-and-releases.md) and [stable release verification](verification/v0.1.0-release.md) for implementation, publication and deployment evidence.
 
-The owner will perform the real Hermes onboarding using their existing installation. Implementation and synthetic tests must not be reported as that acceptance. The candidate does not add schedules, task management or output uploads.
+The owner's report establishes successful Hermes connection; it is not a claim that the maintainer inspected the owner's private configuration or ran an additional Hermes multi-agent scenario. Existing Codex/Claude collaboration evidence remains separate. Patch releases can follow as `0.1.x`. This closure does not implement the v0.2 priorities below.
 
 ## v0.2 priorities
 

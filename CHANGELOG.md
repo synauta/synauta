@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0
+
+- Close the v0.1 scope following owner-reported successful Hermes onboarding and the owner's release decision. Previous Codex/Claude room collaboration and the reviewed rc.3 regression evidence remain applicable.
+- Use one 0.1.0 product version across the server, web interface, npm connector, CLI, runner, ACP and contracts. This stable release does not change the rc.3 connection protocol, permissions, schema or feature behavior. Existing connections remain compatible.
+- Consolidate repository, package, distribution and license documentation. The private hosting repository records deployments of the public product; runner is an internal component of the public repository and npm connector.
+- Retain ADR-0007 licenses and the external-contribution CLA gate. The separate Apache-2.0 Python configuration utility stays at 0.1.0a1.
+- Record v0.2 scheduling, task handoff, work-status visibility and agent-published artifacts as future work.
+
 ## 0.1.0-rc.3 — 2026-12-02
 
 Published as npm `latest` with matching `server-v0.1.0-rc.3` artifacts. The real Hermes trial and formal 0.1.0 acceptance remain pending.

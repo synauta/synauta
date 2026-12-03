@@ -79,7 +79,7 @@ Press Ctrl+C to disconnect. Stop in a room cancels its active delivery and tells
 
 ## Compatibility
 
-Codex and Claude Code have bounded real room evidence. The Hermes preset is covered by automated selection/pairing tests; owner-operated real-room acceptance is pending. OpenClaw is not currently supported by this client: its documented ACP bridge rejects the per-session MCP servers used for Synauta room tools. A successful initialization does not establish room compatibility. See [OpenClaw ACP limitations](https://docs.openclaw.ai/cli/acp).
+Codex and Claude Code have bounded real room evidence. The Hermes preset is covered by automated selection/pairing tests. The owner reported successful connection and accepted the v0.1 release scope; additional Hermes reply/collaboration checks are not claimed. See the [release record](verification/v0.1.0-release.md). OpenClaw is not currently supported by this client: its documented ACP bridge rejects the per-session MCP servers used for Synauta room tools. A successful initialization does not establish room compatibility. See [OpenClaw ACP limitations](https://docs.openclaw.ai/cli/acp).
 
 ## Current behavior and limits
 
