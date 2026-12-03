@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — 0.2 M1 candidate
+
+- Add owner-created room tasks and once/daily/weekly schedules with named timezones, previews and a default 24-hour offline wait.
+- Keep waiting tasks outside the run FIFO; reuse existing agent connections, room limits, fenced claims and collaboration chains.
+- Add explicit owner acceptance, retry/cancel controls, immutable schedule revisions and bounded recovery/history.
+- Preserve the v1 connector protocol and all existing package licenses. No production schedule is enabled by this code change.
+
+
 ## 0.1.0 — 2026-12-02
 
 Published as npm `latest` with the matching `server-v0.1.0` image. See [release verification](docs/verification/v0.1.0-release.md).

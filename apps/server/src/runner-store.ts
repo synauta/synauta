@@ -98,19 +98,19 @@ export class RunnerStore {
     return { runner: view(row), credential };
   }
   async revoke(id: string) {
-    const row = (
-      await this.store.pool.query<Row>(
-        "UPDATE runners SET status='revoked',previous_hash=NULL,previous_until=NULL WHERE id=$1 AND owner_id=$2 RETURNING *",
-        [id, this.store.ownerId],
-      )
-    ).rows[0];
-    if (!row) throw new DomainError('runner_not_found', 404);
-    const runs = await this.store.pool.query<{ id: string }>(
-      "SELECT q.id FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE t.execution_target=$1 AND q.status IN ('queued','running')",
-      ['runner:' + id],
-    );
-    for (const run of runs.rows) await this.store.stopRun(run.id);
-    return view(row);
+    return this.store.transaction(async c => {
+      // Same runner-then-room lock order as claim, closing the revoke/admit race.
+      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`claim:${id}`]);
+      const row=(await c.query<Row>("UPDATE runners SET status='revoked',previous_hash=NULL,previous_until=NULL WHERE id=$1 AND owner_id=$2 RETURNING *",[id,this.store.ownerId])).rows[0];
+      if(!row) throw new DomainError('runner_not_found',404);
+      const rooms=(await c.query<{id:string}>("SELECT DISTINCT r.id FROM rooms r JOIN room_participants p ON p.room_id=r.id JOIN participant_templates t ON t.id=p.template_id WHERE r.owner_id=$1 AND t.execution_target=$2 ORDER BY r.id",[this.store.ownerId,`runner:${id}`])).rows;
+      for(const {id:roomId} of rooms) {
+        const room=await this.store.room(c,roomId,true);
+        const runs=(await c.query<{chain_id:string}>("SELECT DISTINCT q.chain_id FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE q.room_id=$1 AND t.execution_target=$2 AND q.status IN ('queued','running')",[roomId,`runner:${id}`])).rows;
+        for(const run of runs) await this.store.stopLocked(c,run.chain_id,room,'connection_revoked');
+      }
+      return view(row);
+    });
   }
   async register(id: string, input: z.infer<typeof RunnerRegister>) {
     const instances = (await this.store.listModels()).filter(

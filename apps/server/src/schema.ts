@@ -110,3 +110,38 @@ export const pushDeliveries = pgTable('push_deliveries', {
   check('push_delivery_kind', sql`${t.kind} IN ('succeeded','chain_paused','failed','interrupted')`),
   check('push_delivery_state', sql`${t.state} IN ('pending','sending','sent','failed')`),
   check('push_delivery_attempts', sql`${t.attempts} BETWEEN 0 AND 6`)]);
+
+// Operational scheduling state. All mutations serialize on the owning room.
+export const taskSchedules = pgTable('task_schedules', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(()=>owners.id),
+  roomId: uuid('room_id').notNull().references(()=>rooms.id), participantId: uuid('participant_id').notNull().references(()=>roomParticipants.id),
+  revision: integer('revision').default(1).notNull(), definition: jsonb('definition').notNull(),
+  status: text('status').default('active').notNull(), reason: text('reason'), nextDueAt: timestamp('next_due_at',{withTimezone:true}),
+  createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[index('task_schedules_due').on(t.status,t.nextDueAt),check('task_schedule_status',sql`${t.status} IN ('active','paused','archived','finished')`),check('task_schedule_revision',sql`${t.revision}>0`)]);
+export const scheduleRevisions = pgTable('schedule_revisions', {
+  id: uuid('id').defaultRandom().primaryKey(),scheduleId:uuid('schedule_id').notNull().references(()=>taskSchedules.id),revision:integer('revision').notNull(),definition:jsonb('definition').notNull(),
+  createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('schedule_revision_unique').on(t.scheduleId,t.revision)]);
+export const tasks = pgTable('tasks', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),roomId:uuid('room_id').notNull().references(()=>rooms.id),
+  participantId:uuid('participant_id').notNull().references(()=>roomParticipants.id),scheduleId:uuid('schedule_id').references(()=>taskSchedules.id),revision:integer('revision'),request:jsonb('request').notNull(),
+  state:text('state').default('waiting').notNull(),reason:text('reason'),active:boolean('active').default(true).notNull(),
+  dueAt:timestamp('due_at',{withTimezone:true}).notNull(),startBy:timestamp('start_by',{withTimezone:true}).notNull(),triggerMessageId:uuid('trigger_message_id').notNull().references(()=>messages.id),
+  createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),updatedAt:timestamp('updated_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[index('tasks_room_page').on(t.roomId,t.createdAt,t.id),index('tasks_waiting').on(t.state,t.startBy),uniqueIndex('one_active_schedule_task').on(t.scheduleId).where(sql`${t.active}`),check('tasks_state',sql`${t.state} IN ('waiting','running','reply_received','needs_attention','completed','cancelled','missed','skipped')`)]);
+export const taskAttempts = pgTable('task_attempts', {
+  id:uuid('id').defaultRandom().primaryKey(),taskId:uuid('task_id').notNull().references(()=>tasks.id),chainId:uuid('chain_id').notNull().unique(),rootRunId:uuid('root_run_id').notNull().references(()=>runs.id),
+  createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+});
+export const scheduleOccurrences = pgTable('schedule_occurrences', {
+  id:uuid('id').defaultRandom().primaryKey(),scheduleId:uuid('schedule_id').notNull().references(()=>taskSchedules.id),revision:integer('revision').notNull(),
+  localKey:text('local_key').notNull(),dueAt:timestamp('due_at',{withTimezone:true}).notNull(),taskId:uuid('task_id').notNull().references(()=>tasks.id),
+},t=>[uniqueIndex('schedule_occurrence_unique').on(t.scheduleId,t.dueAt)]);
+export const taskEvents = pgTable('task_events', {
+  id:uuid('id').defaultRandom().primaryKey(),taskId:uuid('task_id').references(()=>tasks.id),scheduleId:uuid('schedule_id').references(()=>taskSchedules.id),
+  type:text('type').notNull(),detail:jsonb('detail').notNull().default({}),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[index('task_events_page').on(t.taskId,t.createdAt,t.id),index('schedule_events_page').on(t.scheduleId,t.createdAt,t.id)]);
+export const taskCommands = pgTable('task_commands', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),requestKey:text('request_key').notNull(),requestHash:text('request_hash').notNull(),result:jsonb('result').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('task_commands_idempotency').on(t.ownerId,t.requestKey)]);

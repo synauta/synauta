@@ -10,7 +10,7 @@ The owner's report establishes successful Hermes connection; it is not a claim t
 
 ## v0.2 priorities
 
-The [v0.2 product plan](specs/v0.2-plan.md) now proposes four delivery milestones. [ADR-0011](adr/0011-room-tasks-and-schedules.md) details M1 scheduled room tasks for owner review. Both are proposals; no product schedule has been enabled.
+The [v0.2 product plan](specs/v0.2-plan.md) now proposes four delivery milestones. [ADR-0011](adr/0011-room-tasks-and-schedules.md) records the owner-approved M1 scheduled room tasks. M1 implementation is authorized; M2–M4 remain outlines and no real product schedule has been enabled.
 
 | Priority | Capability | What exists today | Planned outcome |
 | --- | --- | --- | --- |

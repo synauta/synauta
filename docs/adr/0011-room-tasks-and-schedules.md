@@ -1,6 +1,6 @@
 # ADR-0011: Room tasks and scheduled requests
 
-Status: Proposed, 2026-12-03. Design only; no scheduler is active. Owner review of this concrete behavior is pending. The proposed offline default is a maximum 24-hour wait, with a skip option; it is not yet an owner-selected preference.
+Status: Accepted by the owner, 2026-12-03, with a 24-hour offline wait as the default and Skip retained as an option. M1 implementation is authorized; no real schedule is enabled by this decision.
 
 ## Purpose and boundary
 
@@ -27,7 +27,7 @@ Repeated weekly work stays in one room; each week gets its own task. A task has 
 1. Open a room and choose **Tasks → New task**.
 2. Enter **Title**, **Instructions**, and optional **Expected result**. Select one of the room's existing agents. If none is suitable, use the existing add/connect flow.
 3. Choose **Run now**, **Once**, **Daily**, or **Weekly**. Weekly can select weekdays. Recurring rules use a visible named timezone and local time, not raw cron. Show the next three due times before saving. One-time requests show an exact timestamp and zone.
-4. For scheduled work choose **If unavailable: Wait up to 24 hours / Skip this occurrence**. The wait is a start-by limit, not an agent execution timeout. The proposed initial UI default is 24 hours. The creation summary explains that the agent computer and connection must be online and normal account charges/permission rules apply.
+4. For scheduled work choose **If unavailable: Wait up to 24 hours / Skip this occurrence**. The wait is a start-by limit, not an agent execution timeout. The owner-approved initial UI default is 24 hours. The creation summary explains that the agent computer and connection must be online and normal account charges/permission rules apply.
 5. Save the task or schedule. A schedule does not execute an extra immediate test. **Run now** is a separate explicit action and does not move the recurring calendar.
 6. At the due time a visible system entry and task card identify the schedule, intended agent, due time and instructions. Replies remain in room history and are linked to the task.
 7. Open the task to view replies and attempts, **Mark complete**, **Retry**, or **Cancel task**. Manage future occurrences with **Pause schedule**, **Resume**, **Edit**, or **Archive schedule**.

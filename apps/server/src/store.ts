@@ -10,6 +10,7 @@ import type { PreparedContext } from './context.js';
 import { DomainError } from './errors.js';
 import { routeHuman } from './routing.js';
 import { ChainState } from './chains.js';
+import { TaskStore } from './task-store.js';
 import type { ChainStateData } from './chains.js';
 import type { z } from '@hono/zod-openapi';
 
@@ -18,8 +19,8 @@ const iso = (value: unknown) => value instanceof Date ? value.toISOString() : St
 export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
 const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, status: r.status, paused: r.paused, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at)});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true});
-const messageView = (r: Row): Message => MessageView.parse({id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
-const runView = (r: Row): Run => RunView.parse({id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd)});
+export const messageView = (r: Row): Message => MessageView.parse({id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
+export const runView = (r: Row): Run => RunView.parse({id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd)});
 export interface ClaimedRun { run: Run; fence: number; limits: Limits; model: Model; handle: string; context: PreparedContext; collaborative: boolean }
 export interface RunOutcome { status: 'succeeded' | 'failed' | 'cancelled' | 'interrupted'; text?: string; errorCode?: string; replyRequests?: z.infer<typeof ReplyRequest>[]; usage?: {inputTokens: number | null; outputTokens: number | null; costUsd: number | null} }
 
@@ -28,28 +29,31 @@ export async function ensureOwner(pool: Pool): Promise<string> {
   return result.rows[0]!.id;
 }
 export class RoomStore {
+  readonly tasks = new TaskStore(this);
+  private readonly lockedRooms = new WeakMap<PoolClient, Set<string>>();
   constructor(readonly pool: Pool, readonly ownerId: string) {}
-  private async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
-    try { await client.query('BEGIN'); const result = await fn(client); await client.query('COMMIT'); return result; }
+    try { await client.query('BEGIN'); this.lockedRooms.set(client,new Set()); const result = await fn(client); for (const id of this.lockedRooms.get(client) ?? []) await this.tasks.reconcile(client,id); await client.query('COMMIT'); return result; }
     catch (error) { await client.query('ROLLBACK'); throw error; }
-    finally { client.release(); }
+    finally { this.lockedRooms.delete(client); client.release(); }
   }
-  private async room(client: Pool | PoolClient, id: string, lock = false): Promise<Row> {
+  async room(client: Pool | PoolClient, id: string, lock = false): Promise<Row> {
     const result = await client.query<Row>(`SELECT * FROM rooms WHERE id=$1 AND owner_id=$2${lock ? ' FOR UPDATE' : ''}`, [id, this.ownerId]);
     if (!result.rows[0]) throw new DomainError('room_not_found', 404);
+    if (lock) this.lockedRooms.get(client as PoolClient)?.add(id);
     return result.rows[0];
   }
   private async event(client: PoolClient, runId: string, type: string, payload: object = {}) {
     await client.query<{id: string}>('INSERT INTO run_events(run_id,type,payload) VALUES ($1,$2,$3) RETURNING id', [runId, type, JSON.stringify(payload)]);
   }
-  private async append(client: PoolClient, roomId: string, authorKind: 'human' | 'participant' | 'system', author: string, body: string, options: {replyTo?: string; runId?: string; late?: boolean; key?: string; hash?: string} = {}): Promise<Message> {
+  async append(client: PoolClient, roomId: string, authorKind: 'human' | 'participant' | 'system', author: string, body: string, options: {replyTo?: string; runId?: string; late?: boolean; key?: string; hash?: string} = {}): Promise<Message> {
     const next = await client.query<{next_seq: number}>('UPDATE rooms SET next_seq=next_seq+1 WHERE id=$1 RETURNING next_seq', [roomId]);
     const result = await client.query<Row>('INSERT INTO messages(room_id,seq,author_kind,author,body,reply_to,run_id,late,request_key,request_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *',
       [roomId, next.rows[0]!.next_seq, authorKind, author, body, options.replyTo ?? null, options.runId ?? null, options.late ?? false, options.key ?? null, options.hash ?? null]);
     return messageView(result.rows[0]!);
   }
-  private async enqueue(client: PoolClient, roomId: string, participantId: string, trigger: string, chain: string, key: string, parent: string | null = null): Promise<Run> {
+  async enqueue(client: PoolClient, roomId: string, participantId: string, trigger: string, chain: string, key: string, parent: string | null = null): Promise<Run> {
     const next = await client.query<{next_run_seq: number}>('UPDATE rooms SET next_run_seq=next_run_seq+1 WHERE id=$1 RETURNING next_run_seq', [roomId]);
     const result = await client.query<Row>('INSERT INTO runs(room_id,participant_id,trigger_message_id,chain_id,parent_run_id,idempotency_key,queue_seq) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *', [roomId, participantId, trigger, chain, parent, key, next.rows[0]!.next_run_seq]);
     const run = runView(result.rows[0]!); await this.event(client, run.id, 'queued'); return run;
@@ -179,7 +183,7 @@ export class RoomStore {
     root.state.status = 'paused'; root.state.reason = reason;
     await this.saveChain(client, root.id, root.state);
   }
-  private async stopLocked(client: PoolClient, id: string, room: Row, reason: string) {
+  async stopLocked(client: PoolClient, id: string, room: Row, reason: string) {
     const root = await this.chain(client, id, room);
     if (root.state.status === 'stopped') return;
     root.state.status = 'stopped'; root.state.reason = reason; root.state.pending = [];
@@ -298,6 +302,7 @@ export class RoomStore {
       const room = await this.room(client, original.roomId, true);
       const prior = (await client.query<Row>('SELECT * FROM runs WHERE idempotency_key=$1', [`retry:${this.ownerId}:${key}`])).rows[0];
       if (prior) { if (prior.parent_run_id !== id) throw new DomainError('idempotency_conflict', 409); return runView(prior); }
+      if ((await client.query('SELECT 1 FROM task_attempts WHERE chain_id=$1',[original.chainId])).rowCount) throw new DomainError('use_task_retry',409);
       const current = (await client.query<Row>('SELECT * FROM runs WHERE id=$1 FOR UPDATE', [id])).rows[0]!;
       if (!['failed', 'interrupted', 'cancelled'].includes(String(current.status))) throw new DomainError('run_not_retryable', 409);
       if (room.status !== 'active') throw new DomainError('room_not_active', 409);
@@ -317,21 +322,26 @@ export class RoomStore {
         if (prior) return prior.status === 'running' && (prior.lease_expires_at as Date).getTime()>Date.now() ? this.claimed(client, prior) : null;
         if ((await client.query("SELECT id FROM runs WHERE runner_id=$1 AND status='running'", [remote.runnerId])).rowCount) return null;
       }
-      const room = (await client.query<Row>(`SELECT r.* FROM rooms r WHERE r.owner_id=$1 AND r.status='active' AND NOT r.paused
+      let room = (await client.query<Row>(`SELECT r.* FROM rooms r WHERE r.owner_id=$1 AND r.status='active' AND NOT r.paused
         AND EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))
         AND NOT EXISTS (SELECT 1 FROM runs a WHERE a.room_id=r.id AND a.status='running')
         AND EXISTS (SELECT 1 FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id
           WHERE q.id=(SELECT first.id FROM runs first WHERE first.room_id=r.id AND first.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=first.chain_id AND root.chain_state->>'status' IN ('paused','stopped')) ORDER BY first.queue_seq LIMIT 1)
           AND t.adapter='external-agent' AND t.execution_target=$2 AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM runners runner WHERE runner.id=$3 AND runner.owner_id=$1 AND runner.status='active' AND runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))))
         ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`, [this.ownerId, remote ? `runner:${remote.runnerId}` : 'server', remote?.runnerId ?? null])).rows[0];
+      let admittedTask=false;
+      if (!room) {room = await this.tasks.admit(client,remote.runnerId) ?? undefined;admittedTask=Boolean(room);}
       if (!room) return null;
+      await this.room(client,String(room.id),true);
       // Recheck after acquiring the room lock: READ COMMITTED subqueries can use
       // a snapshot taken before a competing claimant committed.
       if ((await client.query("SELECT id FROM runs WHERE room_id=$1 AND status='running'", [room.id])).rowCount) return null;
       const queued = (await client.query<Row>("SELECT q.* FROM runs q WHERE q.room_id=$1 AND q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')) ORDER BY q.queue_seq LIMIT 1 FOR UPDATE", [room.id])).rows[0]!;
+      if(!queued) return null;
       const participant = (await client.query<Row>('SELECT * FROM room_participants WHERE id=$1', [queued.participant_id])).rows[0]!;
       const model = (await client.query<Row>('SELECT * FROM participant_templates WHERE id=$1', [participant.template_id])).rows[0]!;
-      if (remote && model.adapter !== 'external-agent') return null;
+      if (model.adapter !== 'external-agent' || model.execution_target !== `runner:${remote.runnerId}`) {if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');return null;}
+      if (!(await client.query("SELECT 1 FROM runners WHERE id=$1 AND owner_id=$2 AND status='active' AND last_heartbeat>clock_timestamp()-interval '45 seconds' AND instances @> jsonb_build_array(jsonb_build_object('id',$3::text))",[remote.runnerId,this.ownerId,model.id])).rowCount) {if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');return null;}
       const root = await this.chain(client, String(queued.chain_id), room);
       const costs = await this.costs(client, String(queued.chain_id));
       const estimate = model.estimated_run_cost_usd == null ? null : Number(model.estimated_run_cost_usd);
@@ -351,7 +361,7 @@ export class RoomStore {
       const limits = {...root.state.limits, maxRunSeconds: Math.max(0.01, Math.min(root.state.limits.maxRunSeconds, remainingSeconds))};
       let context: PreparedContext;
       try {
-        context = buildContext(String(room.title), Number(room.next_seq), await hydrateAttachments(client, history), (await hydrateAttachments(client, [trigger]))[0]!, limits);
+        context = buildContext(String(room.title), Number(room.next_seq), await hydrateAttachments(client, history), await this.tasks.attachReferences(client,(await hydrateAttachments(client, [trigger]))[0]!), limits);
         context.participants = (await client.query<{handle: string}>('SELECT handle FROM room_participants WHERE room_id=$1 AND enabled ORDER BY position,handle', [room.id])).rows.map(seat => seat.handle);
         if (Buffer.byteLength(JSON.stringify(context)) > Math.min(64000, limits.maxInputTokens - 2048)) throw new DomainError('context_budget_exceeded');
       }
@@ -363,6 +373,13 @@ export class RoomStore {
         root.state.status = 'stopped'; root.state.reason = code; root.state.pending = []; await this.saveChain(client, root.id, root.state);
         await this.append(client, String(room.id), 'system', 'System', `Run failed: ${code}.`, {runId: String(queued.id)});
         return null;
+      }
+      const expiredTask=(await client.query<{id:string}>("SELECT t.id FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE a.root_run_id=$1 AND t.start_by<=clock_timestamp()",[queued.id])).rows[0];
+      if(expiredTask) {
+        await client.query("UPDATE runs SET status='cancelled',error_code='start_window_expired',finished_at=now() WHERE id=$1",[queued.id]);
+        await client.query("UPDATE tasks SET state='missed',reason='start_window_expired',active=false,updated_at=now() WHERE id=$1",[expiredTask.id]);
+        await client.query("INSERT INTO task_events(task_id,type,detail) VALUES ($1,'missed','{\"reason\":\"start_window_expired\"}')",[expiredTask.id]);
+        root.state.status='stopped';root.state.reason='start_window_expired';await this.saveChain(client,root.id,root.state);return null;
       }
       const result = await client.query<Row>(`UPDATE runs SET status='running',fencing_token=fencing_token+1,lease_expires_at=now()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=now(),reserved_cost_usd=$6,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id)]);
       await client.query('UPDATE rooms SET summary=$2,summary_upto_seq=$3 WHERE id=$1', [room.id, context.summary ? JSON.stringify(context.summary) : null, context.summary ? context.uptoSeq : null]);
@@ -391,6 +408,7 @@ export class RoomStore {
       const expiredRooms = await client.query<{id: string}>(`SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND EXISTS (SELECT 1 FROM runs a WHERE a.room_id=r.id AND a.status='running' AND a.lease_expires_at<=now()) FOR UPDATE OF r SKIP LOCKED`, [this.ownerId]);
       let count = 0;
       for (const room of expiredRooms.rows) {
+        await this.room(client,room.id,true);
         const expired = await client.query<Row>("UPDATE runs SET status='interrupted',error_code='lease_expired',finished_at=now() WHERE room_id=$1 AND status='running' AND lease_expires_at<=now() RETURNING *", [room.id]);
         for (const run of expired.rows) {
           count++;
