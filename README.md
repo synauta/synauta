@@ -69,10 +69,10 @@ The server, web interface, runner, built-in ACP integration and combined npm con
 
 Starting with **`synauta@0.1.0-rc.1`**, the npm package uses **AGPL-3.0-only** because it includes the runner and built-in ACP integration. `0.1.0-alpha.1` remains Apache-2.0; `0.0.0-stage` had no declared license. Apache components inside the new package retain their own license and are listed in [NOTICE](NOTICE). See [CHANGELOG](CHANGELOG.md) for the transition and upgrade details.
 
-The owner confirmed the package map on 2026-12-02. The 0.1.0 source retains that confirmed license map, including the Hermes preset accepted by the owner. Published artifact status is recorded in the inventory. External contributions are blocked by the [CLA gate](docs/contributing/cla.md) until a reviewed agreement and verified signing process are enabled.
+The owner confirmed the package map on 2026-12-02. The current source retains that confirmed license map, including the Hermes preset accepted by the owner. Published artifact status is recorded in the inventory. External contributions are blocked by the [CLA gate](docs/contributing/cla.md) until a reviewed agreement and verified signing process are enabled.
 
 For remote browser access, configure [GitHub owner login](docs/remote-authentication.md). Normal mobile browsers are supported; passkeys, installation prompts and Web Push have been removed.
 
-## In development: 0.2 M1
+## Trial candidate: 0.2 M1
 
-The reviewed [0.2 plan](docs/specs/v0.2-plan.md) has four milestones: scheduled room tasks, task handoff, work status and agent artifacts. [Room tasks and schedules](docs/room-tasks.md) describes the M1 candidate. It uses existing agents and defaults to a 24-hour offline wait. The released product remains 0.1.0 until a reviewed candidate is published and deployed.
+The reviewed [0.2 plan](docs/specs/v0.2-plan.md) has four milestones: scheduled room tasks, task handoff, work status and agent artifacts. [Room tasks and schedules](docs/room-tasks.md) describes the M1 candidate. It uses existing agents and defaults to a 24-hour offline wait. The server trial candidate is `0.2.0-alpha.1`; it does not claim the full 0.2 release. Existing npm `synauta@0.1.0` connectors remain compatible. No reinstall or re-pairing is required. Artifact publication is recorded separately in the [inventory](docs/packages-and-releases.md).

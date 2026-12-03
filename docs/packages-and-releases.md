@@ -33,19 +33,19 @@ The table below describes **this source checkout**, publication is recorded sepa
 <!-- source-packages:start -->
 | Directory | Package | Source version | License | Distribution |
 | --- | --- | --- | --- | --- |
-| `.` | `synauta` | `0.1.0` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
-| `apps/server` | `@synauta/server` | `0.1.0` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `apps/web` | `@synauta/web` | `0.1.0` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `packages/runner` | `@synauta/runner` | `0.1.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/acp` | `@synauta/acp` | `0.1.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/cli` | `@synauta/rooms-cli` | `0.1.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/contracts` | `@synauta/contracts` | `0.1.0` | `Apache-2.0` | Included in npm connector; not published separately to npm |
+| `.` | `synauta` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
+| `apps/server` | `@synauta/server` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `apps/web` | `@synauta/web` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `packages/runner` | `@synauta/runner` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/acp` | `@synauta/acp` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/cli` | `@synauta/rooms-cli` | `0.2.0-alpha.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/contracts` | `@synauta/contracts` | `0.2.0-alpha.1` | `Apache-2.0` | Included in npm connector; not published separately to npm |
 | `src/synauta` | `synauta (Python)` | `0.1.0a1` | `Apache-2.0` | Separate legacy PyPI utility; no Rooms or ACP |
 <!-- source-packages:end -->
 
-Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in the Hermes milestone.
+Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in the M1 trial candidate.
 
-## Published artifacts and formal release target
+## Published artifacts and trial release target
 
 Registry and GitHub snapshot checked on **2026-12-02**. This is a dated record; check the linked registry/release before installation.
 
@@ -58,13 +58,15 @@ Registry and GitHub snapshot checked on **2026-12-02**. This is a dated record; 
 
 Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
 
+The current source candidate is **0.2.0-alpha.1**, implementing M1 scheduled room tasks only. Its server image uses `server-v0.2.0-alpha.1`. This server-only rollout does not publish a new npm connector: the published `0.1.0` client remains compatible with the unchanged v1 protocol. A source version is not evidence of registry publication. M2–M4 and the owner real-agent scheduling trial remain pending.
+
 ## One product version from 0.1.0-rc.3 onward
 
 All six product workspace packages, the root connector version, CLI `--version`, authenticated server status, ACP client identity and room MCP identity use the same version. The combined npm artifact uses that version. The server keeps the recognizable tag prefix: connector `0.1.0-rc.3` pairs with `server-v0.1.0-rc.3`; formal `0.1.0` pairs with `server-v0.1.0`.
 
 These prefixes identify artifacts, not different products. The external connection API remains `v1`; an API protocol version is independent of the product release version. The private operations repository records deployments by commit and public artifact digest, without its own product SemVer. The legacy Python utility stays at `0.1.0a1` until it receives a separately reviewed change.
 
-Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [v0.2 roadmap](roadmap.md) is future work, not part of this release's completion claim.
+Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [v0.2 roadmap](roadmap.md) separates the M1 trial from M2–M4; the alpha is not a completed 0.2 release.
 
 ## Historical npm licensing
 
