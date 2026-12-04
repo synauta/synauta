@@ -2,7 +2,7 @@
 
 ## 0.2.0 — 2026-12-04
 
-Stable release preparation for the accepted M1–M4 scope. Publication is tracked in [release verification](docs/verification/v0.2.0-release.md).
+Stable release of the accepted M1–M4 scope. Distribution completion is tracked in [release verification](docs/verification/v0.2.0-release.md).
 
 - Deliver once/daily/weekly room tasks, multi-agent recipient selection and the default 24-hour offline wait.
 - Deliver bounded structured task handoffs, explicit public work status and agent-published report attachments, verified with existing Claude Code and Codex agents.
