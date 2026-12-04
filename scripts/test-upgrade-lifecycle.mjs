@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Installed CLI lifecycle tests. Package/service commands are recorded fakes;
+// no real service, user installation, agent or model is changed.
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {mkdir,writeFile,readFile,rm,readdir} from 'node:fs/promises';
+import {dirname,join,basename} from 'node:path';
+const exec=promisify(execFile);
+export async function testUpgradeLifecycle(cli,root) {
+  const home=join(root,'upgrade-home'),bin=join(home,'bin'),state=join(home,'state'),log=join(home,'commands.jsonl');
+  await mkdir(bin,{recursive:true});await mkdir(state,{mode:0o700});
+  const fake=`#!${process.execPath}
+import {appendFileSync,existsSync,writeFileSync} from 'node:fs';
+import {basename} from 'node:path';
+const name=basename(process.argv[1]),args=process.argv.slice(2);
+appendFileSync(process.env.FIXTURE_LOG,JSON.stringify({name,args})+'\\n');
+if(name==='npm'){if(args.includes('prefix')){process.stdout.write(process.env.FIXTURE_PREFIX+'\\n');process.exit(0);}if(process.env.FIXTURE_PACKAGE_FAIL)process.exit(7);process.exit(0);}
+if(args.includes('print') || args.includes('is-active')){
+ if(!process.env.FIXTURE_RUNNING)process.exit(3);
+ process.stdout.write('fixture = {\\n  pid = '+process.env.FIXTURE_PID+'\\n}\\n');process.exit(0);
+}
+if((args.includes('bootstrap') || args.includes('enable')) && process.env.FIXTURE_START_FAIL && !existsSync(process.env.FIXTURE_START_FAIL)){
+ writeFileSync(process.env.FIXTURE_START_FAIL,'failed once');process.exit(8);
+}
+`;
+  for(const name of ['npm','launchctl','systemctl'])await writeFile(join(bin,name),fake,{mode:0o700});
+  const env={...process.env,HOME:home,PATH:bin+':'+process.env.PATH,SYNAUTA_UPDATE_CHECK:'0',FIXTURE_LOG:log,FIXTURE_PID:String(process.pid),FIXTURE_PREFIX:dirname(dirname(cli))};
+  const run=(args,extra={})=>exec(cli,args,{env:{...env,...extra},timeout:45000});
+  const config=join(home,'acp.json'),connection=join(home,'connection.json'),id='11111111-1111-4111-8111-111111111111';
+  await writeFile(connection,JSON.stringify({server:'http://127.0.0.1:1',credentialFile:'unused',stateDirectory:state,instances:[{id}]}),{mode:0o600});
+  await writeFile(config,JSON.stringify({connectionFile:connection,agents:[{instanceId:id,command:process.execPath,args:[],cwd:home}]}),{mode:0o600});
+  await run(['runner','upgrade']);assert.equal(await readFile(log,'utf8').catch(()=>''),'');
+  const startFail=join(home,'start-failed');
+  await assert.rejects(run(['runner','service','install','--config',config,'--yes'],{FIXTURE_START_FAIL:startFail}));
+  // Retry must reuse verified owned files, rather than fail with EEXIST.
+  await run(['runner','service','install','--config',config,'--yes'],{FIXTURE_START_FAIL:startFail});
+  const record=JSON.parse(await readFile(join(home,'.local/state/synauta/services',(await readdir(join(home,'.local/state/synauta/services')))[0]),'utf8'));
+  assert.equal(record.cli,cli);assert.equal(record.method,'npm');
+  if(process.platform==='darwin')await exec('/usr/bin/plutil',['-lint',record.unit]);
+  const before=await readFile(config,'utf8');
+  let busy=false;
+  const acknowledger=setInterval(async()=>{
+    if(busy)return;busy=true;
+    try{const request=JSON.parse(await readFile(join(state,'upgrade-request'),'utf8'));await writeFile(join(state,'activity.json'),JSON.stringify({pid:process.pid,at:new Date().toISOString(),status:'paused',request:request.token}),{mode:0o600});}catch{}finally{busy=false;}
+  },25);
+  try {
+    await writeFile(log,'');
+    await assert.rejects(run(['runner','upgrade','--yes'],{FIXTURE_RUNNING:'1',FIXTURE_PREFIX:home}),/different installation/);
+    const mismatch=(await readFile(log,'utf8')).trim().split('\n').map(JSON.parse);
+    assert.equal(mismatch.length,1);assert.deepEqual(mismatch[0].args,['prefix','--global']);
+    await writeFile(log,'');
+    await assert.rejects(run(['runner','upgrade','--yes'],{FIXTURE_RUNNING:'1',FIXTURE_PACKAGE_FAIL:'1'}));
+    assert.equal(await readFile(join(state,'upgrade-request'),'utf8').catch(()=>null),null);
+    const failed=(await readFile(log,'utf8')).trim().split('\n').map(JSON.parse);
+    assert.equal(failed.some(c=>c.args.includes('bootout') || c.args.includes('stop')),false);
+    await writeFile(log,'');
+    const result=await run(['runner','upgrade','--yes'],{FIXTURE_RUNNING:'1'});
+    assert.match(result.stdout,/1 running owned services were restarted/);
+    assert.equal(await readFile(config,'utf8'),before);
+    const calls=(await readFile(log,'utf8')).trim().split('\n').map(JSON.parse);
+    const packageIndex=calls.findIndex(c=>c.name==='npm' && c.args.includes('install'));assert.deepEqual(calls[packageIndex].args,['install','-g','synauta@latest']);
+    assert.ok(calls.findIndex(c=>c.args.includes('bootout') || c.args.includes('stop'))>packageIndex);
+    const stopped=await run(['runner','upgrade','--yes']);assert.match(stopped.stdout,/0 running owned services/);
+  } finally {clearInterval(acknowledger);while(busy)await new Promise(resolve=>setTimeout(resolve,20));await rm(home,{recursive:true,force:true});}
+  console.info(`Installed CLI upgrade lifecycle passed (${basename(dirname(cli))}; simulated ${process.platform} service manager).`);
+}

@@ -47,10 +47,12 @@ services:
     environment:
       <<: *app-env
       OWNER_TOKEN_FILE: /run/secrets/owner-token
+      SYNAUTA_UPDATE_CHECK: "${SYNAUTA_UPDATE_CHECK:-1}"
+      SYNAUTA_UPDATE_CACHE_DIR: /var/lib/synauta/updates
       ATTACHMENTS_DIR: /var/lib/synauta/attachments
       AUTH_CONFIG_FILE: "${AUTH_CONFIG_FILE:-}"
       PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://127.0.0.1:18790}"
-    volumes: [./.local/auth:/run/synauta-auth:ro, ./.local/attachments:/var/lib/synauta/attachments:rw]
+    volumes: [./.local/auth:/run/synauta-auth:ro, ./.local/attachments:/var/lib/synauta/attachments:rw, ./.local/updates:/var/lib/synauta/updates:rw]
     secrets: [database-password, owner-token]
     ports: ["127.0.0.1:${SYNAUTA_PORT:-18790}:18790"]
     depends_on:

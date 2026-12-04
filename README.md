@@ -82,3 +82,7 @@ The reviewed [0.2 plan](docs/specs/v0.2-plan.md) has four milestones: scheduled 
 ### Complete v0.2 trial
 
 The owner accepted scheduled execution and the combined handoff/progress/artifact trial. See the [workflow guide](docs/tasks-and-collaboration.md), [acceptance record](docs/verification/v0.2-acceptance.md) and [release verification](docs/verification/v0.2.0-release.md). Existing agent accounts, capabilities and permissions remain with their own systems.
+
+## Versions and updates
+
+Open **Settings · About** for web/server build information and **Agents & connections → Connections** for each running connector. Use `synauta --version` for the installed CLI and `synauta runner upgrade` to preview the appropriate manual upgrade. See [upgrade instructions](docs/upgrading.md). Installing a package alone does not replace a running connector.

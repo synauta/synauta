@@ -33,3 +33,7 @@ Owner commands include `synauta rooms --help` and `synauta runner list`, `create
 Starting with `synauta@0.1.0-rc.1`, the combined npm package uses AGPL-3.0-only because it contains the runner implementation and built-in ACP integration, in addition to the CLI and protocol schemas. It does not contain the server or web application. `runtime/contracts` and the retained legacy configuration files remain Apache-2.0. See the per-runtime `LICENSE` files, `LICENSES/`, `NOTICE` and the [package mapping](https://github.com/synauta/synauta/blob/main/docs/adr/0007-licensing.md).
 
 `SOURCE.md` identifies the exact source revision and provides its download and build instructions. A candidate built from a modified checkout is explicitly marked unpublished; rebuild from the approved clean commit before distribution. The owner confirmed the license mapping. See `CHANGELOG.md` for the transition from the Apache-2.0 configuration alpha and `NOTICE` for retained Apache components.
+
+## Version and upgrade status
+
+`synauta --version` prints the installed CLI build. The web app separately reports each running connector. Use `synauta runner upgrade` to preview your package-manager command; `--yes` applies it explicitly. Restart foreground connections with the saved config when idle. [Full upgrade guide](https://github.com/synauta/synauta/blob/main/docs/upgrading.md).

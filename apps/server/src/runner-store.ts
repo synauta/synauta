@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { WorkReport, publicWorkSummary } from '@synauta/contracts';
+import { RUNNER_POLICY, RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary } from '@synauta/contracts';
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -21,8 +21,9 @@ const digest = (text: string) =>
   createHash('sha256').update(text).digest('hex');
 const iso = (value: unknown) =>
   value instanceof Date ? value.toISOString() : String(value);
-function view(r: Row) {
+function view(r: Row, includeSoftware = false) {
   return RunnerView.parse({
+    ...(includeSoftware ? {software:r.software ?? null,versionStatus:runnerCompatibility(r.software ? RunnerSoftware.parse(r.software) : null)} : {}),
     id: r.id,
     name: r.name,
     status: r.status,
@@ -75,7 +76,7 @@ export class RunnerStore {
         'SELECT * FROM runners WHERE owner_id=$1 ORDER BY name,id',
         [this.store.ownerId],
       )
-    ).rows.map(view);
+    ).rows.map(row => view(row, true));
   }
   async create(name: string) {
     const credential = randomBytes(32).toString('hex');
@@ -114,6 +115,11 @@ export class RunnerStore {
     });
   }
   async register(id: string, input: z.infer<typeof RunnerRegister>) {
+    const compatibility = runnerCompatibility(input.software);
+    if (input.protocol !== 'v1' || compatibility.status === 'unsupported') {
+      await this.store.pool.query("UPDATE runners SET software=$2,last_heartbeat=NULL WHERE id=$1 AND owner_id=$3", [id, JSON.stringify(input.software ?? null), this.store.ownerId]);
+      throw new DomainError('runner_unsupported', 409, {minimumVersion:RUNNER_POLICY.minimumVersion, protocol:RUNNER_POLICY.protocol, message:compatibility.status==='unsupported'?compatibility.message:'Unsupported runner protocol. Run synauta runner upgrade, then restart the connector.'});
+    }
     const instances = (await this.store.listModels()).filter(
       (m) => m.executionTarget === 'runner:' + id,
     );
@@ -143,19 +149,21 @@ export class RunnerStore {
       throw new DomainError('duplicate_instance');
     const row = (
       await this.store.pool.query<Row>(
-        "UPDATE runners SET instances=$2,repository_bindings=$3,features=$4,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
+        "UPDATE runners SET instances=$2,repository_bindings=$3,features=$4,software=$5,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
         [
           id,
           JSON.stringify(input.instances),
           JSON.stringify(input.repositoryBindings),
           JSON.stringify((input.features ?? [])),
+          JSON.stringify(input.software ?? null),
         ],
       )
     ).rows[0];
     if (!row) throw new DomainError('unauthorized', 401);
     return {
       ...(input.features ? {features:WorkFeatures.parse(row.features)} : {}),
-      runner: view(row),
+      ...(input.software ? {compatibility} : {}),
+      runner: view(row, Boolean(input.software)),
       instances: instances.filter((i) =>
         input.instances.some((a) => a.id === i.id),
       ),
@@ -184,11 +192,12 @@ export class RunnerStore {
     return row;
   }
   async control(id: string, input: z.infer<typeof Heartbeat>) {
+    if (runnerCompatibility(input.software).status === 'unsupported') throw new DomainError('runner_unsupported',409,{minimumVersion:RUNNER_POLICY.minimumVersion,protocol:RUNNER_POLICY.protocol,message:runnerCompatibility(input.software).message});
     if (input.runnerId !== id) throw new DomainError('runner_mismatch', 403);
     return this.transaction(async (client) => {
       await client.query(
-        "UPDATE runners SET last_heartbeat=now() WHERE id=$1 AND status='active'",
-        [id],
+        "UPDATE runners SET last_heartbeat=now(),software=CASE WHEN $2::jsonb IS NULL THEN software ELSE $2::jsonb END WHERE id=$1 AND status='active'",
+        [id, input.software ? JSON.stringify(input.software) : null],
       );
       const cancellations: string[] = [];
       const leases: {

@@ -28,3 +28,7 @@ transcripts/
 .codex/
 .npmrc
 .pnpm-store/
+
+# Generated once per build, embedded in all product artifacts.
+packages/contracts/src/build-info.ts
+js/build-info.mjs

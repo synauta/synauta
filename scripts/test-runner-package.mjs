@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { packageRunner } from './package-runner.mjs';
 import { version } from '../js/index.mjs';
+import { BUILD_INFO, RUNNER_POLICY } from '../packages/contracts/dist/index.js';
+import {testUpgradeLifecycle} from './test-upgrade-lifecycle.mjs';
 import { supportedNodeRange } from '../js/node-support.mjs';
 const exec = promisify(execFile);
 const root = await mkdtemp(join(tmpdir(), 'synauta-package-'));
@@ -67,6 +69,7 @@ try {
   await mkdir(prefix);
   await run('npm', [
     'install',
+    '--global',
     '--prefix',
     prefix,
     '--ignore-scripts',
@@ -75,7 +78,7 @@ try {
     '--registry=https://registry.npmjs.org',
     artifacts[0].path,
   ]);
-  const installed = join(prefix, 'node_modules', 'synauta');
+  const installed = join(prefix, 'lib', 'node_modules', 'synauta');
   for (const file of ['README.md', 'CHANGELOG.md']) {
     const body = await readFile(join(installed, file), 'utf8');
     assert.match(body, /synauta@0\.1\.0-rc\.1/);
@@ -90,11 +93,16 @@ try {
     assert.ok((await readFile(join(installed, 'runtime', unit, 'NOTICE'), 'utf8')).includes('Apache-2.0'));
   }
   assert.match(await readFile(join(installed, 'SOURCE.md'), 'utf8'), /Source revision: [a-f0-9]{40}/);
-  const cli = join(prefix, 'node_modules', '.bin', 'synauta');
+  const cli = join(prefix, 'bin', 'synauta');
   assert.equal(
-    (await run(cli, ['--version'], { cwd: root })).trim(),
-    version,
+    await run(cli, ['--version'], { cwd: root }),
+    version + '\n',
   );
+  assert.equal(await run(cli, ['runner', '--version'], {cwd:root}), version+'\n');
+  const details=await run(cli,['version'],{cwd:root});
+  assert.ok(details.includes(`Commit: ${BUILD_INFO.commit}`));
+  assert.ok(details.includes(`Built: ${BUILD_INFO.buildTime}`));
+  assert.ok(details.includes(`Runner protocol: v${RUNNER_POLICY.protocol.min}–v${RUNNER_POLICY.protocol.max}`));
   assert.match(
     await run(cli, ['runner', '--help'], { cwd: root }),
     /runner list/,
@@ -120,6 +128,7 @@ for await (const line of createInterface({input:process.stdin})) {
   await writeFile(acpConfig, JSON.stringify({connectionFile:'connection.json',agents:[{instanceId,command:process.execPath,args:[acpFixture],cwd:root}]}), {mode:0o600});
   const report=JSON.parse(await run(cli,['acp','check','--config',acpConfig],{cwd:root}));
   assert.equal(report[0].agent.name,'Installed ACP fixture');
+  await testUpgradeLifecycle(cli,root);
   const project = join(root, 'legacy');
   await run(cli, ['init', project, '--name', 'package-test']);
   assert.match(

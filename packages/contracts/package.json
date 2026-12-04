@@ -1,6 +1,6 @@
 {
   "name": "@synauta/contracts",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "files": [
@@ -16,10 +16,14 @@
     "./defaults": {
       "types": "./dist/defaults.d.ts",
       "default": "./dist/defaults.js"
+    },
+    "./updates": {
+      "types": "./dist/updates.d.ts",
+      "default": "./dist/updates.js"
     }
   },
   "scripts": {
-    "build": "tsc -b"
+    "build": "node ../../scripts/build-info.mjs && tsc -b"
   },
   "dependencies": {
     "@hono/zod-openapi": "1.6.3",

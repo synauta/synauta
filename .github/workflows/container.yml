@@ -73,7 +73,7 @@ jobs:
           const manifest=await fetch(`https://ghcr.io/v2/${name}/manifests/${process.env.RELEASE_TAG}`,{method:'HEAD',headers:{authorization:`Bearer ${token}`,accept:'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json'},signal:AbortSignal.timeout(15000)});
           if(manifest.status!==404) throw new Error(manifest.ok?'Version already exists':'Cannot verify version availability');
           JS
-          docker buildx build --platform linux/amd64,linux/arm64 --push \
+          docker buildx build --build-arg "SYNAUTA_BUILD_COMMIT=$(git rev-parse HEAD)" --build-arg "SYNAUTA_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" --platform linux/amd64,linux/arm64 --push \
             --tag "$IMAGE:$RELEASE_TAG" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \

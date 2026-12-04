@@ -10,11 +10,12 @@ const help = `Synauta — shared rooms for people and their independent agents
 Usage:
   synauta acp setup --server URL --code CODE
   synauta acp check | connect --config FILE
-  synauta runner list | create | rotate | revoke [options]
+  synauta runner list | create | rotate | revoke | upgrade [options]
   synauta rooms --help
   synauta init [directory] [--name project-id] [--goal "Shared goal"]
   synauta validate [synauta.json] [--json]
   synauta --version
+  synauta version
 
 Runner and room commands require ${supportedNodeDescription}.
 ACP connections use your selected agent commands and their existing configuration.
@@ -27,7 +28,7 @@ if (args.length === 0 || command === '--help' || command === '-h')
 else if (command === '--version' && args.length === 1) console.log(version);
 else if (command === 'init' || command === 'validate')
   await import('./legacy-cli.mjs');
-else if (command === 'runner' || command === 'rooms' || command === 'acp') {
+else if (command === 'runner' || command === 'rooms' || command === 'acp' || command === 'version') {
   if (!supportsNodeVersion(process.versions.node)) {
     console.error(
       `synauta: runner and room commands require ${supportedNodeDescription}. Detected ${process.version}.`,

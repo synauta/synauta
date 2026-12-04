@@ -5,3 +5,4 @@ export * from './pairing.js';
 export * from './tasks.js';
 
 export * from './work.js';
+export * from './version.js';

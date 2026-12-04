@@ -19,10 +19,15 @@ import {
 } from '@synauta/contracts';
 import type { z } from 'zod';
 import type { Config } from './config.js';
+import {hostname, homedir} from 'node:os';
+import {UpdateChecker} from '@synauta/contracts/updates';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand} from '@synauta/contracts';
+import {activeUpgrade} from './upgrade-state.js';
+import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
 export class ProtocolError extends Error {
-  constructor(readonly status: number) {
-    super('Runner request rejected');
+  constructor(readonly status: number, message='Runner request rejected', readonly unsupported=false) {
+    super(message);
   }
 }
 export type AdapterResult = {
@@ -47,6 +52,16 @@ export interface Executor {
 }
 export class RunnerClient {
   private runnerId = '';
+  private reportsSoftware = false;
+  private software = RunnerSoftware.parse({version:BUILD_INFO.version,commit:BUILD_INFO.commit,buildTime:BUILD_INFO.buildTime,host:hostname().slice(0,253),protocol:RUNNER_POLICY.protocol,installMethod:currentInstallMethod()});
+  private readonly updates = new UpdateChecker(join(process.env.SYNAUTA_UPDATE_CACHE_DIR ?? join(homedir(),'.cache','synauta'),'npm.json'),'npm');
+  private nextUpdateCheck = 0;
+  private async updateNotice() {
+    if(Date.now()<this.nextUpdateCheck)return;
+    this.nextUpdateCheck=Date.now()+3600000;
+    const result=await this.updates.check();this.software.latestStable=result.latestVersion;
+    const notice=await this.updates.notice();if(notice)console.error(notice);
+  }
   private active: AbortController | undefined;
   private stopping = false;
   private readonly lifecycle = new AbortController();
@@ -110,7 +125,14 @@ export class RunnerClient {
         ? AbortSignal.any([signal, AbortSignal.timeout(35000)])
         : AbortSignal.timeout(35000),
     });
-    if (!response.ok) throw new ProtocolError(response.status);
+    if (!response.ok) {
+      const error=await response.json().catch(()=>null) as {error?:string;minimumVersion?:string;protocol?:{min:number;max:number}}|null;
+      if(error?.error==='runner_unsupported' && response.status===409){
+        const minimum=SoftwareVersion.safeParse(error.minimumVersion),protocol=ProtocolRange.safeParse(error.protocol);
+        throw new ProtocolError(409,`This server requires Synauta ${minimum.success?minimum.data:'a newer version'} and runner protocol ${protocol.success?'v'+protocol.data.min+'–v'+protocol.data.max:'supported by this server'}. Upgrade: ${upgradeCommand(currentInstallMethod())}. Restart the connector afterward.`,true);
+      }
+      throw new ProtocolError(response.status);
+    }
     return response.json() as Promise<unknown>;
   }
   private async retry(
@@ -148,13 +170,21 @@ export class RunnerClient {
         repositoryBindings: [],
     };
     let data:unknown;
-    try {data=await this.retry('/v1/runners/register',{...registration,...(features.length?{features}:{})});}
+    const withFeatures={...registration,...(features.length?{features}:{})};
+    try {data=await this.retry('/v1/runners/register',{...withFeatures,software:this.software});}
     catch(error) {
-      if(!features.length || !(error instanceof ProtocolError) || error.status!==400)throw error;
-      data=await this.retry('/v1/runners/register',registration);
+      if(!(error instanceof ProtocolError) || error.status!==400)throw error;
+      try {data=await this.retry('/v1/runners/register',withFeatures);}
+      catch(legacyError) {
+        if(!features.length || !(legacyError instanceof ProtocolError) || legacyError.status!==400)throw legacyError;
+        data=await this.retry('/v1/runners/register',registration);
+      }
     }
     const response=RunnerRegistered.parse(data);
     this.runnerId = response.runner.id;
+    this.reportsSoftware = Boolean(response.runner.software);
+    if(response.compatibility?.status==='update_available')void this.updates.claimNotice().then(show=>{if(show)console.error(response.compatibility!.message);});
+    void this.updateNotice();
     for (const instance of response.instances) {
       if (instance.adapter !== 'external-agent' || !this.config.instances.some(i => i.id === instance.id))
         throw new Error('External agent registration differs from server');
@@ -231,6 +261,7 @@ export class RunnerClient {
       heartbeatBusy = true;
       void this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
         runnerId: this.runnerId,
+        ...(this.reportsSoftware?{software:this.software}:{}),
         leases: [fences],
       })
         .then(apply)
@@ -333,10 +364,17 @@ export class RunnerClient {
     await writeFile(path, 'null\n', { mode: 0o600 });
     return true;
   }
+  async activity(status:string,request?:string) {
+    await mkdir(this.config.stateDirectory,{recursive:true,mode:0o700});
+    const file=join(this.config.stateDirectory,'activity.json');await writeFile(file+'.tmp',JSON.stringify({status,pid:process.pid,version:BUILD_INFO.version,request,at:new Date().toISOString()}),{mode:0o600});await rename(file+'.tmp',file);
+  }
   async run() {
     let registered = false;
     while (!this.stopping) {
       try {
+        const pause=await activeUpgrade(this.config.stateDirectory);
+        if(pause){await this.activity('paused',pause.token);await new Promise(resolve=>setTimeout(resolve,500));continue;}
+        await this.activity('running');
         if (!registered) {
           await this.register();
           registered = true;
@@ -344,11 +382,13 @@ export class RunnerClient {
         await this.recover();
         await this.request(
           '/v1/runners/' + this.runnerId + '/heartbeat',
-          { runnerId: this.runnerId, leases: [] },
+          { runnerId: this.runnerId, leases: [], ...(this.reportsSoftware?{software:this.software}:{}) },
           this.lifecycle.signal,
         );
+        void this.updateNotice();
         if (!this.stopping) await this.once(20);
-      } catch {
+      } catch(error) {
+        if(error instanceof ProtocolError && error.unsupported){this.stop();throw error;}
         if (this.stopping) break;
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
