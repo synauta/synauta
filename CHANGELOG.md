@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0-rc.3 — 2026-12-04
+
+Server release candidate for task trial feedback. Publication and deployment remain separate. Existing v1 connectors support direct scheduled recipient selection; the npm 0.2.0-rc.1 connector remains compatible with M2–M4, and no re-pairing is required.
+
+- Recover live room messages after silent connection stalls, network or tab restoration, and closing task details.
+- Let owners select one, several or all current room participants for a task. Save the recipient list, wait for all selected connections before starting, and deliver through one ordered bounded chain. Owner-selected recipients work in Human-led rooms; agent invitations still require Collaborative mode.
+- Group task replies into expandable discussions ordered by latest activity; preserve late-result warnings, render Markdown in a wider detail view, and link back to room messages.
+- Clarify scheduled time versus the offline waiting deadline and show named participants in execution order.
+- Align source package and runtime versions. Licenses, the legacy Python utility and already-published npm versions remain unchanged.
+
 ## 0.2.0-rc.2 — 2026-12-03
 
 Server release candidate for the account experience update. Publication and deployment are recorded separately. The existing npm 0.2.0-rc.1 connector remains compatible; this change requires no connector upgrade.
