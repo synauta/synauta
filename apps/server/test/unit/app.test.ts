@@ -12,7 +12,7 @@ describe('foundation HTTP boundary', () => {
       expect((await app.request(path)).status).toBe(401);
       expect((await app.request(path, {headers: {authorization: 'Bearer wrong'}})).status).toBe(401);
     }
-    expect(await (await app.request('/v1/status', {headers: auth})).json()).toEqual({apiVersion: 'v1', version: '0.2.0-rc.3', milestone: 'external-agents'});
+    expect(await (await app.request('/v1/status', {headers: auth})).json()).toEqual({apiVersion: 'v1', version: '0.2.0-rc.4', milestone: 'external-agents'});
     expect((await app.request('/v1/runs/claim', {method: 'POST', headers: auth})).status).toBe(404);
   });
   it('generates OpenAPI from the runtime schemas, without advertising future routes', async () => {

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-rc.4 — 2026-12-04
+
+Server release candidate for the task selector layout repair. Publication and deployment are recorded separately. No new npm connector or agent re-pairing is required.
+
+- Keep task checkboxes beside readable participant names, with compact selected rows and wrapping long names.
+- Apply the same checkbox sizing and text correction to weekdays, references and request confirmation. Preserve selection and execution logic.
+- Align source package/runtime versions and inventory; licenses and already-published npm versions are unchanged.
+
 ## 0.2.0-rc.3 — 2026-12-04
 
 Server release candidate for task trial feedback. Publication and deployment remain separate. Existing v1 connectors support direct scheduled recipient selection; the npm 0.2.0-rc.1 connector remains compatible with M2–M4, and no re-pairing is required.

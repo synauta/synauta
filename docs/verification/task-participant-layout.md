@@ -1,6 +1,6 @@
 # Task participant selector layout verification
 
-Date: 2026-12-04. This is a presentation repair following the hosted 0.2.0-rc.3 trial. Publication and deployment are separate owner decisions.
+Date: 2026-12-04. This is a presentation repair following the hosted 0.2.0-rc.3 trial. The owner authorized merge and deployment on 2026-12-04. Source manifests, runtime identities, shrinkwrap and inventory now target server-v0.2.0-rc.4; the published npm connector remains 0.2.0-rc.1. Activation must still be verified separately.
 
 ## Problem and change
 
