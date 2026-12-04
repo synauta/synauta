@@ -6,9 +6,9 @@ Updated 2026-12-04. Synauta coordinates people and independently operated agents
 
 Existing-agent rooms, guided Codex/Claude Code/Hermes connections, shared messages/attachments and bounded collaboration were accepted and published. See [release evidence](verification/v0.1.0-release.md).
 
-## v0.2 accepted; stable publication in progress
+## v0.2 released
 
-The owner accepted scheduled multi-agent execution and the combined M2-M4 trial, then authorized stable publication. See [acceptance](verification/v0.2-acceptance.md), [checklist](verification/v0.2-release-checklist.md) and dated [publication ledger](verification/v0.2.0-release.md).
+The owner accepted scheduled multi-agent execution and the combined M2-M4 trial, then authorized stable publication. npm latest, the server image and Homebrew now distribute 0.2.0; clean installation and hosted preservation checks passed. See [acceptance](verification/v0.2-acceptance.md), [checklist](verification/v0.2-release-checklist.md) and dated [publication ledger](verification/v0.2.0-release.md).
 
 | Milestone | Delivered capability |
 | --- | --- |
