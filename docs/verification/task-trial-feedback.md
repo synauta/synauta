@@ -10,6 +10,7 @@ The owner reported that a scheduled reply became visible only after a page reloa
 - Multi-recipient requests wait outside the FIFO until all selected connections are available, then use one ordered existing chain. Skip applies to the whole occurrence. Human-led permits direct owner selection of multiple participants and still rejects agent invitations.
 - Room history identifies task messages without changing their storage or context. Expandable task cards sort by latest activity, so a completed reply stays visible after intervening discussion. Late-reply warnings remain visible.
 - Task details render safe Markdown, display recipient names and both timing meanings, and link back to the associated room messages.
+- Schedule creation explains the preview prerequisite beside the controls and submit button. Confirmation remains disabled until an upcoming run is previewed; time changes and preview retries clear confirmation. Empty or failed previews cannot enable submission.
 
 ## Validation
 
@@ -18,6 +19,10 @@ The owner reported that a scheduled reply became visible only after a page reloa
 - 113 database tests passed against an isolated PostgreSQL database. New coverage includes concurrent fan-out admission, partial/first-recipient failure, cancellation, fixed recipients, invalid cross-room recipients, retry, offline waiting without FIFO blockage, and task messages arriving over an already-open HTTP SSE stream.
 - Browser verification used only synthetic participants in an isolated local room. Selecting all in Human-led produced exactly two formatted replies. The task detail showed both, and View in room returned to and expanded the matching discussion without a page reload. Collapse retained the reply count and latest respondent.
 - Independent GPT-6.1 Sol review found two presentation regressions (old-position task grouping and missing late-result warnings). Both were corrected with regression coverage; re-review reported no remaining actionable findings.
+
+## Schedule form follow-up
+
+The owner reported that Create schedule stayed disabled. Read-only inspection of the live rc.2 form confirmed that confirmation was checked but no timing preview existed. The missing prerequisite was not explained. A synthetic Chrome browser check now verified two selected recipients, the initial prerequisite guidance, successful preview and confirmation enabling Create schedule, invalid-timezone preview failure clearing confirmation and blocking submission, then corrected preview and successful creation of a daily schedule. No production schedule was submitted. This follow-up also passed typecheck/build and lint; independent GPT-6.1 Sol review reported no actionable findings.
 
 ## Release and owner acceptance
 

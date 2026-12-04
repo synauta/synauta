@@ -8,6 +8,7 @@ Server release candidate for task trial feedback. Publication and deployment rem
 - Let owners select one, several or all current room participants for a task. Save the recipient list, wait for all selected connections before starting, and deliver through one ordered bounded chain. Owner-selected recipients work in Human-led rooms; agent invitations still require Collaborative mode.
 - Group task replies into expandable discussions ordered by latest activity; preserve late-result warnings, render Markdown in a wider detail view, and link back to room messages.
 - Clarify scheduled time versus the offline waiting deadline and show named participants in execution order.
+- Explain schedule creation prerequisites; require a successful timing preview before confirmation, and clear confirmation when timing changes or preview fails.
 - Align source package and runtime versions. Licenses, the legacy Python utility and already-published npm versions remain unchanged.
 
 ## 0.2.0-rc.2 — 2026-12-03
