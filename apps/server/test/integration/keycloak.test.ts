@@ -80,7 +80,36 @@ async function session(username: string, previous = '') {
   return {cookie: sessionCookie, origin, 'x-synauta-csrf': state.csrf};
 }
 
-it('renders provider-first sign-in and reopens the password alternative on a real validation error', async () => {
+async function themePage(realm: string) {
+  const start = await workspaces.app.request('/auth/github/start', {method: 'POST', headers: {origin}});
+  const authorize = new URL((await start.json() as {url: string}).url);
+  authorize.searchParams.delete('kc_idp_hint');
+  authorize.pathname = authorize.pathname.replace('/synauta-test/', `/${realm}/`);
+  const response = await fetch(authorize, {redirect: 'manual'});
+  expect(response.status).toBe(200);
+  return response.text();
+}
+
+it('defaults to provider-only UI without a password, registration or reset entry', async () => {
+  const html = await themePage('synauta-provider-test');
+  expect(html).toContain('id="social-github"'); expect(html).toContain('id="social-google"');
+  for (const hidden of ['id="kc-form-login"', 'id="password"', 'synauta-password', 'id="kc-registration"', 'reset-credentials', 'passwordVisibility.js'])
+    expect(html).not.toContain(hidden);
+});
+
+it('shows actionable guidance instead of a password fallback when no provider is available', async () => {
+  const html = await themePage('synauta-empty-test');
+  expect(html).toContain('No sign-in methods are available. Contact the service operator for help.');
+  expect(html).not.toContain('id="kc-form-login"'); expect(html).not.toContain('id="password"');
+});
+
+it('allows an explicitly configured password-only deployment', async () => {
+  const html = await themePage('synauta-password-only-test');
+  expect(html).toContain('id="kc-form-login"'); expect(html).toContain('id="password"');
+  expect(html).not.toContain('<details'); expect(html).not.toContain('id="kc-social-providers"');
+});
+
+it('supports an explicitly enabled password alternative and reopens it on a real validation error', async () => {
   const start = await workspaces.app.request('/auth/github/start', {method: 'POST', headers: {origin}});
   const authorize = new URL((await start.json() as {url: string}).url);
   authorize.searchParams.delete('kc_idp_hint');

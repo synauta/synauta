@@ -20,6 +20,20 @@ upstream template portions use Apache-2.0. See `synauta/NOTICE` and license file
    source. Include the same customization when reinstalling the theme.
 4. Configure Synauta's optional OIDC `accountUrl` as described in the
    [authentication guide](../docs/multi-user-authentication.md).
+5. Leave `passwordLoginEnabled=false` in `login/theme.properties` for a service
+   that uses GitHub and Google sign-in. The theme then omits the local username,
+   password, registration and password-reset entries, including when confirming
+   an existing account. If no provider is available, it shows operator-contact
+   guidance rather than exposing a password form.
+
+Self-hosted services that intentionally support local credentials can set
+`passwordLoginEnabled=true` in their deployed theme copy (or a child theme).
+That enables the password alternative, or a direct password form when there are
+no providers. The password belongs to the local identity account; it is never a
+GitHub or Google password. Provider sign-in does not create a local password.
+The operator must configure the corresponding Keycloak flows and account recovery.
+This property controls presentation, not server-side authentication policy: it
+does not delete credentials, change flows or prevent direct protocol requests.
 
 Use normal production theme caching. If your deployment requires recreating a
 shared identity container to add a mount, plan that restart for all affected
@@ -32,12 +46,23 @@ remove user identities, linked providers or application data.
 - **Account settings** opens the sign-in methods page from the workspace sidebar.
 - **Connect** starts the selected provider's authentication. Existing-account
   confirmation explains that rooms and agents remain in one account.
-- When asked to verify an existing account, the available provider buttons appear
-  before the optional password form, in both visual and keyboard order. The
-  password form opens automatically on password errors and remains directly
-  available on password-only installations.
+- When asked to verify an existing account, choose a provider already connected
+  to that account. The default theme does not ask for a Synauta password.
+- If the operator explicitly enables local passwords, the available provider
+  buttons precede the password alternative in visual and keyboard order. That
+  alternative opens automatically on password errors.
 - The account console lists connected and available sign-in methods. GitHub and
   Google both need to appear connected before testing each sign-in separately.
+
+Providers can use different email addresses. Sign into the existing Synauta
+account first, then connect the other provider through **Account settings**.
+Matching email addresses do not authorize automatic linking; the user must prove
+control of the accounts. Signing in separately with an unlinked provider can
+create another identity, subject to the service's admission policy. Connecting a
+provider does not merge two existing accounts or their workspaces. Synauta uses
+the identity service's stable account ID for workspace ownership, not an email
+address or the provider's username. Google-only users do not need a GitHub
+username or a local password.
 
 The theme changes presentation only. It preserves Keycloak form actions, flow
 tokens, error messages, provider URLs and account-linking verification. It does

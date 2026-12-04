@@ -2,11 +2,13 @@
 <#-- Adapted from Keycloak 26.8.0 (Apache-2.0); see ../NOTICE. -->
 <#import "template.ftl" as layout>
 <#import "passkeys.ftl" as passkeys>
-<@layout.registrationLayout displayMessage=!messagesPerField.existsError('username','password') displayInfo=realm.password && realm.registrationAllowed && !registrationDisabled??; section>
+<#assign passwordLoginEnabled = realm.password && (properties.passwordLoginEnabled!'false') == 'true'>
+<#assign hasProviders = social?? && social.providers?has_content>
+<@layout.registrationLayout displayMessage=!passwordLoginEnabled || !messagesPerField.existsError('username','password') displayInfo=passwordLoginEnabled && realm.registrationAllowed && !registrationDisabled??; section>
     <#if section = "header">
         ${msg("loginAccountTitle")}
     <#elseif section = "form">
-        <#if social?? && social.providers?has_content>
+        <#if hasProviders>
             <div id="kc-social-providers" class="${properties.kcFormSocialAccountSectionClass!}">
                 <p class="synauta-help">${msg("synautaProviderHelp")}</p>
 
@@ -28,10 +30,13 @@
                 </ul>
             </div>
         </#if>
+        <#if !hasProviders && !passwordLoginEnabled>
+            <p class="synauta-help" role="status">${msg("synautaNoSignInMethods")}</p>
+        </#if>
         <div id="kc-form">
           <div id="kc-form-wrapper">
-            <#if realm.password>
-                <#if social?? && social.providers?has_content>
+            <#if passwordLoginEnabled>
+                <#if hasProviders>
                   <details class="synauta-password" <#if messagesPerField.existsError('username','password')>open</#if>>
                     <summary>${msg("synautaPasswordOption")}</summary>
                     <p class="synauta-help">${msg("synautaPasswordHelp")}</p>
@@ -42,7 +47,7 @@
                             <label for="username" class="${properties.kcLabelClass!}"><#if !realm.loginWithEmailAllowed>${msg("username")}<#elseif !realm.registrationEmailAsUsername>${msg("usernameOrEmail")}<#else>${msg("email")}</#if></label>
 
                             <input id="username" class="${properties.kcInputClass!}" name="username" value="${(login.username!'')}"  type="text"
-                                   <#if !(social?? && social.providers?has_content)>autofocus</#if> autocomplete="${(enableWebAuthnConditionalUI?has_content)?then('username webauthn', 'username')}"
+                                   <#if !hasProviders>autofocus</#if> autocomplete="${(enableWebAuthnConditionalUI?has_content)?then('username webauthn', 'username')}"
                                    aria-invalid="<#if messagesPerField.existsError('username','password')>true</#if>"
                                    dir="ltr"
                             />
@@ -106,14 +111,16 @@
                           <input class="${properties.kcButtonClass!} ${properties.kcButtonPrimaryClass!} ${properties.kcButtonBlockClass!} ${properties.kcButtonLargeClass!}" name="login" id="kc-login" type="submit" value="${msg("doLogIn")}"/>
                       </div>
                 </form>
-                <#if social?? && social.providers?has_content></details></#if>
+                <#if hasProviders></details></#if>
             </#if>
             </div>
         </div>
-        <@passkeys.conditionalUIData />
-        <script type="module" src="${url.resourcesPath}/js/passwordVisibility.js"></script>
+        <#if passwordLoginEnabled>
+            <@passkeys.conditionalUIData />
+            <script type="module" src="${url.resourcesPath}/js/passwordVisibility.js"></script>
+        </#if>
     <#elseif section = "info" >
-        <#if realm.password && realm.registrationAllowed && !registrationDisabled??>
+        <#if passwordLoginEnabled && realm.registrationAllowed && !registrationDisabled??>
             <div id="kc-registration-container">
                 <div id="kc-registration">
                     <span>${msg("noAccount")} <a

@@ -83,9 +83,11 @@ link an identity by itself. Omit it for deployments without a personal account
 console. URLs with embedded credentials and non-HTTPS URLs are rejected.
 
 Use the optional [Synauta identity theme](../themes/README.md) to match the login
-and account console to the product. It puts provider sign-in first, retains
-password sign-in as an explicitly labeled alternative, and explains why an
-existing account must be verified when adding another provider. Keep the existing
+and account console to the product. It defaults to provider-only sign-in and
+explains why an existing account must be verified when adding another provider.
+Operators intentionally supporting local passwords can set
+`passwordLoginEnabled=true` in the deployed login theme to show that alternative.
+This controls presentation, not server-side credential verification. Keep the existing
 identity verification flow; installing a theme does not grant account roles,
 admit new users or automatically link matching email addresses.
 
