@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { RoomLimits, ScheduleView, TaskView } from '@synauta/contracts';
+import { RoomLimits, ScheduleView, TaskView, taskParticipantIds } from '@synauta/contracts';
 import type { Handoff, Message, ScheduleInput, TaskInput } from '@synauta/contracts';
 import { attachmentView, hydrateAttachments } from './attachments.js';
 import { ChainState } from './chains.js';
@@ -18,6 +18,18 @@ const scheduleView = (r: Row) => ScheduleView.parse({id:r.id,roomId:r.room_id,re
 const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND (q.status='running' OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;
 const advertisedSql = `p.enabled AND t.enabled AND t.adapter='external-agent' AND EXISTS (SELECT 1 FROM runners runner WHERE runner.id=$3 AND runner.owner_id=$1 AND runner.status='active' AND runner.last_heartbeat>clock_timestamp()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))`;
 const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND t.adapter='external-agent' AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
+
+// A fan-out starts only when every saved recipient is available. It then uses the
+// same ordered, bounded run chain as an owner-authored @all message.
+const allTargetsOnlineSql = `NOT EXISTS (
+  SELECT 1 FROM jsonb_array_elements_text(coalesce(task.request->'participantIds',jsonb_build_array(task.participant_id::text))) selected(id)
+  LEFT JOIN room_participants seat ON seat.id::text=selected.id AND seat.room_id=task.room_id
+  LEFT JOIN participant_templates template ON template.id=seat.template_id
+  LEFT JOIN runners connection ON 'runner:'||connection.id::text=template.execution_target
+  WHERE seat.enabled IS NOT TRUE OR template.enabled IS NOT TRUE OR template.adapter IS DISTINCT FROM 'external-agent'
+    OR connection.status IS DISTINCT FROM 'active' OR connection.last_heartbeat IS NULL
+    OR connection.last_heartbeat<=clock_timestamp()-interval '45 seconds'
+    OR NOT (connection.instances @> jsonb_build_array(jsonb_build_object('id',template.id))))`;
 
 /** Uses RoomStore's room locks, transcript, enqueue, chain and fencing pipeline. */
 export class TaskStore {
@@ -108,8 +120,13 @@ export class TaskStore {
   private async target(c: PoolClient, roomId: string, participantId: string) {
     return (await c.query<Row>(targetSql,[participantId,roomId])).rows[0];
   }
+  private async targets(c: PoolClient, roomId: string, request: TaskInput) {
+    return Promise.all(taskParticipantIds(request).map(id=>this.target(c,roomId,id)));
+  }
   private async validate(c: PoolClient, roomId: string, request: TaskInput) {
-    if (!(await this.target(c,roomId,request.participantId))?.valid) throw new DomainError('task_target_unavailable',409);
+    const ids=taskParticipantIds(request);
+    if(ids[0]!==request.participantId || new Set(ids).size!==ids.length || ids.length>16) throw new DomainError('invalid_task_participants');
+    if ((await this.targets(c,roomId,request)).some(target=>!target?.valid)) throw new DomainError('task_target_unavailable',409);
     if (request.messageIds.length && (await c.query('SELECT id FROM messages WHERE room_id=$1 AND id=ANY($2::uuid[])',[roomId,request.messageIds])).rowCount!==request.messageIds.length) throw new DomainError('task_reference_unavailable',409);
     if (request.attachmentIds.length && (await c.query("SELECT id FROM attachments WHERE owner_id=$1 AND room_id=$2 AND message_id IS NOT NULL AND state='ready' AND id=ANY($3::uuid[])",[this.store.ownerId,roomId,request.attachmentIds])).rowCount!==request.attachmentIds.length) throw new DomainError('task_reference_unavailable',409);
   }
@@ -136,8 +153,8 @@ export class TaskStore {
   }
   private async newTask(c: PoolClient, roomId: string, request: TaskInput, due: Date, startBy: Date, schedule: Row | null, state='waiting', reason: string | null=null, parent?: {task:Row;runId:string;key:string}) {
     const refs=(await c.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND id=ANY($2::uuid[]) ORDER BY seq',[roomId,request.messageIds])).rows;
-    const seat=await this.target(c,roomId,request.participantId);
-    const body=[`Task: ${request.title}`,`Requested participant: ${String(seat?.display_name ?? 'Unavailable participant')} · Due: ${due.toISOString()} · ${schedule ? `Schedule ${schedule.id}, revision ${schedule.revision}` : 'Manual request'}`,request.instructions,request.expectedResult ? `Expected result: ${request.expectedResult}` : '',...refs.map(m=>`Reference #${m.seq} (${m.author}; excerpt, up to 500 characters):\n${String(m.body).slice(0,500)}`)].filter(Boolean).join('\n\n');
+    const seats=await this.targets(c,roomId,request);
+    const body=[`Task: ${request.title}`,`Requested participants: ${seats.map(seat=>String(seat?.display_name ?? 'Unavailable participant')).join(', ')} · Due: ${due.toISOString()} · ${schedule ? `Schedule ${schedule.id}, revision ${schedule.revision}` : 'Manual request'}`,request.instructions,seats.length>1?'Each selected participant is already scheduled to reply once in the saved order. Do not invite them again merely to deliver this same request.':'',request.expectedResult ? `Expected result: ${request.expectedResult}` : '',...refs.map(m=>`Reference #${m.seq} (${m.author}; excerpt, up to 500 characters):\n${String(m.body).slice(0,500)}`)].filter(Boolean).join('\n\n');
     const trigger=await this.store.append(c,roomId,'system','Task',body);
     const row=(await c.query<Row>('INSERT INTO tasks(owner_id,room_id,participant_id,schedule_id,revision,request,state,reason,active,due_at,start_by,trigger_message_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *',[this.store.ownerId,roomId,request.participantId,schedule?.id ?? null,schedule?.revision ?? null,JSON.stringify(request),state,reason,state==='waiting',due,startBy,trigger.id])).rows[0]!;
     const room=await this.store.room(c,roomId);
@@ -222,7 +239,7 @@ export class TaskStore {
     const room=await this.store.room(c,roomId);
     const schedules=(await c.query<Row>("SELECT * FROM task_schedules WHERE room_id=$1 AND status='active'",[roomId])).rows;
     for(const s of schedules) {
-      const invalid=!(await this.target(c,roomId,String(s.participant_id)))?.valid;
+      const invalid=(await this.targets(c,roomId,(s.definition as ScheduleInput).request)).some(target=>!target?.valid);
       if(room.status==='archived' || invalid) {
         const reason=invalid?'task_target_unavailable':'room_archived';
         await c.query("UPDATE task_schedules SET status='paused',reason=$2,next_due_at=NULL WHERE id=$1",[s.id,reason]);
@@ -235,7 +252,7 @@ export class TaskStore {
         const budget=await this.taskBudget(c,row);
         if(budget.reason)await this.change(c,row,'needs_attention',budget.reason,false);
         else if(room.status==='archived') await this.change(c,row,'cancelled','room_archived',false);
-        else if(!(await this.target(c,roomId,String(row.participant_id)))?.valid) await this.change(c,row,'needs_attention','task_target_unavailable',false);
+        else if((await this.targets(c,roomId,row.request as TaskInput)).some(target=>!target?.valid)) await this.change(c,row,'needs_attention','task_target_unavailable',false);
         else if(+new Date(iso(row.start_by))<=+now) await this.change(c,row,'missed','start_window_expired',false);
         continue;
       }
@@ -271,7 +288,7 @@ export class TaskStore {
         if((await c.query('SELECT 1 FROM schedule_occurrences WHERE schedule_id=$1 AND due_at=$2',[s.id,slot.dueAt])).rowCount) continue;
         const startBy=new Date(+slot.dueAt+(def.unavailable==='wait'?86400000:60000));
         const overlap=(await c.query<Row>('SELECT id FROM tasks WHERE schedule_id=$1 AND active',[s.id])).rows[0];
-        const ready=(await c.query(`SELECT id FROM rooms r WHERE r.id=$1 AND r.status='active' AND NOT r.paused AND ${idleSql}`,[id])).rowCount && (await this.target(c,id,def.request.participantId))?.online;
+        const ready=(await c.query(`SELECT id FROM rooms r WHERE r.id=$1 AND r.status='active' AND NOT r.paused AND ${idleSql}`,[id])).rowCount && (await this.targets(c,id,def.request)).every(target=>target?.valid&&target.online);
         const state=slot.skipped?'skipped':+now>=+startBy?'missed':overlap?'skipped':def.unavailable==='skip'&&!ready?'skipped':'waiting';
         const reason=slot.skipped?'nonexistent_local_time':state==='missed'?'start_window_expired':overlap?'previous_task_active':state==='skipped'?'unavailable_at_due':null;
         const task=await this.newTask(c,id,def.request,slot.dueAt,startBy,s,state,reason);
@@ -282,17 +299,20 @@ export class TaskStore {
   }
   /** Fallback admission only: existing runnable FIFO heads always take precedence. */
   async admit(c: PoolClient, runnerId: string) {
-    const room=(await c.query<Row>(`SELECT r.* FROM rooms r WHERE r.owner_id=$1 AND r.status='active' AND NOT r.paused AND ${idleSql} AND EXISTS (SELECT 1 FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE task.room_id=r.id AND task.state='waiting' AND task.active AND task.start_by>clock_timestamp() AND task.due_at<=clock_timestamp() AND t.execution_target=$2 AND ${advertisedSql}) ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,[this.store.ownerId,`runner:${runnerId}`,runnerId])).rows[0];
+    const room=(await c.query<Row>(`SELECT r.* FROM rooms r WHERE r.owner_id=$1 AND r.status='active' AND NOT r.paused AND ${idleSql} AND EXISTS (SELECT 1 FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE task.room_id=r.id AND task.state='waiting' AND task.active AND task.start_by>clock_timestamp() AND task.due_at<=clock_timestamp() AND ${allTargetsOnlineSql} AND t.execution_target=$2 AND ${advertisedSql}) ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,[this.store.ownerId,`runner:${runnerId}`,runnerId])).rows[0];
     if(!room) return null;
     const id=String(room.id);await this.store.room(c,id,true);await this.reconcile(c,id);
     if(!(await c.query(`SELECT id FROM rooms r WHERE r.id=$1 AND NOT r.paused AND r.status='active' AND ${idleSql}`,[id])).rowCount) return null;
-    const task=(await c.query<Row>(`SELECT task.* FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE task.room_id=$1 AND task.state='waiting' AND task.active AND task.start_by>clock_timestamp() AND task.due_at<=clock_timestamp() AND t.execution_target=$2 AND ${advertisedSql.replace('runner.owner_id=$1','runner.owner_id=$4')} ORDER BY task.due_at,task.created_at,task.id LIMIT 1`,[id,`runner:${runnerId}`,runnerId,this.store.ownerId])).rows[0];
+    const task=(await c.query<Row>(`SELECT task.* FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE task.room_id=$1 AND task.state='waiting' AND task.active AND task.start_by>clock_timestamp() AND task.due_at<=clock_timestamp() AND ${allTargetsOnlineSql} AND t.execution_target=$2 AND ${advertisedSql.replace('runner.owner_id=$1','runner.owner_id=$4')} ORDER BY task.due_at,task.created_at,task.id LIMIT 1`,[id,`runner:${runnerId}`,runnerId,this.store.ownerId])).rows[0];
     if(!task) return null;
-    const target=await this.target(c,id,String(task.participant_id));if(!target?.valid || !target.online) return null;
+    const targets=await this.targets(c,id,task.request as TaskInput);if(targets.some(target=>!target?.valid || !target.online)) return null;
     await c.query('SAVEPOINT task_admission');
     const original=(await c.query<Row>('SELECT * FROM messages WHERE id=$1',[task.trigger_message_id])).rows[0]!;
     const trigger=await this.store.append(c,id,'system','Task delivery',`Task attempt requested for ${iso(task.due_at)}. Start before ${iso(task.start_by)}.\n\n${String(original.body)}`,{replyTo:String(task.trigger_message_id)});
-    const chain=randomUUID();const run=await this.store.enqueue(c,id,String(task.participant_id),trigger.id,chain,`task:${task.id}:${chain}`);
+    const chain=randomUUID();
+    const runs=[];
+    for(const participantId of taskParticipantIds(task.request as TaskInput)) runs.push(await this.store.enqueue(c,id,participantId,trigger.id,chain,`task:${task.id}:${chain}:${participantId}`));
+    const run=runs[0]!;
     await c.query('INSERT INTO task_attempts(task_id,chain_id,root_run_id) VALUES ($1,$2,$3)',[task.id,chain,run.id]);
     await this.change(c,task,'running',null,true);return this.store.room(c,id);
   }
@@ -315,7 +335,7 @@ export class TaskStore {
   private async explainMany(c: PoolClient, rows: Row[]) {
     const waiting=rows.filter(r=>r.state==='waiting').map(r=>r.id);
     const reasons=waiting.length ? (await c.query<{id:string;reason:string}>(`SELECT task.id, CASE
-      WHEN runner.status IS DISTINCT FROM 'active' OR runner.last_heartbeat IS NULL OR runner.last_heartbeat<=clock_timestamp()-interval '45 seconds' OR NOT (runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) THEN 'agent_offline'
+      WHEN NOT (${allTargetsOnlineSql}) THEN 'agent_offline'
       WHEN r.paused THEN 'room_paused' WHEN NOT (${idleSql}) THEN 'room_busy' ELSE 'waiting_for_agent_claim' END AS reason
       FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target
       WHERE task.id=ANY($1::uuid[]) AND task.owner_id=$2`,[waiting,this.store.ownerId])).rows : [];
@@ -323,7 +343,7 @@ export class TaskStore {
   }
   async cards(roomId: string) {
     const page=await this.list(roomId,'tasks',{limit:100});
-    return page.items.map(item=>{const t=TaskView.parse(item);return {id:t.id,title:t.title,participantId:t.participantId,triggerMessageId:t.triggerMessageId,state:t.state,reason:t.reason,dueAt:t.dueAt,startBy:t.startBy,scheduleId:t.scheduleId};});
+    return page.items.map(item=>{const t=TaskView.parse(item);return {id:t.id,title:t.title,participantId:t.participantId,participantIds:t.participantIds,triggerMessageId:t.triggerMessageId,state:t.state,reason:t.reason,dueAt:t.dueAt,startBy:t.startBy,scheduleId:t.scheduleId};});
   }
   async list(roomId: string, kind: 'tasks'|'schedules', q: Page) {
     return this.store.transaction(async c=>{await this.store.room(c,roomId);const p=await this.page(c,kind==='tasks'?'tasks':'task_schedules','room_id',roomId,q);return {items:kind==='tasks'?await this.explainMany(c,p.rows):p.rows.map(scheduleView),nextCursor:p.nextCursor};});
@@ -339,7 +359,7 @@ export class TaskStore {
       const messages=(await c.query<Row>('SELECT * FROM messages WHERE id=ANY($1::uuid[]) ORDER BY seq',[runs.map(r=>r.result_message_id).filter(Boolean)])).rows;
       const children=(await c.query<Row>('SELECT * FROM tasks WHERE parent_task_id=$1 ORDER BY created_at,id',[id])).rows;
       const parent=task.parent_task_id ? await this.task(c,roomId,String(task.parent_task_id)) : null;
-      return {task:(await this.explainMany(c,[task]))[0]!,children:await this.explainMany(c,children),parent:parent?taskView(parent):null,attempts:attempts.map(a=>({id:String(a.id),taskId:id,chainId:String(a.chain_id),createdAt:iso(a.created_at),runs:runs.filter(r=>r.chain_id===a.chain_id).map(runView)})),messages:await hydrateAttachments(c,messages.map(messageView)),events:page.rows.map(e=>({id:String(e.id),type:String(e.type),detail:e.detail as Record<string,unknown>,createdAt:iso(e.created_at)})),nextEventCursor:page.nextCursor,nextRunCursor:found.length>50 ? String(runs.at(-1)!.id) : null};
+      return {task:(await this.explainMany(c,[task]))[0]!,children:await this.explainMany(c,children),parent:parent?taskView(parent):null,attempts:attempts.map(a=>({id:String(a.id),taskId:id,chainId:String(a.chain_id),createdAt:iso(a.created_at),runs:runs.filter(r=>r.chain_id===a.chain_id).reverse().map(runView)})),messages:await hydrateAttachments(c,messages.map(messageView)),events:page.rows.map(e=>({id:String(e.id),type:String(e.type),detail:e.detail as Record<string,unknown>,createdAt:iso(e.created_at)})),nextEventCursor:page.nextCursor,nextRunCursor:found.length>50 ? String(runs.at(-1)!.id) : null};
     });
   }
   async history(roomId: string, id: string, q: Page) {

@@ -2,6 +2,16 @@
 
 Status: Accepted by the owner, 2026-12-03, with a 24-hour offline wait as the default and Skip retained as an option. M1 implementation is authorized; no real schedule is enabled by this decision.
 
+## Trial feedback amendment: multiple recipients and room presentation
+
+The owner requested task targeting equivalent to a room `@all` on 2026-12-04. The form now accepts one or more participants, with **Select all current agents** as a selection shortcut. The saved `participantIds` list is explicit, ordered, unique and bounded to 16. `participantId` remains its first item for compatibility; requests and stored definitions without the new field remain single-recipient. Every recipient is validated against the owned room. Text mentions cannot add targets, and future room members are not silently enrolled in an existing schedule.
+
+A multi-recipient request waits outside the FIFO until every selected connection is available; Skip applies to the whole occurrence. Admission queues one run per saved recipient in one transaction and one existing chain, in the saved room order. This is direct owner authorization, valid in Human-led rooms as well as Collaborative rooms. Agent-initiated invitations retain the separate mode check. Attempts, partial failures, owner acceptance, cancellation, retry and schedule-overlap rules apply to the whole chain. All runs share existing time, invocation and family allowances. No agent permissions are changed.
+
+Task-associated messages carry presentation metadata when read through room history. The web groups them into an expandable room discussion, offers a wider Markdown task detail view with links back to messages, and labels scheduled time separately from latest start. Durable messages remain the source of truth. SSE is supplemented with bounded history catch-up and stream recovery on silence, visibility restoration, connectivity restoration and task-panel close.
+
+The original single-recipient design below remains the historical M1 baseline; this amendment extends recipient selection and presentation without changing the runner protocol or adding database tables.
+
 ## Purpose and boundary
 
 An owner can ask an existing room participant to perform recurring work, such as a weekly review and next-cycle proposal. The owner creates the request in the web app. Synauta persists the request, delivers it through the existing connection when eligible, and makes its outcome visible in the room.

@@ -51,7 +51,7 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
     let after = cursor && /^\d{1,10}$/.test(cursor) && Number(cursor) <= 2147483647 ? Number(cursor) : c.req.valid('query').after;
     const expiresAt = auth.bearer(c.req.raw) ? Date.now() + 2 * 60 * 60 * 1000 : auth.session(c.req.raw)!.exp;
     activeStreams++;
-    return streamSSE(c, async stream => {
+    const response = streamSSE(c, async stream => {
       const pending = new Map<string, Draft>((streams?.current(id) ?? []).map(d => [d.runId, d]));
       const unsubscribe = streams?.subscribe(id, draft => pending.set(draft.runId, draft));
       let previous = ''; let nextPoll = 0; let heartbeat = 0;
@@ -74,5 +74,8 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
       } catch { /* Close without logging provider, transcript or database errors; reconnect recovers durable state. */ }
       finally { unsubscribe?.(); activeStreams--; }
     });
+    response.headers.set('Cache-Control', 'private, no-store, no-transform');
+    response.headers.set('X-Accel-Buffering', 'no');
+    return response;
   });
 }

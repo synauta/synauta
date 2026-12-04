@@ -173,3 +173,73 @@ it.each([false,true])('does not let an unadvertised instance starve eligible tas
   const older=await store.tasks.create(room.id,{request},randomUUID());const eligible=await store.tasks.create(destination.id,{request:{...request,participantId:seat.id}},randomUUID());
   const claim=await store.claim(30,{runnerId,requestId:randomUUID()});expect(claim?.run.participantId).toBe(seat.id);expect((await detail(destination.id,eligible.id)).task.state).toBe('running');expect((await detail(room.id,older.id)).task.state).toBe('waiting');
 });
+
+describe('owner-selected task participants',()=>{
+  it('delivers one saved request to each selected participant in Human-led mode and waits for every result',async()=>{
+    const {room,alpha,beta,request}=await setup();await store.updateRoom(room.id,{mode:'human_only'});
+    const selected={...request,participantIds:[alpha.id,beta.id],instructions:'Report your status. Text mentions such as @all are not additional recipients.'};
+    const key=randomUUID();const task=await store.tasks.create(room.id,{request:selected},key);
+    expect((await store.tasks.create(room.id,{request:selected},key)).id).toBe(task.id);
+    const first=(await store.claim())!;expect(first.handle).toBe('alpha');expect(first.collaborative).toBe(false);
+    expect(first.context.messages.find(m=>m.id===first.run.triggerMessageId)?.body).toContain('Each selected participant');
+    await store.finish(first,{status:'succeeded',text:'First status',replyRequests:[{type:'request_reply',target:'beta',reason:'This invitation is disabled'}]});
+    expect((await detail(room.id,task.id)).task).toMatchObject({state:'running',active:true});
+    const second=(await store.claim())!;expect(second.handle).toBe('beta');expect(second.run.chainId).toBe(first.run.chainId);
+    expect(second.context.messages.some(m=>m.body==='First status')).toBe(true);
+    await store.finish(second,{status:'succeeded',text:'Second status'});
+    const result=await detail(room.id,task.id);expect(result.task).toMatchObject({state:'reply_received',active:false,participantIds:[alpha.id,beta.id]});
+    expect(result.attempts).toHaveLength(1);expect(result.attempts[0]!.runs).toHaveLength(2);expect(result.messages).toHaveLength(2);expect(await store.claim()).toBeNull();
+    const history=await store.history(room.id);expect(history.messages.every(m=>m.taskId===task.id&&m.taskTitle===request.title)).toBe(true);
+  });
+  it('waits outside the FIFO until all selected agents are available without blocking another request',async()=>{
+    const {room,alpha,beta,request,b}=await setup();await pool.query("UPDATE runners SET last_heartbeat=now()-interval '1 hour' WHERE id=$1",[b.executionTarget.slice(7)]);
+    const both=await store.tasks.create(room.id,{request:{...request,participantIds:[alpha.id,beta.id]}},randomUUID());
+    const single=await store.tasks.create(room.id,{request},randomUUID());
+    const first=(await store.claim())!;await store.finish(first,{status:'succeeded',text:'Only the available single request'});
+    expect((await detail(room.id,single.id)).task.state).toBe('reply_received');expect((await detail(room.id,both.id)).task).toMatchObject({state:'waiting',reason:'agent_offline'});
+    expect(await store.claim()).toBeNull();
+    await pool.query('UPDATE runners SET last_heartbeat=now() WHERE id=$1',[b.executionTarget.slice(7)]);expect((await store.claim())?.handle).toBe('alpha');
+  });
+  it('validates every saved recipient, preserves the old single-recipient request, and keeps prose mentions inert',async()=>{
+    const {room,alpha,beta,request}=await setup();const foreign=await setup();
+    for(const participantIds of [[alpha.id,foreign.beta.id],[alpha.id,alpha.id],[beta.id,alpha.id]]) {
+      await expect(store.tasks.create(room.id,{request:{...request,participantIds}},randomUUID())).rejects.toBeInstanceOf(Error);
+    }
+    const single=await store.tasks.create(room.id,{request:{...request,instructions:'@all and @beta are text in a single-agent request.'}},randomUUID());
+    const claim=(await store.claim())!;await store.finish(claim,{status:'succeeded',text:'One reply'});
+    expect((await detail(room.id,single.id)).messages).toHaveLength(1);expect(await store.claim()).toBeNull();
+  });
+  it('keeps schedule recipients fixed, skips the whole offline occurrence and cancels all queued recipients',async()=>{
+    const {room,alpha,beta,request,b}=await setup();const selected={...request,participantIds:[alpha.id,beta.id]};
+    const schedule=await scheduled(room.id,selected,'skip');
+    const third=await store.createModel({name:'Later agent',providerRef:'mock',model:'later'});await store.addParticipant(room.id,{modelId:third.id,handle:'later',displayName:'Later',position:2});
+    await pool.query("UPDATE runners SET last_heartbeat=now()-interval '1 hour' WHERE id=$1",[b.executionTarget.slice(7)]);const due=await makeDue(schedule,-120);await store.tasks.tick(new Date(+due+1000));
+    const skipped=(await list(room.id))[0]!;expect(skipped).toMatchObject({state:'skipped',participantIds:[alpha.id,beta.id]});
+    await pool.query('UPDATE runners SET last_heartbeat=now() WHERE id=$1',[b.executionTarget.slice(7)]);
+    const task=await store.tasks.create(room.id,{scheduleId:schedule.id},randomUUID());const first=(await store.claim())!;
+    await store.tasks.action(room.id,task.id,'cancel',randomUUID());await store.finish(first,{status:'cancelled'});
+    expect((await store.listRuns(room.id)).filter(r=>r.status==='queued')).toHaveLength(0);expect((await store.listRuns(room.id))).toHaveLength(2);
+    expect((await detail(room.id,task.id)).task.state).toBe('cancelled');
+  });
+  it('pauses a schedule when any saved recipient is disabled and retries only the saved recipients',async()=>{
+    const {room,alpha,beta,request}=await setup();const schedule=await scheduled(room.id,{...request,participantIds:[alpha.id,beta.id]});
+    const task=await store.tasks.create(room.id,{scheduleId:schedule.id},randomUUID());
+    for(let n=0;n<2;n++){const run=(await store.claim())!;await store.finish(run,n===0?{status:'succeeded',text:'First reply'}:{status:'failed',errorCode:'synthetic_failure'});}
+    expect((await detail(room.id,task.id)).task.state).toBe('needs_attention');
+    await store.tasks.action(room.id,task.id,'retry',randomUUID());
+    for(let n=0;n<2;n++){const run=(await store.claim())!;await store.finish(run,{status:'succeeded',text:'Retry reply'});}
+    expect((await detail(room.id,task.id)).task.state).toBe('reply_received');expect((await detail(room.id,task.id)).attempts).toHaveLength(2);
+    await store.updateParticipant(room.id,beta.id,{enabled:false});
+    const schedules=await store.tasks.list(room.id,'schedules',{limit:50});expect(schedules.items[0]).toMatchObject({status:'paused',reason:'task_target_unavailable'});
+  });
+});
+
+
+it('deduplicates concurrent multi-recipient claims and stops remaining recipients after a failed first reply',async()=>{
+  const {room,alpha,beta,request,a}=await setup();const task=await store.tasks.create(room.id,{request:{...request,participantIds:[alpha.id,beta.id]}},randomUUID());
+  const claims=await Promise.all(Array.from({length:3},()=>store.claim(30,{runnerId:a.executionTarget.slice(7),requestId:randomUUID()})));
+  expect(claims.filter(Boolean)).toHaveLength(1);expect((await detail(room.id,task.id)).attempts).toHaveLength(1);expect(await store.listRuns(room.id)).toHaveLength(2);
+  await store.finish(claims.find(Boolean)!,{status:'failed',errorCode:'synthetic_first_failure'});
+  expect(await store.claim()).toBeNull();expect((await detail(room.id,task.id)).task).toMatchObject({state:'needs_attention',active:false});
+  expect((await store.listRuns(room.id)).find(r=>r.participantId===beta.id)?.status).toBe('cancelled');
+});

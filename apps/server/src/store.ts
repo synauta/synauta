@@ -19,7 +19,7 @@ const iso = (value: unknown) => value instanceof Date ? value.toISOString() : St
 export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
 const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, status: r.status, paused: r.paused, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at)});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true});
-export const messageView = (r: Row): Message => MessageView.parse({id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
+export const messageView = (r: Row): Message => MessageView.parse({...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
 export const runView = (r: Row): Run => RunView.parse({id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd)});
 export interface ClaimedRun { run: Run; fence: number; limits: Limits; model: Model; handle: string; context: PreparedContext; collaborative: boolean }
 export interface RunOutcome { status: 'succeeded' | 'failed' | 'cancelled' | 'interrupted'; text?: string; errorCode?: string; replyRequests?: z.infer<typeof ReplyRequest>[]; usage?: {inputTokens: number | null; outputTokens: number | null; costUsd: number | null} }
@@ -275,7 +275,11 @@ export class RoomStore {
   }
   async history(roomId: string, after = 0, limit = 100) {
     await this.room(this.pool, roomId);
-    const result = (await this.pool.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND seq>$2 ORDER BY seq LIMIT $3', [roomId, after, limit + 1])).rows.map(messageView);
+    const result = (await this.pool.query<Row>(`SELECT m.*, task.id AS task_id,task.request->>'title' AS task_title FROM
+      (SELECT * FROM messages WHERE room_id=$1 AND seq>$2 ORDER BY seq LIMIT $3) m
+      LEFT JOIN LATERAL (SELECT t.id,t.request FROM tasks t WHERE t.room_id=m.room_id AND
+        (t.trigger_message_id=m.id OR EXISTS (SELECT 1 FROM task_attempts a JOIN runs r ON r.chain_id=a.chain_id WHERE a.task_id=t.id AND (r.id=m.run_id OR r.trigger_message_id=m.id))) LIMIT 1) task ON true
+      ORDER BY m.seq`, [roomId, after, limit + 1])).rows.map(messageView);
     const messages = await hydrateAttachments(this.pool, result.slice(0, limit));
     return {messages, nextAfterSeq: messages.at(-1)?.seq ?? after, hasMore: result.length > limit};
   }
@@ -378,6 +382,7 @@ export class RoomStore {
       }
       const expiredTask=(await client.query<{id:string}>("SELECT t.id FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE a.root_run_id=$1 AND t.start_by<=clock_timestamp()",[queued.id])).rows[0];
       if(expiredTask) {
+        await this.cancelSiblings(client,String(queued.chain_id));
         await client.query("UPDATE runs SET status='cancelled',error_code='start_window_expired',finished_at=now() WHERE id=$1",[queued.id]);
         await client.query("UPDATE tasks SET state='missed',reason='start_window_expired',active=false,updated_at=now() WHERE id=$1",[expiredTask.id]);
         await client.query("INSERT INTO task_events(task_id,type,detail) VALUES ($1,'missed','{\"reason\":\"start_window_expired\"}')",[expiredTask.id]);
