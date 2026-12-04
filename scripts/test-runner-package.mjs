@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { packageRunner } from './package-runner.mjs';
 import { version } from '../js/index.mjs';
+import { BUILD_INFO, RUNNER_POLICY } from '../packages/contracts/dist/index.js';
 import {testUpgradeLifecycle} from './test-upgrade-lifecycle.mjs';
 import { supportedNodeRange } from '../js/node-support.mjs';
 const exec = promisify(execFile);
@@ -94,9 +95,14 @@ try {
   assert.match(await readFile(join(installed, 'SOURCE.md'), 'utf8'), /Source revision: [a-f0-9]{40}/);
   const cli = join(prefix, 'bin', 'synauta');
   assert.equal(
-    (await run(cli, ['--version'], { cwd: root })).trim().split(' ')[0],
-    version,
+    await run(cli, ['--version'], { cwd: root }),
+    version + '\n',
   );
+  assert.equal(await run(cli, ['runner', '--version'], {cwd:root}), version+'\n');
+  const details=await run(cli,['version'],{cwd:root});
+  assert.ok(details.includes(`Commit: ${BUILD_INFO.commit}`));
+  assert.ok(details.includes(`Built: ${BUILD_INFO.buildTime}`));
+  assert.ok(details.includes(`Runner protocol: v${RUNNER_POLICY.protocol.min}–v${RUNNER_POLICY.protocol.max}`));
   assert.match(
     await run(cli, ['runner', '--help'], { cwd: root }),
     /runner list/,

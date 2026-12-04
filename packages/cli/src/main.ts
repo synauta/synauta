@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { EntityId, MessageAccepted, RunView } from '@synauta/contracts';
+import { BUILD_INFO, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@synauta/contracts';
 
 const help = `Synauta room and runner commands
 
@@ -13,6 +13,8 @@ const help = `Synauta room and runner commands
   acp setup --server URL --code CODE
   acp setup --resume DIRECTORY
   status
+  version
+  --version
   runner upgrade [--yes]
   runner service install --config FILE [--yes]
   runner list
@@ -44,8 +46,12 @@ async function main() {
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
     config:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
   }});
-  if(values.version){const {BUILD_INFO}=await import('@synauta/contracts');console.info(`${BUILD_INFO.version} (commit ${BUILD_INFO.commit}; built ${BUILD_INFO.buildTime}; runner protocol v1–v1)`);return;}
+  if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
+  if(positionals.join(' ')==='version'){
+    if(Object.keys(values).length)throw new Error('Use synauta version without options');
+    console.info(`Synauta ${BUILD_INFO.version}${BUILD_INFO.dirty?' (development build)':''}\nCommit: ${BUILD_INFO.commit}\nBuilt: ${BUILD_INFO.buildTime}\nRunner protocol: v${RUNNER_POLICY.protocol.min}–v${RUNNER_POLICY.protocol.max}`);return;
+  }
   const required = (key: keyof typeof values) => { const value = values[key]; if (typeof value !== 'string' || !value) throw new Error(`Missing --${key}`); return value; };
   const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));
   if(positionals.join(' ')==='runner upgrade'){if(Object.keys(values).some(key=>key!=='yes'))throw new Error('Use runner upgrade [--yes]');const {upgradeRunner}=await import('./upgrade.js');await upgradeRunner(Boolean(values.yes));return;}

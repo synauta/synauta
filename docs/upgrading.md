@@ -12,7 +12,8 @@ models, credentials, permissions or billing.
 - Open **Agents & connections → Connections** for each computer's last reported
   running connector version, host and compatibility status. Online/offline is a
   separate status. Offline versions are explicitly last-reported information.
-- Run `synauta --version` for the installed CLI's version, commit, build time and
+- Run `synauta --version` for only the installed CLI's version number, preserving
+  script compatibility. Run `synauta version` for its commit, build time and
   supported runner protocol. Installing a new binary does **not** update an
   already running process. The web inventory changes only after that process
   reconnects or sends a heartbeat from the new code.

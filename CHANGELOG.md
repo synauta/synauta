@@ -1,10 +1,11 @@
 # Changelog
 
-## 0.2.1 — Unreleased
+## 0.2.1 — 2026-12-04
 
 Version visibility and explicit manual upgrades, before the separate 0.3 Goals & Governance scope. [Upgrade instructions](docs/upgrading.md).
 
 - Embed version, commit and build time in server, web and connector artifacts. Add public `/version`, Settings · About, running-version release notes and a non-blocking stale-tab reload prompt.
+- Preserve the plain version number from `synauta --version` for scripts. Use `synauta version` for build details and the protocol range generated from the shared runner policy.
 - Report connector software and supported protocol on registration and heartbeat; show host, running version and compatibility beside connection availability. Legacy v1 connectors remain usable and display Version unknown.
 - Cache stable public release checks for 24 hours across restarts, including failed attempts. Support `SYNAUTA_UPDATE_CHECK=0`; disable checks in CI and on hosted app.synauta.ai. Never send account, host, room or agent data to release registries.
 - Add `synauta runner upgrade` to preview the detected npm/Homebrew command and `--yes` for an explicit upgrade. Preserve pairing and agent configuration. Optionally install a user connector service, pause it before an upgrade and restart only services recorded by Synauta. Foreground connections still require an explicit operator restart.

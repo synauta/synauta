@@ -27,3 +27,10 @@ The owner-accepted 0.1.0 release completed these steps; see the [v0.1 ledger](ve
 ## Build and release metadata
 
 Every product build embeds its version, source commit and UTC build time. The container workflow passes the commit and time as build arguments; source builds obtain the commit from Git. An unavailable commit is explicitly `unknown`, and local modifications are marked as development. Release from a clean reviewed commit and verify the public `/version` against the image tag and OCI revision. Every GitHub Release must link [docs/upgrading.md](https://github.com/synauta/synauta/blob/main/docs/upgrading.md) and include its component-specific manual upgrade/restart instructions. Do not publish a dirty or unknown-commit build.
+
+Create the GitHub Release last: first publish and verify the npm artifact and
+immutable multi-platform image, update the tap from the verified npm tarball,
+and complete the approved hosted deployment checks. The server's release
+checker reads GitHub Releases; publishing release notes early would advertise
+an upgrade whose artifacts or rollout are not ready. Creating the reviewed Git
+tag before building artifacts does not require creating a GitHub Release.
