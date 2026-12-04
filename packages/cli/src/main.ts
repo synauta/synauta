@@ -13,6 +13,8 @@ const help = `Synauta room and runner commands
   acp setup --server URL --code CODE
   acp setup --resume DIRECTORY
   status
+  runner upgrade [--yes]
+  runner service install --config FILE [--yes]
   runner list
   runner create --name NAME --credential-out FILE
   runner rotate --runner ID --credential-out FILE
@@ -38,13 +40,17 @@ Persist the request key shown on stderr to safely retry a message after a lost r
 
 async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
-    help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
+    yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
     config:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
   }});
+  if(values.version){const {BUILD_INFO}=await import('@synauta/contracts');console.info(`${BUILD_INFO.version} (commit ${BUILD_INFO.commit}; built ${BUILD_INFO.buildTime}; runner protocol v1–v1)`);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
   const required = (key: keyof typeof values) => { const value = values[key]; if (typeof value !== 'string' || !value) throw new Error(`Missing --${key}`); return value; };
   const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));
+  if(positionals.join(' ')==='runner upgrade'){if(Object.keys(values).some(key=>key!=='yes'))throw new Error('Use runner upgrade [--yes]');const {upgradeRunner}=await import('./upgrade.js');await upgradeRunner(Boolean(values.yes));return;}
+  if(positionals.join(' ')==='runner service install'){if(Object.keys(values).some(key=>!['yes','config'].includes(key)))throw new Error('Use runner service install --config FILE [--yes]');const {installService}=await import('./upgrade.js');await installService(required('config'),Boolean(values.yes));return;}
+  if(values.yes)throw new Error('--yes is only accepted for an explicit upgrade or service installation');
   if (positionals.join(' ') === 'acp setup') {
     if (Object.keys(values).some(key => !['server','code','resume'].includes(key)) || values.resume && (values.server || values.code)) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
     const {setupAcp, runAcp} = await import('@synauta/acp');

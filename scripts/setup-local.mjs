@@ -5,6 +5,7 @@ import { mkdir, writeFile, access } from 'node:fs/promises';
 
 await mkdir('.local/secrets', {recursive: true, mode: 0o700});
 await mkdir('.local/attachments', {recursive: true, mode: 0o700});
+await mkdir('.local/updates', {recursive: true, mode: 0o700});
 await mkdir('.local/auth', {recursive: true, mode: 0o700});
 for (const name of ['database', 'owner-token']) {
   try {

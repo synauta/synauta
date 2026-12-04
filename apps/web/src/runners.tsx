@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { useEffect, useRef, useState } from 'react';
+import {runnerCompatibility, UPGRADE_GUIDE} from '@synauta/contracts';
 import type { Model, RunnerInfo } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { ConnectorInstall } from './connector-install.js';
@@ -49,8 +50,13 @@ export function RunnerSettings({ changed, connect }: { changed: () => Promise<vo
   }
   const card = (connection: RunnerInfo) => {
     const members = connectionAgents(connection, agents);
+    const compatibility=connection.versionStatus ?? runnerCompatibility(connection.software);
     return <section className="runner-card" key={connection.id} aria-label={connection.name}>
       <div className="connection-heading"><strong>{connection.name}</strong><span className={`agent-state ${connection.status==='active' && connection.online?'ready':''}`}>{connection.status === 'revoked' ? 'Disconnected' : connection.online ? 'Online' : 'Offline'}</span></div>
+      <div className={`connector-version ${compatibility.status}`}><strong>{connection.software?.host ?? 'Host unknown'}</strong> · {connection.software?.version ?? 'Version unknown'} {compatibility.status!=='unknown' && <>· {compatibility.status.replaceAll('_',' ')}</>}
+        <p>{compatibility.message}</p><a href={UPGRADE_GUIDE} target="_blank" rel="noreferrer">Upgrade instructions</a>
+        <p className="small-note">{connection.lastHeartbeat ? `${connection.software ? 'Last reported' : 'Last seen'}: ${new Date(connection.lastHeartbeat).toLocaleString()}` : 'No version heartbeat received.'} This is the running connector, not just the installed package.</p>
+      </div>
       <p className="small-note">{members.length} registered {members.length===1?'agent':'agents'} through this connection</p>
       {members.length ? <ul className="connection-agent-list">{members.map(agent=><li key={agent.id}><strong>{agent.name}</strong><span>{agentStatus(agent,connections)}</span></li>)}</ul> : <p>No agents registered through this connection yet.</p>}
       {connection.status === 'active' && <>

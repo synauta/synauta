@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { existsSync } from 'node:fs';
-import { version } from './index.mjs';
+import { BUILD_INFO } from './build-info.mjs';
 import { supportsNodeVersion, supportedNodeDescription } from './node-support.mjs';
 
 const help = `Synauta — shared rooms for people and their independent agents
@@ -10,7 +10,7 @@ const help = `Synauta — shared rooms for people and their independent agents
 Usage:
   synauta acp setup --server URL --code CODE
   synauta acp check | connect --config FILE
-  synauta runner list | create | rotate | revoke [options]
+  synauta runner list | create | rotate | revoke | upgrade [options]
   synauta rooms --help
   synauta init [directory] [--name project-id] [--goal "Shared goal"]
   synauta validate [synauta.json] [--json]
@@ -24,7 +24,7 @@ const args = process.argv.slice(2);
 const command = args[0];
 if (args.length === 0 || command === '--help' || command === '-h')
   console.log(help);
-else if (command === '--version' && args.length === 1) console.log(version);
+else if (command === '--version' && args.length === 1) console.log(`${BUILD_INFO.version} (commit ${BUILD_INFO.commit}${BUILD_INFO.dirty?' + local changes':''}; built ${BUILD_INFO.buildTime}; runner protocol v1–v1)`);
 else if (command === 'init' || command === 'validate')
   await import('./legacy-cli.mjs');
 else if (command === 'runner' || command === 'rooms' || command === 'acp') {

@@ -76,6 +76,7 @@ export const attachments = pgTable('attachments', {
   check('attachment_filename', sql`char_length(${t.filename}) BETWEEN 1 AND 255`)]);
 
 export const runners = pgTable('runners', {
+  software: jsonb('software'),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), name: text('name').notNull(),
   credentialHash: text('credential_hash').notNull().unique(), previousHash: text('previous_hash'), previousUntil: timestamp('previous_until', {withTimezone: true}),
   rotatedAt: timestamp('rotated_at', {withTimezone: true}).defaultNow().notNull(), lastHeartbeat: timestamp('last_heartbeat', {withTimezone: true}),

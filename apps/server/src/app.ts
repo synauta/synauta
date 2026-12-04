@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import {versionServices} from './version.js';
+import {VersionInfo} from '@synauta/contracts';
 import { RunnerStore } from './runner-store.js';
 import { PairingStore } from './pairing-store.js';
 import { isPairingMachineRoute, registerPairings } from './pairing-routes.js';
@@ -24,6 +26,7 @@ import type { IdentityResolver } from './oidc.js';
 
 export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; browserAuth?: BrowserAuth; resolveIdentity?: IdentityResolver; registerLogin?: boolean }
 export function createApp({ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments, browserAuth, resolveIdentity, registerLogin = true}: AppDependencies) {
+  const versions = versionServices(publicOrigin);
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
   const runners = store ? new RunnerStore(store, streams, attachments) : undefined;
   const auth = browserAuth ?? new BrowserAuth(ownerToken, publicOrigin, store?.ownerId);
@@ -39,7 +42,7 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
     if (c.req.path.startsWith('/v1/') || c.req.path.startsWith('/auth/')) c.header('Cache-Control', 'no-store');
     await next();
   });
-  app.onError((error, c) => error instanceof DomainError ? c.json({error: error.code}, error.status) : error instanceof SyntaxError || error instanceof HTTPException && error.status === 400 ? c.json({error: 'invalid_request'}, 400) : c.json({error: 'internal_error'}, 500));
+  app.onError((error, c) => error instanceof DomainError ? c.json({error: error.code, ...error.details}, error.status) : error instanceof SyntaxError || error instanceof HTTPException && error.status === 400 ? c.json({error: 'invalid_request'}, 400) : c.json({error: 'internal_error'}, 500));
   app.use('/v1/*', async (c, next) => {
     if (runners && isPairingMachineRoute(c.req.method, c.req.path)) {
       if (c.req.header('origin') && c.req.header('origin') !== publicOrigin) return c.json({error: 'forbidden'}, 403);
@@ -72,6 +75,8 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
     200: {description: 'Implemented milestone', content: {'application/json': {schema: StatusResponse}}},
     401: {description: 'Authentication required', content: {'application/json': {schema: ErrorResponse}}}
   }}), c => c.json({apiVersion: API_VERSION, version: ROOMS_VERSION, milestone: 'external-agents' as const}, 200));
+  app.openapi(createRoute({method:'get',path:'/version',responses:{200:{description:'Public build and compatibility information',content:{'application/json':{schema:VersionInfo}}}}}),c=>{c.header('Cache-Control','no-store');return c.json(versions.info,200);});
+  app.get('/v1/updates',async c=>c.json(await versions.updates()));
   app.openAPIRegistry.registerComponent('securitySchemes', 'ownerBearer', {type: 'http', scheme: 'bearer'});
   if (registerLogin) registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, authFetch, resolveIdentity);
   registerWeb(app, auth, {store, ownerToken, streams});

@@ -5,3 +5,6 @@ export { RunnerClient, RunnerClient as ConnectorClient, ProtocolError } from './
 export type { Executor, AdapterResult } from './client.js';
 export { loadConfig, RunnerConfig, readSecret } from './config.js';
 export type { Config } from './config.js';
+export {currentInstallMethod, currentInstallPrefix, installMethod} from './installation.js';
+export {activeUpgrade,requestUpgrade,clearUpgrade} from './upgrade-state.js';
+export type {UpgradeRequest} from './upgrade-state.js';

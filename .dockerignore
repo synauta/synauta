@@ -39,3 +39,5 @@
 !apps/web/NOTICE
 !packages/contracts/LICENSE
 !packages/contracts/NOTICE
+!scripts/
+!scripts/build-info.mjs

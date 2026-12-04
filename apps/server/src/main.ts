@@ -5,7 +5,7 @@ import pg from 'pg';
 import { LocalAttachmentStorage } from './attachment-storage.js';
 import { loadLoginConfig } from './auth-config.js';
 import { databaseConfig, serverConfig } from './config.js';
-import { databaseReady } from './database.js';
+import { applyMigrations, databaseReady } from './database.js';
 import { ensureOwner } from './store.js';
 import { startTaskScheduler } from './task-scheduler.js';
 import { createWorkspaces } from './workspaces.js';
@@ -17,6 +17,7 @@ try {
   pool = new pg.Pool({...databaseConfig(process.env), max: 10});
   const database = pool;
   pool.on('error', () => console.error('Database connection unavailable'));
+  await applyMigrations(database);
   await databaseReady(database);
   const workspaces = createWorkspaces({pool, bootstrapOwner: await ensureOwner(pool), storage: new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'),
     ownerToken: config.ownerToken, loginConfig, ready: async () => { if (!maintenance.ready()) throw new Error('maintenance_unavailable'); await databaseReady(database); }, publicOrigin: config.publicOrigin, webRoot: config.webRoot});

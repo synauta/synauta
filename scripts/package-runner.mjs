@@ -50,13 +50,13 @@ export async function packageRunner(destination, version) {
       let content = await readFile(join(from, item.name), 'utf8');
       // Only quoted workspace specifiers are rewritten, including import.meta.resolve.
       content = content.replace(
-        /(['"])(@synauta\/(?:contracts|runner|acp))(\/defaults)?\1/g,
+        /(['"])(@synauta\/(?:contracts|runner|acp))(\/(?:defaults|updates))?\1/g,
         (_whole, quote, name, suffix) => {
           const target =
             name === '@synauta/acp' ? 'acp/main.js' : name === '@synauta/runner'
               ? 'runner/main.js'
               : suffix
-                ? 'contracts/defaults.js'
+                ? `contracts${suffix}.js`
                 : 'contracts/index.js';
           let path = relative(to, join(root, 'runtime', target))
             .split('\\')
@@ -71,7 +71,7 @@ export async function packageRunner(destination, version) {
     }
   }
   await mkdir(join(root, 'js'));
-  for (const file of ['cli.mjs', 'node-support.mjs', 'legacy-cli.mjs', 'index.mjs']) {
+  for (const file of ['build-info.mjs', 'cli.mjs', 'node-support.mjs', 'legacy-cli.mjs', 'index.mjs']) {
     let content = await readFile(join(sourceRoot, 'js', file), 'utf8');
     if (file === 'index.mjs')
       content = content.replace(

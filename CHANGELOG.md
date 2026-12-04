@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1 — Unreleased
+
+Version visibility and explicit manual upgrades, before the separate 0.3 Goals & Governance scope. [Upgrade instructions](docs/upgrading.md).
+
+- Embed version, commit and build time in server, web and connector artifacts. Add public `/version`, Settings · About, running-version release notes and a non-blocking stale-tab reload prompt.
+- Report connector software and supported protocol on registration and heartbeat; show host, running version and compatibility beside connection availability. Legacy v1 connectors remain usable and display Version unknown.
+- Cache stable public release checks for 24 hours across restarts, including failed attempts. Support `SYNAUTA_UPDATE_CHECK=0`; disable checks in CI and on hosted app.synauta.ai. Never send account, host, room or agent data to release registries.
+- Add `synauta runner upgrade` to preview the detected npm/Homebrew command and `--yes` for an explicit upgrade. Preserve pairing and agent configuration. Optionally install a user connector service, pause it before an upgrade and restart only services recorded by Synauta. Foreground connections still require an explicit operator restart.
+- Announce planned 0.1 connector deprecation before server 0.3.0; reject explicitly unsupported software/protocol with minimum-version and upgrade instructions. Do not infer a version from missing capabilities.
+- Add one nullable runner telemetry column. Apply migrations on server startup, retain existing data and keep package licenses and the legacy Python utility unchanged.
+
 ## 0.2.0 — 2026-12-04
 
 Stable release of the accepted M1–M4 scope. Distribution completion is tracked in [release verification](docs/verification/v0.2.0-release.md).

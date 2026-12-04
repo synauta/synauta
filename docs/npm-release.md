@@ -23,3 +23,7 @@ For the complete 0.2.0-rc.1 trial, publish the reviewed exact tarball with `--ta
 Starting with 0.1.0-rc.3, build the server tag as `server-v` plus the same source version. Publish from the reviewed mainline commit. Upgrade the server before onboarding a Hermes-kind registration, then give the owner the exact released connector version and pairing instructions. Publication, deployment and the owner's real Hermes acceptance are separate evidence.
 
 The owner-accepted 0.1.0 release completed these steps; see the [v0.1 ledger](verification/v0.1.md). For subsequent reviewed releases, update every current product manifest/runtime identity/shrinkwrap, regenerate the public inventory, and publish matching npm/server artifacts through this procedure. Do not change the legacy Python package version or existing licenses as a side effect.
+
+## Build and release metadata
+
+Every product build embeds its version, source commit and UTC build time. The container workflow passes the commit and time as build arguments; source builds obtain the commit from Git. An unavailable commit is explicitly `unknown`, and local modifications are marked as development. Release from a clean reviewed commit and verify the public `/version` against the image tag and OCI revision. Every GitHub Release must link [docs/upgrading.md](https://github.com/synauta/synauta/blob/main/docs/upgrading.md) and include its component-specific manual upgrade/restart instructions. Do not publish a dirty or unknown-commit build.

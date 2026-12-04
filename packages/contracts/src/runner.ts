@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import { RunnerSoftware } from './version.js';
 import { z } from '@hono/zod-openapi';
 import {
   Capabilities,
@@ -30,13 +31,16 @@ export const RunnerView = z.strictObject({
   lastHeartbeat: z.iso.datetime().nullable(),
   rotatedAt: z.iso.datetime(),
   repositoryBindings: z.array(RepositoryBinding).default([]),
+  software: RunnerSoftware.nullable().optional(),
+  versionStatus:z.strictObject({status:z.enum(['unknown','unsupported','update_available','current']),message:z.string().max(1000)}).optional(),
 });
 export const RunnerSecret = z.strictObject({
   runner: RunnerView,
   credential: z.string().regex(/^[a-f0-9]{64}$/),
 });
 export const RunnerRegister = z.strictObject({
-  protocol: z.literal('v1'),
+  protocol: z.string().regex(/^v[1-9][0-9]?$/),
+  software: RunnerSoftware.optional(),
   features: WorkFeatures.optional(),
   instances: z
     .array(z.strictObject({ id: EntityId, capabilities: Capabilities }))
@@ -44,12 +48,14 @@ export const RunnerRegister = z.strictObject({
   repositoryBindings: z.array(RepositoryBinding).max(32),
 });
 export const RunnerRegistered = z.strictObject({
+  compatibility:z.strictObject({status:z.enum(['unknown','unsupported','update_available','current']),message:z.string().max(1000)}).optional(),
   features: WorkFeatures.optional(),
   runner: RunnerView,
   instances: z.array(ModelView).max(32),
 });
 export const Heartbeat = z.strictObject({
   runnerId: EntityId,
+  software: RunnerSoftware.optional(),
   leases: z.array(Fence).max(32),
 });
 export const RunnerControl = z.strictObject({
