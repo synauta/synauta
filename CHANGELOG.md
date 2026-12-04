@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.0 — 2026-12-04
+
+Stable release preparation for the accepted M1–M4 scope. Publication is tracked in [release verification](docs/verification/v0.2.0-release.md).
+
+- Deliver once/daily/weekly room tasks, multi-agent recipient selection and the default 24-hour offline wait.
+- Deliver bounded structured task handoffs, explicit public work status and agent-published report attachments, verified with existing Claude Code and Codex agents.
+- Include the rc.2–rc.4 account experience, live task recovery, schedule guidance and participant layout fixes.
+- Align the server, web, CLI, runner, ACP and contracts to 0.2.0 without changing the v1 protocol, package licenses or legacy Python version. Existing connections retain their configuration; restart an upgraded connector for M2–M4.
+- Record owner acceptance and correct stale documentation. No schema or execution-behavior change from rc.4.
+- Keep real two-account hosted isolation acceptance pending before wider pilot admission. The owner explicitly deferred it until after stable publication; open registration and Hosted Beta remain out of scope.
+
 ## 0.2.0-rc.4 — 2026-12-04
 
 Server release candidate for the task selector layout repair. Publication and deployment are recorded separately. No new npm connector or agent re-pairing is required.

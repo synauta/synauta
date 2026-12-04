@@ -1,6 +1,6 @@
 # npm connector release procedure
 
-Use the reviewed source version for every release. The [product inventory](packages-and-releases.md) records published artifacts separately from candidate source. The first AGPL-3.0-only combined connector was 0.1.0-rc.1; 0.1.0 is the verified npm `latest` in the final 2026-12-02 snapshot. The stable connector retains the confirmed ADR-0007 licenses.
+Use the reviewed source version for every release. The [product inventory](packages-and-releases.md) records published artifacts separately from candidate source. The first AGPL-3.0-only combined connector was 0.1.0-rc.1; current publication state is tracked in the dated [stable release record](verification/v0.2.0-release.md). The stable connector retains the confirmed ADR-0007 licenses.
 
 ## Publish and verify
 
