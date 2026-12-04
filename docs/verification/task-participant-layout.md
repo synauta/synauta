@@ -14,7 +14,7 @@ Exclude checkbox inputs from the full-width rule. Give task-panel checkboxes an 
 - Lint, public-content, implementation boundaries, licenses and package inventory: passed.
 - Unit tests: 91 passed. Node packaging/operations tests: 86 passed.
 - Dedicated PostgreSQL integration tests: 113 passed. Legacy Python tests: 8 passed.
-- Independent read-only review by GPT-6.1 Sol: no actionable findings.
+- Independent read-only review by GPT-6.1 Sol: no actionable findings in the layout. The final rc.4 metadata, closure checklist and private rollout scripts were also reviewed; one historical-version wording correction was applied.
 - Actual compiled web application in Chrome with a synthetic local room: inspected screenshots at the default 1456-pixel viewport and a 390 × 844 viewport. Checkboxes remained 16 × 16 pixels. The narrow dialog had equal scroll/client widths (356 pixels), with no horizontal overflow.
 - Select-all selected the three enabled fixtures and left a fourth disabled fixture unchecked. Clicking a participant name toggled its checkbox; Space toggled it back. A long disabled name wrapped beside its control. Selection highlighting and the focus indicator remained visible.
 - Weekly weekday labels and the multiline confirmation label stayed aligned on the narrow viewport. A successful schedule preview enabled confirmation; confirmation enabled Create schedule. No task or schedule was submitted in this visual check.
