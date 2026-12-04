@@ -44,6 +44,13 @@ it('validates OIDC configuration and reads the application secret separately fro
   const oidc = {issuer: 'https://auth.example.invalid/realms/synauta', clientId: 'synauta-web', clientSecretFile: 'client-secret', bootstrapSubject: 'verified-owner-subject'};
   await writeFile(file, JSON.stringify({oidc}));
   expect(loadLoginConfig(file, 'https://rooms.example.invalid')).toMatchObject({ownerKeyLogin: false, oidc: {issuer: oidc.issuer, accessRole: 'synauta-user', maxWorkspaces: 100}});
+  const accountUrl = oidc.issuer + '/account/account-security/linked-accounts';
+  await writeFile(file, JSON.stringify({oidc: {...oidc, accountUrl}}));
+  expect(loadLoginConfig(file, 'https://rooms.example.invalid').oidc?.accountUrl).toBe(accountUrl);
+  for (const accountUrl of ['javascript:alert(1)', 'http://auth.example.invalid/account', 'https://secret@auth.example.invalid/account']) {
+    await writeFile(file, JSON.stringify({oidc: {...oidc, accountUrl}}));
+    expect(() => loadLoginConfig(file, 'https://rooms.example.invalid')).toThrow('Login configuration unavailable or invalid');
+  }
   for (const patch of [{issuer: 'http://auth.example.invalid'}, {issuer: oidc.issuer + '/'}, {issuer: oidc.issuer + '?x=1'}, {bootstrapSubject: ''}, {clientSecretFile: 'absent'}, {maxWorkspaces: 1001}]) {
     await writeFile(file, JSON.stringify({oidc: {...oidc, ...patch}}));
     expect(() => loadLoginConfig(file, 'https://rooms.example.invalid')).toThrow('Login configuration unavailable or invalid');

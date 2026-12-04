@@ -9,6 +9,7 @@ export interface OidcConfig {
   issuer: string; clientId: string; clientSecret: string;
   bootstrapSubject: string; accessRole: string; maxWorkspaces: number;
   providers: {github: string; google: string};
+  accountUrl?: string;
 }
 export interface LoginConfig { ownerKeyLogin: boolean; github?: GitHubConfig; oidc?: OidcConfig }
 const identifier = z.string().min(1).max(255).regex(/^[!-~]+$/);
@@ -16,6 +17,7 @@ const oidcFile = z.strictObject({
   issuer: z.url().refine(value => { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && !value.endsWith('/'); }),
   clientId: identifier, clientSecretFile: z.string().min(1), bootstrapSubject: identifier,
   accessRole: identifier.default('synauta-user'), maxWorkspaces: z.number().int().min(1).max(1000).default(100),
+  accountUrl: z.url().refine(value => { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password; }).optional(),
   providers: z.strictObject({github: identifier, google: identifier}).default({github: 'github', google: 'google'})
 });
 const FileConfig = z.strictObject({ownerKeyLogin: z.boolean().optional(), github: z.strictObject({
@@ -30,10 +32,10 @@ export function loadLoginConfig(file: string | undefined, origin: string): Login
   try {
     const parsed = FileConfig.parse(JSON.parse(readFileSync(file, 'utf8')));
     if (parsed.oidc) {
-      const {clientSecretFile, ...oidc} = parsed.oidc;
+      const {clientSecretFile, accountUrl, ...oidc} = parsed.oidc;
       const clientSecret = readFileSync(resolve(dirname(file), clientSecretFile), 'utf8').trim();
       if (!/^[\x21-\x7e]{20,1024}$/.test(clientSecret)) throw new Error('Invalid');
-      return {ownerKeyLogin: parsed.ownerKeyLogin ?? false, oidc: {...oidc, clientSecret}};
+      return {ownerKeyLogin: parsed.ownerKeyLogin ?? false, oidc: {...oidc, clientSecret, ...(accountUrl ? {accountUrl} : {})}};
     }
     if (!parsed.github) {
       if (!(parsed.ownerKeyLogin ?? ownerKeyLogin)) throw new Error('No browser login method');

@@ -43,3 +43,6 @@
 .task-transcript-card{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;border-left:3px solid #087f76;padding:.65rem;margin-top:.5rem}.task-transcript-card span{font-size:.85rem}
 
 .work-progress {display:block;margin-top:.6rem;font-size:.8rem;line-height:1.4;overflow-wrap:anywhere}.work-progress strong{text-transform:capitalize}.work-progress p{margin:.25rem 0}.work-progress.blocked,.work-progress.awaiting_permission{border-left:3px solid #a46b16;padding-left:.5rem}
+
+.account-settings-link{text-decoration:none;align-items:center;gap:.5rem;border-radius:8px;font-size:.875rem;font-weight:600}
+.account-settings-link:focus-visible{outline:2px solid #91c2b8;outline-offset:2px}

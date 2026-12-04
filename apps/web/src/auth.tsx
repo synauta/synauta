@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, ApiError, errorText } from './api.js';
 
-export type Session = {csrf: string; expiresAt: number};
+export type Session = {csrf: string; expiresAt: number; accountUrl?: string};
 type Methods = {github: boolean; google?: boolean; ownerKey: boolean};
 const authError = (e: unknown) => e instanceof ApiError ? errorText(e) : 'Sign-in was cancelled or could not be completed. Please try again.';
 export function Login({onLogin}: {onLogin: (session: Session) => void}) {

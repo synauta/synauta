@@ -80,6 +80,29 @@ async function session(username: string, previous = '') {
   return {cookie: sessionCookie, origin, 'x-synauta-csrf': state.csrf};
 }
 
+it('renders provider-first sign-in and reopens the password alternative on a real validation error', async () => {
+  const start = await workspaces.app.request('/auth/github/start', {method: 'POST', headers: {origin}});
+  const authorize = new URL((await start.json() as {url: string}).url);
+  authorize.searchParams.delete('kc_idp_hint');
+  const page = await fetch(authorize, {redirect: 'manual'}), html = await page.text();
+  expect(page.status).toBe(200);
+  expect(html).toContain('Continue to Synauta');
+  expect(html).toContain('id="social-github"'); expect(html).toContain('id="social-google"');
+  expect(html.indexOf('id="kc-social-providers"')).toBeLessThan(html.indexOf('id="kc-form-login"'));
+  expect(html).toMatch(/<details class="synauta-password"\s*>/);
+  const css = html.match(/href="([^"]+\/css\/synauta.css)"/)?.[1];
+  expect(css).toBeTruthy();
+  expect((await fetch(new URL(css!, issuer))).status).toBe(200);
+  const action = html.match(/<form\b[^>]*\baction="([^"]+)"/)![1]!.replaceAll('&amp;', '&');
+  const failed = await fetch(action, {method: 'POST', redirect: 'manual', headers: {
+    'content-type': 'application/x-www-form-urlencoded', cookie: page.headers.getSetCookie().map(s => s.split(';')[0]).join('; ')
+  }, body: new URLSearchParams({username: 'owner', password: 'incorrect-synthetic-password', credentialId: ''})});
+  expect(failed.status).toBe(200);
+  const errorPage = await failed.text();
+  expect(errorPage).toMatch(/<details class="synauta-password"\s+open>/);
+  expect(errorPage).toContain('id="input-error"');
+});
+
 it('preserves the existing owner and runner, isolates two real OIDC identities, and rejects an uninvited identity', async () => {
   const a = await session('owner'), b = await session('friend');
   expect(await (await workspaces.app.request('/v1/rooms', {headers: b})).json()).toEqual([]);

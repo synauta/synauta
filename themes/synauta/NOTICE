@@ -1,0 +1,18 @@
+Synauta identity theme
+
+First-party theme code and modifications: AGPL-3.0-only.
+
+login/login.ftl and login/login-idp-link-confirm.ftl adapt templates from
+Keycloak 26.8.0, Copyright Red Hat, Inc. and/or its affiliates and other
+contributors, distributed under Apache License 2.0. Synauta changes provider
+placement, optional password presentation and account-linking instructions.
+The upstream Apache-2.0 grant remains applicable to the original portions.
+See Apache-2.0.txt for the complete upstream license.
+
+This theme inherits Keycloak's installed login and account themes. Their runtime
+resources are not copied into this distribution.
+
+Brand assets retain the Synauta brand policy and Inter outline provenance in
+../../brand/README.md and ../../brand/Inter-LICENSE.txt. No additional trademark
+rights are granted. Inter font outlines: Copyright 2016 The Inter Project
+Authors (https://github.com/rsms/inter), SIL Open Font License 1.1.

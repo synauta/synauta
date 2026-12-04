@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+:root{color-scheme:light;--synauta-ink:#142530;--synauta-teal:#087f72;--synauta-line:#dce6e6;--synauta-muted:#526a70}
+html.login-pf,html.login-pf body{background:#f6fbfa;color:var(--synauta-ink);font-family:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.login-pf-page{padding:40px 20px}
+#kc-header{color:var(--synauta-ink);margin-bottom:26px}
+#kc-header-wrapper{display:flex;justify-content:center;align-items:center;gap:10px;text-transform:none;letter-spacing:-.04em;font-weight:700;font-size:30px;padding:0;line-height:1.2}
+#kc-header-wrapper::before{content:"";display:block;width:38px;height:38px;background:url('../img/synauta-mark.svg') center/contain no-repeat}
+.login-pf-page .card-pf{border:1px solid var(--synauta-line);border-radius:16px;box-shadow:0 10px 40px #14253008;max-width:500px;padding:32px;margin:0 auto;background:#fff}
+#kc-page-title{font-family:inherit;color:var(--synauta-ink);font-size:26px;font-weight:650;letter-spacing:-.035em;line-height:1.25;margin:0 0 24px}
+.login-pf-page .login-pf-header{margin:0}
+#kc-content-wrapper{margin-top:0}
+a{color:var(--synauta-teal)}
+a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #91c2b8;outline-offset:3px}
+.form-control{border:1px solid #bccfce;border-radius:8px;box-shadow:none;height:44px;font-size:16px;color:var(--synauta-ink)}
+.control-label{font-weight:600;color:var(--synauta-ink)}
+.btn{border-radius:8px;font-size:16px;font-weight:600;min-height:44px;background-image:none;box-shadow:none;text-shadow:none;padding:10px 16px;white-space:normal}
+.btn-primary{background:var(--synauta-teal);border:1px solid var(--synauta-teal);color:#fff}
+.btn-primary:hover,.btn-primary:focus{background:#066d62;border-color:#066d62}
+.btn-default{background:#fff;border:1px solid #bccfce;color:var(--synauta-ink)}
+.alert{border:0;border-left:3px solid currentColor;border-radius:8px;box-shadow:none;padding:14px 16px;margin-bottom:24px;font-size:15px;line-height:1.55}
+.alert-info,.alert-success,body[data-page-id="login-login-idp-link-confirm"] .alert-error{color:#1b514a;background:#edf7f4}
+.alert-error{color:#a2352b;background:#fff1ee}
+#kc-social-providers{margin:0 0 24px;padding:0;border:0}
+#kc-social-providers ul{display:grid;grid-template-columns:1fr;gap:12px;margin:0;padding:0;list-style:none}
+#kc-social-providers li{width:100%;margin:0}
+#kc-social-providers a{display:flex;align-items:center;justify-content:center;gap:12px;min-height:48px;width:100%;padding:12px;border:1px solid #bccfce;border-radius:8px;background:#fff;color:var(--synauta-ink);font-size:16px;font-weight:600;text-decoration:none}
+#kc-social-providers a:hover{background:#edf7f4;border-color:var(--synauta-teal)}
+#kc-social-providers a::after{border:0}
+#kc-social-providers .kc-social-icon-text{left:0}
+#kc-social-providers .kc-social-provider-logo{float:none;flex-shrink:0}
+#kc-social-providers li:only-child a{background:var(--synauta-teal);color:#fff;border-color:var(--synauta-teal)}
+.synauta-help{color:var(--synauta-muted);font-size:15px;line-height:1.6;margin:0 0 20px}
+.synauta-password{border-top:1px solid var(--synauta-line);padding-top:20px;margin-top:8px}
+.synauta-password summary{display:flex;justify-content:space-between;align-items:center;color:var(--synauta-muted);font-size:14px;cursor:pointer;padding:4px 0;list-style:none}
+.synauta-password summary::-webkit-details-marker{display:none}
+.synauta-password summary::after{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);margin-right:4px}
+.synauta-password[open] summary::after{transform:rotate(225deg)}
+.synauta-password[open] summary{margin-bottom:16px}
+#kc-form-options,.login-pf-page .login-pf-signup{margin:0}
+#linkAccount{margin-bottom:12px}
+#kc-info-wrapper{background:#f6fbfa;border-radius:8px}
+@media(max-width:500px){.login-pf-page{padding:24px 16px}.login-pf-page .card-pf{padding:24px 20px}#kc-page-title{font-size:24px}#kc-header-wrapper{font-size:28px}}

@@ -100,3 +100,19 @@ it('binds local sessions and the legacy bearer to exactly one owner', () => {
   expect(auth.owner(bearer)).toBe('legacy');
   expect(auth.authorize(bearer, 'friend')).toBe(403);
 });
+
+it('only exposes the configured account console to authenticated sessions', async () => {
+  const accountUrl = issuer + '/account/account-security/linked-accounts';
+  const auth = new BrowserAuth('a'.repeat(64), origin, 'legacy');
+  const app = createApp({ownerToken: 'a'.repeat(64), publicOrigin: origin, browserAuth: auth, ready: async () => {},
+    loginConfig: {ownerKeyLogin: false, oidc: {...config, accountUrl}}, resolveIdentity: async () => 'legacy'});
+  expect((await app.request('/auth/session')).status).toBe(401);
+  expect(await (await app.request('/auth/methods')).json()).not.toHaveProperty('accountUrl');
+  const login = auth.issue('legacy');
+  expect(await (await app.request('/auth/session', {headers: {cookie: login.cookie}})).json()).toMatchObject({accountUrl});
+  const refreshed = await app.request('/auth/refresh', {method: 'POST', headers: {origin, cookie: login.cookie, 'x-synauta-csrf': login.session.csrf}});
+  expect(refreshed.status).toBe(200);
+  expect(await refreshed.json()).toMatchObject({accountUrl});
+  const local = createApp({ownerToken: 'a'.repeat(64), publicOrigin: origin, browserAuth: auth, ready: async () => {}, loginConfig: {ownerKeyLogin: true}});
+  expect(await (await local.request('/auth/session', {headers: {cookie: login.cookie}})).json()).not.toHaveProperty('accountUrl');
+});

@@ -57,6 +57,7 @@ Store a private auth JSON file and separate client-secret file outside Git:
   "oidc": {
     "issuer": "https://auth.example.invalid/realms/synauta",
     "clientId": "synauta-web",
+    "accountUrl": "https://auth.example.invalid/realms/synauta/account/account-security/linked-accounts",
     "clientSecretFile": "oidc-client-secret",
     "bootstrapSubject": "REPLACE_WITH_VERIFIED_OWNER_SUBJECT",
     "accessRole": "synauta-user",
@@ -73,6 +74,20 @@ secret-file path resolves relative to that file. Protect directories with mode
 0700 and secret files with mode 0600. OIDC and direct `github` configuration are
 mutually exclusive. Owner-key recovery, if explicitly enabled, accesses only the
 legacy owner's workspace, not other users' data.
+
+`accountUrl` is optional. Set it to the HTTPS account console of your identity
+service to show **Account settings** in the signed-in sidebar. For Keycloak, the
+example opens the sign-in methods page directly. The link opens in a new tab,
+preserving the room. It does not send Synauta session tokens to that service or
+link an identity by itself. Omit it for deployments without a personal account
+console. URLs with embedded credentials and non-HTTPS URLs are rejected.
+
+Use the optional [Synauta identity theme](../themes/README.md) to match the login
+and account console to the product. It puts provider sign-in first, retains
+password sign-in as an explicitly labeled alternative, and explains why an
+existing account must be verified when adding another provider. Keep the existing
+identity verification flow; installing a theme does not grant account roles,
+admit new users or automatically link matching email addresses.
 
 Run the reviewed database migrations before starting the server. Migration 0014
 adds the issuer/subject mappings without moving existing records or files. Keep
