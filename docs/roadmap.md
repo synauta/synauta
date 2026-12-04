@@ -8,7 +8,7 @@ Existing-agent rooms, guided Codex/Claude Code/Hermes connections, shared messag
 
 ## v0.2 released
 
-The owner accepted scheduled multi-agent execution and the combined M2-M4 trial, then authorized stable publication. npm latest, the server image and Homebrew now distribute 0.2.0; clean installation and hosted preservation checks passed. See [acceptance](verification/v0.2-acceptance.md), [checklist](verification/v0.2-release-checklist.md) and dated [publication ledger](verification/v0.2.0-release.md).
+The owner accepted scheduled multi-agent execution and the combined M2-M4 trial, then authorized stable publication. The initial stable 0.2.0 connector, server image and Homebrew formula were published; clean installation and hosted preservation checks passed. See [acceptance](verification/v0.2-acceptance.md), [checklist](verification/v0.2-release-checklist.md) and dated [publication ledger](verification/v0.2.0-release.md).
 
 | Milestone | Delivered capability |
 | --- | --- |
@@ -20,6 +20,10 @@ The owner accepted scheduled multi-agent execution and the combined M2-M4 trial,
 Room is the context/membership boundary; a task is a concrete request; a schedule creates recurring occurrences. A topic is not a separate structured entity. A weekly marketing cycle uses these capabilities without a new room each week. External agents retain their permissions and billing. Contitext is optional and independent.
 
 Optional OIDC personal workspaces and the account experience ship in 0.2. The owner verified linked GitHub/Google logins. Two-real-account isolation remains a hosted gate before wider invitation, explicitly deferred until after stable publication. Open registration is not enabled.
+
+## v0.2.1 maintenance
+
+Version visibility, connector compatibility notices and explicit manual upgrades are implemented and reviewed. See the [upgrade guide](upgrading.md), [implementation checks](verification/v0.2.1.md) and [publication ledger](verification/v0.2.1-release.md) for actual distribution and hosted status. This does not expand the v0.3 scope or enable public registration.
 
 ## v0.3 direction: Goals & Governance
 
