@@ -47,27 +47,27 @@ The table below describes **this source checkout**, publication is recorded sepa
 | `src/synauta` | `synauta (Python)` | `0.1.0a1` | `Apache-2.0` | Separate legacy PyPI utility; no Rooms or ACP |
 <!-- source-packages:end -->
 
-Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in the complete v0.2 trial candidate.
+Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in v0.2.0.
 
 The source checkout targets **0.2.0**, closing M1–M4 and the rc.2–rc.4 fixes. No license, wire-protocol or legacy Python version changes are included. Owner acceptance is complete; actual publication is recorded in [stable release verification](verification/v0.2.0-release.md). A source version is not a claim that npm, Homebrew or hosting has already upgraded.
 
-## Published artifacts and trial release
+## Published artifacts and release channels
 
-The published trial is **0.2.0-rc.1** across the server, web, CLI, runner, ACP and contracts. npm `next` selects this trial; stable `latest` stays at 0.1.0 until formal acceptance. This snapshot predates the account-experience server update. See [release verification](verification/v0.2.0-rc.1-release.md).
+The stable server **0.2.0** is published and activated after owner acceptance of M1–M4. npm **0.2.0** is published on `latest`, and its registry bytes, clean installation and licenses are verified. Homebrew **0.2.0** is available after the reviewed [tap PR #3](https://github.com/synauta/homebrew-tap/pull/3) and both platform checks passed. Do not infer registry state from the source version. See the [stable publication ledger](verification/v0.2.0-release.md).
 
-Registry and GitHub snapshot checked on **2026-12-03**. This is a dated record; check the linked registry/release before installation.
+Snapshot checked on **2026-12-04**; check the linked registry/release before installation.
 
 | Artifact | Last verified published version | Status |
 | --- | --- | --- |
-| npm connector | `0.2.0-rc.1` (`next`); `0.1.0` (`latest`) | Trial and stable channels; both support Node 24.22.1+ in 24.x and Node 26.x |
-| Homebrew `synauta/tap/synauta` | `0.1.0` | Stable npm connector packaged by the independent project tap; updates use reviewed PRs, not automatic promotion from npm `next` |
-| Server image / GitHub release | `server-v0.2.0-rc.1` | Published M1–M4 trial; hosted activation verified. Stable `server-v0.1.0` remains available |
-| PyPI configuration utility | `0.1.0a1` | Published legacy alpha; not the current connector |
-| Stable release | `0.1.0` | Owner accepted the scope; npm/server publication, clean installation and hosted preservation verified. See [release evidence](verification/v0.1.0-release.md) |
+| npm connector | `0.2.0` (`latest`); `0.2.0-rc.1` (`next`) | Published and clean installation verified; Node 24.22.1+ in 24.x and Node 26.x supported |
+| Homebrew `synauta/tap/synauta` | `0.2.0` | Verified stable npm artifact; reviewed formula merged after macOS/Linux installation CI |
+| Server image / GitHub release | `server-v0.2.0` | Published stable M1–M4 release; hosted activation and preservation verified |
+| PyPI configuration utility | `0.1.0a1` | Unchanged legacy alpha; not the current connector |
+| Stable product scope | `0.2.0` | Owner accepted; separate distribution completion is recorded above |
 
 Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
 
-The **0.2.0-rc.1 trial** includes M1 schedules, M2 structured handoffs, M3 explicit work reports and M4 agent-published artifacts. Its matching connector is required for M2–M4 tools: install `npm install -g synauta@0.2.0-rc.1`, then restart the existing connection without re-pairing. Older 0.1 connectors retain chat and M1 task delivery. Follow the [combined trial guide](tasks-and-collaboration.md); the owner accepted the combined trial; see [closure evidence](verification/v0.2-acceptance.md).
+The **0.2 scope** includes M1 schedules, M2 structured handoffs, M3 explicit work reports and M4 agent-published artifacts. A compatible 0.2 connector and restarted process are required for M2–M4 tools; existing connections need no re-pairing. Older 0.1 connectors retain chat and M1 task delivery. Follow the [task guide](tasks-and-collaboration.md) and [accepted trial evidence](verification/v0.2-acceptance.md).
 
 OIDC personal-workspace support and the optional identity theme ship in this source. Hosted activation and real-provider acceptance are operator-specific and recorded separately. Publication is not acceptance of the invited multi-user pilot.
 
@@ -90,5 +90,6 @@ Upgrade the server before onboarding a Hermes preset with the new connector: ear
 | `0.1.0-rc.3` | AGPL-3.0-only, retaining Apache-2.0 components | Hermes preset and unified product version |
 | `0.1.0` | AGPL-3.0-only, retaining Apache-2.0 components | Stable release of the accepted v0.1 scope |
 | `0.2.0-rc.1` | AGPL-3.0-only, retaining Apache-2.0 components | M1–M4 trial connector; no license change |
+| `0.2.0` | AGPL-3.0-only, retaining Apache-2.0 components | Stable M1–M4 connector; no license change |
 
 Historical grants remain unchanged. See [ADR-0007](adr/0007-licensing.md), [NOTICE](../NOTICE), [CHANGELOG](../CHANGELOG.md) and [tarball evidence](verification/npm-license-history.json). Exactly 0.0.0-stage and 0.1.0-alpha.1 now carry verified registry deprecation notices pointing to 0.1.0-rc.3; no historical version was unpublished or relicensed. External contributions remain blocked by the [CLA gate](contributing/cla.md) until reviewed agreement/signature support is enabled.
