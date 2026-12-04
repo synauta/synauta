@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { serve } from '@hono/node-server';
 import type { AddressInfo } from 'node:net';
 import pg from 'pg';
-import { RoomLimits } from '@synauta/contracts';
+import { RoomLimits, TaskRequest } from '@synauta/contracts';
 import type { LimitsInput, Mode, ReplyRequest } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { RoomStore } from '../../src/store.js';
@@ -216,5 +216,29 @@ describe('authenticated browser HTTP, reconnect and export', () => {
       expect(text).toContain('id: 2'); expect(text).toContain('Second note'); expect(text).not.toContain('Private synthetic key');
       controller.abort(); await reader.cancel().catch(() => {});
     } finally { controller.abort(); if ('closeAllConnections' in server) server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
+});
+
+
+describe('background task live delivery',()=>{
+  it('streams a new task and its completed reply to a browser that was already connected',async()=>{
+    const {room,alpha}=await setup();
+    const app=createApp({ownerToken:token,publicOrigin:'http://localhost',ready:async()=>{},store});
+    const server=serve({fetch:app.fetch,hostname:'127.0.0.1',port:0});
+    if(!server.listening)await new Promise<void>(resolve=>server.once('listening',resolve));
+    const base=`http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),12000);
+    try {
+      const response=await fetch(`${base}/v1/rooms/${room.id}/events?after=0`,{headers:{authorization:`Bearer ${token}`},signal:controller.signal});
+      expect(response.headers.get('cache-control')).toContain('no-store');expect(response.headers.get('cache-control')).toContain('no-transform');
+      const reader=response.body!.getReader();let received='';
+      const until=async(needle:string)=>{while(!received.includes(needle)){const chunk=await reader.read();if(chunk.done)throw new Error('Stream closed before persisted result');received+=new TextDecoder().decode(chunk.value);}};
+      await until('event: state');
+      const task=await store.tasks.create(room.id,{request:TaskRequest.parse({title:'Background status',instructions:'Return a synthetic report.',participantId:alpha.id})},crypto.randomUUID());
+      const claim=(await store.claim())!;await store.finish(claim,{status:'succeeded',text:'Background task reply arrived without a page reload.'});
+      await until('Background task reply arrived without a page reload.');
+      expect(received).toContain(`"taskId":"${task.id}"`);
+      controller.abort();await reader.cancel().catch(()=>{});
+    } finally {clearTimeout(timeout);controller.abort();if ('closeAllConnections' in server) server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
   });
 });

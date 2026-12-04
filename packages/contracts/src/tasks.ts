@@ -6,6 +6,8 @@ const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size ===
 export const TaskRequest = z.strictObject({
   title: z.string().trim().min(1).max(200), instructions: z.string().trim().min(1).max(6000),
   expectedResult: z.string().trim().max(2000).default(''), participantId: EntityId,
+  // participantId remains the first recipient for existing clients and stored schedules.
+  participantIds: z.array(EntityId).min(1).max(16).refine(v => new Set(v).size === v.length, 'Duplicate participant').optional(),
   messageIds: ids, attachmentIds: ids,
 });
 const zone = z.string().min(1).max(100);
@@ -38,6 +40,9 @@ export const ScheduleAction = z.strictObject({action: z.enum(['pause','resume','
 export const PageQuery = z.object({cursor: EntityId.optional(),limit: z.coerce.number().int().min(1).max(50).default(25)});
 export const TaskDetailQuery = PageQuery.extend({runCursor: EntityId.optional()});
 export type TaskInput = z.infer<typeof TaskRequest>;
+export function taskParticipantIds(request: Pick<TaskInput, 'participantId' | 'participantIds'>): string[] {
+  return request.participantIds ?? [request.participantId];
+}
 export type Calendar = z.infer<typeof CalendarRule>;
 export type ScheduleInput = z.infer<typeof ScheduleDefinition>;
 export type Task = z.infer<typeof TaskView>;

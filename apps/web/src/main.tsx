@@ -3,8 +3,10 @@
 import { StrictMode, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { Markdown } from './markdown.js';
+import { roomFeed } from './room-feed.js';
+import { TaskDiscussion } from './task-discussion.js';
+import { roomEntries } from './room-entries.js';
 import { DEFAULT_ROOM_LIMITS } from '@synauta/contracts/defaults';
 import type { Attachment, Chain, Limits, Message, Model, Room, RoomParticipant, Run, Task, WorkStatus } from '@synauta/contracts';
 import { api, ApiError, errorText, request, setCsrf } from './api.js';
@@ -24,13 +26,10 @@ type Panel = 'tasks' | 'room' | 'settings' | 'models' | 'participant' | 'pairing
 const time = (date: string) => new Date(date).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
 const label = (value: string) => value.replaceAll('_', ' ');
 function Mark() { return <svg className="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 7h10v10H5zM17 15h10v10H17z" fill="currentColor"/><path d="M17 7h10v6H17zM5 19h10v6H5z" fill="currentColor" opacity=".4"/></svg>; }
-function Modal({title, close, children}: {title: string; close: () => void; children: ReactNode}) {
+function Modal({title, close, children, wide=false}: {title: string; close: () => void; children: ReactNode; wide?: boolean}) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { ref.current?.showModal(); }, []);
-  return <dialog ref={ref} className="modal" aria-label={title} onCancel={close}><header><h2>{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={close}>×</button></header>{children}</dialog>;
-}
-function Markdown({text}: {text: string}) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={{img: ({alt}) => <span className="muted">[Image: {alt ?? 'attachment'}]</span>, a: ({href, children}) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>}}>{text}</ReactMarkdown>;
+  return <dialog ref={ref} className={`modal${wide ? ' modal-wide' : ''}`} aria-label={title} onCancel={close}><header><h2>{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={close}>×</button></header>{children}</dialog>;
 }
 
 function notificationRoom(hash: string) { const match = /^#room=([a-f0-9-]{36})$/.exec(hash); return match?.[1] ?? null; }
@@ -42,6 +41,8 @@ function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [state, setState] = useState<RoomState | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
+  const feed = useRef<ReturnType<typeof roomFeed> | null>(null);
+  const jumpToMessage = useRef<number | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [connection, setConnection] = useState<'connecting' | 'live' | 'reconnecting'>('connecting');
   const [pairingId, setPairingId] = useState<string | null>(pendingPairing);
@@ -97,25 +98,31 @@ function App() {
     setState(null); setMessages([]); setDrafts({}); stickToBottom.current = true;
     if (!selected || !session) return;
     setConnection('connecting');
-    const source = new EventSource(`/v1/rooms/${selected}/events?after=0`);
-    source.addEventListener('connected', () => setConnection('live'));
-    source.addEventListener('messages', event => {
-      const incoming = JSON.parse((event as MessageEvent<string>).data) as Message[];
-      setMessages(previous => [...new Map([...previous, ...incoming].map(message => [message.id, message])).values()].sort((a, b) => a.seq - b.seq));
+    const current = roomFeed<RoomState>(selected, {
+      connection: setConnection,
+      messages: incoming => setMessages(previous => [...new Map([...previous, ...incoming].map(message => [message.id, message])).values()].sort((a, b) => a.seq - b.seq)),
+      state: value => {
+        setState(value);
+        setRooms(previous => previous.map(room => room.id === value.room.id ? value.room : room));
+        setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => value.runs.some(run => run.id === id && run.status === 'running'))));
+      },
+      draft: draft => setDrafts(previous => ({...previous, [draft.runId]: draft.text})),
+      unauthorized: () => { setSession(null); setCsrf(''); },
     });
-    source.addEventListener('state', event => {
-      const value = JSON.parse((event as MessageEvent<string>).data) as RoomState;
-      setState(value);
-      setRooms(previous => previous.map(room => room.id === value.room.id ? value.room : room));
-      setDrafts(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => value.runs.some(run => run.id === id && run.status === 'running'))));
-    });
-    source.addEventListener('draft', event => { const draft = JSON.parse((event as MessageEvent<string>).data) as {runId: string; text: string}; setDrafts(previous => ({...previous, [draft.runId]: draft.text})); });
-    source.onerror = () => {
-      setConnection('reconnecting');
-      void api<Session>('/auth/session').catch(e => { if (e instanceof ApiError && e.status === 401) { source.close(); setSession(null); setCsrf(''); } });
-    };
-    return () => source.close();
+    feed.current = current;
+    return () => { current.close(); if (feed.current === current) feed.current = null; };
   }, [selected, session]);
+  useEffect(() => {
+    if (panel || jumpToMessage.current === null) return;
+    const element = document.getElementById(`message-${jumpToMessage.current}`);
+    if (!element) return;
+    const discussion = element.closest('details'); if (discussion) discussion.open = true;
+    element.scrollIntoView({block:'center'}); jumpToMessage.current = null;
+  }, [messages, panel]);
+  function closeTasks(seq?: number) {
+    if (seq !== undefined) { jumpToMessage.current = seq; stickToBottom.current = false; }
+    setPanel(null); feed.current?.refresh();
+  }
   useEffect(() => { if (stickToBottom.current && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight; }, [messages, drafts]);
 
   async function action(fn: () => Promise<unknown>) {
@@ -191,7 +198,7 @@ function App() {
         {pausedChains.map(chain => <div className="notice pause-notice" key={chain.id}><div><strong>Conversation limit reached</strong><span>{label(chain.reason ?? 'limit reached')} · {chain.invocations} calls · {chain.followups} follow-ups</span></div><button disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/chains/${chain.id}/continue`, 'POST', undefined, crypto.randomUUID()); })}>Continue with new allowance</button><button className="text-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/chains/${chain.id}/stop`, 'POST'); })}>Stop chain</button></div>)}
         <NetworkStatus/><div className="transcript" ref={transcript} onScroll={() => { const element = transcript.current; if (element) stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120; }} aria-label="Conversation transcript">
           <div className="transcript-inner"><div className="room-intro"><span className="intro-hash">#</span><h2>{room?.title ?? 'Your conversation'}</h2><p>Everyone here shares the same conversation. Start a reply with a mention.</p></div>
-          {messages.map(message => <article key={message.id} className={`message ${message.authorKind}`} id={`message-${message.seq}`}><div className={`avatar ${message.authorKind === 'human' ? 'owner-avatar' : message.authorKind === 'system' ? 'system-avatar' : 'model-avatar'}`}>{message.authorKind === 'human' ? 'Y' : message.authorKind === 'system' ? '·' : message.author.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{message.authorKind === 'human' ? 'You' : state?.participants.find(p => p.handle === message.author)?.displayName ?? message.author}</strong>{message.authorKind === 'participant' && <span className="kind-label">{models.find(m=>m.id===state?.participants.find(p=>p.handle===message.author)?.modelId)?.kind === 'agent' ? 'AGENT' : 'MODEL'}</span>}<time dateTime={message.createdAt}>{time(message.createdAt)}</time><a href={`#message-${message.seq}`} className="message-number" title={message.id}>#{message.seq}</a>{message.late && <span className="late-badge">Late reply</span>}{message.runId && <button className="text-button run-link" onClick={() => void action(async () => setRunDetails(await api<Run>(`/v1/runs/${message.runId}`)))}>Run details</button>}</div><div className="markdown"><Markdown text={message.body}/></div>{message.authorKind==='system' && message.author==='Task' && <div className="task-transcript-card"><strong>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.state ?? 'task')}</strong><span>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.reason ?? '')}</span><button className="text-button" onClick={()=>{setTaskId(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.id ?? null);setPanel('tasks');}}>View task</button></div>}<AttachmentList files={message.attachments ?? []}/></div></article>)}
+          {roomEntries(messages).map(entry => entry.kind==='task' ? <TaskDiscussion key={`task-${entry.taskId}`} entry={entry} task={state?.tasks?.find(t=>t.id===entry.taskId)} openTask={()=>{setTaskId(entry.taskId);setPanel('tasks');}}/> : ((message: Message) => <article key={message.id} className={`message ${message.authorKind}`} id={`message-${message.seq}`}><div className={`avatar ${message.authorKind === 'human' ? 'owner-avatar' : message.authorKind === 'system' ? 'system-avatar' : 'model-avatar'}`}>{message.authorKind === 'human' ? 'Y' : message.authorKind === 'system' ? '·' : message.author.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{message.authorKind === 'human' ? 'You' : state?.participants.find(p => p.handle === message.author)?.displayName ?? message.author}</strong>{message.authorKind === 'participant' && <span className="kind-label">{models.find(m=>m.id===state?.participants.find(p=>p.handle===message.author)?.modelId)?.kind === 'agent' ? 'AGENT' : 'MODEL'}</span>}<time dateTime={message.createdAt}>{time(message.createdAt)}</time><a href={`#message-${message.seq}`} className="message-number" title={message.id}>#{message.seq}</a>{message.late && <span className="late-badge">Late reply</span>}{message.runId && <button className="text-button run-link" onClick={() => void action(async () => setRunDetails(await api<Run>(`/v1/runs/${message.runId}`)))}>Run details</button>}</div><div className="markdown"><Markdown text={message.body}/></div>{message.authorKind==='system' && message.author==='Task' && <div className="task-transcript-card"><strong>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.state ?? 'task')}</strong><span>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.reason ?? '')}</span><button className="text-button" onClick={()=>{setTaskId(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.id ?? null);setPanel('tasks');}}>View task</button></div>}<AttachmentList files={message.attachments ?? []}/></div></article>)(entry.message))}
           {active.filter(run => run.status === 'running').map(run => <article className="message participant streaming" key={run.id}><div className="avatar model-avatar">{state?.participants.find(p => p.id === run.participantId)?.handle.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{state?.participants.find(p => p.id === run.participantId)?.displayName}</strong><span className="thinking">{run.cancelRequested ? 'Stopping…' : 'Replying…'}</span><button className="text-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/runs/${run.id}/stop`, 'POST'); })}>Stop</button></div><div className="markdown">{drafts[run.id] ? <Markdown text={drafts[run.id]!}/> : <span className="typing" aria-label="Waiting for reply"><i/><i/><i/></span>}</div></div></article>)}
           </div>
         </div>
@@ -206,7 +213,7 @@ function App() {
     </main>
     {selected && <aside className={`participants-panel ${showSeats ? 'mobile-open' : ''}`}><header><h2>In this room <span>{state?.participants.length ?? 0}</span></h2><button className="icon-button seats-close" aria-label="Close participants" onClick={() => setShowSeats(false)}>×</button></header><p className="muted">Independent perspectives.<br/>One shared conversation.</p><div className="seat-list"><div className="seat"><span className="avatar owner-avatar">Y</span><div><strong>You</strong><small>Workspace owner</small></div></div>{state?.participants.map((participant, index) => { const latest = state.runs.find(run => run.participantId === participant.id && run.status==='running') ?? state.runs.find(run => run.participantId === participant.id); return <div className={`seat ${!participant.enabled ? 'disabled' : ''}`} key={participant.id}><span className="avatar model-avatar">{participant.handle.slice(0, 2).toUpperCase()}</span><div><strong>{participant.displayName}</strong><small>@{participant.handle}</small><span className={`seat-status ${latest?.status ?? ''}`}>{!participant.enabled ? 'Disabled' : !participant.available ? 'Unavailable' : latest?.status === 'running' ? latest.cancelRequested ? 'Stopping' : 'Replying' : latest?.status === 'queued' ? 'Queued' : latest?.status === 'failed' || latest?.status === 'interrupted' ? label(latest.status) : 'Ready'}</span><WorkProgress status={state.workStatus?.find(w=>w.participantId===participant.id)}/><div className="seat-actions"><button className="text-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/participants/${participant.id}`, 'PATCH', {enabled: !participant.enabled}); })}>{participant.enabled ? 'Disable' : 'Enable'}</button><button className="text-button" disabled={busy || index === 0} onClick={() => void action(async () => { const previous = state.participants[index - 1]; if (previous) { await api(`/v1/rooms/${selected}/participants/${participant.id}`, 'PATCH', {position: Math.max(0, previous.position - 1)}); await api(`/v1/rooms/${selected}/participants/${previous.id}`, 'PATCH', {position: participant.position + 1}); } })}>Move earlier</button></div></div></div>; })}</div><button className="add-participant" onClick={() => setPanel('participant')} disabled={room?.status === 'archived'}>+ Add agent</button><div className="room-info"><div className="eyebrow">HOW THIS ROOM WORKS</div><p>{room?.mode === 'collaborative' ? 'Participants may invite another response. Follow-ups share a limit, and you can stop the conversation at any time.' : 'You choose who replies. Mention a participant, or use @all to hear from everyone in order.'}</p><dl><div><dt>Follow-ups per allowance</dt><dd>{room?.limits.maxFollowups ?? 3}</dd></div><div><dt>Calls per allowance</dt><dd>{room?.limits.maxInvocations ?? 32}</dd></div><div><dt>Time per reply</dt><dd>{room?.limits.maxRunSeconds ?? 600}s</dd></div><div><dt>Estimated cost allowance</dt><dd>${room?.limits.maxChainCostUsd ?? 2}</dd></div></dl><p className="small-note">Unmetered calls use time and invocation limits. Provider charges may exceed estimates.</p></div></aside>}
     {panel === 'room' && <Modal title="Create a room" close={() => setPanel(null)}><RoomForm save={async value => { const created = await api<Room>('/v1/rooms', 'POST', value); await refresh(); setSelected(created.id); setPanel(null); }}/></Modal>}
-    {panel === 'tasks' && room && <Modal title="Tasks & schedules" close={() => setPanel(null)}><RoomTasks key={room.id} initialTaskId={taskId} room={room} participants={state?.participants ?? []} messages={messages}/></Modal>}
+    {panel === 'tasks' && room && <Modal title="Tasks & schedules" wide close={()=>closeTasks()}><RoomTasks key={room.id} initialTaskId={taskId} showMessage={closeTasks} room={room} participants={state?.participants ?? []} messages={messages}/></Modal>}
     {panel === 'settings' && room && <Modal title="Room settings" close={() => setPanel(null)}><RoomForm room={room} save={async value => { await api(`/v1/rooms/${room.id}`, 'PATCH', value); await refresh(); setPanel(null); }}/></Modal>}
     {panel === 'models' && <Modal title="Agents & connections" close={() => setPanel(null)}><AgentDirectory changed={refresh} connect={() => connectAgent()}/></Modal>}
     {panel === 'participant' && selected && <Modal title="Add an agent" close={() => setPanel(null)}><ParticipantForm handles={state?.participants.map(p => p.handle) ?? []} models={models.filter(item => item.enabled && item.adapter === 'external-agent')} nextPosition={(state?.participants.at(-1)?.position ?? -10) + 10} save={async value => { await api(`/v1/rooms/${selected}/participants`, 'POST', value); setPanel(null); }} openModels={() => connectAgent(selected)}/></Modal>}
