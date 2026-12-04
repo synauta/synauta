@@ -34,6 +34,10 @@ warning, not an unannounced patch increase of the minimum.
 Finish current agent work first. Keep the saved `acp connect --config ...`
 command from initial setup; existing pairing and configuration remain valid.
 
+`runner upgrade` is introduced in 0.2.1. For the first upgrade from an older
+connector that does not recognize this command, run the npm or Homebrew command
+below directly, then restart the saved connection. No new pairing is required.
+
 ```sh
 synauta runner upgrade
 ```
