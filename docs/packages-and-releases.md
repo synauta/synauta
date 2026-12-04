@@ -37,19 +37,19 @@ The table below describes **this source checkout**, publication is recorded sepa
 <!-- source-packages:start -->
 | Directory | Package | Source version | License | Distribution |
 | --- | --- | --- | --- | --- |
-| `.` | `synauta` | `0.2.0-rc.4` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
-| `apps/server` | `@synauta/server` | `0.2.0-rc.4` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `apps/web` | `@synauta/web` | `0.2.0-rc.4` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `packages/runner` | `@synauta/runner` | `0.2.0-rc.4` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/acp` | `@synauta/acp` | `0.2.0-rc.4` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/cli` | `@synauta/rooms-cli` | `0.2.0-rc.4` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/contracts` | `@synauta/contracts` | `0.2.0-rc.4` | `Apache-2.0` | Included in npm connector; not published separately to npm |
+| `.` | `synauta` | `0.2.0` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
+| `apps/server` | `@synauta/server` | `0.2.0` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `apps/web` | `@synauta/web` | `0.2.0` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `packages/runner` | `@synauta/runner` | `0.2.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/acp` | `@synauta/acp` | `0.2.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/cli` | `@synauta/rooms-cli` | `0.2.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/contracts` | `@synauta/contracts` | `0.2.0` | `Apache-2.0` | Included in npm connector; not published separately to npm |
 | `src/synauta` | `synauta (Python)` | `0.1.0a1` | `Apache-2.0` | Separate legacy PyPI utility; no Rooms or ACP |
 <!-- source-packages:end -->
 
 Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in the complete v0.2 trial candidate.
 
-The source checkout now targets **0.2.0-rc.4** for the task participant selector layout repair, following the rc.3 live recovery and multi-recipient update. This does not publish a new npm connector. Direct scheduled delivery remains compatible with existing v1 connectors; the published 0.2.0-rc.1 connector remains compatible with M2–M4. No additional connector update is required for these server changes. The registry snapshot below remains a historical publication record until release verification is updated.
+The source checkout targets **0.2.0**, closing M1–M4 and the rc.2–rc.4 fixes. No license, wire-protocol or legacy Python version changes are included. Owner acceptance is complete; actual publication is recorded in [stable release verification](verification/v0.2.0-release.md). A source version is not a claim that npm, Homebrew or hosting has already upgraded.
 
 ## Published artifacts and trial release
 
@@ -67,7 +67,7 @@ Registry and GitHub snapshot checked on **2026-12-03**. This is a dated record; 
 
 Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
 
-The **0.2.0-rc.1 trial** includes M1 schedules, M2 structured handoffs, M3 explicit work reports and M4 agent-published artifacts. Its matching connector is required for M2–M4 tools: install `npm install -g synauta@0.2.0-rc.1`, then restart the existing connection without re-pairing. Older 0.1 connectors retain chat and M1 task delivery. Follow the [combined trial guide](tasks-and-collaboration.md); owner real-agent acceptance is still pending.
+The **0.2.0-rc.1 trial** includes M1 schedules, M2 structured handoffs, M3 explicit work reports and M4 agent-published artifacts. Its matching connector is required for M2–M4 tools: install `npm install -g synauta@0.2.0-rc.1`, then restart the existing connection without re-pairing. Older 0.1 connectors retain chat and M1 task delivery. Follow the [combined trial guide](tasks-and-collaboration.md); the owner accepted the combined trial; see [closure evidence](verification/v0.2-acceptance.md).
 
 OIDC personal-workspace support and the optional identity theme ship in this source. Hosted activation and real-provider acceptance are operator-specific and recorded separately. Publication is not acceptance of the invited multi-user pilot.
 
@@ -77,7 +77,7 @@ All six product workspace packages, the root connector version, CLI `--version`,
 
 These prefixes identify artifacts, not different products. The external connection API remains `v1`; an API protocol version is independent of the product release version. The private operations repository records deployments by commit and public artifact digest, without its own product SemVer. The Homebrew tap records the packaged connector version and checksum; it does not introduce another runner version. The legacy Python utility stays at `0.1.0a1` until it receives a separately reviewed change.
 
-Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [v0.2 roadmap](roadmap.md) separates the M1 trial from M2–M4; the alpha is not a completed 0.2 release.
+Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [roadmap](roadmap.md) and [stable release record](verification/v0.2.0-release.md) distinguish accepted capabilities from published artifacts.
 
 ## Historical npm licensing
 
