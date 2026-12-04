@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0-rc.2 — 2026-12-03
+
+Server release candidate for the account experience update. Publication and deployment are recorded separately. The existing npm 0.2.0-rc.1 connector remains compatible; this change requires no connector upgrade.
+
+- Add Synauta-branded login and account pages with provider-only defaults and an explicit self-hosted password option.
+- Add a configurable Account settings link and explain symmetric GitHub/Google linking, including different provider emails.
+- Preserve authentication verification, identity mapping, existing workspaces and agent connections.
+- Align source package and runtime versions; licenses, legacy Python and already-published npm versions are unchanged.
+
 ## 0.2.0-rc.1 — 2026-12-03
 
 Published as npm `next` with matching `server-v0.2.0-rc.1`; hosted activation verified. Stable npm `latest` remains 0.1.0. See [release verification](docs/verification/v0.2.0-rc.1-release.md). Optional OIDC is included but remains inactive in hosting pending real-provider acceptance.

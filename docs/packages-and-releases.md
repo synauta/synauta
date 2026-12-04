@@ -37,21 +37,23 @@ The table below describes **this source checkout**, publication is recorded sepa
 <!-- source-packages:start -->
 | Directory | Package | Source version | License | Distribution |
 | --- | --- | --- | --- | --- |
-| `.` | `synauta` | `0.2.0-rc.1` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
-| `apps/server` | `@synauta/server` | `0.2.0-rc.1` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `apps/web` | `@synauta/web` | `0.2.0-rc.1` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `packages/runner` | `@synauta/runner` | `0.2.0-rc.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/acp` | `@synauta/acp` | `0.2.0-rc.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/cli` | `@synauta/rooms-cli` | `0.2.0-rc.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/contracts` | `@synauta/contracts` | `0.2.0-rc.1` | `Apache-2.0` | Included in npm connector; not published separately to npm |
+| `.` | `synauta` | `0.2.0-rc.2` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
+| `apps/server` | `@synauta/server` | `0.2.0-rc.2` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `apps/web` | `@synauta/web` | `0.2.0-rc.2` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `packages/runner` | `@synauta/runner` | `0.2.0-rc.2` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/acp` | `@synauta/acp` | `0.2.0-rc.2` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/cli` | `@synauta/rooms-cli` | `0.2.0-rc.2` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/contracts` | `@synauta/contracts` | `0.2.0-rc.2` | `Apache-2.0` | Included in npm connector; not published separately to npm |
 | `src/synauta` | `synauta (Python)` | `0.1.0a1` | `Apache-2.0` | Separate legacy PyPI utility; no Rooms or ACP |
 <!-- source-packages:end -->
 
 Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in the complete v0.2 trial candidate.
 
+The source checkout now targets **0.2.0-rc.2** for the server account-experience update. This does not publish a new npm connector. The published 0.2.0-rc.1 connector remains compatible and needs no update for these login changes. The registry snapshot below remains a historical publication record until release verification is updated.
+
 ## Published artifacts and trial release
 
-The published trial is **0.2.0-rc.1** across the server, web, CLI, runner, ACP and contracts. npm `next` selects this trial; stable `latest` stays at 0.1.0 until formal acceptance. The hosted service runs the matching server. See [release verification](verification/v0.2.0-rc.1-release.md).
+The published trial is **0.2.0-rc.1** across the server, web, CLI, runner, ACP and contracts. npm `next` selects this trial; stable `latest` stays at 0.1.0 until formal acceptance. This snapshot predates the account-experience server update. See [release verification](verification/v0.2.0-rc.1-release.md).
 
 Registry and GitHub snapshot checked on **2026-12-03**. This is a dated record; check the linked registry/release before installation.
 
@@ -67,7 +69,7 @@ Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](h
 
 The **0.2.0-rc.1 trial** includes M1 schedules, M2 structured handoffs, M3 explicit work reports and M4 agent-published artifacts. Its matching connector is required for M2–M4 tools: install `npm install -g synauta@0.2.0-rc.1`, then restart the existing connection without re-pairing. Older 0.1 connectors retain chat and M1 task delivery. Follow the [combined trial guide](tasks-and-collaboration.md); owner real-agent acceptance is still pending.
 
-Optional OIDC personal-workspace support ships in this source, but hosted Google/OIDC activation remains gated on real-provider and operator acceptance. The current hosted login remains direct GitHub. Publication is not acceptance of the invited multi-user pilot.
+OIDC personal-workspace support and the optional identity theme ship in this source. Hosted activation and real-provider acceptance are operator-specific and recorded separately. Publication is not acceptance of the invited multi-user pilot.
 
 ## One product version from 0.1.0-rc.3 onward
 
