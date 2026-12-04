@@ -2,7 +2,7 @@
 // Isolated integration harness. No existing database, realm or agent is used.
 import { spawn, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -36,7 +36,13 @@ try {
   const origin = `https://127.0.0.1:${proxy.address().port}`;
   const realm = {
     realm: 'synauta-test', enabled: true, sslRequired: 'all', registrationAllowed: false,
+    displayName: 'Synauta', loginTheme: 'synauta-password-test', accountTheme: 'synauta',
     attributes: {frontendUrl: origin},
+    // Render provider choices without contacting upstreams. Tests use only local
+    // synthetic credentials, never these placeholder OAuth applications.
+    identityProviders: ['github', 'google'].map(alias => ({alias, providerId: alias,
+      displayName: alias === 'github' ? 'GitHub' : 'Google', enabled: true, trustEmail: false,
+      config: {clientId: 'synthetic-unused-provider', clientSecret: 'synthetic-unused-secret'}})),
     roles: {client: {'synauta-web': [{name: 'synauta-user'}]}},
     clients: [{clientId: 'synauta-web', protocol: 'openid-connect', publicClient: false,
       secret: 'synthetic-client-secret-only', standardFlowEnabled: true, directAccessGrantsEnabled: false,
@@ -53,11 +59,21 @@ try {
       ...(username === 'outsider' ? {} : {clientRoles: {'synauta-web': ['synauta-user']}})
     }))
   };
-  const realmPath = join(root, 'synauta-test-realm.json');
-  writeFileSync(realmPath, JSON.stringify(realm), {mode: 0o644});
+  const importRoot = join(root, 'import'), themeRoot = join(root, 'themes');
+  mkdirSync(importRoot); mkdirSync(themeRoot);
+  cpSync(resolve('themes/synauta'), join(themeRoot, 'synauta'), {recursive: true});
+  mkdirSync(join(themeRoot, 'synauta-password-test', 'login'), {recursive: true});
+  writeFileSync(join(themeRoot, 'synauta-password-test', 'login', 'theme.properties'),
+    'parent=synauta\npasswordLoginEnabled=true\n');
+  for (const fixture of [realm,
+    {...realm, realm: 'synauta-provider-test', loginTheme: 'synauta', users: [], registrationAllowed: true, resetPasswordAllowed: true},
+    {...realm, realm: 'synauta-empty-test', loginTheme: 'synauta', users: [], identityProviders: []},
+    {...realm, realm: 'synauta-password-only-test', users: [], identityProviders: []}
+  ]) writeFileSync(join(importRoot, fixture.realm + '-realm.json'), JSON.stringify(fixture), {mode: 0o644});
   const kc = `synauta-test-keycloak-${suffix}`, db = `synauta-test-identity-db-${suffix}`;
   containers.push(kc);
-  docker('run', '--detach', '--name', kc, '--publish', '127.0.0.1::8080', '--mount', `type=bind,src=${realmPath},dst=/opt/keycloak/data/import/synauta-test-realm.json,readonly`,
+  docker('run', '--detach', '--name', kc, '--publish', '127.0.0.1::8080', '--mount', `type=bind,src=${importRoot},dst=/opt/keycloak/data/import,readonly`,
+    '--mount', `type=bind,src=${themeRoot},dst=/opt/keycloak/themes,readonly`,
     'quay.io/keycloak/keycloak:26.8.0@sha256:27b3230fbabb8c9ff3c66c864cf09dcd8a41aca82e5100679d109ef0eeb05741',
     'start-dev', '--import-realm', '--hostname=https://shared.example.invalid', '--proxy-headers=xforwarded');
   upstream = 'http://' + docker('port', kc, '8080/tcp');
