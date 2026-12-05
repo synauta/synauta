@@ -46,6 +46,7 @@ export const RunnerView = z.strictObject({
   name: z.string(),
   status: z.enum(['active', 'revoked']),
   online: z.boolean(),
+  acceptingWork: z.boolean().optional(),
   lastHeartbeat: z.iso.datetime().nullable(),
   rotatedAt: z.iso.datetime(),
   repositoryBindings: z.array(RepositoryBinding).default([]),
@@ -76,6 +77,7 @@ export const RunnerRegistered = z.strictObject({
 });
 export const Heartbeat = z.strictObject({
   runnerId: EntityId,
+  acceptingWork: z.boolean().optional(),
   software: RunnerSoftware.optional(),
   leases: z.array(Fence).max(32),
 });

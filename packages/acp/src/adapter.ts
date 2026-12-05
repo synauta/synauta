@@ -194,7 +194,7 @@ export class AcpExecutor implements Executor {
     signal.addEventListener('abort', cancel, {once: true});
     try {
       if (signal.aborted) throw new Error('ACP cancelled');
-      const messages = work.context.messages.filter(message => message.seq > session.delivered);
+      const messages = work.context.messages.filter(message => message.seq > session.delivered || message.id === work.context.triggerMessageId);
       const trigger = work.context.messages.find(message => message.id === work.context.triggerMessageId);
       if (!trigger) throw new Error('Triggering room message is unavailable');
       const content: acp.ContentBlock[] = [{type: 'text', text: [

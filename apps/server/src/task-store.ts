@@ -17,12 +17,11 @@ const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 const taskView = (r: Row) => TaskView.parse({...r.request as TaskInput,parentTaskId:r.parent_task_id ?? null,rootTaskId:r.root_task_id ?? r.id,depth:r.depth ?? 0,id:r.id,roomId:r.room_id,scheduleId:r.schedule_id,revision:r.revision,state:r.state,reason:r.reason,active:r.active,dueAt:iso(r.due_at),startBy:iso(r.start_by),triggerMessageId:r.trigger_message_id,createdAt:iso(r.created_at),updatedAt:iso(r.updated_at)});
 const scheduleView = (r: Row) => ScheduleView.parse({id:r.id,roomId:r.room_id,revision:r.revision,definition:r.definition,status:r.status,reason:r.reason,nextDueAt:r.next_due_at ? iso(r.next_due_at) : null,createdAt:iso(r.created_at)});
 const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND (q.status='running' OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;
-const advertisedSql = `p.enabled AND t.enabled AND t.adapter='external-agent' AND EXISTS (SELECT 1 FROM runners runner WHERE runner.id=$3 AND runner.owner_id=$1 AND runner.status='active' AND runner.last_heartbeat>clock_timestamp()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))`;
 const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND t.adapter='external-agent' AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
 
 // A fan-out starts only when every saved recipient is available. It then uses the
 // same ordered, bounded run chain as an owner-authored @all message.
-const allTargetsOnlineSql = `NOT EXISTS (
+export const allTargetsOnlineSql = `NOT EXISTS (
   SELECT 1 FROM jsonb_array_elements_text(coalesce(task.request->'participantIds',jsonb_build_array(task.participant_id::text))) selected(id)
   LEFT JOIN room_participants seat ON seat.id::text=selected.id AND seat.room_id=task.room_id
   LEFT JOIN participant_templates template ON template.id=seat.template_id
@@ -31,6 +30,13 @@ const allTargetsOnlineSql = `NOT EXISTS (
     OR connection.status IS DISTINCT FROM 'active' OR connection.last_heartbeat IS NULL
     OR connection.last_heartbeat<=clock_timestamp()-interval '45 seconds'
     OR NOT (connection.instances @> jsonb_build_array(jsonb_build_object('id',template.id))))`;
+
+export const allTargetsAcceptingSql = `NOT EXISTS (
+  SELECT 1 FROM jsonb_array_elements_text(coalesce(task.request->'participantIds',jsonb_build_array(task.participant_id::text))) selected(id)
+  JOIN room_participants seat ON seat.id::text=selected.id AND seat.room_id=task.room_id
+  JOIN participant_templates template ON template.id=seat.template_id
+  JOIN runners connection ON 'runner:'||connection.id::text=template.execution_target
+  WHERE NOT connection.accepting_work)`;
 
 /** Uses RoomStore's room locks, transcript, enqueue, chain and fencing pipeline. */
 export class TaskStore {
@@ -298,13 +304,12 @@ export class TaskStore {
       }
     });
   }
-  /** Fallback admission only: existing runnable FIFO heads always take precedence. */
-  async admit(c: PoolClient, runnerId: string, excluded:string[] = []) {
-    const room=(await c.query<Row>(`SELECT r.* FROM rooms r WHERE NOT (r.id=ANY($4::uuid[])) AND r.owner_id=$1 AND r.status='active' AND NOT r.paused AND ${idleSql} AND EXISTS (SELECT 1 FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE task.room_id=r.id AND task.state='waiting' AND task.active AND task.start_by>clock_timestamp() AND task.due_at<=clock_timestamp() AND ${allTargetsOnlineSql} AND t.execution_target=$2 AND ${advertisedSql}) ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,[this.store.ownerId,`runner:${runnerId}`,runnerId,excluded])).rows[0];
-    if(!room) return null;
-    const id=String(room.id);await this.store.room(c,id,true);await this.reconcile(c,id);
-    if(!(await c.query(`SELECT id FROM rooms r WHERE r.id=$1 AND NOT r.paused AND r.status='active' AND ${idleSql}`,[id])).rowCount) return null;
-    const task=(await c.query<Row>(`SELECT task.* FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE task.room_id=$1 AND task.state='waiting' AND task.active AND task.start_by>clock_timestamp() AND task.due_at<=clock_timestamp() AND ${allTargetsOnlineSql} AND t.execution_target=$2 AND ${advertisedSql.replace('runner.owner_id=$1','runner.owner_id=$4')} ORDER BY task.due_at,task.created_at,task.id LIMIT 1`,[id,`runner:${runnerId}`,runnerId,this.store.ownerId])).rows[0];
+  /** Materialize only the waiting task selected by fair admission, under its room lock. */
+  async admit(c: PoolClient, runnerId: string, id:string, taskId:string) {
+    await this.store.room(c,id,true);await this.reconcile(c,id);
+    const task=(await c.query<Row>(`SELECT task.* FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id
+      WHERE task.id=$1 AND task.room_id=$2 AND task.state='waiting' AND task.active AND task.start_by>clock_timestamp() AND task.due_at<=clock_timestamp()
+        AND t.execution_target=$3 AND ${allTargetsOnlineSql} AND ${allTargetsAcceptingSql}`,[taskId,id,`runner:${runnerId}`])).rows[0];
     if(!task) return null;
     const targets=await this.targets(c,id,task.request as TaskInput);if(targets.some(target=>!target?.valid || !target.online)) return null;
     await c.query('SAVEPOINT task_admission');
@@ -314,8 +319,8 @@ export class TaskStore {
     const runs=[];
     for(const participantId of taskParticipantIds(task.request as TaskInput)) runs.push(await this.store.enqueue(c,id,participantId,trigger.id,chain,`task:${task.id}:${chain}:${participantId}`));
     const run=runs[0]!;
-    await c.query('INSERT INTO task_attempts(task_id,chain_id,root_run_id) VALUES ($1,$2,$3)',[task.id,chain,run.id]);
-    await this.change(c,task,'running',null,true);return this.store.room(c,id);
+    await c.query('INSERT INTO task_attempts(task_id,chain_id,root_run_id,due_at) VALUES ($1,$2,$3,$4)',[task.id,chain,run.id,task.due_at]);
+    await this.change(c,task,'running',null,true);return run.id;
   }
   async deferUnsupportedAdmission(c:PoolClient,chainId:string,reason='runner_upgrade_required') {
     const attempt=(await c.query<{task_id:string}>('SELECT task_id FROM task_attempts WHERE chain_id=$1',[chainId])).rows[0]!;
@@ -343,9 +348,10 @@ export class TaskStore {
     const waiting=rows.filter(r=>r.state==='waiting').map(r=>r.id);
     const reasons=waiting.length ? (await c.query<{id:string;reason:string}>(`SELECT task.id, CASE
       WHEN NOT (${allTargetsOnlineSql}) THEN 'agent_offline'
+      WHEN NOT (${allTargetsAcceptingSql}) THEN 'connector_draining'
       WHEN r.paused THEN 'room_paused'
       WHEN task.reason='runner_upgrade_required' AND NOT (coalesce(runner.features,'[]'::jsonb) ? 'execution-timing') AND ((r.limits->>'maxRunSeconds')::numeric>600 OR (r.limits->>'maxChainSeconds')::numeric>3600) THEN 'runner_upgrade_required'
-      WHEN NOT (${idleSql}) THEN 'room_busy' WHEN task.reason IN ('waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
+      WHEN task.reason='waiting_for_fair_turn' THEN 'waiting_for_fair_turn' WHEN NOT (${idleSql}) THEN 'room_busy' WHEN task.reason IN ('waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
       FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target
       WHERE task.id=ANY($1::uuid[]) AND task.owner_id=$2`,[waiting,this.store.ownerId])).rows : [];
     return rows.map(row=>taskView({...row,reason:reasons.find(r=>r.id===row.id)?.reason ?? row.reason}));
@@ -364,11 +370,11 @@ export class TaskStore {
       if(q.runCursor) {cursor=(await c.query<Row>('SELECT q.* FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id WHERE q.id=$1 AND a.task_id=$2',[q.runCursor,id])).rows[0];if(!cursor)throw new DomainError('invalid_cursor');}
       const found=(await c.query<Row>('SELECT q.* FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id WHERE a.task_id=$1 AND ($2::integer IS NULL OR q.queue_seq<$2) ORDER BY q.queue_seq DESC LIMIT 51',[id,cursor?.queue_seq ?? null])).rows;
       const runs=found.slice(0,50);
-      const attempts=(await c.query<Row>('SELECT * FROM task_attempts WHERE task_id=$1 AND chain_id=ANY($2::uuid[]) ORDER BY created_at DESC,id DESC',[id,[...new Set(runs.map(r=>r.chain_id))]])).rows;
+      const attempts=(await c.query<Row>('SELECT a.*,(SELECT min(q.started_at) FROM runs q WHERE q.chain_id=a.chain_id) AS started_at FROM task_attempts a WHERE task_id=$1 AND chain_id=ANY($2::uuid[]) ORDER BY created_at DESC,id DESC',[id,[...new Set(runs.map(r=>r.chain_id))]])).rows;
       const messages=(await c.query<Row>('SELECT * FROM messages WHERE id=ANY($1::uuid[]) ORDER BY seq',[runs.map(r=>r.result_message_id).filter(Boolean)])).rows;
       const children=(await c.query<Row>('SELECT * FROM tasks WHERE parent_task_id=$1 ORDER BY created_at,id',[id])).rows;
       const parent=task.parent_task_id ? await this.task(c,roomId,String(task.parent_task_id)) : null;
-      return {task:(await this.explainMany(c,[task]))[0]!,children:await this.explainMany(c,children),parent:parent?taskView(parent):null,attempts:attempts.map(a=>({id:String(a.id),taskId:id,chainId:String(a.chain_id),createdAt:iso(a.created_at),runs:runs.filter(r=>r.chain_id===a.chain_id).reverse().map(runView)})),messages:await hydrateAttachments(c,messages.map(messageView)),events:page.rows.map(e=>({id:String(e.id),type:String(e.type),detail:e.detail as Record<string,unknown>,createdAt:iso(e.created_at)})),nextEventCursor:page.nextCursor,nextRunCursor:found.length>50 ? String(runs.at(-1)!.id) : null};
+      return {task:(await this.explainMany(c,[task]))[0]!,children:await this.explainMany(c,children),parent:parent?taskView(parent):null,attempts:attempts.map(a=>({id:String(a.id),taskId:id,chainId:String(a.chain_id),createdAt:iso(a.created_at),dueAt:a.due_at?iso(a.due_at):null,startedAt:a.started_at?iso(a.started_at):null,startDelaySeconds:a.started_at&&a.due_at?Math.max(0,(new Date(iso(a.started_at)).getTime()-new Date(iso(a.due_at)).getTime())/1000):null,runs:runs.filter(r=>r.chain_id===a.chain_id).reverse().map(runView)})),messages:await hydrateAttachments(c,messages.map(messageView)),events:page.rows.map(e=>({id:String(e.id),type:String(e.type),detail:e.detail as Record<string,unknown>,createdAt:iso(e.created_at)})),nextEventCursor:page.nextCursor,nextRunCursor:found.length>50 ? String(runs.at(-1)!.id) : null};
     });
   }
   async history(roomId: string, id: string, q: Page) {

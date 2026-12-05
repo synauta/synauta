@@ -153,6 +153,33 @@ ACP replies are acknowledged normally on both platforms. Existing process locks
 prevent two connector processes sharing the same private state directory. After a
 crash, verify the prior process has stopped before removing a stale `acp.lock`.
 
-D3 will replace admission ordering with durable fair room rotation. D2 only skips
-capacity-blocked rooms while retaining each room's FIFO head. Neither phase reserves
-slots for schedules or promises an exact wall-clock start when resources are busy.
+### Fair admission and scheduled starts
+
+Ordinary requests and due tasks compete by their original eligible time. A task
+keeps its scheduled due time while waiting; ordinary requests keep their enqueue
+time. Within a room, ordinary messages remain FIFO and selected task recipients
+retain their saved order. An earlier due task may run before a later ordinary
+request. The connector always supplies the current request even when its text was
+already visible as context in a previous turn.
+
+Each eligible room gets at most one successful dispatch per round. Room rotation
+is stored in the database and shared by the owner's connectors, so a restart or
+another claimant does not reset a busy room's turn. Newly eligible rooms join the
+next round with their original age. Blocked rooms hold no partial resources and
+do not prevent other eligible rooms from running. Waiting tasks remain outside the
+executable queue until admission; an unavailable task does not block discussion.
+
+New concurrent connectors negotiate `admission-readiness`. During a requested
+upgrade they stop accepting new work while preserving heartbeats for active runs.
+The server excludes them from fair admission until they resume. **Connections**
+shows **Finishing work before upgrade**, and affected requests explain that wait.
+Readiness is refreshed even while every worker is busy. Older servers negotiate
+the previous feature set; they do not receive unknown heartbeat fields.
+
+**Tasks & schedules → View task** shows each attempt's scheduled time, actual first
+start and delay. An explicit retry creates a new timing record and preserves the
+previous attempt. Historical attempts without a saved due time do not claim a
+calculated delay. **Latest start** is the deadline to begin, not to finish replies.
+Waiting does not consume execution allowance. The existing 24-hour wait and skip
+policies still apply. Capacity is not reserved for schedules; an exact wall-clock
+start cannot be promised while required resources are occupied.

@@ -25,7 +25,7 @@ export const TaskView = TaskRequest.extend({
   state: TaskState, reason: z.string().nullable(), active: z.boolean(), dueAt: z.iso.datetime(), startBy: z.iso.datetime(),
   triggerMessageId: EntityId, createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('Task');
-export const TaskAttemptView = z.strictObject({id: EntityId, taskId: EntityId, chainId: EntityId, createdAt: z.iso.datetime(), runs: z.array(RunView)});
+export const TaskAttemptView = z.strictObject({id: EntityId, taskId: EntityId, chainId: EntityId, createdAt: z.iso.datetime(), dueAt: z.iso.datetime().nullable().optional(), startedAt: z.iso.datetime().nullable().optional(), startDelaySeconds: z.number().nonnegative().nullable().optional(), runs: z.array(RunView)});
 export const TaskEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(),z.unknown()), createdAt: z.iso.datetime()});
 export const TaskDetail = z.strictObject({task: TaskView, children: z.array(TaskView).max(8), parent: TaskView.nullable(), attempts: z.array(TaskAttemptView), messages: z.array(MessageView), events: z.array(TaskEventView), nextEventCursor: EntityId.nullable(), nextRunCursor: EntityId.nullable()});
 export const TaskPage = z.strictObject({items: z.array(TaskView), nextCursor: EntityId.nullable()});

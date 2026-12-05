@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {it,expect,vi} from 'vitest';
 import {ModelView,RoomLimits,type RemoteWork,type Completion} from '@synauta/contracts';
 import {RunnerClient,type Executor} from '../src/client.js';
+import {requestUpgrade,clearUpgrade} from '../src/upgrade-state.js';
 const caps={imageInput:false,fileInput:false,fileOutput:false,tools:false,nativeSessions:false,streaming:true,cancellation:true,usage:false,readOnlyEnforced:false};
 function work():RemoteWork {
   const message=randomUUID();return {features:['concurrent-execution'],lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance:ModelView.parse({id:randomUUID(),name:'Fixture',kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:`runner:${randomUUID()}`,enabled:true}),capabilities:caps,roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:false,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({}),context:{fromSeq:1,uptoSeq:1,triggerMessageId:message,roomTitle:'Fixture',messages:[{id:message,seq:1,author:'Owner',body:'Synthetic work',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
@@ -71,3 +72,28 @@ it('keeps reconnecting after a temporary startup outage without executing work',
   try{client=new RunnerClient(config,executor,fetcher);const running=client.run();await vi.advanceTimersByTimeAsync(5001);vi.useRealTimers();await running;expect(attempts).toBe(4);}
   finally{vi.useRealTimers();}
 }));
+
+it('advertises upgrade drain while every worker is busy and resumes after an abandoned upgrade',async()=>fixture(async(root,config)=>{
+  const w=work(),runnerId=randomUUID(),readiness:boolean[]=[];let started=false,claimed=false,finish=()=>{};
+  config.maximum=1;config.instances=[{id:w.instance.id}];
+  const executor:Executor={concurrency:()=>3,capabilities:()=>caps,execute:async()=>{
+    started=true;await new Promise<void>(resolve=>{finish=resolve;});
+    return {text:'Fixture result',nativeSession:null,resumed:false,usage:null,replyRequests:[],files:[]};
+  }};
+  const fetcher:typeof fetch=async(url,init)=>{
+    const path=String(url),body=JSON.parse(String(init?.body));
+    if(path.endsWith('/register'))return Response.json({features:['concurrent-execution','admission-readiness'],runner:{id:runnerId,name:'Fixture',status:'active',online:true,lastHeartbeat:null,rotatedAt:new Date().toISOString(),capacity:{policy:{connector:1,agents:[]},connector:1,active:0,agents:[]}},instances:[w.instance]});
+    if(path.endsWith('/heartbeat')){if(body.acceptingWork!==undefined)readiness.push(body.acceptingWork);return Response.json({cancellations:[],leases:[]});}
+    if(path.endsWith('/claim')){expect(claimed).toBe(false);claimed=true;return Response.json({work:w,cancellations:[]});}
+    if(path.endsWith('/complete')){client.stop();return Response.json({});}
+    throw new Error('Unexpected request');
+  };
+  const client=new RunnerClient(config,executor,fetcher),running=client.run();
+  try{
+    await expect.poll(()=>started).toBe(true);
+    const pause=await requestUpgrade(root);
+    await expect.poll(()=>readiness,{timeout:7000}).toEqual([true,false]);
+    await clearUpgrade(root,pause);
+    await expect.poll(()=>readiness,{timeout:7000}).toEqual([true,false,true]);
+  }finally{finish();await running;}
+}),20000);

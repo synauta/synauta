@@ -54,7 +54,8 @@ it('shares public replies only, preserves the agent working environment, and doe
 });
 it('keeps room conversations separate and supplies new shared messages on subsequent turns',async()=>{
   const first=work();await executor.execute(first,new AbortController().signal,async()=>{},noFiles);
-  const next={...first,lease:{...first.lease,runId:randomUUID()},context:{...first.context,uptoSeq:2,messages:[...first.context.messages,{...first.context.messages[0]!,id:randomUUID(),seq:2,body:'Second turn'}]}};
+  const secondId=randomUUID();
+  const next={...first,lease:{...first.lease,runId:randomUUID()},context:{...first.context,triggerMessageId:secondId,uptoSeq:2,messages:[...first.context.messages,{...first.context.messages[0]!,id:secondId,seq:2,body:'Second turn'}]}};
   await executor.execute(next,new AbortController().signal,async()=>{},noFiles);
   await executor.execute(work('Different room'),new AbortController().signal,async()=>{},noFiles);
   const records=await events();expect(records.filter(e=>e.type==='session')).toHaveLength(2);
@@ -230,4 +231,16 @@ it('keeps a private mapping revision stable across restart, changes it for a new
   executor=new AcpExecutor(config,deny);await executor.start(false);expect(await readFile(file,'utf8')).toBe(prior);await executor.close();
   executor=new AcpExecutor(config,deny);await executor.start();expect(executor.repositoryMappingRevision()).not.toBe(first);
   expect(executor.repositoryBindings()).toEqual([{id,name:'Fixture checkout'}]);
+});
+
+it('resupplies a previously delivered triggering message after older scheduled work overtakes it',async()=>{
+  const first=work('Queued ordinary request'),taskId=randomUUID();
+  first.context.messages.push({...first.context.messages[0]!,id:taskId,seq:2,body:'Older due task delivery'});
+  first.context.triggerMessageId=taskId;first.context.uptoSeq=2;
+  await executor.execute(first,new AbortController().signal,async()=>{},noFiles);
+  const next={...first,lease:{...first.lease,runId:randomUUID()},context:{...first.context,triggerMessageId:first.context.messages[0]!.id}};
+  await executor.execute(next,new AbortController().signal,async()=>{},noFiles);
+  const input=String((await events()).filter(e=>e.type==='prompt')[1]!.input);
+  expect(input).toContain('Queued ordinary request');expect(input).not.toContain('Older due task delivery');
+  expect(input).toContain(`Respond to triggering message ${next.context.triggerMessageId}`);
 });

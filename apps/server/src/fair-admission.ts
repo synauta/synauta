@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import type {PoolClient} from 'pg';
+import type {RoomStore} from './store.js';
+import {RoomLimits} from '@synauta/contracts';
+import {allTargetsOnlineSql,allTargetsAcceptingSql} from './task-store.js';
+
+type Row=Record<string,unknown>;
+type Candidate={roomId:string;id:string;kind:'run'|'task';runnerId:string;instanceId:string;age:string;blocked:string|null};
+type Member=Pick<Candidate,'roomId'|'id'|'kind'>;
+const same=(a:Member,b:Member)=>a.roomId===b.roomId&&a.id===b.id&&a.kind===b.kind;
+
+/** Called under the owner admission lock. Room mutations retain their own locks. */
+export class FairAdmissionStore {
+  constructor(readonly store:RoomStore){}
+  async candidates(c:PoolClient,roomId?:string):Promise<Candidate[]> {
+    // Ordinary FIFO is one lane. Each admitted task has its own ordered lane so
+    // all of its selected recipients retain the original due-time priority.
+    const rows=(await c.query<Row>(`WITH queued AS (
+      SELECT q.*,a.task_id,coalesce(a.due_at,task.due_at) AS due_at,
+        row_number() OVER (PARTITION BY q.room_id,coalesce(a.task_id::text,'ordinary') ORDER BY q.queue_seq) AS lane
+      FROM runs q JOIN rooms r ON r.id=q.room_id
+      LEFT JOIN task_attempts a ON a.chain_id=q.chain_id LEFT JOIN tasks task ON task.id=a.task_id
+      WHERE r.owner_id=$1 AND ($2::uuid IS NULL OR r.id=$2) AND q.status='queued'
+        AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped'))
+    ), heads AS (
+      SELECT q.*,row_number() OVER (PARTITION BY q.room_id ORDER BY coalesce(q.due_at,q.created_at),q.id) AS head FROM queued q WHERE lane=1
+    ), requests AS (
+      SELECT q.room_id,q.id,'run' AS kind,q.participant_id,coalesce(q.due_at,q.created_at) AS age,(SELECT root.chain_state->'limits' FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state IS NOT NULL LIMIT 1) AS limits FROM heads q WHERE head=1
+      UNION ALL
+      SELECT task.room_id,task.id,'task',task.participant_id,task.due_at,NULL::jsonb FROM tasks task
+      WHERE task.owner_id=$1 AND ($2::uuid IS NULL OR task.room_id=$2) AND task.state='waiting' AND task.active
+        AND task.due_at<=clock_timestamp() AND task.start_by>clock_timestamp() AND ${allTargetsOnlineSql} AND ${allTargetsAcceptingSql}
+    ) SELECT request.*,to_jsonb(r) AS room,to_jsonb(connection) AS runner,t.id AS instance_id,t.execution_target,p.enabled AS seat_enabled,t.enabled AS model_enabled,t.adapter,
+      connection.status='active' AND connection.last_heartbeat>clock_timestamp()-interval '45 seconds'
+        AND connection.instances @> jsonb_build_array(jsonb_build_object('id',t.id)) AS online,
+      to_char(request.age AT TIME ZONE 'UTC','YYYYMMDDHH24MISS.US') AS priority
+    FROM requests request JOIN rooms r ON r.id=request.room_id JOIN room_participants p ON p.id=request.participant_id
+    JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners connection ON 'runner:'||connection.id::text=t.execution_target AND connection.owner_id=$1
+    WHERE r.status='active' AND NOT r.paused AND NOT EXISTS (SELECT 1 FROM runs active WHERE active.room_id=r.id AND active.status='running')
+    ORDER BY request.age,r.id,request.id`,[this.store.ownerId,roomId??null])).rows;
+    const result:Candidate[]=[];
+    const chosen=new Set<string>();
+    for(const row of rows){
+      const room=row.room as Row,runner=row.runner as Row|null,id=String(row.room_id);
+      if(chosen.has(id))continue;
+      let blocked=!runner||!row.online?'agent_offline':null;
+      const disabled=!row.seat_enabled||!row.model_enabled;
+      if(disabled||row.adapter!=='external-agent')blocked='participant_unavailable';
+      // Let the locked claim path retire an executable head disabled by its owner.
+      if(row.kind==='run'&&runner&&disabled)blocked=null;
+      if(!blocked&&!disabled&&!((runner!.features as string[]).includes('execution-timing'))){
+        const limits=RoomLimits.parse(row.limits??room.limits);
+        if(limits.maxRunSeconds>600||limits.maxChainSeconds>3600)blocked='runner_upgrade_required';
+      }
+      if(!blocked&&!disabled)blocked=await this.store.admission.blocked(c,runner!,String(row.instance_id),room);
+      // A blocked waiting task stays outside the queue. A blocked executable head
+      // still prevents later work in this room from overtaking it.
+      result.push({roomId:id,id:String(row.id),kind:row.kind as 'run'|'task',runnerId:runner?String(runner.id):'',instanceId:String(row.instance_id),age:String(row.priority),blocked});
+      if(!blocked||row.kind==='run')chosen.add(id);
+    }
+    return result;
+  }
+  async next(c:PoolClient,runnerId:string,excluded:ReadonlySet<string>) {
+    const all=await this.candidates(c);
+    const eligible=all.filter(v=>!v.blocked&&!excluded.has(v.roomId));
+    await c.query('INSERT INTO admission_rounds(owner_id) VALUES ($1) ON CONFLICT DO NOTHING',[this.store.ownerId]);
+    const state=(await c.query<{pending:Member[]}>('SELECT pending FROM admission_rounds WHERE owner_id=$1',[this.store.ownerId])).rows[0]!;
+    let pending=state.pending.map(member=>eligible.find(candidate=>same(member,candidate))).filter((v):v is Candidate=>Boolean(v));
+    if(!pending.length&&eligible.length){
+      // Snapshot once per round. Newly eligible rooms keep their age but join the
+      // next round; no capacity is held for a currently unavailable member.
+      pending=eligible;
+      await c.query('UPDATE admission_rounds SET round=round+1,pending=$2 WHERE owner_id=$1',[this.store.ownerId,JSON.stringify(pending.map(({roomId,id,kind})=>({roomId,id,kind})))]);
+    }
+    const selected=pending.find(candidate=>candidate.runnerId===runnerId)??null;
+    for(const candidate of all.filter(v=>v.runnerId===runnerId&&v.id!==selected?.id)){
+      const reason=candidate.blocked??'waiting_for_fair_turn';
+      await this.store.room(c,candidate.roomId,true);
+      if(candidate.kind==='task')await c.query("UPDATE tasks SET reason=$2 WHERE id=$1 AND state='waiting' AND active",[candidate.id,reason]);
+      else {
+        const changed=await c.query("UPDATE runs SET error_code=$2 WHERE id=$1 AND status='queued' AND error_code IS DISTINCT FROM $2 RETURNING id",[candidate.id,reason]);
+        if(changed.rowCount)await c.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'waiting',$2)",[candidate.id,JSON.stringify({code:reason})]);
+      }
+    }
+    return selected;
+  }
+  async dispatched(c:PoolClient,candidate:Member) {
+    await c.query(`UPDATE admission_rounds SET pending=(SELECT coalesce(jsonb_agg(member),'[]'::jsonb) FROM jsonb_array_elements(pending) member WHERE member->>'roomId'<>$2) WHERE owner_id=$1`,[this.store.ownerId,candidate.roomId]);
+  }
+}
