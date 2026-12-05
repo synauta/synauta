@@ -2,6 +2,15 @@
 
 Status: Accepted by the owner, 2026-12-03, with a 24-hour offline wait as the default and Skip retained as an option. M1 implementation is authorized; no real schedule is enabled by this decision.
 
+D0 amendment, 2026-12-05: [ADR-0014](0014-concurrency-and-execution-limits.md)
+accepts execution-only time accounting, bounded cross-room concurrency, repository
+exclusion and fair ordinary/scheduled admission for v0.2.2. Its delivery specification
+replaces the historical per-runner serialization, chain wall-clock and fallback-only
+admission rules below when implemented. Reserved capacity is deferred. This note
+records the accepted design change, not a completed runtime rollout. Future v0.3
+scheduler revisions should amend this decision where they address the same policy;
+see the [ADR register](README.md).
+
 ## Trial feedback amendment: multiple recipients and room presentation
 
 The owner requested task targeting equivalent to a room `@all` on 2026-12-04. The form now accepts one or more participants, with **Select all current agents** as a selection shortcut. The saved `participantIds` list is explicit, ordered, unique and bounded to 16. `participantId` remains its first item for compatibility; requests and stored definitions without the new field remain single-recipient. Every recipient is validated against the owned room. Text mentions cannot add targets, and future room members are not silently enrolled in an existing schedule.

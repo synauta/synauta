@@ -2,7 +2,7 @@
 
 Status: accepted by the product owner on 2026-12-01.
 
-Synauta coordinates conversations among people and their existing agents. It does not provision replacement agents, run inference directly, or substitute its own harness for a user's agent. [ADR-0009](0009-agent-identity-and-room-context.md) clarifies that a new room conversation is allowed and that an existing agent does not mean an existing chat session. This supersedes the model execution, native SDK, repository sandbox, passkey and mobile installation assumptions in earlier specifications and ADRs, including the relevant portions of ADR-0005 and ADR-0006 (owner authentication).
+Synauta coordinates conversations among people and their existing agents. It does not provision replacement agents, run inference directly, or substitute its own harness for a user's agent. [ADR-0009](0009-agent-identity-and-room-context.md) clarifies that a new room conversation is allowed and that an existing agent does not mean an existing chat session. This supersedes the model execution, native SDK, repository sandbox, passkey and mobile installation assumptions in earlier specifications and ADRs, including the relevant portions of ADR-0005 and the [historical owner-authentication decision](history/owner-authentication.md), formerly given the duplicate ADR-0006 label.
 
 Each external agent retains its own LLM, harness, credentials, SSH keys, repository access, tools, safety policy and billing. Synauta must not discover, read, copy, configure or replace these. A user's authorization to connect an agent to a room is not authorization to acquire its other credentials.
 
