@@ -16,3 +16,29 @@ it('falls back to unchanged registration on a legacy server without retrying an 
     await client.register();expect(calls).toHaveLength(4);expect(calls[0]?.features).toEqual(['task-handoff','execution-timing']);expect(calls[1]?.features).toEqual(['task-handoff']);expect(calls[2]).not.toHaveProperty('software');expect(calls[3]).not.toHaveProperty('features');
   }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+it.each([
+  ['task-handoff','work-status','artifacts'],
+  ['task-handoff','work-status','artifacts','execution-timing','concurrent-execution'],
+])('negotiates a concurrent client down to the server feature set %j without sending readiness fields',async(...supported:string[])=>{
+  const directory=await mkdtemp(join(tmpdir(),'synauta-compatibility-')),file=join(directory,'credential');await writeFile(file,'a'.repeat(64),{mode:0o600});
+  try{
+    const registrations:Record<string,unknown>[]=[],heartbeats:Record<string,unknown>[]=[];
+    const fetcher:typeof fetch=async(url,init)=>{
+      const body=JSON.parse(String(init?.body)) as Record<string,unknown>;
+      if(String(url).endsWith('/register')){
+        registrations.push(body);
+        if((body.features as string[]).some(f=>!supported.includes(f)))return Response.json({}, {status:400});
+        return Response.json({features:body.features,runner:{id:randomUUID(),name:'Compatibility fixture',status:'active',online:true,lastHeartbeat:null,rotatedAt:new Date().toISOString()},instances:[]});
+      }
+      if(String(url).endsWith('/heartbeat')){heartbeats.push(body);client.stop();return Response.json({cancellations:[],leases:[]});}
+      throw new Error('No work should be claimed');
+    };
+    const executor:Executor={concurrency:()=>3,features:()=>['task-handoff','work-status','artifacts'],capabilities:()=>{throw new Error('No instances');},execute:async()=>{throw new Error('Must not execute');}};
+    const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:file,stateDirectory:directory,instances:[]},executor,fetcher);
+    await client.run();
+    expect(registrations[0]?.features).toContain('admission-readiness');expect(registrations.at(-1)?.features).toEqual(supported);
+    expect(heartbeats).toHaveLength(1);expect(heartbeats[0]).not.toHaveProperty('acceptingWork');
+    expect(Boolean(registrations.at(-1)?.capacity)).toBe(supported.includes('concurrent-execution'));
+  }finally{await rm(directory,{recursive:true,force:true});}
+});

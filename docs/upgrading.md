@@ -40,7 +40,7 @@ connector that does not recognize this command, run the npm or Homebrew command
 below directly, then restart the saved connection. No new pairing is required.
 
 ```sh
-synauta runner upgrade
+synauta upgrade
 ```
 
 This displays the detected installation method and command without changing
@@ -59,12 +59,20 @@ brew update && brew upgrade synauta/tap/synauta
 To explicitly run the detected command:
 
 ```sh
-synauta runner upgrade --yes
+synauta upgrade --yes
 ```
+
+The short `synauta upgrade` command is available from 0.2.2. It upgrades the local
+Synauta connector package only; it does not upgrade a remote server or an external
+agent. `synauta runner upgrade` remains a compatibility alias with identical
+behavior. On 0.2.1, use `synauta runner upgrade --yes` for the first upgrade; older
+versions use their original package manager. Neither command requires a new pairing.
 
 An unknown, project-local or source installation is not converted to a global
 installation. The npm or Homebrew on PATH must target the same installation
 prefix; a mismatch stops the upgrade before changing a package or service.
+Windows npm layouts currently report an unknown installation; use the original
+global npm command above and restart the foreground connector manually.
 Update it using the original method. For a source checkout, check
 out the desired reviewed release tag, install the locked dependencies and build
 with the development toolchain documented in CONTRIBUTING.md.
@@ -93,7 +101,7 @@ The service retains `SYNAUTA_UPDATE_CHECK` and `SYNAUTA_UPDATE_CACHE_DIR` when
 set during installation. A failed initial service start can be retried with the
 same install command; existing verified service files are reused.
 
-`runner upgrade --yes` asks only these recorded services to stop claiming work,
+`synauta upgrade --yes` asks only these recorded services to stop claiming work,
 waits for their idle acknowledgement, installs the package and restarts them.
 If a service cannot become idle within 30 seconds, no package is changed. Let
 its work finish and retry. Unmanaged services and foreground processes must be
@@ -139,8 +147,10 @@ docker compose up -d
 The server applies reviewed migrations on startup under a PostgreSQL advisory
 lock. A migration failure stops startup. The example Compose migration service
 also remains supported. Check `/health/ready`, `/version`, login and retained
-room/attachment data before reopening access. Server 0.2.1 adds a nullable runner
-software column; it does not replace rooms, tasks, credentials or attachments.
+room/attachment data before reopening access. Version 0.2.2 adds execution-budget
+accounting, resource allocations, fair-admission state, attempt timing and connector
+readiness. Existing room limits and schedules are retained. Follow the release's
+[rollout and trial checklist](verification/v0.2.2-release-checklist.md).
 Do not assume an older image can reverse a migration; restore the matched
 database/files backup when a migration rollback requires it.
 

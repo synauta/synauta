@@ -1,8 +1,8 @@
 # ADR-0014: Bounded concurrency and execution-only time budgets
 
 Status: D0 finalized by the owner on 2026-12-05 with scope reductions and
-safeguards. D1 and D2 merged in PRs #42 and #43. D3 is implemented and independently
-reviewed; its merge and the coordinated v0.2.2 release are pending.
+safeguards. D1–D3 merged in PRs #42–#44. D4 prepares the coordinated v0.2.2
+candidate, upgrade/trial checklist and rollback plan; release approval is pending.
 
 This decision governs the
 [v0.2.2 delivery specification](../specs/v0.2.2-concurrency-and-execution.md).

@@ -37,19 +37,19 @@ The table below describes **this source checkout**, publication is recorded sepa
 <!-- source-packages:start -->
 | Directory | Package | Source version | License | Distribution |
 | --- | --- | --- | --- | --- |
-| `.` | `synauta` | `0.2.1` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
-| `apps/server` | `@synauta/server` | `0.2.1` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `apps/web` | `@synauta/web` | `0.2.1` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `packages/runner` | `@synauta/runner` | `0.2.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/acp` | `@synauta/acp` | `0.2.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/cli` | `@synauta/rooms-cli` | `0.2.1` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/contracts` | `@synauta/contracts` | `0.2.1` | `Apache-2.0` | Included in npm connector; not published separately to npm |
+| `.` | `synauta` | `0.2.2` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
+| `apps/server` | `@synauta/server` | `0.2.2` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `apps/web` | `@synauta/web` | `0.2.2` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `packages/runner` | `@synauta/runner` | `0.2.2` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/acp` | `@synauta/acp` | `0.2.2` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/cli` | `@synauta/rooms-cli` | `0.2.2` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/contracts` | `@synauta/contracts` | `0.2.2` | `Apache-2.0` | Included in npm connector; not published separately to npm |
 | `src/synauta` | `synauta (Python)` | `0.1.0a1` | `Apache-2.0` | Separate legacy PyPI utility; no Rooms or ACP |
 <!-- source-packages:end -->
 
-Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in v0.2.1.
+Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in v0.2.2.
 
-The source checkout is **0.2.1**, adding version visibility and explicit manual upgrades before 0.3. No license or legacy Python version changes are included; v1 gains optional version telemetry with legacy compatibility. The owner accepted M1–M4 in 0.2.0 and authorized this maintenance release. Actual distribution and hosted status are recorded in the [0.2.1 publication ledger](verification/v0.2.1-release.md); a source version is not evidence that every user installation has upgraded.
+The source checkout is the **0.2.2 release candidate**, adding bounded concurrency, execution-only budgets and fair admission, plus the short `synauta upgrade` entry point. No license or legacy Python version changes are included. Publication and hosted deployment are pending; follow the [0.2.2 checklist](verification/v0.2.2-release-checklist.md). The last verified distribution is recorded in the [0.2.1 publication ledger](verification/v0.2.1-release.md); a source version is not evidence that an artifact was published or a user installation upgraded.
 
 ## Published artifacts and release channels
 

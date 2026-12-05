@@ -1,6 +1,6 @@
 # Product roadmap
 
-Updated 2026-12-04. Synauta coordinates people and independently operated agents. Product acceptance, hosted admission and a user's recurring business workflow are separate outcomes.
+Updated 2026-12-05. Synauta coordinates people and independently operated agents. Product acceptance, hosted admission and a user's recurring business workflow are separate outcomes.
 
 ## v0.1 released
 
@@ -26,6 +26,13 @@ Optional OIDC personal workspaces and the account experience ship in 0.2. The ow
 Version visibility, connector compatibility notices and explicit manual upgrades are implemented and reviewed. See the [upgrade guide](upgrading.md), [implementation checks](verification/v0.2.1.md) and [publication ledger](verification/v0.2.1-release.md) for actual distribution and hosted status. This does not expand the v0.3 scope or enable public registration.
 
 ## v0.3 direction: Goals & Governance
+
+Before starting that scope, v0.2.2 completes the approved concurrency and
+execution-budget maintenance work. D1–D3 implementation and review evidence are
+recorded in [the delivery specification](specs/v0.2.2-concurrency-and-execution.md).
+D4 prepares matching server/connector artifacts, compatibility checks, an
+[owner trial and rollback checklist](verification/v0.2.2-release-checklist.md).
+Source 0.2.2 is a release candidate, not a published or deployed release.
 
 The owner retained Goals & Governance as the intended v0.3 theme on 2026-12-04. Scope and exit criteria remain under discussion; this roadmap does not authorize implementation. Universal Agent Access does not replace this theme.
 
