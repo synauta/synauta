@@ -118,3 +118,11 @@ The owner accepted scheduled execution and the combined handoff/progress/artifac
 ## Versions and updates
 
 Open **Settings · About** for web/server build information and **Agents & connections → Connections** for each running connector. Use `synauta --version` for the installed CLI and `synauta runner upgrade` to preview the appropriate manual upgrade. See [upgrade instructions](docs/upgrading.md). Installing a package alone does not replace a running connector.
+
+## v0.3 development preview
+
+The development branch adds the first Goals & Governance slices. See the
+[implementation plan](docs/specs/v0.3-implementation-plan.md),
+[setup and owner flow](docs/governance.md), and
+[completed/pending verification matrix](docs/verification/v0.3-development.md).
+This work is not part of the published release until separately reviewed and released.
