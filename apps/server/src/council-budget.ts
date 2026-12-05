@@ -27,7 +27,12 @@ export async function councilBudget(c:PoolClient,owner:string,limit:number,now:D
       WHERE coalesce(t.root_task_id,t.id)=s.task_id
     ) usage ON true
     WHERE s.owner_id=$1 AND s.created_at>=$2 AND s.created_at<$3`,[owner,start,end])).rows;
-  const reportedUsd=rows.reduce((n,r)=>n+Number(r.reported),0);
-  const allocatedUsd=rows.reduce((n,r)=>n+Math.max(Number(r.reported),r.active||Number(r.unknown)>0?Number(r.reservation):0),0);
-  return {month,timezone:'UTC',limitUsd:limit,reportedUsd,allocatedUsd,remainingUsd:Math.max(0,limit-allocatedUsd),unknownRuns:rows.reduce((n,r)=>n+Number(r.unknown),0),activeSessions:rows.filter(r=>r.active).length,sessions:rows.length};
+  // Agent reports are untrusted. Preserve raw evidence in runs, but keep the
+  // public numeric representation finite. This bound exceeds every charter cap,
+  // so truncated totals conservatively block further admission.
+  const displayLimit=1_000_000_000;
+  const rawReported=rows.reduce((n,r)=>n+Number(r.reported),0);
+  const rawAllocated=rows.reduce((n,r)=>n+Math.max(Number(r.reported),r.active||Number(r.unknown)>0?Number(r.reservation):0),0);
+  const reportedUsd=Math.min(displayLimit,rawReported),allocatedUsd=Math.min(displayLimit,rawAllocated);
+  return {amountsTruncated:rawReported>displayLimit||rawAllocated>displayLimit,month,timezone:'UTC',limitUsd:limit,reportedUsd,allocatedUsd,remainingUsd:Math.max(0,limit-allocatedUsd),unknownRuns:rows.reduce((n,r)=>n+Number(r.unknown),0),activeSessions:rows.filter(r=>r.active).length,sessions:rows.length};
 }

@@ -7,11 +7,21 @@ import type { GovernanceStore } from './governance-store.js';
 import { DecisionRecord, DecisionExport, ApprovalPage, ApprovalView, ApprovalDecision } from '@synauta/contracts';
 import { DecisionRecordStore } from './decision-record-store.js';
 import type { DecisionWriterFactory } from './decision-writer.js';
-export function registerGovernance(app:OpenAPIHono, governance:GovernanceStore,writerFactory?:DecisionWriterFactory) {
+import { NotificationStore } from './notification-store.js';
+import { DigestStore } from './digest-store.js';
+import type { NotificationFactory } from './notification-adapters.js';
+import { NotificationSettings, NotificationPreferenceUpdate, DeliveryPage, DailyDigest, DigestPage } from '@synauta/contracts';
+export function registerGovernance(app:OpenAPIHono, governance:GovernanceStore,writerFactory?:DecisionWriterFactory,notificationFactory?:NotificationFactory) {
   const council=new CouncilStore(governance.store);
   const records=new DecisionRecordStore(governance,writerFactory);
   const responses = {200:{description:'Workspace governance',content:{'application/json':{schema:GovernanceOverview}}},400:{description:'Invalid request',content:{'application/json':{schema:ErrorResponse}}},401:{description:'Authentication required',content:{'application/json':{schema:ErrorResponse}}},409:{description:'Configuration unavailable',content:{'application/json':{schema:ErrorResponse}}}};
   const security = [{ownerBearer:[]}];
+  const notifications=new NotificationStore(governance.store,notificationFactory),digests=new DigestStore(governance.store,notifications);
+  app.openapi(createRoute({method:'get',path:'/v1/governance/digests',security,request:{query:z.object({cursor:EntityId.optional()})},responses:{...responses,200:{description:'Daily digests',content:{'application/json':{schema:DigestPage}}}}}),async c=>c.json(await digests.list(c.req.valid('query').cursor),200));
+  app.openapi(createRoute({method:'get',path:'/v1/governance/digests/{id}',security,request:{params:IdParam},responses:{...responses,200:{description:'Daily digest',content:{'application/json':{schema:DailyDigest}}}}}),async c=>c.json(await digests.detail(c.req.valid('param').id),200));
+  app.openapi(createRoute({method:'get',path:'/v1/governance/notifications',security,responses:{...responses,200:{description:'Notification settings',content:{'application/json':{schema:NotificationSettings}}}}}),async c=>c.json(await notifications.settings(),200));
+  app.openapi(createRoute({method:'put',path:'/v1/governance/notifications',security,request:{body:{required:true,content:{'application/json':{schema:NotificationPreferenceUpdate}}}},responses:{...responses,200:{description:'Notification settings',content:{'application/json':{schema:NotificationSettings}}}}}),async c=>c.json(await notifications.configure(c.req.valid('json').preferences,c.req.valid('json').expectedTargets),200));
+  app.openapi(createRoute({method:'get',path:'/v1/governance/notifications/deliveries',security,request:{query:z.object({cursor:EntityId.optional()})},responses:{...responses,200:{description:'Delivery audit',content:{'application/json':{schema:DeliveryPage}}}}}),async c=>c.json(await notifications.list(c.req.valid('query').cursor),200));
   const approvals=governance.store.approvals;
   app.openapi(createRoute({method:'get',path:'/v1/governance/approvals',security,request:{query:z.object({cursor:EntityId.optional(),history:z.enum(['true','false']).optional()})},responses:{...responses,200:{description:'Action approval inbox',content:{'application/json':{schema:ApprovalPage}}}}}),async c=>c.json(await approvals.list(c.req.valid('query').cursor,c.req.valid('query').history==='true'),200));
   app.openapi(createRoute({method:'get',path:'/v1/governance/approvals/{id}',security,request:{params:IdParam},responses:{...responses,200:{description:'Exact action approval',content:{'application/json':{schema:ApprovalView}}}}}),async c=>c.json(await approvals.detail(c.req.valid('param').id),200));

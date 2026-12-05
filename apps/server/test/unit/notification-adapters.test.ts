@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { createHmac } from 'node:crypto';
+import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect,it } from 'vitest';
+import { loadNotificationFactory, notificationLink, resendAdapter, webhookAdapter } from '../../src/notification-adapters.js';
+const payload={subject:'Synauta: fixture',summary:'One approval needs review.',path:'#approval=11111111-1111-4111-8111-111111111111'},origin='https://example.invalid';
+it('sends plain text email with a stable provider idempotency key and refuses redirect authority',async()=>{
+ const requests:{url:string;options:RequestInit}[]=[];
+ const fetcher:typeof fetch=async(url,options)=>{requests.push({url:String(url),options:options!});return new Response('{}',{status:200});};
+ const adapter=resendAdapter({from:'notifications@example.invalid',to:'owner@example.invalid',apiKey:'k'.repeat(32)},origin,fetcher);await adapter.send('delivery-id',payload,AbortSignal.timeout(1000));await adapter.send('delivery-id',payload,AbortSignal.timeout(1000));
+ expect(requests[0]?.url).toBe('https://api.resend.com/emails');expect(requests[0]?.options.redirect).toBe('error');expect(new Headers(requests[0]?.options.headers).get('Idempotency-Key')).toBe('delivery-id');expect(requests[0]?.options.body).toBe(requests[1]?.options.body);const body=JSON.parse(String(requests[0]?.options.body));expect(body.text).toContain('Sign in to review');expect(body.html).toBeUndefined();expect(body.text).not.toContain('kkkk');
+ expect(()=>notificationLink(origin,{...payload,path:'https://elsewhere.invalid'})).toThrow('invalid_notification_link');
+});
+it('signs the exact webhook bytes with timestamp and event ID, and never follows redirects',async()=>{
+ let options:RequestInit|undefined;const secret='s'.repeat(32),fetcher:typeof fetch=async(_url,init)=>{options=init;return new Response(null,{status:204});};
+ await webhookAdapter({url:'https://receiver.invalid/events',secret},origin,fetcher,()=>123456000).send('event-id',payload,AbortSignal.timeout(1000));
+ const headers=new Headers(options?.headers),body=String(options?.body);expect(headers.get('Synauta-Signature')).toBe('v1='+createHmac('sha256',secret).update('123456.event-id.'+body).digest('hex'));expect(headers.get('Synauta-Event-Id')).toBe('event-id');expect(options?.redirect).toBe('error');expect(JSON.parse(body).url).toBe(origin+'/'+payload.path);
+ const rejected=webhookAdapter({url:'https://receiver.invalid/events',secret},origin,async()=>new Response(null,{status:403}));await expect(rejected.send('id',payload,AbortSignal.timeout(1000))).rejects.toMatchObject({code:'delivery_rejected',retryable:false});
+ const throttled=webhookAdapter({url:'https://receiver.invalid/events',secret},origin,async()=>new Response(null,{status:429}));await expect(throttled.send('id',payload,AbortSignal.timeout(1000))).rejects.toMatchObject({code:'delivery_rate_limited',retryable:true});
+});
+it('loads only private operator configuration and rejects unsafe files and unsupported destinations',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'synauta-notification-')),config=join(dir,'config.json'),secret=join(dir,'key.txt'),id='11111111-1111-4111-8111-111111111111';
+ try{
+  writeFileSync(secret,'s'.repeat(64),{mode:0o600});const data={version:1,workspaces:[{ownerId:id,email:{provider:'resend',to:'owner@example.invalid',from:'mail@example.invalid',apiKeyFile:secret},webhook:{url:'https://receiver.invalid/events',secretFile:secret}}]};writeFileSync(config,JSON.stringify(data),{mode:0o600});
+  const factory=loadNotificationFactory(config,origin);expect(factory(id).map(a=>a.channel)).toEqual(['email','webhook']);expect(factory('22222222-2222-4222-8222-222222222222')).toEqual([]);expect(loadNotificationFactory(undefined,origin)(id)).toEqual([]);
+  chmodSync(secret,0o644);expect(()=>loadNotificationFactory(config,origin)).toThrow('notification_configuration_invalid');chmodSync(secret,0o600);
+  data.workspaces[0]!.webhook.url='http://receiver.invalid/events';writeFileSync(config,JSON.stringify(data));expect(()=>loadNotificationFactory(config,origin)).toThrow('notification_configuration_invalid');
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

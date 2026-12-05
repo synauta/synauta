@@ -12,6 +12,8 @@ import { RunStreams } from './live.js';
 import { IdentityStore } from './identity-store.js';
 import { isPairingMachineRoute } from './pairing-routes.js';
 import { isRunnerRoute } from './runner-routes.js';
+import { DigestStore } from './digest-store.js';
+import { NotificationStore } from './notification-store.js';
 import { DomainError } from './errors.js';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -99,6 +101,16 @@ export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachme
       for (const row of (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows) {
         await new AttachmentService(pool, row.id, storage).recover();
       }
+    },
+    async deliverNotifications() {
+      for(const owner of (await pool.query<{id:string}>('SELECT id FROM owners ORDER BY id')).rows) {
+        try {const store=new RoomStore(pool,owner.id),notifications=new NotificationStore(store,deps.notificationFactory);await new DigestStore(store,notifications).build();await notifications.approvals();}
+        catch {console.error('Governance reporting unavailable; room scheduling remains independent');}
+      }
+      const rows=(await pool.query<{owner_id:string}>("SELECT DISTINCT owner_id FROM notification_deliveries WHERE (status='pending' AND next_attempt_at<=clock_timestamp()) OR (status='sending' AND lease_until<=clock_timestamp()) ORDER BY owner_id LIMIT 20")).rows;
+      // External delivery is separate from task admission and bounded to four
+      // concurrent requests, so an email timeout cannot delay another room.
+      for(let i=0;i<rows.length;i+=4)await Promise.all(rows.slice(i,i+4).map(row=>new NotificationStore(new RoomStore(pool,row.owner_id),deps.notificationFactory).deliverOne()));
     },
     async maintain() {
       // Query durable owners, not signed-in contexts: schedules survive logout

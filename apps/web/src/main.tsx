@@ -39,8 +39,9 @@ function Modal({title, close, children, wide=false}: {title: string; close: () =
 
 function notificationRoom(hash: string) { const match = /^#room=([a-f0-9-]{36})$/.exec(hash); return match?.[1] ?? null; }
 function App() {
+  const [digestId,setDigestId]=useState<string|null>(()=>/^#digest=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1]??null);
   const [approvalId,setApprovalId]=useState<string|null>(()=>/^#approval=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1]??null);
-  const [governanceOpen,setGovernanceOpen]=useState(()=>/^#approval=[a-f0-9-]{36}$/.test(window.location.hash));
+  const [governanceOpen,setGovernanceOpen]=useState(()=>/^#(?:approval|digest)=[a-f0-9-]{36}$/.test(window.location.hash));
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const versions = useVersions(Boolean(session));
@@ -84,7 +85,7 @@ function App() {
     return () => window.removeEventListener('synauta:unauthorized', expired);
   }, []);
   useEffect(() => {
-    const openApproval=()=>{const id=/^#approval=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1];if(id){setApprovalId(id);setGovernanceOpen(true);setPanel(null);}};
+    const openApproval=()=>{const digest=/^#digest=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1];if(digest){setDigestId(digest);setApprovalId(null);setGovernanceOpen(true);setPanel(null);}const id=/^#approval=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1];if(id){setDigestId(null);setApprovalId(id);setGovernanceOpen(true);setPanel(null);}};
     window.addEventListener('hashchange',openApproval);return()=>window.removeEventListener('hashchange',openApproval);
   },[]);
   useEffect(() => {
@@ -192,7 +193,7 @@ function App() {
   const fragment = /(?:^|\s)@([a-z0-9_-]*)$/.exec(text.slice(0, caret));
   const suggestions = fragment ? ['all', ...(state?.participants.filter(p => p.enabled).map(p => p.handle) ?? [])].filter(handle => handle.startsWith(fragment[1] ?? '')) : [];
   const filtered = rooms.filter(item => (showArchived || item.status === 'active') && item.title.toLowerCase().includes(search.toLowerCase()));
-  if(governanceOpen)return <div className="governance-shell"><GovernancePanel rooms={rooms} approvalId={approvalId} close={()=>{setGovernanceOpen(false);setApprovalId(null);history.replaceState(null,'',selected?'#room='+selected:window.location.pathname);}} openRoom={id=>{setSelected(id);window.location.hash="room="+id;setGovernanceOpen(false);setApprovalId(null);}}/></div>;
+  if(governanceOpen)return <div className="governance-shell"><GovernancePanel rooms={rooms} approvalId={approvalId} digestId={digestId} close={()=>{setGovernanceOpen(false);setApprovalId(null);history.replaceState(null,'',selected?'#room='+selected:window.location.pathname);}} openRoom={id=>{setSelected(id);window.location.hash="room="+id;setGovernanceOpen(false);setApprovalId(null);}}/></div>;
   return <div className="workspace">
     <VersionNotices info={versions} hasDraft={Boolean(text || pending || uploading || busy || panel || Object.values(draftFiles).some(files=>files.length))}/>
     <aside className={`sidebar ${mobileRooms ? 'mobile-open' : ''}`}>

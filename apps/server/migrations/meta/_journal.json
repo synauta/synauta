@@ -197,6 +197,20 @@
       "when": 1796490074454,
       "tag": "0027_freezing_kang",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796490850656,
+      "tag": "0028_black_zombie",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796491140739,
+      "tag": "0029_long_spirit",
+      "breakpoints": true
     }
   ]
 }

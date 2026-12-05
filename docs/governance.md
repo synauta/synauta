@@ -186,3 +186,80 @@ unresolved execution hold keeps the reservation. Retrying restores the allowance
 in the original creation month. Reservations are serialized across rooms and
 workers. These amounts exclude ordinary room work and external activity; they are
 not an invoice or an enforceable ceiling on independently billed agents.
+
+## Daily digest and notifications (development preview)
+
+The workspace's **Goals & governance → Daily digest** shows a persisted daily
+summary: pending decisions and action approvals, new decisions, goal observations,
+governance changes, Council health and monthly allocation. Its window and cutoff
+are explicit. Later changes belong to the next digest; it is not a live dashboard.
+The report uses the charter's timezone and Council time, even when the owner has
+not enabled automatic Council. Enabling or resuming after a due time does not
+create a missing-run warning for an occurrence before that opt-in.
+
+After the due time, a five-minute grace lets the independent schedule worker create
+an occurrence. A current-day waiting/running occurrence delays the report until it
+finishes. If still unfinished after the local day ends, the next report includes
+its active state. No occurrence after the grace is reported as missing, not as a
+quiet day. A quiet digest means no new tracked changes or pending owner decisions.
+After downtime, one catch-up digest covers changes since the prior cutoff rather
+than sending every missed day's email. Frozen historical reports are not rewritten.
+
+In-app digests need no outbound provider. Optional email and signed Webhook
+notifications cover digests and action-approval requests/outcomes. They do not yet
+notify platform trial-access approvals. Destinations are configured privately by
+the operator; the workspace owner must then enable each channel. The UI displays
+the recipient or Webhook origin. Changing a destination invalidates old consent;
+a stale settings form cannot confirm a new destination. Disabling cancels queued
+delivery, although an already-sent request may still arrive.
+
+The initial email adapter uses the [Resend send API](https://resend.com/docs/api-reference/emails/send-email).
+It is optional implementation support, not a production provider selection. No
+SMTP account or domain has been configured by this development work. An operator
+may set `NOTIFICATION_CONFIG_FILE` to a private JSON file, mounted outside the repo:
+
+```json
+{
+  "version": 1,
+  "workspaces": [{
+    "ownerId": "11111111-1111-4111-8111-111111111111",
+    "email": {
+      "provider": "resend",
+      "from": "notifications@example.invalid",
+      "to": "owner@example.invalid",
+      "apiKeyFile": "/run/secrets/notification-email-key"
+    },
+    "webhook": {
+      "url": "https://receiver.example.invalid/events",
+      "secretFile": "/run/secrets/notification-webhook-key"
+    }
+  }]
+}
+```
+
+Use real internal workspace owner IDs, a verified sender/domain and HTTPS public
+origin. Configuration and secret files must be private regular files (mode 0600;
+no symlinks). Webhook signing secrets need at least 32 bytes. Secrets are not
+accepted through the browser or agent protocol. Omit an unused channel or the
+entire configuration. Invalid configured files fail startup with a sanitized error.
+
+Messages contain a generic summary and authenticated read link, never full action
+parameters, rationale, tokens or one-click approval authority. The link survives
+sign-in for up to 15 minutes, still subject to workspace authorization. Delivery
+status is visible under **Notifications and delivery status**. "Sent" means the
+provider accepted the request, not that a human read it.
+
+The transactional outbox only sends committed events after opt-in. It deduplicates
+by owner, event and channel, and fences delivery leases. Retry uses the same
+immutable body and event ID, up to six attempts with exponential backoff. Uncertain
+requests stop after 23 hours, within the provider's documented
+[24-hour idempotency window](https://resend.com/docs/dashboard/emails/idempotency-keys).
+Long downtime becomes a visible failed delivery rather than an unsafe new send.
+Reporting and external delivery run separately from task admission/readiness.
+
+Webhook receivers must verify `Synauta-Signature` (`v1=` plus HMAC-SHA256 of
+`timestamp + "." + eventId + "." + exactBody`) using the configured secret,
+check `Synauta-Timestamp` for acceptable clock skew, and persistently deduplicate
+`Synauta-Event-Id`. Delivery is at least once; receivers must not execute an
+approval merely because a notification arrived. Redirects are refused. Non-429
+4xx responses are terminal; 429, 5xx and uncertain network outcomes may retry.

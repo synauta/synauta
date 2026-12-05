@@ -249,3 +249,20 @@ export const admissionRounds = pgTable('admission_rounds', {
   ownerId:uuid('owner_id').primaryKey().references(()=>owners.id),
   round:integer('round').notNull().default(0),pending:jsonb('pending').notNull().default([]),
 });
+
+// Notification authority stays in the authenticated app. Outbound content is a
+// committed, immutable summary with a read-only link, never an approval token.
+export const dailyDigests = pgTable('daily_digests', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),date:text('date').notNull(),
+  cutoff:timestamp('cutoff',{withTimezone:true}).notNull(),content:jsonb('content').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('digest_owner_day').on(t.ownerId,t.date),index('digest_owner_cutoff').on(t.ownerId,t.cutoff)]);
+export const notificationPreferences = pgTable('notification_preferences', {
+  ownerId:uuid('owner_id').primaryKey().references(()=>owners.id),emailTarget:text('email_target'),webhookTarget:text('webhook_target'),emailSince:timestamp('email_since',{withTimezone:true}),webhookSince:timestamp('webhook_since',{withTimezone:true}),
+});
+export const notificationDeliveries = pgTable('notification_deliveries', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),eventKey:text('event_key').notNull(),kind:text('kind').notNull(),channel:text('channel').notNull(),
+  targetKey:text('target_key').notNull(),payload:jsonb('payload').notNull(),status:text('status').default('pending').notNull(),attempts:integer('attempts').default(0).notNull(),
+  fence:uuid('fence'),leaseUntil:timestamp('lease_until',{withTimezone:true}),nextAttemptAt:timestamp('next_attempt_at',{withTimezone:true}).defaultNow().notNull(),
+  firstAttemptAt:timestamp('first_attempt_at',{withTimezone:true}),lastError:text('last_error'),sentAt:timestamp('sent_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('notification_event_channel').on(t.ownerId,t.eventKey,t.channel),index('notification_due').on(t.status,t.nextAttemptAt),
+  check('notification_status',sql`${t.status} IN ('pending','sending','sent','failed','cancelled')`),check('notification_channel',sql`${t.channel} IN ('email','webhook')`),check('notification_attempts',sql`${t.attempts} BETWEEN 0 AND 6`)]);

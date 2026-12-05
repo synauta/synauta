@@ -94,9 +94,9 @@ export class CouncilStore {
       if(existing && (await c.query('SELECT 1 FROM tasks WHERE schedule_id=$1 AND active',[existing.id])).rowCount)throw new DomainError('schedule_task_active',409);
       // Saved prompt is a display placeholder; every occurrence builds fresh verified context.
       const definition:ScheduleInput={request:{...request,instructions:'Daily Council: the current verified governance and agenda are resolved when this occurrence is created.'},calendar:this.calendar(snapshot),unavailable:input.unavailable};
-      const binding={revisionId:String(revision.id),agents:input.agents};
       const now=(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
       const due=nextSlot(definition.calendar,now)!.dueAt;
+      const binding={revisionId:String(revision.id),agents:input.agents,eligibleFrom:due.toISOString()};
       const row=existing?(await c.query<Row>("UPDATE task_schedules SET definition=$2,council=$3,participant_id=$4,revision=revision+1,status='active',reason=NULL,next_due_at=$5 WHERE id=$1 RETURNING *",[existing.id,JSON.stringify(definition),JSON.stringify(binding),request.participantId,due])).rows[0]!:(await c.query<Row>('INSERT INTO task_schedules(owner_id,room_id,participant_id,definition,council,next_due_at) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',[this.store.ownerId,input.roomId,request.participantId,JSON.stringify(definition),JSON.stringify(binding),due])).rows[0]!;
       await c.query('INSERT INTO schedule_revisions(schedule_id,revision,definition) VALUES ($1,$2,$3)',[row.id,row.revision,JSON.stringify({definition,council:binding})]);
       await c.query("INSERT INTO task_events(schedule_id,type,detail) VALUES ($1,'council_schedule_enabled',$2)",[row.id,JSON.stringify({revision:row.revision,council:binding,definition})]);

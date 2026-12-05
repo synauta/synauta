@@ -7,4 +7,5 @@ it('preserves only a short-lived internal approval view across sign-in and consu
   rememberApprovalReturn(storage,'https://example.invalid',1000);expect(takeApprovalReturn(storage,1001)).toBeNull();
   rememberApprovalReturn(storage,hash+'&action=approve',1000);expect(takeApprovalReturn(storage,1001)).toBeNull();
   rememberApprovalReturn(storage,hash,1000);expect(takeApprovalReturn(storage,901001)).toBeNull();
+  const digest=hash.replace('#approval=','#digest=');rememberApprovalReturn(storage,digest,1000);expect(takeApprovalReturn(storage,1001)).toBe(digest);
 });

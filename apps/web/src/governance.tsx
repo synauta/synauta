@@ -4,12 +4,13 @@ import type { FormEvent } from 'react';
 import type { GovernanceState, GovernanceDecisionPage, GovernanceDecision, GoalProgressEntry, Room, RoomParticipant, CouncilSession } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { DecisionRecordPanel } from './decision-record.js';
+import { DigestPanel } from './digests.js';
 import { CouncilOperations } from './council-operations.js';
 import { ApprovalInbox } from './approval-inbox.js';
 type Overview=GovernanceState;
 type Decision=GovernanceDecision;
 
-export function GovernancePanel({rooms,close,openRoom,approvalId=null}:{rooms:Room[];close:()=>void;openRoom:(id:string)=>void;approvalId?:string|null}) {
+export function GovernancePanel({rooms,close,openRoom,approvalId=null,digestId=null}:{rooms:Room[];close:()=>void;openRoom:(id:string)=>void;approvalId?:string|null;digestId?:string|null}) {
   const [overview,setOverview]=useState<Overview|null>(null),[decisions,setDecisions]=useState<Decision[]>([]),[cursor,setCursor]=useState<string|null>(null);
   const [progress,setProgress]=useState<GoalProgressEntry[]>([]);
   const [error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
@@ -33,6 +34,7 @@ export function GovernancePanel({rooms,close,openRoom,approvalId=null}:{rooms:Ro
   return <section className="governance-page" aria-label="Goals and governance">
     <header className="governance-header"><div><div className="eyebrow">YOUR WORKSPACE</div><h1>Goals &amp; governance</h1></div><button onClick={close}>Back to rooms</button></header>
     <p>Define shared goals, deliberate with your existing agents, and review decisions in one place.</p>
+    <DigestPanel selectedId={digestId}/>
     <ApprovalInbox selectedId={approvalId} openRoom={openRoom}/>
     {error&&<p role="alert" className="notice error-notice">{error}</p>}{notice&&<p role="status" className="notice">{notice}</p>}
     {!overview?<p>Loading governance…</p>:<>

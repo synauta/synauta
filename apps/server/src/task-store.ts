@@ -242,7 +242,7 @@ export class TaskStore {
         due=nextSlot((row.definition as ScheduleInput).calendar,(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at)?.dueAt ?? null;
         if(!due) throw new DomainError('schedule_time_in_past');
       } else await this.cancelPending(c,id,`schedule_${action==='pause'?'paused':'archived'}`);
-      const updated=(await c.query<Row>('UPDATE task_schedules SET status=$2,reason=$3,next_due_at=$4 WHERE id=$1 RETURNING *',[id,action==='resume'?'active':action==='pause'?'paused':'archived',action==='resume'?null:'owner_action',due])).rows[0]!;
+      const updated=(await c.query<Row>('UPDATE task_schedules SET status=$2,reason=$3,next_due_at=$4,council=$5 WHERE id=$1 RETURNING *',[id,action==='resume'?'active':action==='pause'?'paused':'archived',action==='resume'?null:'owner_action',due,row.council?JSON.stringify({...CouncilScheduleBinding.parse(row.council),...(due?{eligibleFrom:due.toISOString()}:{})}):null])).rows[0]!;
       await this.event(c,`schedule_${action}`,null,id);return scheduleView(updated);
     });
   }

@@ -11,3 +11,4 @@ export * from './governance.js';
 export * from './governance-api.js';
 export * from './decision-records.js';
 export * from './approvals.js';
+export * from './notifications.js';
