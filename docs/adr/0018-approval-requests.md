@@ -2,9 +2,10 @@
 
 Source draft: 2026-12-04. Imported for discussion on 2026-12-05.
 
-> Import status: proposed, not approved for implementation. Existing accepted ADRs
-> and agent ownership remain authoritative. This import does not change runtime
-> permissions, release scope or licensing.
+> Development status (2026-12-05): the owner authorized a concrete plan and staged
+> implementation on a development branch, without merge, release or deployment.
+> Architecture and UX remain subject to owner review. Existing accepted ADRs and
+> agent ownership remain authoritative. See the [implementation plan](../specs/v0.3-implementation-plan.md).
 
 ## Status and context
 

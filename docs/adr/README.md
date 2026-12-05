@@ -29,15 +29,15 @@ and superseding references; older records are not automatically current guidance
 
 The [v0.3 scope draft](../specs/v0.3-goals-and-governance.md) and
 [ADR-0018 proposal](0018-approval-requests.md) were imported from the supplied,
-renumbered source documents on 2026-12-05. Import is not architecture acceptance
-or authorization to implement v0.3. Standalone ADR-0015 and ADR-0017 documents
-remain pending; their proposed decisions are currently in the scope draft.
+renumbered source documents on 2026-12-05. The owner subsequently authorized
+staged development, with architecture review before merge/deployment. Standalone
+ADR-0015 and ADR-0017 now document the development preview; ADR-0018 remains planned.
 
 | Draft's previous label | Intended destination | Status |
 | --- | --- | --- |
-| ADR-0011: decision levels | ADR-0015: decision levels | Reserved; proposal in the imported scope draft; standalone ADR pending |
+| ADR-0011: decision levels | ADR-0015: decision levels | [Development proposal](0015-decision-levels.md) |
 | ADR-0012: scheduler | Amend the existing ADR-0011 for overlapping scheduling rules | ADR-0016 held unused; only use it for a genuinely separate, explicitly approved decision |
-| ADR-0013: GovernanceSource | ADR-0017: GovernanceSource | Reserved; proposal in the imported scope draft; standalone ADR pending |
+| ADR-0013: GovernanceSource | ADR-0017: GovernanceSource | [Development proposal](0017-governance-source.md) |
 | ADR-0014: approval requests | [ADR-0018: approval requests](0018-approval-requests.md) | Imported proposal; parked-wait boundary already accepted in ADR-0014 |
 
 Do not repurpose the accepted ADR-0011 through ADR-0014 for those drafts. Preserve
