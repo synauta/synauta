@@ -45,3 +45,7 @@ export type CouncilSession=z.infer<typeof CouncilSessionView>;
 export const GoalProgressView=GoalProgressInput.extend({revisionId:EntityId,recordedAt:z.iso.datetime()});
 export const GoalProgressList=z.array(GoalProgressView);
 export type GoalProgressEntry=z.infer<typeof GoalProgressView>;
+
+export const CouncilScheduleInput=CouncilStart.extend({revisionId:EntityId,unavailable:z.enum(['wait','skip']).default('wait')});
+export const CouncilBudget=z.strictObject({month:z.string(),timezone:z.literal('UTC'),limitUsd:z.number().nonnegative(),reportedUsd:z.number().nonnegative(),allocatedUsd:z.number().nonnegative(),remainingUsd:z.number().nonnegative(),unknownRuns:z.number().int().nonnegative(),activeSessions:z.number().int().nonnegative(),sessions:z.number().int().nonnegative()});
+export type CouncilBudgetView=z.infer<typeof CouncilBudget>;

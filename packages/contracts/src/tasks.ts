@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
 import { EntityId, MessageView, RunView } from './rooms.js';
+import { GovernanceId } from './governance.js';
 
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
 export const TaskRequest = z.strictObject({
@@ -29,7 +30,8 @@ export const TaskAttemptView = z.strictObject({id: EntityId, taskId: EntityId, c
 export const TaskEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(),z.unknown()), createdAt: z.iso.datetime()});
 export const TaskDetail = z.strictObject({task: TaskView, children: z.array(TaskView).max(8), parent: TaskView.nullable(), attempts: z.array(TaskAttemptView), messages: z.array(MessageView), events: z.array(TaskEventView), nextEventCursor: EntityId.nullable(), nextRunCursor: EntityId.nullable()});
 export const TaskPage = z.strictObject({items: z.array(TaskView), nextCursor: EntityId.nullable()});
-export const ScheduleView = z.strictObject({id: EntityId, roomId: EntityId, revision: z.number().int().positive(), definition: ScheduleDefinition, status: z.enum(['active','paused','archived','finished']), reason: z.string().nullable(), nextDueAt: z.iso.datetime().nullable(), createdAt: z.iso.datetime()}).openapi('Schedule');
+export const CouncilScheduleBinding=z.strictObject({revisionId:EntityId,agents:z.array(z.strictObject({role:GovernanceId,participantId:EntityId})).min(2).max(16)});
+export const ScheduleView = z.strictObject({council:CouncilScheduleBinding.nullable().optional(),id: EntityId, roomId: EntityId, revision: z.number().int().positive(), definition: ScheduleDefinition, status: z.enum(['active','paused','archived','finished']), reason: z.string().nullable(), nextDueAt: z.iso.datetime().nullable(), createdAt: z.iso.datetime()}).openapi('Schedule');
 export const SchedulePage = z.strictObject({items: z.array(ScheduleView), nextCursor: EntityId.nullable()});
 export const ScheduleEventView = z.strictObject({id: EntityId, type: z.string(), dueAt: z.iso.datetime().nullable(), taskId: EntityId.nullable(), detail: z.record(z.string(),z.unknown()), createdAt: z.iso.datetime()});
 export const ScheduleHistory = z.strictObject({items: z.array(ScheduleEventView), nextCursor: EntityId.nullable()});

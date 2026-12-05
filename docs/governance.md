@@ -162,3 +162,27 @@ and expiry, daily digests, email/webhook notifications, automatic PR generation 
 a monthly cost ledger are not implemented yet. A source webhook is
 not a notification webhook. Real GitHub App and live-agent verification remain
 pending. The staged plan defines those separate exit gates.
+
+### Daily Council and monthly allocation
+
+Under **Start a Council**, select a room and map at least two distinct agents to
+proposer/reviewer roles. Review **Daily Council**, confirm the time from the
+verified charter, and choose **Enable daily Council**. No schedule is enabled by
+installing Synauta or activating governance. The default is to wait up to 24 hours
+for unavailable agents. Pause/resume/archive controls are on the same page; task
+history is in the room's **Tasks & schedules**. Running tasks require a separate
+cancel action. Changes to charter time/timezone pause future runs for review.
+
+Each occurrence uses the current verified revision and fresh agenda. The ordinary
+schedule editor cannot turn it into an ungoverned task. **Run now** performs the
+same Council validation and budget allocation. A failed occurrence that never
+became a Council must be started again through Council, not generic task retry.
+
+**Council budget** distinguishes reported usage, reserved allocation and runs with
+unknown cost. Month boundaries are UTC, attributed by session creation, even when
+the schedule uses another timezone. Each family reserves its charter session cap;
+a closed, fully reported family releases unused allocation. Unknown usage or an
+unresolved execution hold keeps the reservation. Retrying restores the allowance
+in the original creation month. Reservations are serialized across rooms and
+workers. These amounts exclude ordinary room work and external activity; they are
+not an invoice or an enforceable ceiling on independently billed agents.

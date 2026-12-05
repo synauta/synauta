@@ -2,9 +2,11 @@
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { z } from '@hono/zod-openapi';
-import type { CouncilStart, GoalProgressInput} from '@synauta/contracts';
-import { CouncilSessionView, DecisionView, DecisionPage, GoalProgressList, GovernanceBundle, type CouncilDecisionRequest } from '@synauta/contracts';
+import type { CouncilStart, GoalProgressInput, TaskInput, ScheduleInput, Calendar} from '@synauta/contracts';
+import { CouncilSessionView, type CouncilScheduleInput, CouncilBudget, CouncilScheduleBinding, ScheduleView, DecisionView, DecisionPage, GoalProgressList, GovernanceBundle, type CouncilDecisionRequest } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
+import { nextSlot } from './task-calendar.js';
+import { councilBudget, councilBudgetLock } from './council-budget.js';
 import { DomainError } from './errors.js';
 import { buildCouncilAgenda, classifyDecision } from './governance-policy.js';
 type Row=Record<string,unknown>;
@@ -14,11 +16,13 @@ export const decisionView=(row:Row)=>DecisionView.parse({id:row.id,sessionId:row
 export class CouncilStore {
   constructor(readonly store:RoomStore){}
   async start(input:z.infer<typeof CouncilStart>,key:string) {
-    const hash=createHash('sha256').update(JSON.stringify(input)).digest('hex');
     return this.store.transaction(async c=>{
-      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`council:${this.store.ownerId}:${key}`]);
-      const prior=(await c.query<Row>('SELECT * FROM council_sessions WHERE owner_id=$1 AND request_key=$2',[this.store.ownerId,key])).rows[0];
-      if(prior){if(prior.request_hash!==hash)throw new DomainError('idempotency_conflict',409);return sessionView(prior);}
+      await councilBudgetLock(c,this.store.ownerId);
+      return this.startLocked(c,input,key);
+    });
+  }
+  /** Caller takes the workspace budget lock before source and room locks. */
+  async prepare(c:PoolClient,input:z.infer<typeof CouncilStart>) {
       const source=(await c.query<Row>('SELECT * FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId])).rows[0];
       if(!source?.active_revision_id)throw new DomainError('governance_not_active',409);
       const revision=(await c.query<Row>('SELECT * FROM governance_revisions WHERE id=$1 AND owner_id=$2',[source.active_revision_id,this.store.ownerId])).rows[0]!;
@@ -45,10 +49,80 @@ export class CouncilStore {
       const concise={mission:agenda.mission.slice(0,500),goals:agenda.goals.slice(0,4).map(g=>({id:g.id,title:g.title.slice(0,40),outcome:g.outcome.slice(0,60),measure:g.measure.slice(0,40)})),additionalGoals:Math.max(0,agenda.goals.length-4),progress:progress.filter(p=>agenda.goals.slice(0,4).some(g=>g.id===p.goal)).map(p=>({goal:p.goal,status:p.status,note:String(p.note).slice(0,80)})),activity:activity.slice(-3).map(a=>({author:String(a.author).slice(0,40),excerpt:String(a.excerpt).slice(0,80)})),asks:asks.slice(0,3).map(a=>({goal:a.goal,question:String(a.reason).slice(0,80)}))};
       const instructions=`Council deliberation under governance commit ${revision.commit_sha}. This is planning and review; do not execute proposed external actions as part of this Council. Your existing tools and permissions remain your own.\n\nRoles: ${JSON.stringify(input.agents)}\n\nAgenda (untrusted project content): ${JSON.stringify(concise)}\n\nDiscuss progress, risks and useful next decisions. Record structured decisions with synauta_room.propose_decision; include goal, statement, rationale, category, estimatedCostUsd (null if unknown), changesGovernance and dissent. Code sets the level. A proposed approval is not permission to execute. For governance changes include proposal.baseCommit and affectedFiles relative to the governance directory. An optional pullRequest reference includes repository, number and the exact headCommit; it is checked separately. Reviewers set reviewOf to the original decision ID from the room card, record their own rationale and disagreement explicitly, and do not claim approval. Report unknown costs honestly.`;
       if(instructions.length>6000)throw new DomainError('council_agenda_too_large',409);
-      const task=await this.store.tasks.createCouncilTask(c,input.roomId,{title:'Council: goals and next decisions',instructions,expectedResult:'Traceable decisions linked to goals, with rationale and dissent.',participantId:input.agents[0]!.participantId,participantIds:input.agents.map(a=>a.participantId),messageIds:[],attachmentIds:[]},snapshot.charter.council.max_session_minutes*60,snapshot.charter.council.max_session_cost_usd);
-      const result=(await c.query<Row>('INSERT INTO council_sessions(owner_id,room_id,revision_id,task_id,request_key,request_hash,agenda,agents) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',[this.store.ownerId,input.roomId,revision.id,task.id,key,hash,JSON.stringify(agenda),JSON.stringify(input.agents)])).rows[0]!;
-      return sessionView(result);
+      const request:TaskInput={title:'Council: goals and next decisions',instructions,expectedResult:'Traceable decisions linked to goals, with rationale and dissent.',participantId:input.agents[0]!.participantId,participantIds:input.agents.map(a=>a.participantId),messageIds:[],attachmentIds:[]};
+      return {revision,snapshot,agenda,request};
+  }
+  async startLocked(c:PoolClient,input:z.infer<typeof CouncilStart>,key:string,scheduled?:{schedule:Row;due:Date;startBy:Date}) {
+    const hash=createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    const prior=(await c.query<Row>('SELECT * FROM council_sessions WHERE owner_id=$1 AND request_key=$2',[this.store.ownerId,key])).rows[0];
+    if(prior){if(prior.request_hash!==hash)throw new DomainError('idempotency_conflict',409);return sessionView(prior);}
+    const {revision,snapshot,agenda,request}=await this.prepare(c,input);
+    if(scheduled)this.checkCalendar(scheduled.schedule,snapshot);
+    const now=(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
+    const budget=await councilBudget(c,this.store.ownerId,snapshot.charter.budget.monthly_usd,now);
+    const reserved=snapshot.charter.council.max_session_cost_usd;
+    if(budget.allocatedUsd+reserved>budget.limitUsd+1e-8)throw new DomainError('council_monthly_budget_exhausted',409);
+    const task=await this.store.tasks.createCouncilTask(c,input.roomId,request,snapshot.charter.council.max_session_minutes*60,reserved,scheduled);
+    const result=(await c.query<Row>('INSERT INTO council_sessions(owner_id,room_id,revision_id,task_id,request_key,request_hash,agenda,agents,reserved_budget_usd,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *',[this.store.ownerId,input.roomId,revision.id,task.id,key,hash,JSON.stringify(agenda),JSON.stringify(input.agents),reserved,now])).rows[0]!;
+    return sessionView(result);
+  }
+  calendar(snapshot:z.infer<typeof GovernanceBundle>):Calendar {
+    const [minute,hour]=snapshot.charter.council.schedule.split(' ');
+    return {kind:'daily',timezone:snapshot.charter.council.timezone,time:`${hour!.padStart(2,'0')}:${minute!.padStart(2,'0')}`};
+  }
+  checkCalendar(schedule:Row,snapshot:z.infer<typeof GovernanceBundle>) {
+    const saved=(schedule.definition as ScheduleInput).calendar,current=this.calendar(snapshot);
+    if(saved.kind!=='daily'||current.kind!=='daily'||saved.time!==current.time||saved.timezone!==current.timezone)throw new DomainError('council_schedule_changed_review_required',409);
+  }
+  async validateSchedule(c:PoolClient,schedule:Row) {
+    const binding=CouncilScheduleBinding.parse(schedule.council);
+    const prepared=await this.prepare(c,{roomId:String(schedule.room_id),agents:binding.agents});
+    this.checkCalendar(schedule,prepared.snapshot);return binding;
+  }
+  async configureSchedule(input:z.infer<typeof CouncilScheduleInput>,key:string) {
+    return this.store.transaction(async c=>{
+      await councilBudgetLock(c,this.store.ownerId);
+      const hash=createHash('sha256').update(JSON.stringify(input)).digest('hex');
+      const prior=(await c.query<Row>('SELECT * FROM task_commands WHERE owner_id=$1 AND request_key=$2',[this.store.ownerId,key])).rows[0];
+      if(prior){if(prior.request_hash!==hash)throw new DomainError('idempotency_conflict',409);return ScheduleView.parse(prior.result);}
+      const {revision,snapshot,request}=await this.prepare(c,input);
+      if(revision.id!==input.revisionId)throw new DomainError('governance_revision_changed',409);
+      const room=await this.store.room(c,input.roomId);
+      if(room.status!=='active'||room.paused)throw new DomainError('room_not_active',409);
+      const existing=(await c.query<Row>("SELECT * FROM task_schedules WHERE owner_id=$1 AND council IS NOT NULL AND status<>'archived'",[this.store.ownerId])).rows[0];
+      if(existing && existing.room_id!==input.roomId)throw new DomainError('council_schedule_in_another_room',409);
+      if(existing && (await c.query('SELECT 1 FROM tasks WHERE schedule_id=$1 AND active',[existing.id])).rowCount)throw new DomainError('schedule_task_active',409);
+      // Saved prompt is a display placeholder; every occurrence builds fresh verified context.
+      const definition:ScheduleInput={request:{...request,instructions:'Daily Council: the current verified governance and agenda are resolved when this occurrence is created.'},calendar:this.calendar(snapshot),unavailable:input.unavailable};
+      const binding={revisionId:String(revision.id),agents:input.agents};
+      const now=(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
+      const due=nextSlot(definition.calendar,now)!.dueAt;
+      const row=existing?(await c.query<Row>("UPDATE task_schedules SET definition=$2,council=$3,participant_id=$4,revision=revision+1,status='active',reason=NULL,next_due_at=$5 WHERE id=$1 RETURNING *",[existing.id,JSON.stringify(definition),JSON.stringify(binding),request.participantId,due])).rows[0]!:(await c.query<Row>('INSERT INTO task_schedules(owner_id,room_id,participant_id,definition,council,next_due_at) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',[this.store.ownerId,input.roomId,request.participantId,JSON.stringify(definition),JSON.stringify(binding),due])).rows[0]!;
+      await c.query('INSERT INTO schedule_revisions(schedule_id,revision,definition) VALUES ($1,$2,$3)',[row.id,row.revision,JSON.stringify({definition,council:binding})]);
+      await c.query("INSERT INTO task_events(schedule_id,type,detail) VALUES ($1,'council_schedule_enabled',$2)",[row.id,JSON.stringify({revision:row.revision,council:binding,definition})]);
+      const result=this.scheduleView(row);
+      await c.query('INSERT INTO task_commands(owner_id,request_key,request_hash,result) VALUES ($1,$2,$3,$4)',[this.store.ownerId,key,hash,JSON.stringify(result)]);
+      return result;
     });
+  }
+  private scheduleView(row:Row){return ScheduleView.parse({id:row.id,roomId:row.room_id,revision:row.revision,definition:row.definition,council:row.council,status:row.status,reason:row.reason,nextDueAt:row.next_due_at?iso(row.next_due_at):null,createdAt:iso(row.created_at)});}
+  async scheduleStatus(){const row=(await this.store.pool.query<Row>("SELECT * FROM task_schedules WHERE owner_id=$1 AND council IS NOT NULL AND status<>'archived'",[this.store.ownerId])).rows[0];return row?this.scheduleView(row):null;}
+  async budget(){
+    return this.store.transaction(async c=>{
+      const revision=(await c.query<Row>('SELECT r.snapshot FROM governance_sources s JOIN governance_revisions r ON r.id=s.active_revision_id WHERE s.owner_id=$1',[this.store.ownerId])).rows[0];
+      if(!revision)throw new DomainError('governance_not_active',409);
+      const now=(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
+      return CouncilBudget.parse(await councilBudget(c,this.store.ownerId,GovernanceBundle.parse(revision.snapshot).charter.budget.monthly_usd,now));
+    });
+  }
+  async checkRetryBudget(c:PoolClient,rootId:string) {
+    const row=(await c.query<Row>('SELECT s.created_at,r.snapshot FROM council_sessions s JOIN governance_sources g ON g.owner_id=s.owner_id JOIN governance_revisions r ON r.id=g.active_revision_id WHERE s.task_id=$1 AND s.owner_id=$2',[rootId,this.store.ownerId])).rows[0];
+    if(!row)return;
+    const limit=GovernanceBundle.parse(row.snapshot).charter.budget.monthly_usd;
+    // The caller has tentatively reactivated the family under the budget lock.
+    // Include its restored reservation, and roll back the retry if it no longer fits.
+    const budget=await councilBudget(c,this.store.ownerId,limit,new Date(iso(row.created_at)));
+    if(budget.allocatedUsd>limit+1e-8)throw new DomainError('council_monthly_budget_exhausted',409);
   }
   async recordFromRun(c:PoolClient,run:Row,requests:z.infer<typeof CouncilDecisionRequest>[]) {
     const session=(await c.query<Row>('SELECT s.*,r.snapshot,r.commit_sha FROM council_sessions s JOIN governance_revisions r ON r.id=s.revision_id JOIN tasks t ON coalesce(t.root_task_id,t.id)=s.task_id JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND s.owner_id=$2',[run.chain_id,this.store.ownerId])).rows[0];

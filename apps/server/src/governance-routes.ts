@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi';
 import { z } from '@hono/zod-openapi';
-import { CouncilStart, CouncilSessionView, DecisionAction, DecisionPage, DecisionView, EntityId, GoalProgressInput, GoalProgressList, IdParam, RequestHeaders, ErrorResponse, GovernanceOverview, GovernanceSourceConfig } from '@synauta/contracts';
+import { CouncilStart, CouncilScheduleInput, CouncilBudget, ScheduleView, CouncilSessionView, DecisionAction, DecisionPage, DecisionView, EntityId, GoalProgressInput, GoalProgressList, IdParam, RequestHeaders, ErrorResponse, GovernanceOverview, GovernanceSourceConfig } from '@synauta/contracts';
 import { CouncilStore } from './council-store.js';
 import type { GovernanceStore } from './governance-store.js';
 import { DecisionRecord, DecisionExport, ApprovalPage, ApprovalView, ApprovalDecision } from '@synauta/contracts';
@@ -24,6 +24,9 @@ export function registerGovernance(app:OpenAPIHono, governance:GovernanceStore,w
   app.openapi(createRoute({method:'get',path:'/v1/governance',security,responses}),async c => c.json(await governance.overview(),200));
   app.openapi(createRoute({method:'put',path:'/v1/governance/source',security,request:{body:{required:true,content:{'application/json':{schema:GovernanceSourceConfig}}}},responses}),async c => c.json(await governance.configure(c.req.valid('json')),200));
   app.openapi(createRoute({method:'post',path:'/v1/governance/sync',security,responses}),async c => c.json(await governance.reconcile(true),200));
+  app.openapi(createRoute({method:'get',path:'/v1/council/budget',security,responses:{...responses,200:{description:'Monthly operational allocation, not provider billing',content:{'application/json':{schema:CouncilBudget}}}}}),async c=>c.json(await council.budget(),200));
+  app.openapi(createRoute({method:'get',path:'/v1/council/schedule',security,responses:{...responses,200:{description:'Opt-in daily Council',content:{'application/json':{schema:ScheduleView.nullable()}}}}}),async c=>c.json(await council.scheduleStatus(),200));
+  app.openapi(createRoute({method:'put',path:'/v1/council/schedule',security,request:{headers:RequestHeaders,body:{required:true,content:{'application/json':{schema:CouncilScheduleInput}}}},responses:{...responses,200:{description:'Daily Council enabled',content:{'application/json':{schema:ScheduleView}}}}}),async c=>c.json(await council.configureSchedule(c.req.valid('json'),c.req.valid('header')['idempotency-key']),200));
   app.openapi(createRoute({method:'post',path:'/v1/council/sessions',security,request:{headers:RequestHeaders,body:{required:true,content:{'application/json':{schema:CouncilStart}}}},responses:{...responses,200:{description:'Council task queued',content:{'application/json':{schema:CouncilSessionView}}}}}),async c=>c.json(await council.start(c.req.valid('json'),c.req.valid('header')['idempotency-key']),200));
   app.openapi(createRoute({method:'get',path:'/v1/governance/decisions',security,request:{query:z.object({cursor:EntityId.optional()})},responses:{...responses,200:{description:'Decision queue',content:{'application/json':{schema:DecisionPage}}}}}),async c=>c.json(await council.decisions(c.req.valid('query').cursor),200));
   app.openapi(createRoute({method:'post',path:'/v1/governance/decisions/{id}/actions',security,request:{params:IdParam,body:{required:true,content:{'application/json':{schema:DecisionAction}}}},responses:{...responses,200:{description:'Decision recorded',content:{'application/json':{schema:DecisionView}}}}}),async c=>{const input=c.req.valid('json');return c.json(await council.decide(c.req.valid('param').id,input.action,input.reason),200);});

@@ -4,6 +4,9 @@ import type { PoolClient } from 'pg';
 import { ActionApprovalRequest, ApprovalContinuation, RoomLimits, ScheduleView, TaskView, taskParticipantIds } from '@synauta/contracts';
 import type { Handoff, Message, ScheduleInput, TaskInput } from '@synauta/contracts';
 import { attachmentView, hydrateAttachments } from './attachments.js';
+import { CouncilStore } from './council-store.js';
+import { councilBudgetLock } from './council-budget.js';
+import { CouncilScheduleBinding } from '@synauta/contracts';
 import { ChainState } from './chains.js';
 import { executionSecondsSql } from './execution.js';
 import { DomainError } from './errors.js';
@@ -15,7 +18,7 @@ type Row = Record<string, unknown>;
 type Page = {cursor?: string | undefined; limit: number};
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 const taskView = (r: Row) => TaskView.parse({...r.request as TaskInput,parentTaskId:r.parent_task_id ?? null,rootTaskId:r.root_task_id ?? r.id,depth:r.depth ?? 0,id:r.id,roomId:r.room_id,scheduleId:r.schedule_id,revision:r.revision,state:r.state,reason:r.reason,active:r.active,dueAt:iso(r.due_at),startBy:iso(r.start_by),triggerMessageId:r.trigger_message_id,createdAt:iso(r.created_at),updatedAt:iso(r.updated_at)});
-const scheduleView = (r: Row) => ScheduleView.parse({id:r.id,roomId:r.room_id,revision:r.revision,definition:r.definition,status:r.status,reason:r.reason,nextDueAt:r.next_due_at ? iso(r.next_due_at) : null,createdAt:iso(r.created_at)});
+const scheduleView = (r: Row) => ScheduleView.parse({id:r.id,roomId:r.room_id,revision:r.revision,definition:r.definition,council:r.council??null,status:r.status,reason:r.reason,nextDueAt:r.next_due_at ? iso(r.next_due_at) : null,createdAt:iso(r.created_at)});
 const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND (q.status='running' OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;
 const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND t.adapter='external-agent' AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
 
@@ -148,6 +151,8 @@ export class TaskStore {
     const hash=createHash('sha256').update(JSON.stringify({roomId,input})).digest('hex');
     return this.store.transaction(async c=>{
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`task-command:${this.store.ownerId}:${key}`]);
+      await councilBudgetLock(c,this.store.ownerId);
+      await c.query('SELECT id FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId]);
       const room=await this.store.room(c,roomId,true);
       const prior=(await c.query<Row>('SELECT * FROM task_commands WHERE owner_id=$1 AND request_key=$2',[this.store.ownerId,key])).rows[0];
       if (prior) {if(prior.request_hash!==hash) throw new DomainError('idempotency_conflict',409);return prior.result as T;}
@@ -180,6 +185,13 @@ export class TaskStore {
       if(room.status!=='active') throw new DomainError('room_not_active',409);
       const schedule=input.scheduleId ? await this.schedule(c,roomId,input.scheduleId) : null;
       if(schedule?.status==='archived') throw new DomainError('schedule_archived',409);
+      if(schedule?.council) {
+        const council=new CouncilStore(this.store),binding=await council.validateSchedule(c,schedule);
+        if((await c.query('SELECT 1 FROM tasks WHERE schedule_id=$1 AND active',[schedule.id])).rowCount)throw new DomainError('schedule_task_active',409);
+        const now=(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
+        const session=await council.startLocked(c,{roomId,agents:binding.agents},`manual-schedule:${key}`,{schedule,due:now,startBy:new Date(+now+86400000)});
+        return taskView(await this.task(c,roomId,session.taskId));
+      }
       const request=input.request ?? (schedule!.definition as ScheduleInput).request;
       await this.validate(c,roomId,request);
       if(schedule && (await c.query('SELECT id FROM tasks WHERE schedule_id=$1 AND active',[schedule.id])).rowCount) throw new DomainError('schedule_task_active',409);
@@ -187,12 +199,12 @@ export class TaskStore {
     });
   }
   /** Council uses the same task/lease pipeline, atomically with its revision record. */
-  async createCouncilTask(c:PoolClient,roomId:string,request:TaskInput,seconds:number,cost:number) {
+  async createCouncilTask(c:PoolClient,roomId:string,request:TaskInput,seconds:number,cost:number,scheduled?:{schedule:Row;due:Date;startBy:Date}) {
     const room=await this.store.room(c,roomId,true);
-    if(room.status!=='active'||room.paused)throw new DomainError('room_not_active',409);
+    if(room.status!=='active'||(!scheduled&&room.paused))throw new DomainError('room_not_active',409);
     await this.validate(c,roomId,request);
     const now=(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
-    const task=await this.newTask(c,roomId,request,now,new Date(+now+86400000),null);
+    const task=await this.newTask(c,roomId,request,scheduled?.due??now,scheduled?.startBy??new Date(+now+86400000),scheduled?.schedule??null);
     const limits=RoomLimits.parse(room.limits);
     await c.query('UPDATE tasks SET work_limits=$2 WHERE id=$1',[task.id,JSON.stringify({...limits,maxRunSeconds:Math.min(limits.maxRunSeconds,seconds),maxChainSeconds:Math.min(limits.maxChainSeconds,seconds),maxChainCostUsd:Math.min(limits.maxChainCostUsd,cost)})]);
     return taskView(task);
@@ -205,6 +217,7 @@ export class TaskStore {
       let row: Row;
       if(id) {
         const prior=await this.schedule(c,roomId,id);
+        if(prior.council)throw new DomainError('use_council_schedule',409);
         if(prior.status==='archived') throw new DomainError('schedule_archived',409);
         await this.cancelPending(c,id,'schedule_edited');
         row=(await c.query<Row>("UPDATE task_schedules SET participant_id=$2,revision=revision+1,definition=$3,next_due_at=$4,status=CASE WHEN status='finished' THEN 'paused' ELSE status END WHERE id=$1 RETURNING *",[id,definition.request.participantId,JSON.stringify(definition),nextSlot(definition.calendar,now)!.dueAt])).rows[0]!;
@@ -224,6 +237,7 @@ export class TaskStore {
       let due: Date | null=null;
       if(action==='resume') {
         if(room.status!=='active') throw new DomainError('room_not_active',409);
+        if(row.council)await new CouncilStore(this.store).validateSchedule(c,row);
         await this.validate(c,roomId,(row.definition as ScheduleInput).request);
         due=nextSlot((row.definition as ScheduleInput).calendar,(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at)?.dueAt ?? null;
         if(!due) throw new DomainError('schedule_time_in_past');
@@ -242,6 +256,7 @@ export class TaskStore {
         if(row.active || !['reply_received','needs_attention','missed','skipped','cancelled'].includes(String(row.state))) throw new DomainError('task_not_retryable',409);
         if(room.status!=='active') throw new DomainError('room_not_active',409);
         const governed=(await c.query<{revision_id:string;active_revision_id:string}>('SELECT s.revision_id,g.active_revision_id FROM council_sessions s JOIN governance_sources g ON g.owner_id=s.owner_id WHERE s.task_id=$1 AND s.owner_id=$2',[row.root_task_id ?? row.id,this.store.ownerId])).rows[0];
+        if(!governed&&row.schedule_id&&(await c.query('SELECT 1 FROM task_schedules WHERE id=$1 AND council IS NOT NULL',[row.schedule_id])).rowCount)throw new DomainError('start_council_again',409);
         if(governed && governed.revision_id!==governed.active_revision_id)throw new DomainError('governance_revision_changed',409);
         if((await c.query('SELECT 1 FROM tasks WHERE parent_task_id=$1',[id])).rowCount)throw new DomainError('retry_child_or_create_task',409);
         const ancestors=(await c.query<Row>(`WITH RECURSIVE lineage AS (SELECT t.* FROM tasks t WHERE t.id=$1 UNION ALL SELECT p.* FROM tasks p JOIN lineage child ON child.parent_task_id=p.id) SELECT * FROM lineage WHERE id<>$1`,[id])).rows;
@@ -252,6 +267,7 @@ export class TaskStore {
         for(const parent of ancestors)await this.change(c,parent,'running','waiting_for_child',true);
         if(row.schedule_id && (await c.query('SELECT id FROM tasks WHERE schedule_id=$1 AND active AND id<>$2',[row.schedule_id,id])).rowCount) throw new DomainError('schedule_task_active',409);
         await c.query("UPDATE tasks SET state='waiting',active=true,handoff_failed=false,reason=NULL,due_at=now(),start_by=now()+interval '24 hours',updated_at=now() WHERE id=$1",[id]);
+        if(governed)await new CouncilStore(this.store).checkRetryBudget(c,String(row.root_task_id??row.id));
         await this.event(c,'retry_requested',row,null,{warning:'Prior external actions may already have happened.'});
       } else {
         if(!row.active) throw new DomainError('task_not_active',409);
@@ -315,6 +331,8 @@ export class TaskStore {
     const now=at ?? (await this.store.pool.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
     const ids=(await this.store.pool.query<{id:string}>(`SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND (EXISTS (SELECT 1 FROM task_schedules s WHERE s.room_id=r.id AND s.status='active' AND s.next_due_at<=$2) OR EXISTS (SELECT 1 FROM tasks t WHERE t.room_id=r.id AND t.active AND t.state='waiting' AND t.start_by<=$2)) ORDER BY r.id LIMIT 100`,[this.store.ownerId,now])).rows;
     for(const {id} of ids) await this.store.transaction(async c=>{
+      await councilBudgetLock(c,this.store.ownerId);
+      await c.query('SELECT id FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId]);
       await this.store.room(c,id,true);await this.reconcile(c,id,now);
       const due=(await c.query<Row>("SELECT * FROM task_schedules WHERE room_id=$1 AND status='active' AND next_due_at<=$2 ORDER BY next_due_at,id",[id,now])).rows;
       for(const s of due) {
@@ -329,7 +347,23 @@ export class TaskStore {
         const ready=(await c.query(`SELECT id FROM rooms r WHERE r.id=$1 AND r.status='active' AND NOT r.paused AND ${idleSql}`,[id])).rowCount && (await this.targets(c,id,def.request)).every(target=>target?.valid&&target.online);
         const state=slot.skipped?'skipped':+now>=+startBy?'missed':overlap?'skipped':def.unavailable==='skip'&&!ready?'skipped':'waiting';
         const reason=slot.skipped?'nonexistent_local_time':state==='missed'?'start_window_expired':overlap?'previous_task_active':state==='skipped'?'unavailable_at_due':null;
-        const task=await this.newTask(c,id,def.request,slot.dueAt,startBy,s,state,reason);
+        let task:Row;
+        if(s.council&&state==='waiting') {
+          await c.query('SAVEPOINT council_occurrence');
+          try {
+            const binding=CouncilScheduleBinding.parse(s.council);
+            const session=await new CouncilStore(this.store).startLocked(c,{roomId:id,agents:binding.agents},`schedule:${s.id}:${slot.dueAt.toISOString()}`,{schedule:s,due:slot.dueAt,startBy});
+            task=await this.task(c,id,session.taskId);
+          } catch(error) {
+            if(!(error instanceof DomainError))throw error;
+            await c.query('ROLLBACK TO SAVEPOINT council_occurrence');
+            task=await this.newTask(c,id,def.request,slot.dueAt,startBy,s,'needs_attention',error.code);
+            if(error.code!=='council_monthly_budget_exhausted') {
+              await c.query("UPDATE task_schedules SET status='paused',reason=$2,next_due_at=NULL WHERE id=$1",[s.id,error.code]);
+              await this.event(c,'schedule_paused',null,s.id,{reason:error.code});
+            }
+          }
+        } else task=await this.newTask(c,id,def.request,slot.dueAt,startBy,s,state,reason);
         await c.query('INSERT INTO schedule_occurrences(schedule_id,revision,local_key,due_at,task_id) VALUES ($1,$2,$3,$4,$5)',[s.id,s.revision,slot.key,slot.dueAt,task.id]);
         if(overlap) await this.event(c,'overlap',task,null,{previousTaskId:overlap.id,dueAt:slot.dueAt.toISOString()});
       }

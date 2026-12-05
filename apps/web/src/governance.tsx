@@ -4,6 +4,7 @@ import type { FormEvent } from 'react';
 import type { GovernanceState, GovernanceDecisionPage, GovernanceDecision, GoalProgressEntry, Room, RoomParticipant, CouncilSession } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { DecisionRecordPanel } from './decision-record.js';
+import { CouncilOperations } from './council-operations.js';
 import { ApprovalInbox } from './approval-inbox.js';
 type Overview=GovernanceState;
 type Decision=GovernanceDecision;
@@ -57,6 +58,7 @@ export function GovernancePanel({rooms,close,openRoom,approvalId=null}:{rooms:Ro
         <div className="governance-form">{revision.snapshot.roles.agents.map(role=><label key={role.id}>{role.id} · {role.roles.join(', ')}<select value={mapping[role.id]??''} onChange={event=>setMapping({...mapping,[role.id]:event.target.value})}><option value="">Not selected</option>{participants.filter(p=>p.enabled).map(p=><option key={p.id} value={p.id}>{p.displayName}{p.available?'':' (offline)'}</option>)}</select></label>)}</div>
         <p className="small-note">Choose at least two distinct agents, including a proposer and a reviewer. Connectors need governance support. Offline agents use the existing 24-hour wait. Maximum {revision.snapshot.charter.council.max_session_minutes} minutes of execution; unreported agent costs remain unknown.</p>
         <button className="primary" disabled={busy||!roomId||Object.values(mapping).filter(Boolean).length<2} onClick={()=>void act(async()=>{const started=await api<CouncilSession>('/v1/council/sessions','POST',{roomId,agents:Object.entries(mapping).filter(([,id])=>id).map(([role,participantId])=>({role,participantId}))},crypto.randomUUID());setNotice('Council task queued. Open its room to follow the discussion.');openRoom(started.roomId);})}>Start Council task</button>
+        <CouncilOperations revision={revision} roomId={roomId} mapping={mapping} openRoom={openRoom}/>
       </section></>}
       <section className="governance-card"><div className="governance-header"><h2>Decision Inbox</h2><button disabled={busy} onClick={()=>void act(refresh)}>Refresh</button></div><p className="small-note">Approve a planning decision, reject it, or ask for more information. This queue does not approve agent terminal permissions or execute proposed actions.</p>
         {!decisions.length&&<p>No decisions yet. A Council agent can propose one during its room task.</p>}

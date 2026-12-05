@@ -25,6 +25,7 @@ export const governanceEvents = pgTable('governance_events', {
 export const councilSessions = pgTable('council_sessions', {
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),roomId:uuid('room_id').notNull().references(()=>rooms.id),
   revisionId:uuid('revision_id').notNull().references(()=>governanceRevisions.id),taskId:uuid('task_id').notNull().references(()=>tasks.id),
+  reservedBudgetUsd:numeric('reserved_budget_usd',{precision:18,scale:8}),
   requestKey:text('request_key').notNull(),requestHash:text('request_hash').notNull(),agenda:jsonb('agenda').notNull(),agents:jsonb('agents').notNull(),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[uniqueIndex('council_request_key').on(t.ownerId,t.requestKey),uniqueIndex('council_task').on(t.taskId)]);
@@ -193,10 +194,10 @@ export const pushDeliveries = pgTable('push_deliveries', {
 export const taskSchedules = pgTable('task_schedules', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(()=>owners.id),
   roomId: uuid('room_id').notNull().references(()=>rooms.id), participantId: uuid('participant_id').notNull().references(()=>roomParticipants.id),
-  revision: integer('revision').default(1).notNull(), definition: jsonb('definition').notNull(),
+  revision: integer('revision').default(1).notNull(), definition: jsonb('definition').notNull(), council:jsonb('council'),
   status: text('status').default('active').notNull(), reason: text('reason'), nextDueAt: timestamp('next_due_at',{withTimezone:true}),
   createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
-},t=>[index('task_schedules_due').on(t.status,t.nextDueAt),check('task_schedule_status',sql`${t.status} IN ('active','paused','archived','finished')`),check('task_schedule_revision',sql`${t.revision}>0`)]);
+},t=>[uniqueIndex('council_schedule_owner').on(t.ownerId).where(sql`${t.council} IS NOT NULL AND ${t.status}<>'archived'`),index('task_schedules_due').on(t.status,t.nextDueAt),check('task_schedule_status',sql`${t.status} IN ('active','paused','archived','finished')`),check('task_schedule_revision',sql`${t.revision}>0`)]);
 export const scheduleRevisions = pgTable('schedule_revisions', {
   id: uuid('id').defaultRandom().primaryKey(),scheduleId:uuid('schedule_id').notNull().references(()=>taskSchedules.id),revision:integer('revision').notNull(),definition:jsonb('definition').notNull(),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
