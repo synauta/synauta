@@ -15,7 +15,8 @@ const help = `Synauta room and runner commands
   status
   version
   --version
-  runner upgrade [--yes]
+  upgrade [--yes]
+  runner upgrade [--yes] (compatibility alias)
   runner service install --config FILE [--yes]
   runner list
   runner create --name NAME --credential-out FILE
@@ -54,7 +55,7 @@ async function main() {
   }
   const required = (key: keyof typeof values) => { const value = values[key]; if (typeof value !== 'string' || !value) throw new Error(`Missing --${key}`); return value; };
   const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));
-  if(positionals.join(' ')==='runner upgrade'){if(Object.keys(values).some(key=>key!=='yes'))throw new Error('Use runner upgrade [--yes]');const {upgradeRunner}=await import('./upgrade.js');await upgradeRunner(Boolean(values.yes));return;}
+  if(['upgrade','runner upgrade'].includes(positionals.join(' '))){if(Object.keys(values).some(key=>key!=='yes'))throw new Error('Use synauta upgrade [--yes]');const {upgradeRunner}=await import('./upgrade.js');await upgradeRunner(Boolean(values.yes));return;}
   if(positionals.join(' ')==='runner service install'){if(Object.keys(values).some(key=>!['yes','config'].includes(key)))throw new Error('Use runner service install --config FILE [--yes]');const {installService}=await import('./upgrade.js');await installService(required('config'),Boolean(values.yes));return;}
   if(values.yes)throw new Error('--yes is only accepted for an explicit upgrade or service installation');
   if (positionals.join(' ') === 'acp setup') {

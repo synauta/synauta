@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.2 — Unreleased
+
+Concurrency, execution-only budgets and fair admission, following ADR-0014.
+[Upgrade and trial checklist](docs/verification/v0.2.2-release-checklist.md).
+
+- Separate waiting from execution time. New rooms default to a 60-minute run and
+  four-hour workflow budget, configurable up to 24 hours; existing room limits
+  remain unchanged. Explain timeout, cancellation and uncertain outcomes.
+- Admit independent rooms concurrently within effective agent/connector limits.
+  Keep one active run per room and per declared owner-scoped repository binding.
+  Unknown or unverified integrations retain one active run.
+- Preserve independent run journals, permission/session routing and cancellation.
+  Retain uncertain resource holds until reconciliation; show the holding run and
+  provide an owner-confirmed release action.
+- Fairly rotate eligible rooms, using original ordinary enqueue or task due time.
+  Persist rotation through restarts; retain task recipients' saved order and show
+  actual start/delay per attempt. Do not reserve capacity for schedules.
+- Report upgrade-drain readiness so a connector finishing current work cannot
+  block unrelated connectors' turns.
+- Add `synauta upgrade [--yes]` as the short local connector upgrade entry point;
+  retain `synauta runner upgrade` as an identical alias. Preserve pairing, local
+  agent configuration and the existing foreground/service restart boundaries.
+- Align all current product packages to 0.2.2; retain v1 negotiation, package
+  licenses and the separate legacy Python version. Publication is pending.
+
 ## 0.2.1 — 2026-12-04
 
 Version visibility and explicit manual upgrades, before the separate 0.3 Goals & Governance scope. [Upgrade instructions](docs/upgrading.md).

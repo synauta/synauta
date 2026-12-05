@@ -103,7 +103,7 @@ export async function upgradeRunner(yes:boolean) {
   if(!plan){console.info('Installation method is not a supported global package installation. Update using the original installation method; no command was run.');if(yes)throw new Error('Cannot safely choose an upgrade command for this installation.');return;}
   console.info(plan.command);
   console.info('Saved pairing and agent configuration are preserved. Foreground connectors must be stopped and restarted manually when idle.');
-  if(!yes){console.info('Run synauta runner upgrade --yes to apply this upgrade and restart services installed by Synauta.');return;}
+  if(!yes){console.info('Run synauta upgrade --yes to apply this upgrade and restart services installed by Synauta.');return;}
   const expected=currentInstallPrefix();
   const managerPrefix=(await exec(plan.file,method==='npm'?['prefix','--global']:['--prefix'],{timeout:10000})).stdout.trim();
   if(!expected || !managerPrefix.startsWith('/') || await realpath(managerPrefix)!==await realpath(expected))throw new Error('The package manager on PATH targets a different installation. Use the npm or Homebrew belonging to this Synauta installation; no package or service was changed.');

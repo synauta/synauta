@@ -25,12 +25,12 @@ if((args.includes('bootstrap') || args.includes('enable')) && process.env.FIXTUR
 }
 `;
   for(const name of ['npm','launchctl','systemctl'])await writeFile(join(bin,name),fake,{mode:0o700});
-  const env={...process.env,HOME:home,PATH:bin+':'+process.env.PATH,SYNAUTA_UPDATE_CHECK:'0',FIXTURE_LOG:log,FIXTURE_PID:String(process.pid),FIXTURE_PREFIX:dirname(dirname(cli))};
+  const env={...process.env,HOME:home,PATH:bin+':'+process.env.PATH,SYNAUTA_UPDATE_CHECK:'0',SYNAUTA_URL:'https://unused.invalid',SYNAUTA_OWNER_TOKEN_FILE:join(home,'absent-owner-token'),FIXTURE_LOG:log,FIXTURE_PID:String(process.pid),FIXTURE_PREFIX:dirname(dirname(cli))};
   const run=(args,extra={})=>exec(cli,args,{env:{...env,...extra},timeout:45000});
   const config=join(home,'acp.json'),connection=join(home,'connection.json'),id='11111111-1111-4111-8111-111111111111';
   await writeFile(connection,JSON.stringify({server:'http://127.0.0.1:1',credentialFile:'unused',stateDirectory:state,instances:[{id}]}),{mode:0o600});
   await writeFile(config,JSON.stringify({connectionFile:connection,agents:[{instanceId:id,command:process.execPath,args:[],cwd:home}]}),{mode:0o600});
-  await run(['runner','upgrade']);assert.equal(await readFile(log,'utf8').catch(()=>''),'');
+  const legacyPreview=await run(['runner','upgrade']),preview=await run(['upgrade']);assert.equal(preview.stdout,legacyPreview.stdout);assert.equal(await readFile(log,'utf8').catch(()=>''),'');
   const startFail=join(home,'start-failed');
   await assert.rejects(run(['runner','service','install','--config',config,'--yes'],{FIXTURE_START_FAIL:startFail}));
   // Retry must reuse verified owned files, rather than fail with EEXIST.
@@ -55,7 +55,7 @@ if((args.includes('bootstrap') || args.includes('enable')) && process.env.FIXTUR
     const failed=(await readFile(log,'utf8')).trim().split('\n').map(JSON.parse);
     assert.equal(failed.some(c=>c.args.includes('bootout') || c.args.includes('stop')),false);
     await writeFile(log,'');
-    const result=await run(['runner','upgrade','--yes'],{FIXTURE_RUNNING:'1'});
+    const result=await run(['upgrade','--yes'],{FIXTURE_RUNNING:'1'});
     assert.match(result.stdout,/1 running owned services were restarted/);
     assert.equal(await readFile(config,'utf8'),before);
     const calls=(await readFile(log,'utf8')).trim().split('\n').map(JSON.parse);
