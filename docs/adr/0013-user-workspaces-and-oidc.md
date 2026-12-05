@@ -61,11 +61,17 @@ No Google or GitHub credential is part of source control.
 
 ## Operator entry for trial admission
 
-The owner requested an in-product approval entry on 2026-12-05. The optional
-Trial access page implements the existing explicit role grant; it does not replace
+The owner requested an in-product approval entry on 2026-12-05. The owner subsequently clarified that admission belongs in a platform console,
+not a workspace popup. The optional, separately deployed platform console implements the existing explicit role grant; it does not replace
 this decision with a local allowlist or automatic enrollment. Only the bootstrap
-operator's browser may review identities and grant/revoke the configured
+operator's console browser may review identities and grant/revoke the configured
 non-composite role through a dedicated, narrowly scoped Keycloak service account.
 Ordinary owners and agent tokens cannot administer trial access. It cannot change
 the operator, service accounts, profiles, credentials or identity linking. See
 [configuration and revocation limits](../trial-access.md).
+
+The console reuses the existing server image and brokered identity, but runs as a
+separate process with a dedicated origin and session store. It exposes no rooms,
+runners or attachments and needs no workspace database. The workspace app exposes
+no admission API. Operator authority requires the exact configured issuer and
+bootstrap subject, not merely an admitted workspace role.

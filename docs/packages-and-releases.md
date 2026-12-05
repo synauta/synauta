@@ -30,6 +30,12 @@ For agent connections, install the connector through **npm or Homebrew**, choosi
 
 Runtime credentials, external-agent configuration, private conversation data, databases, backups and attachment files are excluded from all three repositories. The public repositories document portable configuration; real operator paths, hostnames and deployment records stay private. Local worktrees do not create additional repositories or package versions.
 
+The optional [platform console](trial-access.md) is a separate process from the
+workspace app, built from the same `apps/server` and `apps/web` packages and server
+image. It shares the product release version and AGPL-3.0-only license. It is not
+another repository, npm package or agent runner. Its private hosting configuration
+belongs in the operations repository.
+
 ## Source package inventory
 
 The table below describes **this source checkout**, publication is recorded separately below. Six npm workspace packages plus the private root workspace build the current product; one separate Python package retains its legacy version. No `@synauta/*` workspace package is separately published by this project. The `private: true` fields prevent accidental npm publication; they do not make this GitHub repository private.

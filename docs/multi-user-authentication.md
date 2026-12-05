@@ -37,9 +37,9 @@ being admitted to Synauta, but receives no workspace or data until this role is
 present. The operator can grant access to their verified Keycloak user and ask
 them to sign in again. Public self-registration is not required.
 
-The optional [Trial access page](trial-access.md) gives the configured operator
-a browser entry for reviewing and granting this role. It requires a separate,
-narrowly scoped identity-service credential and is hidden when not configured.
+The optional [platform console](trial-access.md) gives the configured operator
+a separate browser entry for reviewing and granting this role. It requires a separate,
+narrowly scoped identity-service credential and is deployed separately from the workspace app.
 
 Keep a broker linking flow that requires verification of an existing account.
 Do not configure automatic linking merely because two providers report the same

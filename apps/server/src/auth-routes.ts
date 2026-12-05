@@ -12,7 +12,7 @@ import { DomainError } from './errors.js';
 import { OidcLogin, type IdentityResolver } from './oidc.js';
 
 const LoginBody = z.strictObject({token: z.string().min(1).max(256)});
-const SessionView = z.object({csrf: z.string(), expiresAt: z.number(), accountUrl: z.url().optional(),trialAccess:z.literal(true).optional()});
+const SessionView = z.object({csrf: z.string(), expiresAt: z.number(), accountUrl: z.url().optional()});
 const jsonResponse = (schema: z.ZodType) => ({description: 'Success', content: {'application/json': {schema}}});
 const rejection = {description: 'Request rejected', content: {'application/json': {schema: z.object({error: z.string()})}}};
 const errors = {400: rejection, 401: rejection, 403: rejection, 404: rejection, 409: rejection, 429: rejection};
@@ -40,7 +40,6 @@ async function githubJSON(url: string, init: RequestInit, fetcher: typeof fetch)
 export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginConfig, fetcher: typeof fetch = fetch, resolveIdentity?: IdentityResolver) {
   const oidc = config.oidc && resolveIdentity ? new OidcLogin(config.oidc, auth.origin, fetcher) : undefined;
   const sessionView = (s: {csrf: string; exp: number; ownerId?:string}) => ({csrf: s.csrf, expiresAt: s.exp,
-    ...(oidc&&config.oidc?.trialAccess&&auth.defaultOwnerId&&s.ownerId===auth.defaultOwnerId?{trialAccess:true as const}:{}),
     ...(oidc && config.oidc?.accountUrl ? {accountUrl: config.oidc.accountUrl} : {})});
   const flows = new Map<string, Flow>();
   const ownerRate = new RateLimit(120);

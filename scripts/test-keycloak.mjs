@@ -47,7 +47,7 @@ try {
     clients: [{clientId: 'synauta-web', protocol: 'openid-connect', publicClient: false,
       secret: 'synthetic-client-secret-only', standardFlowEnabled: true, directAccessGrantsEnabled: false,
       implicitFlowEnabled: false, serviceAccountsEnabled: false, fullScopeAllowed: true,
-      redirectUris: ['https://rooms.example.invalid/auth/oidc/callback'],
+      redirectUris: ['https://rooms.example.invalid/auth/oidc/callback','https://console.example.invalid/auth/oidc/callback'],
       attributes: {'pkce.code.challenge.method': 'S256', 'id.token.signed.response.alg': 'RS256'},
       protocolMappers: [{name: 'Synauta admission', protocol: 'openid-connect', protocolMapper: 'oidc-usermodel-client-role-mapper',
         config: {'usermodel.clientRoleMapping.clientId': 'synauta-web', 'claim.name': 'resource_access.synauta-web.roles',

@@ -2,6 +2,7 @@
 import {randomUUID} from 'node:crypto';
 import {expect,it,vi} from 'vitest';
 import {createApp} from '../../src/app.js';
+import {createConsole} from '../../src/console-app.js';
 import {BrowserAuth} from '../../src/browser-auth.js';
 import {TrialAccess} from '../../src/trial-access.js';
 import type {OidcConfig} from '../../src/auth-config.js';
@@ -37,8 +38,7 @@ function fixture(){
   });
   const auth=new BrowserAuth('a'.repeat(64),origin,operator),a=auth.issue(operator),b=auth.issue(randomUUID());
   const headers={cookie:a.cookie,origin,'x-synauta-csrf':a.session.csrf,'content-type':'application/json'};
-  const app=createApp({ownerToken:'a'.repeat(64),browserAuth:auth,publicOrigin:origin,ready:async()=>{},authFetch:fetcher,
-    loginConfig:{ownerKeyLogin:false,oidc:config},resolveIdentity:async()=>operator});
+  const app=createConsole({origin,oidc:config,fetcher,auth});
   const access=new TrialAccess(config,fetcher);
   return {app,access,fetcher,headers,user,role,requests,b,inherit(){inherited=true;},uncertain(){uncertain=true;},unlink(){linked=false;}};
 }
@@ -49,8 +49,9 @@ it('only lets the bootstrap operator browser see trial identities; not other wor
     const response=await f.app.request('/v1/operator/trial-users',{headers});expect([401,403]).toContain(response.status);
   }
   expect(f.fetcher).not.toHaveBeenCalled();
-  expect(await(await f.app.request('/auth/session',{headers:f.headers})).json()).toHaveProperty('trialAccess',true);
-  expect(await(await f.app.request('/auth/session',{headers:{cookie:f.b.cookie}})).json()).not.toHaveProperty('trialAccess');
+  expect((await f.app.request('/auth/session',{headers:f.headers})).status).toBe(200);
+  expect((await f.app.request('/auth/login',{method:'POST',headers:f.headers,body:JSON.stringify({token:'a'.repeat(64)})})).status).toBe(403);
+  expect((await f.app.request('/v1/rooms',{headers:f.headers})).status).toBe(404);
   const result=await f.app.request('/v1/operator/trial-users',{headers:f.headers});expect(result.status).toBe(200);
   const text=await result.text();expect(text).toContain('pending');
   for(const privateField of ['must-not-leak','private-upstream-subject','not-for-the-browser','synthetic-service-secret'])expect(text).not.toContain(privateField);

@@ -24,8 +24,9 @@ Concurrency, execution-only budgets and fair admission, following ADR-0014.
   agent configuration and the existing foreground/service restart boundaries.
 - Align all current product packages to 0.2.2; retain v1 negotiation, package
   licenses and the separate legacy Python version. Publication is pending.
-- Add an optional operator-only Trial access page for explicit pilot admission
-  through the existing Keycloak role. Keep private workspaces, separate service
+- Add an optional operator-only platform console for Trial access for explicit pilot admission
+  through the existing Keycloak role. Isolate it from workspace sessions and APIs.
+  Keep private workspaces, separate service
   credentials and existing-session revocation limits explicit.
 - Clarify that agent tool approvals appear in the terminal running
   `synauta acp connect`, separate from the trial-access page.
