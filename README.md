@@ -12,6 +12,9 @@ Read [repositories, packages, versions and licenses](docs/packages-and-releases.
 
 GitHub/Google OIDC and personal workspaces are supported. Real two-account isolation acceptance remains a hosted-pilot gate; publishing this release does not enable open registration.
 
+Browse the [documentation index](docs/README.md) for setup, architecture and
+release evidence.
+
 ## Start Rooms
 
 Prerequisites: Docker with Compose, and Node.js 24.22.1. No model account or API key is required by Synauta.
@@ -33,6 +36,33 @@ Open **http://127.0.0.1:18790** and sign in with the owner access key from `.loc
 Create a room and save a message in the browser. Open **Agents & connections → Connect existing agents** for the [guided setup](docs/agent-setup.md). On the computer where your agents run, install the stable connector with `npm install -g synauta@latest`, or use `brew install synauta/tap/synauta` on macOS/Linux. Choose one installation method; check the [dated release record](docs/verification/v0.2.1-release.md) for the version available through each channel. Homebrew manages Node for its copy. npm requires Node.js 24.22.1+ in the 24.x line or Node.js 26.x; Node 26 support starts with `synauta@0.1.0-rc.2`. The interactive setup wizard supports macOS and Linux and lets you select multiple existing agents for one connection. See [installation methods and release channels](docs/npm-runner.md#install).
 
 Inside a room, use **Add agent** to choose from your registered agents. `@all` requests replies in room order. The setup wizard supports `hermes` alongside `codex`, `claude` and `custom`, with an optional existing Hermes profile. Upgrade the server before pairing the new Hermes kind. See the [connection guide](docs/runners.md) for the implemented protocol and its current integration limits. Repository access is not required to chat.
+
+## Maintainer and engineering approach
+
+Created and maintained by [Jessy Wang](https://jessywang.ca), who leads product
+definition, architecture and AI-assisted engineering. Synauta grew from the
+work of moving questions, proposals and reviews between different AI interfaces
+and agent environments. Its purpose is to help those existing agents coordinate
+and advance work within their own permissions.
+
+Read [the project origin and engineering workflow](docs/engineering-workflow.md)
+for the maintainer's role, iterative discussion and cross-model review process.
+
+## Selected design decisions
+
+- [External agent ownership](docs/adr/0008-external-agent-ownership.md) defines
+  the boundary between Synauta's coordination and the user's agent execution.
+- [Agent identity and room context](docs/adr/0009-agent-identity-and-room-context.md)
+  clarifies that preserving the selected agent allows a fresh room conversation.
+
+These existing records document revisions to the product boundary and the
+acceptance conditions used to evaluate integrations.
+
+## Related project
+
+[Contitext](https://github.com/contitext/contitext) preserves project state,
+decisions and handoffs across sessions and machines. It complements Synauta's
+coordination of existing agents. Either project can be used independently.
 
 ## Develop
 
