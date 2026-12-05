@@ -11,6 +11,7 @@ import {
 } from './adapter.js';
 import { HandoffRequest, WorkFeatures, WorkTask } from './work.js';
 import { CouncilDecisionRequest } from './governance-api.js';
+import { ActionApprovalRequest } from './approvals.js';
 import { AttachmentView, EntityId, ModelView, RoomLimits } from './rooms.js';
 
 export const RepositoryBinding = z.strictObject({
@@ -142,6 +143,7 @@ export const EventPost = Fence.extend({
   event: RunEvent,
 });
 export const CompletePost = Fence.extend({
+  approval:ActionApprovalRequest.optional(),
   decisions: z.array(CouncilDecisionRequest).max(8).refine(v=>new Set(v.map(x=>x.requestId)).size===v.length,'Duplicate decision').optional(),
   quiescent: z.boolean().optional(),
   handoffs: z.array(HandoffRequest).max(4).refine(v => new Set(v.map(x => x.requestId)).size === v.length, 'Duplicate handoff').optional(),
@@ -156,7 +158,7 @@ export const CompletePost = Fence.extend({
   usage: Usage.nullable().default(null),
   replyRequests: z.array(ReplyRequest).max(16).default([]),
   attachmentIds: z.array(EntityId).max(8).default([]),
-});
+}).refine(value=>!value.approval||!(value.handoffs?.length||value.decisions?.length||value.replyRequests.length),'An approval request must finish this turn without delegating more work');
 export const RunnerFileHeaders = z.object({
   'x-synauta-fence': z.coerce.number().int().positive(),
   'x-synauta-file-key': EntityId,

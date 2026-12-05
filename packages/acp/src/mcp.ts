@@ -3,7 +3,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { ArtifactRequest, CouncilDecisionRequest, HandoffRequest, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
+import { ActionApprovalRequest, ActionPayload, ArtifactRequest, CouncilDecisionRequest, HandoffRequest, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
 import { fileURLToPath } from 'node:url';
 
 export async function serveRoomTools() {
@@ -23,6 +23,24 @@ export async function serveRoomTools() {
     } catch { return {content: [{type: 'text', text: 'Room connection unavailable.'}], isError: true}; }
   });
   const features=WorkFeatures.parse(JSON.parse(process.env.SYNAUTA_ROOM_FEATURES ?? '[]'));
+  if(features.includes('action-approvals')) {
+    server.registerTool('request_approval',{
+      description:'Queue one exact L2 action for owner approval, then end this turn quiescently without executing it. Do not mix with decisions, invitations or handoffs. This does not grant permission. The server parks the task after successful completion and later returns the outcome in a fresh turn.',
+      inputSchema:{...ActionApprovalRequest.shape,turnId:z.uuid()},
+    },async input=>{
+      try {const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'request_approval'})});
+        return {content:[{type:'text',text:response.ok?'Approval request queued. Finish this turn at a safe point without executing the action. The server will validate and park it; inspect the Approval Inbox for acceptance.':'Approval request unavailable. No action was authorized.'}],isError:!response.ok};
+      }catch{return {content:[{type:'text',text:'Approval request not confirmed. Do not execute the action.'}],isError:true};}
+    });
+    server.registerTool('consume_approval',{
+      description:'Consume the approved exact action once immediately before executing it with your own tools and permissions. Supply the unchanged action JSON from this continuation. Only an explicit successful response permits one execution, within all stated bounds. An error or uncertain result never permits execution or automatic retry.',
+      inputSchema:{turnId:z.uuid(),approvalId:z.uuid(),action:ActionPayload},
+    },async input=>{
+      try {const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(35000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'consume_approval'})});
+        return {content:[{type:'text',text:response.ok?'Approval consumed for this exact action once. Use your own permitted tool and enforce the stated bounds.':'No execution grant. Do not execute or retry an uncertain operation.'}],isError:!response.ok};
+      }catch{return {content:[{type:'text',text:'Consumption outcome unconfirmed. Do not execute. Report for owner reconciliation.'}],isError:true};}
+    });
+  }
   if(features.includes('governance-decisions'))server.registerTool('propose_decision',{
     description:'Propose a structured decision for the current Council. The server classifies its level and records it after your successful reply. This never grants permission for external actions.',
     inputSchema:{...CouncilDecisionRequest.shape,turnId:z.uuid()},

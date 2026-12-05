@@ -18,7 +18,7 @@ import {
   RunnerRegistered,
   RunnerSecret,
   RunnerView,
-  CapacityPolicy, RepositoryBinding, ExecutionHold, ResolveHold,
+  CapacityPolicy, RepositoryBinding, ExecutionHold, ResolveHold, ApprovalConsumption,
 } from '@synauta/contracts';
 import { DomainError } from './errors.js';
 import type { RunnerStore } from './runner-store.js';
@@ -53,7 +53,7 @@ export function isRunnerRoute(method: string, path: string) {
   return (
     (method === 'POST' &&
       (/^\/v1\/runners\/(register|[a-f0-9-]{36}\/heartbeat)$/.test(path) ||
-        /^\/v1\/runs\/(claim|[a-f0-9-]{36}\/(events|complete|files|settle))$/.test(
+        /^\/v1\/runs\/(claim|[a-f0-9-]{36}\/(events|complete|files|settle|consume-approval))$/.test(
           path,
         ))) ||
     (method === 'GET' &&
@@ -61,6 +61,8 @@ export function isRunnerRoute(method: string, path: string) {
   );
 }
 export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
+  const consumption=ApprovalConsumption.extend({fencingToken:z.number().int().positive()});
+  app.openapi(createRoute({method:'post',path:'/v1/runs/{id}/consume-approval',security:machine,request:{params:IdParam,body:body(consumption)},responses:{...errors,200:json(ok)}}),async c=>{const input=consumption.parse(await c.req.json());return c.json(await runners.consumeApproval(await runners.authenticate(c.req.raw),c.req.valid('param').id,input.fencingToken,input.approvalId,input.payloadHash),200);});
   app.openapi(createRoute({method:'get',path:'/v1/repository-bindings',security:owner,responses:{...errors,200:json(z.array(RepositoryBinding))}}),async c=>c.json(await runners.store.admission.bindings(),200));
   app.openapi(createRoute({method:'post',path:'/v1/repository-bindings',security:owner,request:{body:body(RepositoryBinding.omit({id:true}))},responses:{...errors,200:json(RepositoryBinding)}}),async c=>c.json(await runners.store.admission.createBinding(RepositoryBinding.omit({id:true}).parse(await c.req.json()).name),200));
   app.openapi(createRoute({method:'patch',path:'/v1/runners/{id}/capacity',security:owner,request:{params:IdParam,body:body(CapacityPolicy)},responses:{...errors,200:json(ok)}}),async c=>{await runners.store.admission.policy(c.req.valid('param').id,CapacityPolicy.parse(await c.req.json()));return c.json({ok:true as const},200);});

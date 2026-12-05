@@ -130,6 +130,24 @@ Following ADR-0006, the core must be fully usable self-hosted.
 
 ## Consequences
 
+### Development implementation boundary (2026-12-05)
+
+The local preview implements the owner Inbox, exact-payload consumption and
+cooperative parking/continuation. It does not activate a notification channel.
+The negotiated `action-approvals` capability makes the new fields/tools explicit;
+old connectors continue ordinary work and cannot claim approval continuations.
+Only successful quiescent turn completion creates a parked request. Fresh runs
+share the task family's prior budget and reacquire ordinary admission. Source
+revision, requester, task, run, live fence and exact hash are rechecked at consumption.
+The existing **Continue** operation cannot resume an approval-paused chain.
+
+Generic operation names/parameters remain an agent declaration. The server can
+enforce single-use permission evidence but cannot prove arbitrary external tool
+semantics, override harness permissions or verify remote side effects. An uncertain
+consumption response is not retried; the agent must report it without execution.
+The UI distinguishes consumed permission from successful external execution.
+This note documents the preview; the ADR remains proposed pending owner review.
+
 - Approvals no longer depend on a live agent session or on the human reading a room.
 - Adapters are small and replaceable; adding a channel does not touch governance or Dispatch.
 - Runners and tools must report payload hashes and enforce stated bounds, which adds work to the runner protocol (a minor protocol addition, announced per the version policy).

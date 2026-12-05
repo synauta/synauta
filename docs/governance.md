@@ -74,6 +74,50 @@ The complete agenda is saved. Questions appear in later agendas until future
 resolution tracking is implemented. Unknown categories/goals require correction;
 unknown costs are visible. No recurring Council is enabled automatically.
 
+## Specific action approvals
+
+**Approval Inbox** is separate from the planning Decision Inbox. A governed task
+can request one L2 action with an operation name, exact JSON parameters, stated
+cost, rationale and continuation instructions. The server classifies the decision;
+L3 actions and malformed decisions are refused. The request defaults to a 24-hour
+expiry, bounded to one minute through 24 hours. Expiry never grants permission.
+
+The connector must negotiate `action-approvals`. The agent calls
+`synauta_room.request_approval`, then ends its turn without executing the action or
+leaving operations in flight. Only a successful, quiescent completion parks the
+task. It releases its lease, capacity and repository hold; uncertain execution
+keeps the existing hold and resolution procedure. An ordinary **Continue** cannot
+bypass the Approval Inbox. Room repository rebinding and connector repository
+remapping remain blocked while the task is parked.
+
+Open the compact room link or **Goals & governance → Approval Inbox**. Review the
+requester, category, cost (including unknown), dissent, expiry and exact parameters.
+Confirm that review before **Approve this action once**, or reject with a reason.
+Only the first valid owner decision takes effect. The page refreshes outcomes and
+has an option to include decided requests. A link requires sign-in and never
+approves by itself; a short-lived internal return destination survives sign-in.
+
+The dispatcher returns approval, rejection or expiry in a fresh turn of the same
+task family. Used execution/cost/invocation budgets survive, while parked time is
+waiting. The continuation reacquires room, agent, connector and repository
+admission. It is not an immediate execution guarantee. Cancellation or a changed
+governance revision fences the continuation. Offline or older connectors show
+their waiting/upgrade state instead of receiving incompatible work.
+
+Immediately before an approved operation, the agent calls
+`synauta_room.consume_approval` with the exact action JSON. The connector computes
+its canonical SHA-256. The server checks owner, requester, continuation run, live
+lease/fence, current governance, hash and expiry, and consumes it once. An uncertain
+transport response grants no execution and is not retried. A consumed approval is
+evidence of permission consumption, not evidence that an external action succeeded.
+
+This is a cooperative workflow boundary. Synauta neither executes the action nor
+semantically verifies every parameter of an arbitrary external tool. The existing
+agent must enforce the declared bounds, honor the outcome and retain its own
+harness permissions. Synauta does not replace that harness or intercept unrelated
+tools. Notifications are a separate pending slice; this preview does not send
+approval email or webhook messages.
+
 ## Proposal evidence and durable decision records
 
 Council agents can include `proposal.baseCommit`, `proposal.affectedFiles` (relative

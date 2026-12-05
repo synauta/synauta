@@ -15,6 +15,17 @@ async function fixture(fn:(root:string,config:ConstructorParameters<typeof Runne
   const root=await mkdtemp(join(tmpdir(),'synauta-journals-')),credentialFile=join(root,'credential');await writeFile(credentialFile,'a'.repeat(64),{mode:0o600});
   try{await fn(root,{server:'http://127.0.0.1:1',credentialFile,stateDirectory:root,instances:[]});}finally{await rm(root,{recursive:true,force:true});}
 }
+it('does not retry an uncertain approval consumption or replay the agent',async()=>fixture(async(_root,config)=>{
+  const w={...work(),features:['action-approvals' as const]},approvalId=randomUUID(),payloadHash='b'.repeat(64);let consumed=0,executed=0;
+  const executor:Executor={capabilities:()=>caps,execute:async(_w,_signal,_emit,_download,_report,consume)=>{executed++;expect(await consume!(approvalId,payloadHash)).toBe(false);return {text:'Consumption was not confirmed; no action executed.',nativeSession:null,resumed:false,usage:null,replyRequests:[],files:[]};}};
+  const fetcher:typeof fetch=async(url,init)=>{
+    if(String(url).endsWith('/claim'))return Response.json({work:w,cancellations:[]});
+    if(String(url).endsWith('/consume-approval')){consumed++;expect(JSON.parse(String(init?.body))).toEqual({approvalId,payloadHash,fencingToken:w.lease.fencingToken});throw new Error('Response lost after consumption');}
+    if(String(url).endsWith('/complete')){expect(JSON.parse(String(init?.body)).quiescent).toBe(true);return Response.json({});}
+    throw new Error('Unexpected request');
+  };
+  await new RunnerClient(config,executor,fetcher).once();expect(consumed).toBe(1);expect(executed).toBe(1);
+}));
 it('keeps independent journals and retries a lost completion without replaying either execution',async()=>fixture(async(root,config)=>{
   const a=work(),b=work(),queue=[a,b],calls:string[]=[],completions:Completion[]=[];let fail=true;
   const gates=new Map<string,()=>void>();

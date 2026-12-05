@@ -39,6 +39,7 @@ export type AdapterResult = {
   replyRequests: Completion['replyRequests'];
   handoffs?: Completion['handoffs'];
   decisions?: Completion['decisions'];
+  approval?: Completion['approval'];
   files: { filename: string; bytes: Uint8Array; uploadKey?:string }[];
 };
 export interface Executor {
@@ -56,6 +57,7 @@ export interface Executor {
     emit: (text: string) => Promise<void>,
     download: (attachmentId: string) => Promise<Uint8Array>,
     report?: (report:WorkReportInput)=>Promise<void>,
+    consumeApproval?: (approvalId:string,payloadHash:string)=>Promise<boolean>,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -204,7 +206,11 @@ export class RunnerClient {
     const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
     const concurrent={...modern,features:[...new Set([...modern.features,'concurrent-execution'])],capacity:{...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),connector:this.config.maximum??6,agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]}))}};
     // Negotiate only schema incompatibility. Never hide authentication or policy errors.
-    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant && Array.isArray(variant.features) && variant.features.includes('governance-decisions') ? [variant,{...variant,features:variant.features.filter(feature=>feature!=='governance-decisions')}] : [variant]);
+    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>{
+      if(!('features' in variant)||!Array.isArray(variant.features))return [variant];
+      const withoutApproval={...variant,features:variant.features.filter(feature=>feature!=='action-approvals')};
+      return [variant,...(variant.features.includes('action-approvals')?[withoutApproval]:[]),...(variant.features.includes('governance-decisions')?[{...withoutApproval,features:withoutApproval.features.filter(feature=>feature!=='governance-decisions')}]:[])];
+    });
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}
       catch(error) {if(!(error instanceof ProtocolError) || error.status!==400 || i===variants.length-1)throw error;}
@@ -263,7 +269,7 @@ export class RunnerClient {
           // A lost claim acknowledgement is resolved with exactly the original key.
           const work=record.work ? RunnerWork.parse(record.work) : ClaimResponse.parse(await this.retry('/v1/runs/claim',{runnerId:this.runnerId,requestId:record.requestId,waitSeconds:0})).work;
           if(!work){await rm(path,{force:true});continue;}
-          completion=CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'failed',errorCode:'runner_restarted',...(work.features?.includes('concurrent-execution')?{quiescent:record.phase==='claiming'}:{})});
+          completion=CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'failed',errorCode:'runner_restarted',...(work.features?.some(feature=>feature==='concurrent-execution'||feature==='action-approvals')?{quiescent:record.phase==='claiming'}:{})});
           await this.persist(path,{phase:'complete',requestId:record.requestId,completion});
         }
         await this.deliver(completion);await rm(path,{force:true});
@@ -360,6 +366,11 @@ export class RunnerClient {
         },
         (id) => this.download(work, id, controller.signal),
         async report=>{if(work.features?.includes('work-status')&&reportCount++<120)await event({type:'work_status',...report,summary:publicWorkSummary(report.summary.replaceAll(readSecret(this.config.credentialFile),'[redacted]'))});},
+        async (approvalId,payloadHash)=>{
+          if(!work.features?.includes('action-approvals')||controller.signal.aborted)return false;
+          // Never retry an uncertain consumption response. No confirmed grant means no execution.
+          try {const response=await this.request('/v1/runs/'+work.lease.runId+'/consume-approval',{approvalId,payloadHash,fencingToken:work.lease.fencingToken},controller.signal);return (response as {ok?:unknown})?.ok===true&&!controller.signal.aborted;}catch{return false;}
+        },
       );
       finished=true;
       if(!result.text)throw new Error('Agent returned no public reply');
@@ -397,6 +408,7 @@ export class RunnerClient {
         replyRequests: result.replyRequests,
         ...(work.features?.includes('task-handoff') && result.handoffs?.length ? {handoffs:result.handoffs} : {}),
         ...(work.features?.includes('governance-decisions') && result.decisions?.length ? {decisions:result.decisions} : {}),
+        ...(work.features?.includes('action-approvals') && result.approval ? {approval:result.approval} : {}),
         attachmentIds,
       });
     } catch {
@@ -411,7 +423,7 @@ export class RunnerClient {
       this.active.delete(work.lease.runId);
     }
     const stopped=this.executor.quiescent?.(work)===true;
-    if(work.features?.includes('concurrent-execution'))completion.quiescent=!entered||finished||stopped;
+    if(work.features?.includes('concurrent-execution')||work.features?.includes('action-approvals'))completion.quiescent=!entered||finished||stopped;
     return completion;
   }
   async activity(status:string,request?:string) {

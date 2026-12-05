@@ -31,7 +31,7 @@ export class AcpExecutor implements Executor {
   private readonly settled=new Map<string,boolean>();
   constructor(readonly config: AcpConfig, private readonly permission: PermissionHandler) {}
 
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions'];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals'];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -163,7 +163,7 @@ export class AcpExecutor implements Executor {
     if (createHash('sha256').update(await readFile(file)).digest('hex') !== checksum) throw new Error('Attachment cache differs');
     return file;
   }
-  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{}): Promise<AdapterResult> {
+  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false): Promise<AdapterResult> {
     this.settled.set(work.lease.runId,true);
     const selected = this.config.agents.find(value => value.instanceId === work.instance.id);
     const mapping=selected?.repositoryBindings?.find(b=>b.id===work.repositoryBindingId);
@@ -186,7 +186,7 @@ export class AcpExecutor implements Executor {
     const session = await this.session(state, agent, work, signal);
     const turn: Turn = {identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
-    state.active = turn; session.tools.begin(work,report);
+    state.active = turn; session.tools.begin(work,report,consumeApproval);
     const cancel = () => {
       session.tools.end();
       void state.connection.agent.notify('session/cancel', {sessionId: session.id}).catch(() => {});
@@ -208,6 +208,8 @@ export class AcpExecutor implements Executor {
         ...(work.features?.includes('work-status') ? ['Use synauta_room.report_work_status with this turnId to share concise public progress, blockers or permission waits. Do not include secrets, local paths or private reasoning. Status is separate from connection health and does not complete the task.'] : []),
         ...(work.task&&work.features?.includes('task-handoff') ? [`Current task: ${JSON.stringify(work.task)}. To delegate a defined work package to another participant, use synauta_room.handoff_task with a unique requestId, this turnId, target, title, instructions and expectedResult. Only call it for work requested by this task; a handoff is not owner acceptance. Parent/child work shares a bounded allowance.`, 'Handoffs are validated after your successful reply. Rejected handoffs are visible in task history; never claim queued work is complete.'] : []),
         ...(work.task?.governance&&work.features?.includes('governance-decisions') ? [`Council governance: ${JSON.stringify(work.task.governance)}. Use synauta_room.propose_decision with this turnId and a unique requestId. Supply statement, rationale, goal, category, estimatedCostUsd (null when unknown), changesGovernance and dissent. Code classifies the decision after your successful turn. Neither a proposal nor an approved planning decision grants external execution permission.`] : []),
+        ...(work.task?.governance&&work.features?.includes('action-approvals') ? ['For a specific L2 action, call synauta_room.request_approval with its exact operation and JSON parameters, a decision explanation and continuation instructions. Then end this turn at a safe point, without performing the action or leaving external operations in flight. Do not combine this request with decisions, invitations or handoffs. It becomes a durable approval only after this turn ends successfully and quiescently. Synauta releases this turn and later starts a continuation; do not wait in-session. Existing harness permissions still apply.'] : []),
+        ...(work.task?.approval ? [`Approval outcome: ${JSON.stringify(work.task.approval)}. Only an approved, unexpired outcome may be consumed. Immediately before the operation call synauta_room.consume_approval with this turnId, approvalId and the exact action JSON. Execute at most once, only after an explicit successful grant, enforcing all stated bounds in your own tool. A changed payload, rejection, expiry or uncertain response grants no permission. Never retry the external action after an unknown outcome; report it for owner reconciliation.`] : []),
         'Shared room context follows as JSON:', JSON.stringify({title: work.context.roomTitle, participants: work.context.participants, summary: work.context.summary, triggerMessageId: trigger.id,
           messages: messages.map(({id, seq, author, body, late, attachments}) => ({id, seq, author, body, late, attachments: attachments.map(({id, filename, mediaType}) => ({id, filename, mediaType}))}))}),
       ].join('\n')}];

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { CouncilStore } from './council-store.js';
+import { ApprovalStore } from './approval-store.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView } from '@synauta/contracts';
@@ -33,6 +34,7 @@ export async function ensureOwner(pool: Pool): Promise<string> {
   return result.rows[0]!.id;
 }
 export class RoomStore {
+  readonly approvals = new ApprovalStore(this);
   readonly tasks = new TaskStore(this);
   readonly admission = new AdmissionStore(this);
   readonly fairAdmission = new FairAdmissionStore(this);
@@ -111,7 +113,7 @@ export class RoomStore {
         [id, patch.title ?? current.title, patch.mode ?? current.mode, JSON.stringify(patch.limits ?? current.limits), patch.paused ?? current.paused, patch.status ?? current.status, patch.repositoryBindingId === undefined ? current.repository_binding_id : patch.repositoryBindingId]);
       if (patch.repositoryBindingId !== undefined && patch.repositoryBindingId !== current.repository_binding_id) {
         const active = await client.query("SELECT id FROM runs WHERE room_id=$1 AND status IN ('running','queued')", [id]);
-        if (active.rowCount || (await client.query('SELECT 1 FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL',[id])).rowCount || (await client.query("SELECT 1 FROM tasks WHERE room_id=$1 AND active AND state IN ('waiting','running')",[id])).rowCount) throw new DomainError('room_busy', 409);
+        if (active.rowCount || (await client.query('SELECT 1 FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL',[id])).rowCount || (await client.query("SELECT 1 FROM tasks WHERE room_id=$1 AND active AND state IN ('waiting','running','awaiting_approval')",[id])).rowCount) throw new DomainError('room_busy', 409);
         await client.query('DELETE FROM native_sessions WHERE room_id=$1', [id]);
       }
       if (patch.limits) {
@@ -203,6 +205,8 @@ export class RoomStore {
   async stopLocked(client: PoolClient, id: string, room: Row, reason: string) {
     const root = await this.chain(client, id, room);
     if (root.state.status === 'stopped') return;
+    const approvalTask=(await client.query<{task_id:string}>('SELECT task_id FROM task_attempts WHERE chain_id=$1',[id])).rows[0];
+    if(approvalTask)await this.approvals.withdrawTask(client,approvalTask.task_id,reason);
     const running=(await client.query<Row>("SELECT * FROM runs WHERE chain_id=$1 AND status='running' FOR UPDATE",[id])).rows[0];
     // The first established cause wins, even if no heartbeat has observed an
     // elapsed deadline yet. Stop must not turn a timeout into an owner action.
@@ -259,6 +263,7 @@ export class RoomStore {
       const prior = await client.query('SELECT id FROM run_events WHERE run_id=$1 AND type=$2 AND payload->>\'requestKey\'=$3', [root.id, 'chain_continued', key]);
       if (prior.rowCount) return;
       if (room.status !== 'active' || root.state.status !== 'paused') throw new DomainError('chain_not_paused', 409);
+      if(root.state.reason==='approval_pending')throw new DomainError('use_approval_inbox',409);
       const costs = await this.costs(client, id);
       root.state = {...root.state, status: 'active', reason: null, followups: 0, invocations: 0, costBase: costs.spent + costs.reserved, executionBase: await chainExecutionSeconds(client, id), limits: RoomLimits.parse(room.limits), startedAt: new Date().toISOString()};
       await this.admitPending(client, room, id, root);
@@ -386,6 +391,9 @@ export class RoomStore {
         continue;
       }
       const root = await this.chain(client, String(queued.chain_id), room);
+      if(!(runner.features as string[]).includes('action-approvals') && (await client.query('SELECT 1 FROM approval_requests WHERE continuation_run_id=$1',[queued.id])).rowCount){
+        await client.query("UPDATE runs SET error_code='approval_connector_upgrade_required' WHERE id=$1",[queued.id]);continue;
+      }
       const governed=Boolean((await client.query('SELECT 1 FROM council_sessions s JOIN tasks t ON coalesce(t.root_task_id,t.id)=s.task_id JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND s.owner_id=$2',[queued.chain_id,this.ownerId])).rowCount);
       if(governed && !(runner.features as string[]).includes('governance-decisions')){
         if(admittedTask)await this.tasks.deferUnsupportedAdmission(client,String(queued.chain_id),'council_connector_upgrade_required');
@@ -499,7 +507,7 @@ export class RoomStore {
         if (current.status !== 'running' || current.lease_valid !== true) throw new DomainError('stale_lease',409);
         if (outcome.status === 'succeeded' && (!outcome.text || outcome.text.length > 65536)) throw new DomainError('invalid_result');
         await client.query('UPDATE runs SET completion_hash=$2 WHERE id=$1', [claim.run.id, remote.hash]);
-        if(!(current.runner_features as string[]).includes('concurrent-execution') || remote.completion.quiescent===true)
+        if(!(current.runner_features as string[]).some(feature=>feature==='concurrent-execution'||feature==='action-approvals') || remote.completion.quiescent===true)
           await client.query("UPDATE execution_allocations SET released_at=now(),resolution='connector_terminal_acknowledgement' WHERE run_id=$1 AND released_at IS NULL",[claim.run.id]);
         const ids = remote.completion.attachmentIds;
         if (ids.length !== new Set(ids).size || (ids.length && (await client.query("SELECT id FROM attachments WHERE id=ANY($1::uuid[]) AND run_id=$2 AND state='ready' AND direction='out' AND message_id IS NULL AND owner_id=$3", [ids, claim.run.id, this.ownerId])).rowCount !== ids.length)) throw new DomainError('invalid_run_files');
@@ -551,6 +559,24 @@ export class RoomStore {
         await client.query("INSERT INTO task_events(task_id,type,detail) SELECT a.task_id,'artifacts_published',$2::jsonb FROM task_attempts a WHERE a.chain_id=$1",[claim.run.chainId,JSON.stringify({runId:claim.run.id,messageId:message.id,attachmentIds:remote.completion.attachmentIds})]);
       }
       await this.event(client, claim.run.id, outcome.status, outcome.errorCode ? {code: outcome.errorCode} : {});
+      if(remote?.completion.approval && outcome.status==='succeeded' && root.state.status==='active') {
+        await client.query('SAVEPOINT action_approval');
+        try {
+          if(remote.completion.quiescent!==true || (await client.query('SELECT 1 FROM execution_allocations WHERE run_id=$1 AND released_at IS NULL',[claim.run.id])).rowCount)throw new DomainError('approval_requires_quiescence',409);
+          await this.approvals.requestFromRun(client,current,remote.completion.approval);
+          await client.query('RELEASE SAVEPOINT action_approval');
+          root.state.status='paused';root.state.reason='approval_pending';
+          await this.saveChain(client,root.id,root.state);
+        } catch(error) {
+          if(!(error instanceof DomainError))throw error;
+          await client.query('ROLLBACK TO SAVEPOINT action_approval');await client.query('RELEASE SAVEPOINT action_approval');
+          await this.event(client,claim.run.id,'approval_request_rejected',{reason:error.code});
+          await this.append(client,claim.run.roomId,'system','Approval',`Approval request rejected: ${error.code}. No action was authorized.`,{runId:claim.run.id});
+          // Invalid or uncertain parking must not silently continue the workflow.
+          await this.stopLocked(client,claim.run.chainId,room,'approval_request_rejected');
+          root.state.status='stopped';root.state.reason='approval_request_rejected';root.state.pending=[];
+        }
+      }
       if (outcome.status !== 'succeeded') { await this.cancelSiblings(client, claim.run.chainId); root.state.pending = []; }
       if (outcome.status === 'succeeded' && root.state.status === 'active' && claim.collaborative && room.mode === 'collaborative') {
         for (const request of (outcome.replyRequests ?? []).slice(0, 16)) {

@@ -149,7 +149,7 @@ export class RunnerStore {
     if(mappings(previous.capacity_advertisement)!==mappings(input.capacity) || (previous.capacity_advertisement as {mappingRevision?:string}|null)?.mappingRevision!==input.capacity?.mappingRevision || JSON.stringify(previous.repository_bindings)!==JSON.stringify(input.repositoryBindings)) {
       const rooms=(await c.query<{id:string}>("SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND EXISTS (SELECT 1 FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE p.room_id=r.id AND t.execution_target=$2) ORDER BY r.id FOR UPDATE OF r",[this.store.ownerId,`runner:${id}`])).rows;
       for(const room of rooms)await this.store.room(c,room.id,true);
-      const busy=(await c.query(`SELECT 1 FROM execution_allocations WHERE runner_id=$1 AND released_at IS NULL UNION ALL SELECT 1 FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE t.execution_target=$2 AND q.status IN ('queued','running') UNION ALL SELECT 1 FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE t.execution_target=$2 AND task.active AND task.state='waiting' LIMIT 1`,[id,`runner:${id}`])).rowCount;
+      const busy=(await c.query(`SELECT 1 FROM execution_allocations WHERE runner_id=$1 AND released_at IS NULL UNION ALL SELECT 1 FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE t.execution_target=$2 AND q.status IN ('queued','running') UNION ALL SELECT 1 FROM tasks task JOIN room_participants p ON p.room_id=task.room_id AND (p.id=task.participant_id OR task.request->'participantIds' ? p.id::text) JOIN participant_templates t ON t.id=p.template_id WHERE t.execution_target=$2 AND task.active AND task.state IN ('waiting','awaiting_approval') LIMIT 1`,[id,`runner:${id}`])).rowCount;
       // First capability registration may add unbound instances, but never remap live work.
       const hasBindings=(v:unknown)=>((v as {agents?:{repositoryBindingIds:string[]}[]}|null)?.agents??[]).some(a=>a.repositoryBindingIds.length>0);
       if(busy && (hasBindings(previous.capacity_advertisement)||hasBindings(input.capacity)||(previous.repository_bindings as unknown[]).length||input.repositoryBindings.length))throw new DomainError('repository_mapping_busy',409);
@@ -289,7 +289,7 @@ export class RunnerStore {
     ).rows[0];
     return {
       work: RunnerWork.parse({
-        ...((row.runner_features as string[]).length ? {features:row.runner_features,task:await this.store.tasks.workContext(String(row.chain_id))} : {}),
+        ...((row.runner_features as string[]).length ? {features:row.runner_features,task:await this.store.tasks.workContext(String(row.chain_id),String(row.id))} : {}),
         lease: {
           runId: claim.run.id,
           fencingToken: claim.fence,
@@ -315,6 +315,17 @@ export class RunnerStore {
       }),
       cancellations: row.cancel_requested ? [claim.run.id] : [],
     };
+  }
+  async consumeApproval(id:string,runId:string,fence:number,approvalId:string,payloadHash:string) {
+    return this.store.transaction(async client=>{
+      await client.query('SELECT owner_id FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId]);
+      const hint=(await client.query<Row>('SELECT q.room_id FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND r.owner_id=$2',[runId,this.store.ownerId])).rows[0];
+      if(!hint)throw new DomainError('stale_lease',409);
+      await this.store.room(client,String(hint.room_id),true);
+      const row=await this.held(client,id,runId,fence);
+      if(row.cancel_requested || !(row.lease_expires_at instanceof Date) || row.lease_expires_at.getTime()<=Date.now() || !(row.deadline_at instanceof Date) || row.deadline_at.getTime()<=Date.now())throw new DomainError('stale_lease',409);
+      return this.store.approvals.consume(client,row,approvalId,payloadHash);
+    });
   }
   async event(id: string, input: z.infer<typeof EventPost>) {
     const accepted = await this.transaction(async (client) => {
@@ -358,7 +369,7 @@ export class RunnerStore {
     await this.transaction(async c=>{
       const run=(await c.query<Row>('SELECT q.* FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND q.runner_id=$2 AND r.owner_id=$3 FOR UPDATE OF q',[runId,id,this.store.ownerId])).rows[0];
       if(!run || run.fencing_token!==fence)throw new DomainError('stale_lease',409);
-      if(!(run.runner_features as string[]).includes('concurrent-execution'))throw new DomainError('feature_not_negotiated',409);
+      if(!(run.runner_features as string[]).some(feature=>feature==='concurrent-execution'||feature==='action-approvals'))throw new DomainError('feature_not_negotiated',409);
       // Late terminal acknowledgement reconciles resources only, never publishes a late result.
       if(run.status==='running' && (run.lease_expires_at as Date).getTime()>Date.now())throw new DomainError('run_still_active',409);
       const released=await c.query("UPDATE execution_allocations SET released_at=now(),resolution='connector_quiescent_acknowledgement' WHERE run_id=$1 AND released_at IS NULL RETURNING id",[runId]);

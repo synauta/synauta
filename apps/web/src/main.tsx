@@ -21,6 +21,7 @@ import { AgentDirectory } from './agent-directory.js';
 import { Login } from './auth.js';
 import { WorkProgress } from './work-status.js';
 import { GovernancePanel } from './governance.js';
+import { takeApprovalReturn } from './approval-navigation.js';
 import { RoomTasks } from './tasks.js';
 import type { Session } from './auth.js';
 import './style.css';
@@ -38,7 +39,8 @@ function Modal({title, close, children, wide=false}: {title: string; close: () =
 
 function notificationRoom(hash: string) { const match = /^#room=([a-f0-9-]{36})$/.exec(hash); return match?.[1] ?? null; }
 function App() {
-  const [governanceOpen,setGovernanceOpen]=useState(false);
+  const [approvalId,setApprovalId]=useState<string|null>(()=>/^#approval=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1]??null);
+  const [governanceOpen,setGovernanceOpen]=useState(()=>/^#approval=[a-f0-9-]{36}$/.test(window.location.hash));
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const versions = useVersions(Boolean(session));
@@ -81,6 +83,10 @@ function App() {
     window.addEventListener('synauta:unauthorized', expired);
     return () => window.removeEventListener('synauta:unauthorized', expired);
   }, []);
+  useEffect(() => {
+    const openApproval=()=>{const id=/^#approval=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1];if(id){setApprovalId(id);setGovernanceOpen(true);setPanel(null);}};
+    window.addEventListener('hashchange',openApproval);return()=>window.removeEventListener('hashchange',openApproval);
+  },[]);
   useEffect(() => {
     const open = () => { if(window.location.hash.startsWith('#pairing=')) { const pending=pendingPairing(); if(pending) {setPairingId(pending);setPairingRoom(null);setPanel('pairing');} } const id = notificationRoom(window.location.hash); if (id) { setSelected(id); setMobileRooms(false); } };
     window.addEventListener('hashchange', open);
@@ -186,7 +192,7 @@ function App() {
   const fragment = /(?:^|\s)@([a-z0-9_-]*)$/.exec(text.slice(0, caret));
   const suggestions = fragment ? ['all', ...(state?.participants.filter(p => p.enabled).map(p => p.handle) ?? [])].filter(handle => handle.startsWith(fragment[1] ?? '')) : [];
   const filtered = rooms.filter(item => (showArchived || item.status === 'active') && item.title.toLowerCase().includes(search.toLowerCase()));
-  if(governanceOpen)return <div className="governance-shell"><GovernancePanel rooms={rooms} close={()=>setGovernanceOpen(false)} openRoom={id=>{setSelected(id);window.location.hash="room="+id;setGovernanceOpen(false);}}/></div>;
+  if(governanceOpen)return <div className="governance-shell"><GovernancePanel rooms={rooms} approvalId={approvalId} close={()=>{setGovernanceOpen(false);setApprovalId(null);history.replaceState(null,'',selected?'#room='+selected:window.location.pathname);}} openRoom={id=>{setSelected(id);window.location.hash="room="+id;setGovernanceOpen(false);setApprovalId(null);}}/></div>;
   return <div className="workspace">
     <VersionNotices info={versions} hasDraft={Boolean(text || pending || uploading || busy || panel || Object.values(draftFiles).some(files=>files.length))}/>
     <aside className={`sidebar ${mobileRooms ? 'mobile-open' : ''}`}>
@@ -245,6 +251,7 @@ function ParticipantForm({models, handles, nextPosition, save, openModels}: {mod
   if (!models.length) return <div className="empty-modal"><p>Connect an existing agent, then bring it into this room. Repository access is not required to discuss.</p><button className="primary" onClick={openModels}>Connect an existing agent</button></div>;
   return <form className="settings-form" onSubmit={event => { event.preventDefault(); setBusy(true);setError('');void save({modelId:model,handle,displayName:name,position:Math.min(nextPosition,1000)}).catch(e => setError(errorText(e))).finally(() => setBusy(false)); }}><button type="button" onClick={openModels}>Connect an existing agent</button><label>Registered agent<select value={model} onChange={event => { setModel(event.target.value);const nextName=models.find(item => item.id === event.target.value)?.name ?? '';setName(nextName);setHandle(suggestHandle(nextName)); }}>{models.map(item => <option key={item.id} value={item.id}>{item.name}{item.available ? ' · Connected' : ' · Offline'}</option>)}</select></label><label>Name in this room<input value={name} onChange={event => setName(event.target.value)} required maxLength={100}/></label><label>Mention handle<input value={handle} onChange={event => setHandle(event.target.value)} required pattern="[a-z][a-z0-9_\-]{0,31}" maxLength={32} placeholder="reviewer"/></label><p className="small-note">Use lowercase letters, numbers, underscores or hyphens. Mention this participant with @{handle || 'reviewer'}.</p>{error && <p className="error" role="alert">{error}</p>}<div className="modal-actions"><button className="primary" disabled={busy}>{busy ? 'Adding…' : 'Add to room'}</button></div></form>;
 }
+try { const destination=takeApprovalReturn(window.sessionStorage);if(destination&&!window.location.hash)history.replaceState(null,'',window.location.pathname+window.location.search+destination); } catch { /* Navigation never requires browser storage. */ }
 createRoot(document.getElementById('root')!).render(<StrictMode><App/></StrictMode>);
 
 void retireBrowserFeatures();

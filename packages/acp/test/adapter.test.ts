@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID, createHash} from 'node:crypto';
-import {ModelView, RoomLimits, type RemoteWork} from '@synauta/contracts';
+import {ActionApprovalRequest, canonicalActionJson, ModelView, RoomLimits, type RemoteWork} from '@synauta/contracts';
 import {AcpExecutor} from '../dist/adapter.js';
 import {loadAcpConfig, type AcpConfig} from '../dist/config.js';
 import type {PermissionHandler} from '../src/permissions.js';
@@ -28,6 +28,25 @@ function work(body='Hello'): RemoteWork {
   const messageId=randomUUID();
   return {lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance,capabilities:executor.capabilities(instance.id),roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:true,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({}),context:{participants:['agent','peer'],fromSeq:1,uptoSeq:1,triggerMessageId:messageId,roomTitle:'Synthetic room',messages:[{id:messageId,seq:1,author:'Owner',body,late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
 }
+it('queues exact approval requests, excludes other actions, and consumes only a matching fresh single-use continuation',async()=>{
+  const tools=new RoomTools();await tools.start();
+  const request=ActionApprovalRequest.parse({requestId:randomUUID(),decision:{statement:'Publish a note',rationale:'Review exact content.',goal:'release',category:'external_communication',estimatedCostUsd:0,changesGovernance:false,dissent:[]},action:{operation:'publish.note',parameters:{title:'Review',recipients:['example']}},continuation:'Report the outcome.'});
+  const w={...work(),features:['action-approvals' as const,'governance-decisions' as const],task:{id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Review',depth:0,governance:{sessionId:randomUUID(),revisionId:randomUUID()}}};
+  const send=(body:object)=>fetch(tools.url,{method:'POST',headers:{authorization:'Bearer '+tools.token,'content-type':'application/json'},body:JSON.stringify({turnId:w.lease.runId,...body})});
+  try {
+    tools.begin(w);expect((await send({type:'request_approval',...request})).status).toBe(200);expect((await send({type:'request_approval',...request})).status).toBe(200);
+    expect((await send({type:'request_reply',target:'peer',reason:'Review'})).status).toBe(400);expect(tools.finish().approval).toEqual(request);
+    const approvalId=randomUUID(),payloadHash=createHash('sha256').update(canonicalActionJson(request.action)).digest('hex');let calls=0;
+    const continuation={...w,task:{...w.task,approval:{approvalId,payloadHash,status:'approved' as const,action:request.action,expiresAt:new Date(Date.now()+60000).toISOString(),reason:null,instructions:'Continue.'}}};
+    tools.begin(continuation,async()=>{},async(id,hash)=>{calls++;expect(id).toBe(approvalId);expect(hash).toBe(payloadHash);return true;});
+    expect((await send({type:'consume_approval',approvalId,action:{...request.action,parameters:{title:'Changed'}}})).status).toBe(400);expect(calls).toBe(0);
+    const outcomes=await Promise.all([send({type:'consume_approval',approvalId,action:request.action}),send({type:'consume_approval',approvalId,action:request.action})]);expect(outcomes.map(r=>r.status).sort()).toEqual([200,400]);expect(calls).toBe(1);
+    tools.begin({...continuation,task:{...continuation.task,approval:{...continuation.task.approval,expiresAt:new Date(Date.now()-1000).toISOString()}}},async()=>{},async()=>{calls++;return true;});
+    expect((await send({type:'consume_approval',approvalId,action:request.action})).status).toBe(400);expect(calls).toBe(1);
+    tools.begin(continuation,async()=>{},async()=>{calls++;throw new Error('Uncertain transport');});
+    expect((await send({type:'consume_approval',approvalId,action:request.action})).status).toBe(400);expect((await send({type:'consume_approval',approvalId,action:request.action})).status).toBe(400);expect(calls).toBe(2);
+  }finally{await tools.close();}
+});
 const noFiles=async()=>{throw new Error('Unexpected file request');};
 
 it('terminates a process closed during initialization and never publishes it as connected',async()=>{

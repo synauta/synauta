@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { RoomLimits, ScheduleView, TaskView, taskParticipantIds } from '@synauta/contracts';
+import { ActionApprovalRequest, ApprovalContinuation, RoomLimits, ScheduleView, TaskView, taskParticipantIds } from '@synauta/contracts';
 import type { Handoff, Message, ScheduleInput, TaskInput } from '@synauta/contracts';
 import { attachmentView, hydrateAttachments } from './attachments.js';
 import { ChainState } from './chains.js';
@@ -45,10 +45,13 @@ export class TaskStore {
     const original=RoomLimits.parse(root.work_limits ?? room.limits),current=RoomLimits.parse(room.limits);
     return {...original,maxInvocations:Math.min(original.maxInvocations,current.maxInvocations),maxChainSeconds:Math.min(original.maxChainSeconds,current.maxChainSeconds),maxChainCostUsd:Math.min(original.maxChainCostUsd,current.maxChainCostUsd),maxFollowups:Math.min(original.maxFollowups,current.maxFollowups)};
   }
-  async workContext(chainId: string) {
+  async workContext(chainId: string,runId?:string) {
     const t=(await this.store.pool.query<Row>('SELECT t.* FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND t.owner_id=$2',[chainId,this.store.ownerId])).rows[0];
     const council=t ? (await this.store.pool.query<{id:string;revision_id:string}>('SELECT id,revision_id FROM council_sessions WHERE task_id=$1 AND owner_id=$2',[t.root_task_id ?? t.id,this.store.ownerId])).rows[0] : undefined;
-    return t ? {...(council ? {governance:{sessionId:council.id,revisionId:council.revision_id}} : {}),id:String(t.id),rootId:String(t.root_task_id ?? t.id),parentId:t.parent_task_id?String(t.parent_task_id):null,title:(t.request as TaskInput).title,depth:Number(t.depth)} : null;
+    const row=t&&runId ? (await this.store.pool.query<Row>('SELECT * FROM approval_requests WHERE id=$1 AND owner_id=$2 AND continuation_run_id=$3',[t.approval_id,this.store.ownerId,runId])).rows[0]:undefined;
+    const request=row?ActionApprovalRequest.parse(row.request):undefined;
+    const approval=row&&request?ApprovalContinuation.parse({approvalId:row.id,status:row.status,payloadHash:row.payload_hash,action:request.action,expiresAt:iso(row.expires_at),reason:row.reason,instructions:request.continuation}):undefined;
+    return t ? {...(approval?{approval}:{}),...(council ? {governance:{sessionId:council.id,revisionId:council.revision_id}} : {}),id:String(t.id),rootId:String(t.root_task_id ?? t.id),parentId:t.parent_task_id?String(t.parent_task_id):null,title:(t.request as TaskInput).title,depth:Number(t.depth)} : null;
   }
   /** The room lock serializes the entire task family, including all retry attempts. */
   async familyBudget(c: PoolClient, chainId: string, estimate=0) {
@@ -272,6 +275,17 @@ export class TaskStore {
     }
     const rows=(await c.query<Row>("SELECT * FROM tasks t WHERE room_id=$1 AND (active OR (state IN ('running','needs_attention','reply_received') AND EXISTS (SELECT 1 FROM tasks child WHERE child.parent_task_id=t.id))) ORDER BY depth DESC",[roomId])).rows;
     for(const row of rows) {
+      if(row.state==='awaiting_approval') {
+        const parked=(await c.query("SELECT 1 FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id WHERE a.task_id=$1 AND q.chain_state->>'status'='paused' AND q.chain_state->>'reason'='approval_pending'",[row.id])).rowCount;
+        const invalid=(await this.targets(c,roomId,row.request as TaskInput)).some(target=>!target?.valid);
+        if(room.status==='archived'||!parked||invalid){
+          const reason=room.status==='archived'?'room_archived':invalid?'task_target_unavailable':'approval_task_closed';
+          await this.store.approvals.withdrawTask(c,String(row.id),reason);
+          for(const chain of (await c.query<{chain_id:string}>('SELECT chain_id FROM task_attempts WHERE task_id=$1',[row.id])).rows)await this.store.stopLocked(c,chain.chain_id,room,reason);
+          await this.change(c,row,'needs_attention',reason,false);
+        }
+        continue;
+      }
       if(row.state==='waiting') {
         const budget=await this.taskBudget(c,row);
         if(budget.reason)await this.change(c,row,'needs_attention',budget.reason,false);

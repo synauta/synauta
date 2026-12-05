@@ -48,6 +48,7 @@ export class FairAdmissionStore {
       if(disabled||row.adapter!=='external-agent')blocked='participant_unavailable';
       // Let the locked claim path retire an executable head disabled by its owner.
       if(row.kind==='run'&&runner&&disabled)blocked=null;
+      if(!blocked&&!disabled&&row.kind==='run'&&!(runner!.features as string[]).includes('action-approvals')&&(await c.query('SELECT 1 FROM approval_requests WHERE continuation_run_id=$1',[row.id])).rowCount)blocked='approval_connector_upgrade_required';
       if(!blocked&&!disabled&&!(runner!.features as string[]).includes('governance-decisions')){
         const governed=await c.query(`SELECT 1 FROM council_sessions s JOIN tasks t ON coalesce(t.root_task_id,t.id)=s.task_id
           WHERE s.owner_id=$1 AND (($2='task' AND t.id=$3) OR ($2='run' AND EXISTS(SELECT 1 FROM task_attempts a JOIN runs q ON q.chain_id=a.chain_id WHERE a.task_id=t.id AND q.id=$3)))`,[this.store.ownerId,row.kind,row.id]);

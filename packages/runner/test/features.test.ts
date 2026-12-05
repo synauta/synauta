@@ -21,6 +21,8 @@ it.each([
   ['task-handoff','work-status','artifacts'],
   ['task-handoff','work-status','artifacts','execution-timing','concurrent-execution'],
   ['task-handoff','work-status','artifacts','execution-timing','concurrent-execution','admission-readiness'],
+  ['task-handoff','work-status','artifacts','governance-decisions','execution-timing','concurrent-execution','admission-readiness'],
+  ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','execution-timing','concurrent-execution','admission-readiness'],
 ])('negotiates a concurrent client down to the server feature set %j without sending readiness fields',async(...supported:string[])=>{
   const directory=await mkdtemp(join(tmpdir(),'synauta-compatibility-')),file=join(directory,'credential');await writeFile(file,'a'.repeat(64),{mode:0o600});
   try{
@@ -35,7 +37,7 @@ it.each([
       if(String(url).endsWith('/heartbeat')){heartbeats.push(body);client.stop();return Response.json({cancellations:[],leases:[]});}
       throw new Error('No work should be claimed');
     };
-    const executor:Executor={concurrency:()=>3,features:()=>['task-handoff','work-status','artifacts','governance-decisions'],capabilities:()=>{throw new Error('No instances');},execute:async()=>{throw new Error('Must not execute');}};
+    const executor:Executor={concurrency:()=>3,features:()=>['task-handoff','work-status','artifacts','governance-decisions','action-approvals'],capabilities:()=>{throw new Error('No instances');},execute:async()=>{throw new Error('Must not execute');}};
     const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:file,stateDirectory:directory,instances:[]},executor,fetcher);
     await client.run();
     expect(registrations[0]?.features).toContain('admission-readiness');expect(registrations.at(-1)?.features).toEqual(supported);

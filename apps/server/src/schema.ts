@@ -49,6 +49,22 @@ export const decisionExports = pgTable('decision_exports', {
   markdown:text('markdown').notNull(),sha256:text('sha256').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
   status:text('status').notNull().default('ready'),lastError:text('last_error'),destination:text('destination'),fence:uuid('fence'),reservedUntil:timestamp('reserved_until',{withTimezone:true}),
 },t=>[check('decision_export_status',sql`${t.status} IN ('ready','sending','sent','failed')`)]);
+export const approvalRequests = pgTable('approval_requests', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  roomId:uuid('room_id').notNull().references(()=>rooms.id),taskId:uuid('task_id').notNull().references(()=>tasks.id),rootTaskId:uuid('root_task_id').notNull().references(()=>tasks.id),
+  requesterId:uuid('requester_id').notNull().references(()=>participantTemplates.id),participantId:uuid('participant_id').notNull().references(()=>roomParticipants.id),
+  sourceRunId:uuid('source_run_id').notNull().references(()=>runs.id),revisionId:uuid('revision_id').notNull().references(()=>governanceRevisions.id),
+  requesterName:text('requester_name').notNull(),requestKey:text('request_key').notNull(),requestHash:text('request_hash').notNull(),request:jsonb('request').notNull(),payloadHash:text('payload_hash').notNull(),rule:text('rule').notNull(),
+  urgency:text('urgency').notNull(),status:text('status').notNull().default('pending'),expiresAt:timestamp('expires_at',{withTimezone:true}).notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+  decidedAt:timestamp('decided_at',{withTimezone:true}),reason:text('reason'),consumedAt:timestamp('consumed_at',{withTimezone:true}),consumedRunId:uuid('consumed_run_id').references(()=>runs.id),consumedFence:integer('consumed_fence'),
+  resumedAt:timestamp('resumed_at',{withTimezone:true}),continuationRunId:uuid('continuation_run_id').references(()=>runs.id),
+},t=>[uniqueIndex('approval_request_key').on(t.sourceRunId,t.requestKey),index('approval_owner_inbox').on(t.ownerId,t.status,t.expiresAt),
+  uniqueIndex('approval_task_parked').on(t.taskId).where(sql`${t.resumedAt} IS NULL AND ${t.status} <> 'withdrawn'`),
+  check('approval_status',sql`${t.status} IN ('pending','approved','rejected','expired','withdrawn')`),check('approval_urgency',sql`${t.urgency} IN ('normal','urgent')`),check('approval_payload_hash',sql`${t.payloadHash} ~ '^[a-f0-9]{64}$'`)]);
+export const approvalEvents = pgTable('approval_events', {
+  id:uuid('id').defaultRandom().primaryKey(),approvalId:uuid('approval_id').notNull().references(()=>approvalRequests.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  action:text('action').notNull(),actorKind:text('actor_kind').notNull(),actorId:text('actor_id').notNull(),channel:text('channel').notNull(),detail:jsonb('detail').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('approval_event_once').on(t.approvalId,t.action)]);
 export const goalProgress = pgTable('goal_progress', {
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),revisionId:uuid('revision_id').notNull().references(()=>governanceRevisions.id),
   goal:text('goal').notNull(),status:text('status').notNull(),note:text('note').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
@@ -186,6 +202,7 @@ export const scheduleRevisions = pgTable('schedule_revisions', {
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[uniqueIndex('schedule_revision_unique').on(t.scheduleId,t.revision)]);
 export const tasks = pgTable('tasks', {
+  approvalId:uuid('approval_id').references(():AnyPgColumn=>approvalRequests.id),
   parentTaskId:uuid('parent_task_id').references(():AnyPgColumn=>tasks.id),rootTaskId:uuid('root_task_id').references(():AnyPgColumn=>tasks.id),
   sourceRunId:uuid('source_run_id').references(()=>runs.id),handoffKey:uuid('handoff_key'),depth:integer('depth').default(0).notNull(),
   workLimits:jsonb('work_limits'),handoffFailed:boolean('handoff_failed').default(false).notNull(),
@@ -194,7 +211,7 @@ export const tasks = pgTable('tasks', {
   state:text('state').default('waiting').notNull(),reason:text('reason'),active:boolean('active').default(true).notNull(),
   dueAt:timestamp('due_at',{withTimezone:true}).notNull(),startBy:timestamp('start_by',{withTimezone:true}).notNull(),triggerMessageId:uuid('trigger_message_id').notNull().references(()=>messages.id),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),updatedAt:timestamp('updated_at',{withTimezone:true}).defaultNow().notNull(),
-},t=>[index('tasks_family').on(t.rootTaskId),uniqueIndex('task_handoff_once').on(t.sourceRunId,t.handoffKey),check('task_depth',sql`${t.depth} BETWEEN 0 AND 4`),index('tasks_room_page').on(t.roomId,t.createdAt,t.id),index('tasks_waiting').on(t.state,t.startBy),uniqueIndex('one_active_schedule_task').on(t.scheduleId).where(sql`${t.active}`),check('tasks_state',sql`${t.state} IN ('waiting','running','reply_received','needs_attention','completed','cancelled','missed','skipped')`)]);
+},t=>[index('tasks_family').on(t.rootTaskId),uniqueIndex('task_handoff_once').on(t.sourceRunId,t.handoffKey),check('task_depth',sql`${t.depth} BETWEEN 0 AND 4`),index('tasks_room_page').on(t.roomId,t.createdAt,t.id),index('tasks_waiting').on(t.state,t.startBy),uniqueIndex('one_active_schedule_task').on(t.scheduleId).where(sql`${t.active}`),check('tasks_state',sql`${t.state} IN ('waiting','running','awaiting_approval','reply_received','needs_attention','completed','cancelled','missed','skipped')`)]);
 export const taskAttempts = pgTable('task_attempts', {
   dueAt:timestamp('due_at',{withTimezone:true}),
   id:uuid('id').defaultRandom().primaryKey(),taskId:uuid('task_id').notNull().references(()=>tasks.id),chainId:uuid('chain_id').notNull().unique(),rootRunId:uuid('root_run_id').notNull().references(()=>runs.id),

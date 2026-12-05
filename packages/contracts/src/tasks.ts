@@ -18,7 +18,7 @@ export const CalendarRule = z.discriminatedUnion('kind', [
   z.strictObject({kind: z.literal('weekly'), timezone: zone, time, weekdays: z.array(z.number().int().min(1).max(7)).min(1).max(7).refine(v => new Set(v).size === v.length, 'Duplicate weekday')}),
 ]);
 export const ScheduleDefinition = z.strictObject({request: TaskRequest, calendar: CalendarRule, unavailable: z.enum(['wait', 'skip']).default('wait')});
-export const TaskState = z.enum(['waiting','running','reply_received','needs_attention','completed','cancelled','missed','skipped']);
+export const TaskState = z.enum(['waiting','running','awaiting_approval','reply_received','needs_attention','completed','cancelled','missed','skipped']);
 export const TaskView = TaskRequest.extend({
   parentTaskId: EntityId.nullable(), rootTaskId: EntityId, depth: z.number().int().min(0).max(4),
   id: EntityId, roomId: EntityId, scheduleId: EntityId.nullable(), revision: z.number().int().nullable(),

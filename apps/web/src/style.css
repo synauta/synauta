@@ -98,5 +98,7 @@
 .governance-goals article{padding:16px;border:1px solid #d3e1e3;border-radius:10px}
 .governance-decision{border-top:1px solid #d3e1e3;padding:24px 0;overflow-wrap:anywhere}
 .governance-actions{display:flex;flex-wrap:wrap;gap:12px}.preserve-lines{white-space:pre-wrap}
+.governance-card label.check{display:flex;align-items:flex-start;gap:10px;font-weight:400;color:var(--ink)}.governance-card label.check input{width:18px;height:18px;flex:0 0 18px;margin:2px 0 0}
+.approval-payload{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f7f7;border:1px solid #d3e1e3;border-radius:8px;padding:16px;max-height:420px;overflow:auto;font-size:.88rem}.approval-card details p{overflow-wrap:anywhere}
 .governance-card details{margin-top:18px}.governance-card summary{cursor:pointer;font-weight:600}
 @media(max-width:600px){.governance-page{padding:20px 14px 50px}.governance-card{padding:18px}.governance-header h1{font-size:1.6rem}}

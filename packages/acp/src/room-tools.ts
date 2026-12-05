@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createServer, type Server } from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork } from '@synauta/contracts';
+import { ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
   private server: Server | undefined;
-  private active: {decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
+  private active: {approval?:Completion['approval'];consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
   url = '';
-  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{}) { this.active = {work, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
-  finish() {const result={decisions:this.active?.decisions ?? [],replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
+  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false) { this.active = {work,consume,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
+  finish() {const result={...(this.active?.approval?{approval:this.active.approval}:{}),decisions:this.active?.decisions ?? [],replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
   async reportProgress(report:WorkReportInput) {
     const active=this.active;if(!active||!active.work.features?.includes('work-status')||active.reportCount>=120)return false;
     active.reportCount++;
@@ -30,11 +30,26 @@ export class RoomTools {
         const active = this.active;
         if (!active) {res.writeHead(409).end(); return;}
         const chunks: Buffer[] = []; let length = 0;
-        for await (const bytes of req) { length += bytes.length; if (length > (active.work.features?.includes('artifacts')?29*1024*1024:20000)) throw new Error(); chunks.push(bytes); }
-        const value=z.union([CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        for await (const bytes of req) { length += bytes.length; if (length > (active.work.features?.includes('artifacts')?29*1024*1024:128*1024)) throw new Error(); chunks.push(bytes); }
+        const value=z.union([ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         if(this.active!==active || value.turnId!==active.work.lease.runId)throw new Error();
+        if(value.type==='request_approval') {
+          if(!active.work.features?.includes('action-approvals')||!active.work.task?.governance||active.requests.length||active.handoffs.length||active.decisions.length)throw new Error();
+          const {turnId:_turn,type:_type,...approval}=value;void _turn;void _type;
+          if(active.approval&&canonicalApprovalJson(active.approval)!==canonicalApprovalJson(approval))throw new Error();
+          active.approval=approval;
+          res.writeHead(200,{'content-type':'application/json'}).end('{"queued":true}');return;
+        }
+        if(value.type==='consume_approval') {
+          const continuation=active.work.task?.approval,hash=createHash('sha256').update(canonicalActionJson(value.action)).digest('hex');
+          if(!active.work.features?.includes('action-approvals')||!continuation||active.approval||active.consumeAttempted||continuation.approvalId!==value.approvalId||continuation.payloadHash!==hash||continuation.status!=='approved'||Date.parse(continuation.expiresAt)<=Date.now())throw new Error();
+          active.consumeAttempted=true;
+          const granted=await active.consume(value.approvalId,hash);
+          if(!granted||this.active!==active)throw new Error();
+          res.writeHead(200,{'content-type':'application/json'}).end('{"granted":true}');return;
+        }
         if(value.type==='propose_decision') {
-          if(!active.work.features?.includes('governance-decisions') || !active.work.task?.governance)throw new Error();
+          if(active.approval || !active.work.features?.includes('governance-decisions') || !active.work.task?.governance)throw new Error();
           const {turnId:_turn,type:_type,...decision}=value;void _turn;void _type;
           const prior=active.decisions.find(row=>row.requestId===decision.requestId);
           if(prior && JSON.stringify(prior)!==JSON.stringify(decision))throw new Error();
@@ -55,7 +70,7 @@ export class RoomTools {
           if(!await this.reportProgress(value))throw new Error();
           res.writeHead(200,{'content-type':'application/json'}).end('{"reported":true}');return;
         }
-        if(!active.work.collaborative || value.target===active.work.handle || !active.work.context.participants?.includes(value.target))throw new Error();
+        if(active.approval || !active.work.collaborative || value.target===active.work.handle || !active.work.context.participants?.includes(value.target))throw new Error();
         if(value.type==='request_reply') {
           if(active.requests.length>=16)throw new Error();
           const {turnId: _turn,...reply}=value;void _turn;active.requests.push(reply);
