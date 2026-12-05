@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   ClaimResponse,
+  RunnerWork,
   AttachmentView,
   RunnerRegistered,
   RunnerControl,
@@ -40,6 +41,12 @@ export type AdapterResult = {
   files: { filename: string; bytes: Uint8Array; uploadKey?:string }[];
 };
 export interface Executor {
+  concurrency?(instanceId:string):number;
+  repositoryMappingRevision?():string;
+  repositoryBindings?():{id:string;name:string}[];
+  bindingIds?(instanceId:string):string[];
+  quiescent?(work:RemoteWork):boolean;
+
   features?(): Feature[];
   capabilities(instanceId: string): z.infer<typeof Capabilities>;
   execute(
@@ -62,7 +69,13 @@ export class RunnerClient {
     const result=await this.updates.check();this.software.latestStable=result.latestVersion;
     const notice=await this.updates.notice();if(notice)console.error(notice);
   }
-  private active: AbortController | undefined;
+  private readonly active=new Map<string,AbortController>();
+  private readonly inFlight=new Set<string>();
+  private recovery=Promise.resolve();
+  private concurrent=false;
+  private capacity=1;
+  private capacitySignature='';
+  private advertisedConcurrency(){return JSON.stringify(this.config.instances.map(i=>[i.id,this.executor.concurrency?.(i.id)??1]));}
   private stopping = false;
   private readonly lifecycle = new AbortController();
   constructor(
@@ -160,6 +173,7 @@ export class RunnerClient {
     throw last;
   }
   async register() {
+    const signature=this.advertisedConcurrency();
     const features=this.executor.features?.() ?? [];
     const registration = {
         protocol: 'v1' as const,
@@ -167,19 +181,24 @@ export class RunnerClient {
           id: i.id,
           capabilities: this.executor.capabilities(i.id),
         })),
-        repositoryBindings: [],
+        repositoryBindings: this.executor.repositoryBindings?.() ?? [],
     };
     let data:unknown;
     const withFeatures={...registration,...(features.length?{features}:{})};
     const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
+    const concurrent={...modern,features:[...new Set([...modern.features,'concurrent-execution'])],capacity:{...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),connector:this.config.maximum??6,agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]}))}};
     // Negotiate only schema incompatibility. Never hide authentication or policy errors.
-    const variants=[modern,{...withFeatures,software:this.software},withFeatures,registration];
+    const variants=[...(this.executor.concurrency?[concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration];
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}
       catch(error) {if(!(error instanceof ProtocolError) || error.status!==400 || i===variants.length-1)throw error;}
     }
     const response=RunnerRegistered.parse(data);
     this.runnerId = response.runner.id;
+    this.capacitySignature=signature;
+    this.concurrent=response.features?.includes('concurrent-execution')===true;
+    if(registration.repositoryBindings.length&&!this.concurrent)throw new Error('Repository protection requires a server and connector supporting concurrent execution');
+    this.capacity=this.concurrent?Math.min(this.config.maximum??6,response.runner.capacity?.connector??1):1;
     this.reportsSoftware = Boolean(response.runner.software);
     if(response.compatibility?.status==='update_available')void this.updates.claimNotice().then(show=>{if(show)console.error(response.compatibility!.message);});
     void this.updateNotice();
@@ -192,57 +211,74 @@ export class RunnerClient {
   stop() {
     this.stopping = true;
     this.lifecycle.abort();
-    this.active?.abort('runner_stopped');
+    for(const controller of this.active.values())controller.abort('runner_stopped');
+  }
+  private async persist(path:string,value:unknown) {
+    await mkdir(this.config.stateDirectory,{recursive:true,mode:0o700});
+    await writeFile(path+'.tmp',JSON.stringify(value),{mode:0o600});await rename(path+'.tmp',path);
+  }
+  private async deliver(completion:Completion) {
+    try {await this.retry('/v1/runs/'+completion.runId+'/complete',completion);}
+    catch(error) {
+      if(!(error instanceof ProtocolError && [404,409].includes(error.status)))throw error;
+      if(completion.quiescent===true && error.status===409) {
+        try {await this.retry('/v1/runs/'+completion.runId+'/settle',{fencingToken:completion.fencingToken,quiescent:true});}
+        catch(settleError){if(!(settleError instanceof ProtocolError && [404,409].includes(settleError.status)))throw settleError;}
+      }
+    }
   }
   async recover() {
-    await mkdir(this.config.stateDirectory, { recursive: true, mode: 0o700 });
-    let pending: Completion;
-    try {
-      pending = CompletePost.parse(
-        JSON.parse(
-          await readFile(
-            join(this.config.stateDirectory, 'completion.json'),
-            'utf8',
-          ),
-        ),
-      );
-    } catch {
-      return;
-    }
-    // Re-send only the persisted terminal result. Never invoke an adapter again on reconnect.
-    try {
-      await this.retry('/v1/runs/' + pending.runId + '/complete', pending);
-    } catch (error) {
-      if (
-        !(error instanceof ProtocolError && [404, 409].includes(error.status))
-      )
-        throw error;
-    }
-    await writeFile(
-      join(this.config.stateDirectory, 'completion.json'),
-      'null\n',
-      { mode: 0o600 },
-    );
+    const operation=this.recovery.then(async()=>{
+      await mkdir(this.config.stateDirectory,{recursive:true,mode:0o700});
+      // Migrate the old single completion journal without replaying its execution.
+      const legacy=join(this.config.stateDirectory,'completion.json');
+      let old:unknown=null;try{old=JSON.parse(await readFile(legacy,'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
+      if(old){const value=CompletePost.parse(old);try{await this.deliver(value);await this.persist(legacy,null);}catch{console.error('A saved completion is awaiting acknowledgement; its journal is retained.');}}
+      const files=(await readdir(this.config.stateDirectory)).filter(f=>/^run-[a-f0-9-]{36}\.json$/.test(f));
+      for(const file of files){
+        const path=join(this.config.stateDirectory,file);if(this.inFlight.has(path))continue;
+        const record=JSON.parse(await readFile(path,'utf8')) as {phase:string;requestId:string;work?:RemoteWork;completion?:Completion};
+        let completion:Completion;
+        try {
+        if(record.phase==='complete')completion=CompletePost.parse(record.completion);
+        else {
+          // A lost claim acknowledgement is resolved with exactly the original key.
+          const work=record.work ? RunnerWork.parse(record.work) : ClaimResponse.parse(await this.retry('/v1/runs/claim',{runnerId:this.runnerId,requestId:record.requestId,waitSeconds:0})).work;
+          if(!work){await rm(path,{force:true});continue;}
+          completion=CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'failed',errorCode:'runner_restarted',...(work.features?.includes('concurrent-execution')?{quiescent:record.phase==='claiming'}:{})});
+          await this.persist(path,{phase:'complete',requestId:record.requestId,completion});
+        }
+        await this.deliver(completion);await rm(path,{force:true});
+        } catch(error) {
+          if(error instanceof ProtocolError&&error.unsupported)throw error;
+          console.error('A saved run is awaiting reconciliation; its journal and server hold are retained.');
+        }
+      }
+    });
+    this.recovery=operation.catch(()=>{});return operation;
   }
   async once(waitSeconds = 0) {
-    const requestId = randomUUID();
-    const reply = ClaimResponse.parse(
-      await this.retry(
-        '/v1/runs/claim',
-        {
-          runnerId: this.runnerId,
-          requestId,
-          waitSeconds,
-        },
-        this.lifecycle.signal,
-      ),
-    );
-    if (!reply.work) return false;
-    const work = reply.work;
-    const controller = new AbortController();
-    this.active = controller;
-    if (this.stopping) controller.abort('runner_stopped');
-    else if (reply.cancellations.includes(work.lease.runId)) controller.abort('server_cancelled');
+    const requestId=randomUUID(),path=join(this.config.stateDirectory,`run-${requestId}.json`);
+    this.inFlight.add(path);
+    try {
+      await this.persist(path,{phase:'claiming',requestId});
+      const reply=ClaimResponse.parse(await this.retry('/v1/runs/claim',{runnerId:this.runnerId,requestId,waitSeconds},this.lifecycle.signal));
+      if(!reply.work){await rm(path,{force:true});return false;}
+      const work=reply.work;
+      // Durable before executing; a crash in this phase is uncertain, never replayable.
+      await this.persist(path,{phase:'executing',requestId,work});
+      const completion=await this.execute(work,reply.cancellations);
+      await this.persist(path,{phase:'complete',requestId,completion});
+      await this.deliver(completion);await rm(path,{force:true});return true;
+    }finally{this.inFlight.delete(path);}
+  }
+  private async execute(work:RemoteWork,cancellations:string[]):Promise<Completion> {
+    if(this.active.has(work.lease.runId))throw new Error('Duplicate active run');
+    const controller=new AbortController();
+    this.active.set(work.lease.runId,controller);
+    if(this.stopping)controller.abort('runner_stopped');
+    else if(cancellations.includes(work.lease.runId))controller.abort('server_cancelled');
+    let entered=false,finished=false;
     let sequence = 0;
     let completion: Completion;
     let heartbeatBusy = false;
@@ -296,6 +332,7 @@ export class RunnerClient {
     };
     try {
       if (controller.signal.aborted) throw new Error('Cancelled');
+      entered=true;
       const result = await this.executor.execute(
         work,
         controller.signal,
@@ -306,6 +343,8 @@ export class RunnerClient {
         (id) => this.download(work, id, controller.signal),
         async report=>{if(work.features?.includes('work-status')&&reportCount++<120)await event({type:'work_status',...report,summary:publicWorkSummary(report.summary.replaceAll(readSecret(this.config.credentialFile),'[redacted]'))});},
       );
+      finished=true;
+      if(!result.text)throw new Error('Agent returned no public reply');
       await flush(true);
       await eventQueue;
       if (controller.signal.aborted) throw new Error('Cancelled');
@@ -350,44 +389,49 @@ export class RunnerClient {
     } finally {
       clearInterval(heartbeat);
       clearTimeout(timeout);
-      this.active = undefined;
+      this.active.delete(work.lease.runId);
     }
-    const path = join(this.config.stateDirectory, 'completion.json');
-    await mkdir(this.config.stateDirectory, { recursive: true, mode: 0o700 });
-    await writeFile(path + '.tmp', JSON.stringify(completion), { mode: 0o600 });
-    await rename(path + '.tmp', path);
-    await this.retry('/v1/runs/' + work.lease.runId + '/complete', completion);
-    await writeFile(path, 'null\n', { mode: 0o600 });
-    return true;
+    const stopped=this.executor.quiescent?.(work)===true;
+    if(work.features?.includes('concurrent-execution'))completion.quiescent=!entered||finished||stopped;
+    return completion;
   }
   async activity(status:string,request?:string) {
     await mkdir(this.config.stateDirectory,{recursive:true,mode:0o700});
     const file=join(this.config.stateDirectory,'activity.json');await writeFile(file+'.tmp',JSON.stringify({status,pid:process.pid,version:BUILD_INFO.version,request,at:new Date().toISOString()}),{mode:0o600});await rename(file+'.tmp',file);
   }
   async run() {
-    let registered = false;
-    while (!this.stopping) {
-      try {
-        const pause=await activeUpgrade(this.config.stateDirectory);
-        if(pause){await this.activity('paused',pause.token);await new Promise(resolve=>setTimeout(resolve,500));continue;}
-        await this.activity('running');
-        if (!registered) {
-          await this.register();
-          registered = true;
-        }
-        await this.recover();
-        await this.request(
-          '/v1/runners/' + this.runnerId + '/heartbeat',
-          { runnerId: this.runnerId, leases: [], ...(this.reportsSoftware?{software:this.software}:{}) },
-          this.lifecycle.signal,
-        );
-        void this.updateNotice();
-        if (!this.stopping) await this.once(20);
-      } catch(error) {
-        if(error instanceof ProtocolError && error.unsupported){this.stop();throw error;}
-        if (this.stopping) break;
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-      }
+    while(!this.stopping){
+      try{await this.register();break;}
+      catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}if(!this.stopping)await new Promise(resolve=>setTimeout(resolve,2000));}
     }
+    if(this.stopping)return;
+    await this.recover();
+    let activityQueue=Promise.resolve();
+    const activity=(status:string,request?:string)=>{activityQueue=activityQueue.then(()=>this.activity(status,request));return activityQueue;};
+    const worker=async()=>{
+      while(!this.stopping){
+        try{
+          const pause=await activeUpgrade(this.config.stateDirectory);
+          if(pause){await activity(this.active.size||this.inFlight.size?'running':'paused',pause.token);await new Promise(resolve=>setTimeout(resolve,500));continue;}
+          await activity('running');
+          if(this.concurrent&&this.capacitySignature!==this.advertisedConcurrency())await this.register();
+          await this.request('/v1/runners/'+this.runnerId+'/heartbeat',{runnerId:this.runnerId,leases:[],...(this.reportsSoftware?{software:this.software}:{})},this.lifecycle.signal);
+          void this.updateNotice();
+          if(!this.stopping)await this.once(20);
+        }catch(error){
+          if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}
+          if(this.stopping)break;
+          await new Promise(resolve=>setTimeout(resolve,2000));
+        }
+      }
+    };
+    const maintain=async()=>{
+      while(!this.stopping){
+        await new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);this.lifecycle.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,5000);this.lifecycle.signal.addEventListener('abort',done,{once:true});});
+        if(!this.stopping)try{await this.recover();}catch(error){this.stop();throw error;}
+      }
+    };
+    const outcomes=await Promise.allSettled([...Array.from({length:this.capacity},()=>worker()),maintain()]);
+    const failed=outcomes.find(r=>r.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
   }
 }

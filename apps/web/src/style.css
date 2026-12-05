@@ -69,3 +69,9 @@
 .version-details>div{display:grid;grid-template-columns:10rem 1fr;gap:1rem;padding:.7rem 0;border-bottom:1px solid #e4ecec}.version-details dd{margin:0;overflow-wrap:anywhere}.version-details small{display:block;color:#536872;margin-top:.3rem}
 .connector-version{padding:.7rem;border-left:4px solid #7b8d95;border-radius:4px;background:#f4f7f7;margin:.7rem 0}.connector-version.current{border-color:#087f73}.connector-version.update_available{border-color:#a66a00;background:#fff8e8}.connector-version.unsupported{border-color:#b63737;background:#fff1f1}.connector-version p{margin:.4rem 0}
 @media(max-width:540px){.version-details>div{grid-template-columns:1fr;gap:.3rem}}
+
+.settings-form label.concurrency-confirm {display:flex;flex-direction:row;align-items:flex-start;gap:.75rem;}
+.concurrency-confirm input[type=checkbox] {width:1.1rem;height:1.1rem;flex:0 0 1.1rem;margin:.2rem 0 0;}
+.execution-hold {border:1px solid var(--line);border-radius:.6rem;padding:1rem;margin:.75rem 0;background:#f7f9fb;}
+.execution-hold p {margin:.4rem 0;}
+.execution-hold .mono {overflow-wrap:anywhere;}

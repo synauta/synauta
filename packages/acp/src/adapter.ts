@@ -2,9 +2,10 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
-import { mkdir, lstat, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, lstat, readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import {realpathSync} from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
 import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork } from '@synauta/contracts';
@@ -14,36 +15,54 @@ import { RoomTools } from './room-tools.js';
 import type { PermissionHandler } from './permissions.js';
 
 type Session = {id: string; delivered: number; tools: RoomTools};
-type Turn = {report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>};
-type Process = {child: ChildProcessWithoutNullStreams; connection: acp.ClientConnection; info: acp.InitializeResponse; sessions: Map<string, Session>; active?: Turn};
+type Turn = {identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>};
+type Process = {shutdown?:Promise<boolean>;child: ChildProcessWithoutNullStreams; connection: acp.ClientConnection; info: acp.InitializeResponse; sessions: Map<string, Session>; active?: Turn};
 const cancelOptions = (signal: AbortSignal) => ({cancellationSignal: signal, stopWaitingOnCancel: true});
 
 export class AcpExecutor implements Executor {
   private readonly processes = new Map<string, Process>();
+  private readonly verified=new Map<string,number>();
   private readonly advertised = new Map<string, ReturnType<Executor['capabilities']>>();
   private readonly connecting = new Set<ChildProcessWithoutNullStreams>();
   private readonly lifecycle = new AbortController();
   private stopping = false;
+  private mappingRevision='';
+  private readonly reservations=new Map<string,string>();
+  private readonly settled=new Map<string,boolean>();
   constructor(readonly config: AcpConfig, private readonly permission: PermissionHandler) {}
 
   features():Feature[] {return ['task-handoff','work-status','artifacts'];}
-  async start() {
+  concurrency(id:string){return this.verified.get(id)??1;}
+  repositoryMappingRevision(){return this.mappingRevision;}
+  repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
+  bindingIds(id:string){return this.config.agents.find(a=>a.instanceId===id)?.repositoryBindings?.map(b=>b.id)??[];}
+  quiescent(work:RemoteWork){const value=this.settled.get(work.lease.runId)===true;this.settled.delete(work.lease.runId);return value;}
+
+  async start(persistMappings=true) {
+    if(persistMappings){
+    const root=this.config.connection.stateDirectory;await mkdir(root,{recursive:true,mode:0o700});
+    const mappings=this.config.agents.flatMap(a=>(a.repositoryBindings??[]).map(b=>({agent:a.instanceId,id:b.id,cwd:realpathSync(b.cwd)}))).sort((a,b)=>(a.agent+a.id).localeCompare(b.agent+b.id));
+    const file=join(root,'repository-mappings.json');let prior:{revision:string;mappings:unknown}|undefined;
+    try{prior=JSON.parse(await readFile(file,'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw new Error('Repository mapping state is invalid',{cause:error});}
+    this.mappingRevision=prior&&/^[a-f0-9-]{36}$/.test(prior.revision)&&JSON.stringify(prior.mappings)===JSON.stringify(mappings)?prior.revision:randomUUID();
+    await writeFile(file+'.tmp',JSON.stringify({revision:this.mappingRevision,mappings}),{mode:0o600});await rename(file+'.tmp',file);
+    }
     try { for (const agent of this.config.agents) await this.connect(agent); }
     catch { await this.close(); throw new Error('ACP connection failed. Check the selected agent command and its normal login.'); }
   }
   reports() {
-    return [...this.processes.entries()].map(([instanceId, process]) => ({instanceId, agent: process.info.agentInfo ?? null, protocolVersion: process.info.protocolVersion, capabilities: this.capabilities(instanceId)}));
+    return [...this.processes.entries()].map(([instanceId, process]) => ({instanceId, agent: process.info.agentInfo ?? null, protocolVersion: process.info.protocolVersion, verifiedParallelRuns:this.concurrency(instanceId.split(':')[0]!), capabilities: this.capabilities(instanceId.split(':')[0]!)}));
   }
   capabilities(instanceId: string) {
     const value = this.advertised.get(instanceId);
     if (!value) throw new Error('ACP agent is not initialized');
     return value;
   }
-  private async connect(agent: AgentConfig): Promise<Process> {
+  private async connect(agent: AgentConfig, key=agent.instanceId): Promise<Process> {
     if (this.stopping) throw new Error('ACP connection is stopping');
-    const existing = this.processes.get(agent.instanceId);
+    const existing = this.processes.get(key);
     if (existing && !existing.connection.signal.aborted) return existing;
-    if (existing) await this.disconnect(agent.instanceId);
+    if (existing) await this.disconnect(key);
     // No shell, injected model options, credential readers or permission overrides.
     const env = {...process.env};
     if (agent.harness) env[agent.harness.kind === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'] = agent.harness.executable;
@@ -51,15 +70,15 @@ export class AcpExecutor implements Executor {
     this.connecting.add(child);
     child.stderr.resume();
     try {await new Promise<void>((accept, reject) => {child.once('spawn', accept); child.once('error', reject);});}
-    catch {this.connecting.delete(child); this.terminate(child); throw new Error('ACP process failed to start');}
-    if (this.stopping) {this.connecting.delete(child); this.terminate(child); throw new Error('ACP connection is stopping');}
+    catch {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP process failed to start');}
+    if (this.stopping) {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP connection is stopping');}
     let state: Process | undefined;
     const connection = acp.client({name: 'synauta'})
       .onRequest('session/request_permission', async ({params}) => {
         const active = state?.active;
         if (!active || active.sessionId !== params.sessionId || active.signal.aborted) return {outcome: {outcome: 'cancelled'}};
         await active.report({state:'awaiting_permission',summary:'Waiting for permission in the agent’s own terminal.'});
-        const response = await this.permission(params, active.signal);
+        const response = await this.permission(params, active.signal,active.identity);
         if (active.signal.aborted || state?.active !== active) return {outcome: {outcome: 'cancelled'}};
         const outcome = response.outcome;
         if (outcome.outcome === 'selected' && !params.options.some(option => option.optionId === outcome.optionId)) return {outcome: {outcome: 'cancelled'}};
@@ -84,29 +103,37 @@ export class AcpExecutor implements Executor {
       if (this.stopping) throw new Error('ACP connection is stopping');
       if (info.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error('Unsupported ACP protocol');
       state = {child, connection, info, sessions: new Map()};
-      this.processes.set(agent.instanceId, state);
+      this.processes.set(key, state);
+      const verified=agent.verifiedAgent&&agent.verifiedAgent.name===info.agentInfo?.name&&agent.verifiedAgent.version===info.agentInfo.version?(agent.verifiedParallelRuns??1):1;
+      this.verified.set(agent.instanceId,Math.min(this.verified.get(agent.instanceId)??verified,verified));
       this.advertised.set(agent.instanceId, {imageInput: info.agentCapabilities?.promptCapabilities?.image === true, fileInput: true,
         fileOutput: true, tools: true, nativeSessions: false, streaming: true, cancellation: true, usage: false, readOnlyEnforced: false});
       return state;
-    } catch {connection.close(); this.terminate(child); throw new Error('ACP initialization failed');}
+    } catch {connection.close(); await this.terminate(child); throw new Error('ACP initialization failed');}
     finally {this.connecting.delete(child);}
   }
-  private terminate(child: ChildProcessWithoutNullStreams) {
-    const kill = (signal: NodeJS.Signals) => {
-      try { if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch { /* Already exited. */ }
-    };
+  private async terminate(child: ChildProcessWithoutNullStreams):Promise<boolean> {
+    const exists=()=>{try{if(process.platform!=='win32'&&child.pid){process.kill(-child.pid,0);return true;}return child.exitCode===null&&child.signalCode===null;}catch(error){return (error as NodeJS.ErrnoException).code!=='ESRCH';}};
+    const kill=(signal:NodeJS.Signals)=>{try{if(process.platform!=='win32'&&child.pid)process.kill(-child.pid,signal);else child.kill(signal);}catch{/* Already exited. */}};
     kill('SIGTERM');
-    const timer = setTimeout(() => kill('SIGKILL'), 2000); timer.unref();
+    const end=Date.now()+4000;let forced=false;
+    while(exists()&&Date.now()<end){if(!forced&&Date.now()>end-2000){kill('SIGKILL');forced=true;}await new Promise(resolve=>setTimeout(resolve,25));}
+    // Windows cannot attest that detached descendants have exited.
+    return process.platform!=='win32'&&!exists();
   }
-  private async disconnect(id: string) {
-    const state = this.processes.get(id); if (!state) return;
-    this.processes.delete(id);
-    state.connection.close(); this.terminate(state.child);
-    await Promise.all([...state.sessions.values()].map(session => session.tools.close()));
+  private async disconnect(id: string, expected?:Process):Promise<boolean> {
+    const state=expected??this.processes.get(id);if(!state)return false;
+    if(!state.shutdown)state.shutdown=(async()=>{
+      state.connection.close();const stopped=await this.terminate(state.child);
+      await Promise.all([...state.sessions.values()].map(session=>session.tools.close()));
+      if(this.processes.get(id)===state)this.processes.delete(id);
+      return stopped;
+    })();
+    return state.shutdown;
   }
   async close() {
     this.stopping = true; this.lifecycle.abort();
-    for (const child of this.connecting) this.terminate(child);
+    await Promise.all([...this.connecting].map(child=>this.terminate(child)));
     await Promise.all([...this.processes.keys()].map(id => this.disconnect(id)));
   }
 
@@ -137,12 +164,27 @@ export class AcpExecutor implements Executor {
     return file;
   }
   async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{}): Promise<AdapterResult> {
-    const agent = this.config.agents.find(value => value.instanceId === work.instance.id);
+    this.settled.set(work.lease.runId,true);
+    const selected = this.config.agents.find(value => value.instanceId === work.instance.id);
+    const mapping=selected?.repositoryBindings?.find(b=>b.id===work.repositoryBindingId);
+    if(work.repositoryBindingId&&!mapping)throw new Error('Repository binding has no local mapping');
+    const agent=selected?{...selected,cwd:mapping?.cwd??selected.cwd}:undefined;
     if (!agent || signal.aborted) throw new Error('ACP request unavailable');
-    const state = await this.connect(agent);
+    const localMaximum=Math.min(this.concurrency(agent.instanceId),this.config.connection.instances.find(i=>i.id===agent.instanceId)?.maximum??3);
+    if([...this.reservations.values()].filter(id=>id===agent.instanceId).length>=localMaximum || this.reservations.size>=(this.config.connection.maximum??6))throw new Error('Local concurrency limit reached');
+    this.reservations.set(work.lease.runId,agent.instanceId);
+    try {
+    const key=`${agent.instanceId}:${work.roomId}:${work.participantId}:${work.repositoryBindingId??'unbound'}`;
+    // One protocol process per room context: cancelling one never cancels another.
+    if(!this.processes.has(key)&&this.processes.size>=32){
+      const idle=[...this.processes].find(([id,p])=>id!==key&&!p.active);
+      if(!idle)throw new Error('ACP process capacity reached');
+      await this.disconnect(idle[0]);
+    }
+    const state = await this.connect(agent,key);
     if (state.active) throw new Error('ACP agent is busy');
     const session = await this.session(state, agent, work, signal);
-    const turn: Turn = {report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
+    const turn: Turn = {identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
     state.active = turn; session.tools.begin(work,report);
     const cancel = () => {
@@ -192,14 +234,21 @@ export class AcpExecutor implements Executor {
         }
       }
       if (Buffer.byteLength(JSON.stringify(content), 'utf8') > 16 * 1024 * 1024) throw new Error('ACP prompt limit exceeded');
+      // Initialization can discover an upgraded or replaced integration. Recheck
+      // before prompting; a downgrade is latched until the connector restarts.
+      const effective=Math.min(this.concurrency(agent.instanceId),this.config.connection.instances.find(i=>i.id===agent.instanceId)?.maximum??3);
+      if([...this.reservations.values()].filter(id=>id===agent.instanceId).length>effective)throw new Error('Integration verification changed');
+      this.settled.set(work.lease.runId,false);
       const response = await state.connection.agent.request('session/prompt', {sessionId: session.id, prompt: content}, cancelOptions(signal));
       await turn.queue;
       if (signal.aborted || turn.failed || response.stopReason !== 'end_turn') throw new Error('ACP turn incomplete');
       session.delivered = work.context.uptoSeq;
+      this.settled.set(work.lease.runId,true);
       return {text: turn.text, nativeSession: null, resumed: false, usage: null, ...session.tools.finish()};
     } catch {
-      await this.disconnect(agent.instanceId); // No silent replay of failed or interrupted work.
+      this.settled.set(work.lease.runId,await this.disconnect(key,state)); // No silent replay of failed or interrupted work.
       throw new Error('ACP turn failed or cancelled. Check the agent connection before explicitly retrying.');
     } finally {signal.removeEventListener('abort', cancel); session.tools.end(); delete state.active;}
+    } finally {this.reservations.delete(work.lease.runId);}
   }
 }

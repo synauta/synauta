@@ -182,3 +182,19 @@ Higher concurrency requires an upgraded and verified connector. Actual external
 side effects cannot be made exactly-once by leases, and filesystem isolation is
 not supplied by conversation sessions or binding locks. These limits remain
 explicit throughout the rollout.
+
+### D2 implementation choice
+
+D2 uses isolated ACP protocol processes per agent/room/participant/binding context,
+not multiplexed active turns in one process. This keeps cancellation, permission
+attribution, room tools and public output scoped to one run. Persisted allocation
+rows protect both capacity and repository ownership beyond lease expiry. Claim and
+configuration transactions acquire an owner admission lock before room/run locks;
+completion only releases its own allocation and never acquires that admission lock.
+Uncertain work is not automatically replayed or freed.
+
+Integration capability is explicit: an operator-tested maximum is tied to the
+reported ACP integration name/version in private local configuration. Missing or
+mismatched verification remains at one per agent. Synthetic isolation tests are not
+presented as verification of arbitrary third-party agent installations. Verification
+of the owner's actual integrations belongs to the D4 trial checklist.

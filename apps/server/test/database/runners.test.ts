@@ -482,7 +482,7 @@ it('keeps streaming output uploads off the heartbeat lock and links output to ex
 });
 it('advances native cursors only on accepted completion and resets them after interruption', async () => {
   const runner = await runners.create('Native runner');
-  const binding = randomUUID();
+  const binding = (await store.admission.createBinding('Fixture')).id;
   const instance = await store.createModel({
     name: 'Agent',
     providerRef: 'local',
@@ -493,7 +493,8 @@ it('advances native cursors only on accepted completion and resets them after in
   });
   await runners.register(runner.runner.id, {
     protocol: 'v1',
-    features: ['execution-timing'],
+    features: ['execution-timing','concurrent-execution'],
+    capacity:{mappingRevision:randomUUID(),connector:6,agents:[{id:instance.id,maximum:3,verified:3,repositoryBindingIds:[binding]}]},
     instances: [
       {
         id: instance.id,
@@ -527,6 +528,7 @@ it('advances native cursors only on accepted completion and resets them after in
       runId: first.lease.runId,
       fencingToken: first.lease.fencingToken,
       status: 'succeeded',
+      quiescent:true,
       text: 'First',
       nativeSession: { id: 'native-one' },
     }),
@@ -544,6 +546,7 @@ it('advances native cursors only on accepted completion and resets them after in
         runId: second.lease.runId,
         fencingToken: second.lease.fencingToken,
         status: 'succeeded',
+      quiescent:true,
         text: 'Wrong resume',
         nativeSession: { id: 'different' },
         resumed: true,
@@ -556,6 +559,7 @@ it('advances native cursors only on accepted completion and resets them after in
       runId: second.lease.runId,
       fencingToken: second.lease.fencingToken,
       status: 'succeeded',
+      quiescent:true,
       text: 'Second',
       nativeSession: { id: 'native-one' },
       resumed: true,

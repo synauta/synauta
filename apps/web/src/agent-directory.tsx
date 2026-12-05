@@ -6,7 +6,7 @@ import { ConnectorInstall } from './connector-install.js';
 import { RunnerSettings } from './runners.js';
 import { agentConnection, agentStatus, historicalAgent } from './agent-directory-state.js';
 
-export function AgentDirectory({connect, changed}: {connect: () => void; changed: () => Promise<void>}) {
+export function AgentDirectory({connect, changed,openRun}: {connect: () => void; changed: () => Promise<void>;openRun?:(id:string)=>void}) {
   const [view, setView] = useState<'agents'|'connections'>('agents');
   const [models, setModels] = useState<Model[]>([]);
   const [connections, setConnections] = useState<RunnerInfo[]>([]);
@@ -50,6 +50,6 @@ export function AgentDirectory({connect, changed}: {connect: () => void; changed
         {!!historical.length && <details className="historical-connections"><summary>Inactive and retired agents ({historical.length})</summary><p>Kept for past conversations. These agents cannot reply through an inactive connection.</p><ul className="agent-directory-list">{historical.map(row)}</ul></details>}
       </>}
       {error && <p className="error" role="alert">{error}</p>}
-    </div> : <RunnerSettings changed={changed} connect={connect}/>}
+    </div> : <RunnerSettings changed={changed} connect={connect} {...openRun?{openRun}:{}}/>}
   </>;
 }

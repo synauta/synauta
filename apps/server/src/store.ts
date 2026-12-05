@@ -12,6 +12,7 @@ import { routeHuman } from './routing.js';
 import { ChainState } from './chains.js';
 import { chainExecutionSeconds, deadlineReason, terminalExplanation, runTiming, expiredReason } from './execution.js';
 import { TaskStore } from './task-store.js';
+import {AdmissionStore, admissionLock} from './admission.js';
 import type { ChainStateData } from './chains.js';
 import type { z } from '@hono/zod-openapi';
 
@@ -31,6 +32,7 @@ export async function ensureOwner(pool: Pool): Promise<string> {
 }
 export class RoomStore {
   readonly tasks = new TaskStore(this);
+  readonly admission = new AdmissionStore(this);
   private readonly lockedRooms = new WeakMap<PoolClient, Set<string>>();
   constructor(readonly pool: Pool, readonly ownerId: string) {}
   async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -74,6 +76,7 @@ export class RoomStore {
   }
   async listModels(): Promise<Model[]> { return (await this.pool.query<Row>(`SELECT t.*, (t.enabled AND t.adapter='external-agent' AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM participant_templates t WHERE owner_id=$1 ORDER BY name,id`, [this.ownerId])).rows.map(modelView); }
   async createRoom(input: {repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode}): Promise<Room> {
+    await this.admission.validateBinding(this.pool,input.repositoryBindingId);
     const result = await this.pool.query<Row>('INSERT INTO rooms(owner_id,title,limits,mode,repository_binding_id) VALUES ($1,$2,$3,$4,$5) RETURNING *', [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only', input.repositoryBindingId ?? null]);
     return roomView(result.rows[0]!);
   }
@@ -98,12 +101,14 @@ export class RoomStore {
   }
   async updateRoom(id: string, patch: RoomUpdate): Promise<Room> {
     return this.transaction(async client => {
+      await admissionLock(client,this.ownerId);
       const current = await this.room(client, id, true);
+      await this.admission.validateBinding(client,patch.repositoryBindingId);
       const result = await client.query<Row>('UPDATE rooms SET title=$2,mode=$3,limits=$4,paused=$5,status=$6,repository_binding_id=$7 WHERE id=$1 RETURNING *',
         [id, patch.title ?? current.title, patch.mode ?? current.mode, JSON.stringify(patch.limits ?? current.limits), patch.paused ?? current.paused, patch.status ?? current.status, patch.repositoryBindingId === undefined ? current.repository_binding_id : patch.repositoryBindingId]);
       if (patch.repositoryBindingId !== undefined && patch.repositoryBindingId !== current.repository_binding_id) {
         const active = await client.query("SELECT id FROM runs WHERE room_id=$1 AND status IN ('running','queued')", [id]);
-        if (active.rowCount) throw new DomainError('room_busy', 409);
+        if (active.rowCount || (await client.query('SELECT 1 FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL',[id])).rowCount || (await client.query("SELECT 1 FROM tasks WHERE room_id=$1 AND active AND state IN ('waiting','running')",[id])).rowCount) throw new DomainError('room_busy', 409);
         await client.query('DELETE FROM native_sessions WHERE room_id=$1', [id]);
       }
       if (patch.limits) {
@@ -335,21 +340,26 @@ export class RoomStore {
     if (!remote) return null;
     return this.transaction(async client => {
       if (remote) {
-        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`claim:${remote.runnerId}`]);
+        await admissionLock(client,this.ownerId);
         const prior = (await client.query<Row>('SELECT * FROM runs WHERE runner_id=$1 AND claim_request_id=$2', [remote.runnerId, remote.requestId])).rows[0];
         if (prior) return prior.status === 'running' && (prior.lease_expires_at as Date).getTime()>Date.now() ? this.claimed(client, prior) : null;
-        if ((await client.query("SELECT id FROM runs WHERE runner_id=$1 AND status='running'", [remote.runnerId])).rowCount) return null;
+
       }
-      let room = (await client.query<Row>(`SELECT r.* FROM rooms r WHERE r.owner_id=$1 AND r.status='active' AND NOT r.paused
+      const visited:string[]=[];
+      const runner=(await client.query<Row>("SELECT * FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'",[remote.runnerId,this.ownerId])).rows[0];
+      if(!runner)return null;
+      for(let scan=0;scan<100;scan++) {
+      let room = (await client.query<Row>(`SELECT r.* FROM rooms r WHERE NOT (r.id=ANY($4::uuid[])) AND r.owner_id=$1 AND r.status='active' AND NOT r.paused
         AND EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))
         AND NOT EXISTS (SELECT 1 FROM runs a WHERE a.room_id=r.id AND a.status='running')
         AND EXISTS (SELECT 1 FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id
           WHERE q.id=(SELECT first.id FROM runs first WHERE first.room_id=r.id AND first.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=first.chain_id AND root.chain_state->>'status' IN ('paused','stopped')) ORDER BY first.queue_seq LIMIT 1)
           AND t.adapter='external-agent' AND t.execution_target=$2 AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM runners runner WHERE runner.id=$3 AND runner.owner_id=$1 AND runner.status='active' AND runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))))
-        ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`, [this.ownerId, remote ? `runner:${remote.runnerId}` : 'server', remote?.runnerId ?? null])).rows[0];
+        ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`, [this.ownerId, remote ? `runner:${remote.runnerId}` : 'server', remote?.runnerId ?? null,visited])).rows[0];
       let admittedTask=false;
-      if (!room) {room = await this.tasks.admit(client,remote.runnerId) ?? undefined;admittedTask=Boolean(room);}
+      if (!room) {room = await this.tasks.admit(client,remote.runnerId,visited) ?? undefined;admittedTask=Boolean(room);}
       if (!room) return null;
+      visited.push(String(room.id));
       await this.room(client,String(room.id),true);
       // Recheck after acquiring the room lock: READ COMMITTED subqueries can use
       // a snapshot taken before a competing claimant committed.
@@ -360,6 +370,12 @@ export class RoomStore {
       const model = (await client.query<Row>('SELECT * FROM participant_templates WHERE id=$1', [participant.template_id])).rows[0]!;
       if (model.adapter !== 'external-agent' || model.execution_target !== `runner:${remote.runnerId}`) {if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');return null;}
       if (!(await client.query("SELECT 1 FROM runners WHERE id=$1 AND owner_id=$2 AND status='active' AND last_heartbeat>clock_timestamp()-interval '45 seconds' AND instances @> jsonb_build_array(jsonb_build_object('id',$3::text))",[remote.runnerId,this.ownerId,model.id])).rowCount) {if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');return null;}
+      const blocked=await this.admission.blocked(client,runner,String(model.id),room);
+      if(blocked){
+        if(admittedTask)await this.tasks.deferUnsupportedAdmission(client,String(queued.chain_id),blocked);
+        else if(queued.error_code!==blocked){await client.query('UPDATE runs SET error_code=$2 WHERE id=$1',[queued.id,blocked]);await this.event(client,String(queued.id),'waiting',{code:blocked});}
+        continue;
+      }
       const root = await this.chain(client, String(queued.chain_id), room);
       const supported = (await client.query<{features:string[]}>('SELECT features FROM runners WHERE id=$1',[remote.runnerId])).rows[0]!.features.includes('execution-timing');
       if (!supported && (root.state.limits.maxRunSeconds > 600 || root.state.limits.maxChainSeconds > 3600)) {
@@ -412,10 +428,13 @@ export class RoomStore {
         root.state.status='stopped';root.state.reason='start_window_expired';await this.saveChain(client,root.id,root.state);return null;
       }
       const result = await client.query<Row>(`UPDATE runs SET status='running',error_code=NULL,deadline_reason=$11,fencing_token=fencing_token+1,lease_expires_at=now()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=now(),reserved_cost_usd=$6,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_features=(SELECT features FROM runners WHERE id=$7),runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id),remainingSeconds <= root.state.limits.maxRunSeconds ? (family.remainingSeconds <= remainingSeconds ? 'task_family_duration_limit' : 'chain_duration_limit') : 'run_timeout']);
+      await this.admission.allocate(client,String(queued.id),remote.runnerId,String(model.id),room);
       await client.query('UPDATE rooms SET summary=$2,summary_upto_seq=$3 WHERE id=$1', [room.id, context.summary ? JSON.stringify(context.summary) : null, context.summary ? context.uptoSeq : null]);
       root.state.invocations++; await this.saveChain(client, root.id, root.state);
       await this.event(client, String(queued.id), 'running', {contextFromSeq: context.fromSeq, contextUptoSeq: context.uptoSeq});
       return {run: runView(result.rows[0]!), fence: Number(result.rows[0]!.fencing_token), limits, model: modelView(model), handle: String(participant.handle), context, collaborative: root.state.mode === 'collaborative' && room.mode === 'collaborative'};
+      }
+      return null;
     });
   }
   async claimed(client: Pool | PoolClient, row: Row): Promise<ClaimedRun> {
@@ -435,6 +454,7 @@ export class RoomStore {
   }
   async recoverExpired(): Promise<number> {
     return this.transaction(async client => {
+      await admissionLock(client,this.ownerId);
       const expiredRooms = await client.query<{id: string}>(`SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND EXISTS (SELECT 1 FROM runs a WHERE a.room_id=r.id AND a.status='running' AND a.lease_expires_at<=now()) FOR UPDATE OF r SKIP LOCKED`, [this.ownerId]);
       let count = 0;
       for (const room of expiredRooms.rows) {
@@ -443,6 +463,9 @@ export class RoomStore {
         for (const run of expired.rows) {
           count++;
           const code=expiredReason(run);
+          // An in-flight pre-D2 run may not yet have an allocation. Preserve it on upgrade.
+          if(run.runner_id)await client.query(`INSERT INTO execution_allocations(owner_id,run_id,room_id,runner_id,instance_id,repository_binding_id,created_at)
+            SELECT r.owner_id,q.id,r.id,q.runner_id,p.template_id,b.id,coalesce(q.started_at,q.created_at) FROM runs q JOIN rooms r ON r.id=q.room_id JOIN room_participants p ON p.id=q.participant_id LEFT JOIN repository_bindings b ON b.id=r.repository_binding_id AND b.owner_id=r.owner_id WHERE q.id=$1 ON CONFLICT(run_id) DO NOTHING`,[run.id]);
           await client.query("UPDATE runs SET status='interrupted',error_code=$2,finished_at=now() WHERE id=$1",[run.id,code]);
           await client.query('DELETE FROM native_sessions WHERE participant_id=$1', [run.participant_id]);
           await this.event(client, String(run.id), 'interrupted', {code});
@@ -468,6 +491,8 @@ export class RoomStore {
         if (current.status !== 'running' || current.lease_valid !== true) throw new DomainError('stale_lease',409);
         if (outcome.status === 'succeeded' && (!outcome.text || outcome.text.length > 65536)) throw new DomainError('invalid_result');
         await client.query('UPDATE runs SET completion_hash=$2 WHERE id=$1', [claim.run.id, remote.hash]);
+        if(!(current.runner_features as string[]).includes('concurrent-execution') || remote.completion.quiescent===true)
+          await client.query("UPDATE execution_allocations SET released_at=now(),resolution='connector_terminal_acknowledgement' WHERE run_id=$1 AND released_at IS NULL",[claim.run.id]);
         const ids = remote.completion.attachmentIds;
         if (ids.length !== new Set(ids).size || (ids.length && (await client.query("SELECT id FROM attachments WHERE id=ANY($1::uuid[]) AND run_id=$2 AND state='ready' AND direction='out' AND message_id IS NULL AND owner_id=$3", [ids, claim.run.id, this.ownerId])).rowCount !== ids.length)) throw new DomainError('invalid_run_files');
         const prior = (await client.query<Row>('SELECT * FROM native_sessions WHERE participant_id=$1 AND runner_id=$2', [claim.run.participantId, remote.runnerId])).rows[0];

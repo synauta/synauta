@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import {afterEach, beforeEach, expect, it} from 'vitest';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -175,4 +175,59 @@ it('queues immutable explicitly supplied artifact bytes and rejects paths, inval
   const result=tools.finish();expect(result.files).toHaveLength(8);expect(result.files[0]!.bytes.toString()).toBe('# Report');expect((await send()).status).toBe(409);
   tools.begin({...w,features:[]});expect((await send()).status).toBe(400);
  }finally{await tools.close();}
+});
+
+it('isolates three room processes, permission attribution and cancellation without stopping the other rooms',async()=>{
+  await executor.close();config.agents[0]!.verifiedParallelRuns=3;config.agents[0]!.verifiedAgent={name:'synthetic-harness',version:'1'};
+  const identities:Array<{agent:string;room:string;runId:string}|undefined>=[];
+  const decisions:Array<(value:Awaited<ReturnType<PermissionHandler>>)=>void>=[];
+  executor=new AcpExecutor(config,serializePermissions(async(_request,_signal,identity)=>{identities.push(identity);return new Promise(resolve=>decisions.push(resolve));}));await executor.start();
+  const a=work('fixture:wait'),b=work('fixture:permission'),c=work('fixture:permission');
+  a.context.roomTitle='Room A';b.context.roomTitle='Room B';c.context.roomTitle='Room C';
+  const abort=new AbortController(),outputs=[[],[],[]] as string[][];
+  const pa=executor.execute(a,abort.signal,async text=>{outputs[0]!.push(text);},noFiles);
+  const rejected=expect(pa).rejects.toThrow('ACP turn failed');
+  const pb=executor.execute(b,new AbortController().signal,async text=>{outputs[1]!.push(text);},noFiles);
+  const pc=executor.execute(c,new AbortController().signal,async text=>{outputs[2]!.push(text);},noFiles);
+  await expect.poll(async()=>(await events()).filter(e=>e.type==='prompt').length).toBe(3);
+  await expect.poll(()=>identities.length).toBe(1);abort.abort();await rejected;expect(executor.quiescent(a)).toBe(true);
+  decisions[0]!({outcome:{outcome:'cancelled'}});await expect.poll(()=>identities.length).toBe(2);decisions[1]!({outcome:{outcome:'cancelled'}});
+  const results=await Promise.all([pb,pc]);expect(results.map(r=>r.text)).toEqual(['Not approved','Not approved']);
+  expect(identities.map(i=>i?.room).sort()).toEqual(['Room B','Room C']);expect(new Set(identities.map(i=>i?.runId)).size).toBe(2);
+  expect(outputs).toEqual([['Waiting'],['Not approved'],['Not approved']]);
+  const sessions=(await events()).filter(e=>e.type==='session');expect(new Set(sessions.map(s=>s.sessionId)).size).toBe(3);
+});
+
+it('does not trust a concurrency attestation for a different integration version',async()=>{
+  await executor.close();config.agents[0]!.verifiedParallelRuns=5;config.agents[0]!.verifiedAgent={name:'synthetic-harness',version:'another-version'};
+  executor=new AcpExecutor(config,deny);await executor.start();expect(executor.concurrency(instance.id)).toBe(1);
+});
+
+it('rechecks verification after a room process discovers an integration upgrade',async()=>{
+  await executor.close();config.agents[0]!.verifiedParallelRuns=3;config.agents[0]!.verifiedAgent={name:'synthetic-harness',version:'1'};
+  executor=new AcpExecutor(config,deny);await executor.start();expect(executor.concurrency(instance.id)).toBe(3);
+  const old=work('fixture:wait'),controller=new AbortController();let started=false;
+  const running=executor.execute(old,controller.signal,async()=>{started=true;},noFiles);const cancelled=expect(running).rejects.toThrow('ACP turn failed');
+  await expect.poll(()=>started).toBe(true);config.agents[0]!.args.push('--next-version');
+  const next=work();await expect(executor.execute(next,new AbortController().signal,async()=>{},noFiles)).rejects.toThrow('ACP turn failed');
+  expect(executor.concurrency(instance.id)).toBe(1);expect((await events()).filter(e=>e.type==='prompt')).toHaveLength(1);
+  expect(executor.quiescent(next)).toBe(true);controller.abort();await cancelled;
+});
+
+it('shares shutdown confirmation between connector shutdown and the cancelled turn',async()=>{
+  const w=work('fixture:wait'),controller=new AbortController();let started=false;
+  const run=executor.execute(w,controller.signal,async()=>{started=true;},noFiles),rejected=expect(run).rejects.toThrow('ACP turn failed');
+  await expect.poll(()=>started).toBe(true);controller.abort();await Promise.all([executor.close(),rejected]);expect(executor.quiescent(w)).toBe(true);
+});
+
+it('keeps a private mapping revision stable across restart, changes it for a new path, and leaves check mode read-only',async()=>{
+  await executor.close();
+  const id=randomUUID();config.agents[0]!.repositoryBindings=[{id,name:'Fixture checkout',cwd:root}];
+  executor=new AcpExecutor(config,deny);await executor.start();const first=executor.repositoryMappingRevision();await executor.close();
+  executor=new AcpExecutor(config,deny);await executor.start();expect(executor.repositoryMappingRevision()).toBe(first);await executor.close();
+  const file=join(config.connection.stateDirectory,'repository-mappings.json'),prior=await readFile(file,'utf8');
+  const next=join(root,'other-checkout');await mkdir(next);config.agents[0]!.repositoryBindings![0]!.cwd=next;
+  executor=new AcpExecutor(config,deny);await executor.start(false);expect(await readFile(file,'utf8')).toBe(prior);await executor.close();
+  executor=new AcpExecutor(config,deny);await executor.start();expect(executor.repositoryMappingRevision()).not.toBe(first);
+  expect(executor.repositoryBindings()).toEqual([{id,name:'Fixture checkout'}]);
 });

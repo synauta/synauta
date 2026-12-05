@@ -29,12 +29,10 @@ export async function runAcp(file: string, check = false) {
   process.once('SIGINT', stop); process.once('SIGTERM', stop); process.once('SIGHUP', stop);
   try {
     if (lock) await writeFile(join(lock, 'process.json'), JSON.stringify({pid: process.pid, startedAt: new Date().toISOString()}), {flag: 'wx', mode: 0o600});
-    await executor.start();
+    await executor.start(!check);
     if (stopped) return;
     if (check) {console.info(JSON.stringify(executor.reports(), null, 2)); return;}
-    await client.register();
-    if (stopped) return;
-    console.info('ACP agents connected. Keep this terminal open for agent permission requests. Press Ctrl+C to disconnect.');
+    console.info('ACP programs ready. Connecting to Synauta. Keep this terminal open for agent permission requests. Press Ctrl+C to disconnect.');
     await client.run();
   } finally {
     client.stop(); await executor.close();

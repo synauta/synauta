@@ -299,8 +299,8 @@ export class TaskStore {
     });
   }
   /** Fallback admission only: existing runnable FIFO heads always take precedence. */
-  async admit(c: PoolClient, runnerId: string) {
-    const room=(await c.query<Row>(`SELECT r.* FROM rooms r WHERE r.owner_id=$1 AND r.status='active' AND NOT r.paused AND ${idleSql} AND EXISTS (SELECT 1 FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE task.room_id=r.id AND task.state='waiting' AND task.active AND task.start_by>clock_timestamp() AND task.due_at<=clock_timestamp() AND ${allTargetsOnlineSql} AND t.execution_target=$2 AND ${advertisedSql}) ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,[this.store.ownerId,`runner:${runnerId}`,runnerId])).rows[0];
+  async admit(c: PoolClient, runnerId: string, excluded:string[] = []) {
+    const room=(await c.query<Row>(`SELECT r.* FROM rooms r WHERE NOT (r.id=ANY($4::uuid[])) AND r.owner_id=$1 AND r.status='active' AND NOT r.paused AND ${idleSql} AND EXISTS (SELECT 1 FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE task.room_id=r.id AND task.state='waiting' AND task.active AND task.start_by>clock_timestamp() AND task.due_at<=clock_timestamp() AND ${allTargetsOnlineSql} AND t.execution_target=$2 AND ${advertisedSql}) ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,[this.store.ownerId,`runner:${runnerId}`,runnerId,excluded])).rows[0];
     if(!room) return null;
     const id=String(room.id);await this.store.room(c,id,true);await this.reconcile(c,id);
     if(!(await c.query(`SELECT id FROM rooms r WHERE r.id=$1 AND NOT r.paused AND r.status='active' AND ${idleSql}`,[id])).rowCount) return null;
@@ -317,11 +317,11 @@ export class TaskStore {
     await c.query('INSERT INTO task_attempts(task_id,chain_id,root_run_id) VALUES ($1,$2,$3)',[task.id,chain,run.id]);
     await this.change(c,task,'running',null,true);return this.store.room(c,id);
   }
-  async deferUnsupportedAdmission(c:PoolClient,chainId:string) {
+  async deferUnsupportedAdmission(c:PoolClient,chainId:string,reason='runner_upgrade_required') {
     const attempt=(await c.query<{task_id:string}>('SELECT task_id FROM task_attempts WHERE chain_id=$1',[chainId])).rows[0]!;
     await c.query('ROLLBACK TO SAVEPOINT task_admission');
     const row=(await c.query<Row>('SELECT * FROM tasks WHERE id=$1',[attempt.task_id])).rows[0]!;
-    await this.change(c,row,'waiting','runner_upgrade_required',true);
+    await this.change(c,row,'waiting',reason,true);
   }
   async attachReferences(c: PoolClient, trigger: Message): Promise<Message> {
     const task=(await c.query<Row>('SELECT t.request FROM tasks t JOIN task_attempts a ON a.task_id=t.id JOIN runs q ON q.id=a.root_run_id WHERE q.trigger_message_id=$1',[trigger.id])).rows[0];
@@ -345,7 +345,7 @@ export class TaskStore {
       WHEN NOT (${allTargetsOnlineSql}) THEN 'agent_offline'
       WHEN r.paused THEN 'room_paused'
       WHEN task.reason='runner_upgrade_required' AND NOT (coalesce(runner.features,'[]'::jsonb) ? 'execution-timing') AND ((r.limits->>'maxRunSeconds')::numeric>600 OR (r.limits->>'maxChainSeconds')::numeric>3600) THEN 'runner_upgrade_required'
-      WHEN NOT (${idleSql}) THEN 'room_busy' ELSE 'waiting_for_agent_claim' END AS reason
+      WHEN NOT (${idleSql}) THEN 'room_busy' WHEN task.reason IN ('waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
       FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target
       WHERE task.id=ANY($1::uuid[]) AND task.owner_id=$2`,[waiting,this.store.ownerId])).rows : [];
     return rows.map(row=>taskView({...row,reason:reasons.find(r=>r.id===row.id)?.reason ?? row.reason}));

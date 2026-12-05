@@ -4,10 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 import {runnerCompatibility, UPGRADE_GUIDE} from '@synauta/contracts';
 import type { Model, RunnerInfo } from '@synauta/contracts';
 import { api, errorText } from './api.js';
+import {CapacitySettings,HoldSummary,RepositorySettings} from './concurrency.js';
 import { ConnectorInstall } from './connector-install.js';
 import { agentStatus, connectionAgents } from './agent-directory-state.js';
 
-export function RunnerSettings({ changed, connect }: { changed: () => Promise<void>; connect: () => void }) {
+export function RunnerSettings({ changed, connect,openRun }: { changed: () => Promise<void>; connect: () => void;openRun?:(id:string)=>void }) {
   const [connections, setConnections] = useState<RunnerInfo[]>([]);
   const [agents, setAgents] = useState<Model[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -59,6 +60,8 @@ export function RunnerSettings({ changed, connect }: { changed: () => Promise<vo
       </div>
       <p className="small-note">{members.length} registered {members.length===1?'agent':'agents'} through this connection</p>
       {members.length ? <ul className="connection-agent-list">{members.map(agent=><li key={agent.id}><strong>{agent.name}</strong><span>{agentStatus(agent,connections)}</span></li>)}</ul> : <p>No agents registered through this connection yet.</p>}
+      <CapacitySettings connection={connection} save={async policy=>{await api(`/v1/runners/${connection.id}/capacity`,'PATCH',policy);await refresh();}}/>
+      {connection.holds?.map(hold=><HoldSummary key={hold.id} hold={hold} {...openRun?{openRun}:{}}/>)}
       {connection.status === 'active' && <>
         {!connection.online && <p className="small-note">Run the saved reconnect command on this computer. You do not need to pair it again.</p>}
         <div><button disabled={busy} onClick={() => { if (window.confirm('Disconnect '+connection.name+'? All agents using this connection will stop receiving room work, and pending replies will be cancelled.')) void action(async () => { await api(`/v1/runners/${connection.id}/revoke`, 'POST', {}); }); }}>Disconnect</button></div>
@@ -89,6 +92,7 @@ export function RunnerSettings({ changed, connect }: { changed: () => Promise<vo
       <button disabled={busy || !connectionId}>Register existing agent</button>
     </form>
     </details>
+    <RepositorySettings changed={changed}/>
     {error && <p className="error" role="alert">{error}</p>}
     {refreshError && <p className="error" role="alert">{refreshError}</p>}
   </div>;
