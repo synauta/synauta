@@ -36,6 +36,23 @@ it('loads OAuth credentials only from a separate private file and fails closed f
   expect(() => loadLoginConfig(file, 'https://rooms.example.invalid')).toThrow('Login configuration unavailable or invalid');
 });
 
+it('keeps trial administration optional and requires a separate service credential and matching realm',async()=>{
+  const {loadLoginConfig}=await import('../../src/auth-config.js');
+  const dir=await mkdtemp(join(tmpdir(),'synauta-trial-config-'));dirs.push(dir);
+  const file=join(dir,'auth.json');
+  await writeFile(join(dir,'client-secret'),'synthetic-oidc-client-secret');
+  await writeFile(join(dir,'service-secret'),'synthetic-service-client-secret');
+  const oidc={issuer:'https://auth.example.invalid/realms/synauta',clientId:'synauta-web',clientSecretFile:'client-secret',bootstrapSubject:'verified-owner-subject'};
+  const trialAccess={serverUrl:'https://identity.example.invalid',realm:'synauta',serviceClientId:'synauta-trial-access',serviceClientSecretFile:'service-secret',targetClientUuid:'00000000-0000-4000-8000-000000000001'};
+  const load=async(patch:Record<string,unknown>)=>{await writeFile(file,JSON.stringify({oidc:{...oidc,trialAccess:{...trialAccess,...patch}}}));return()=>loadLoginConfig(file,'https://rooms.example.invalid');};
+  expect((await load({}))().oidc?.trialAccess).toMatchObject({serviceClientSecret:'synthetic-service-client-secret'});
+  for(const patch of [{realm:'other'},{serverUrl:'http://identity.example.invalid'},{serverUrl:'https://identity.example.invalid/admin'},{serverUrl:'https://user:secret@identity.example.invalid'},{serviceClientId:'synauta-web'},{serviceClientSecretFile:'missing'},{targetClientUuid:'not-a-uuid'}])expect(await load(patch)).toThrow('Login configuration unavailable or invalid');
+  const config=(await load({serverUrl:'http://identity.example.invalid',allowInsecureHttp:true}))();
+  expect(config.oidc?.trialAccess?.serverUrl).toBe('http://identity.example.invalid');
+  expect(config.oidc?.trialAccess).not.toHaveProperty('serviceClientSecretFile');
+  expect(config.oidc?.trialAccess).not.toHaveProperty('allowInsecureHttp');
+});
+
 it('validates OIDC configuration and reads the application secret separately from provider credentials', async () => {
   const {loadLoginConfig} = await import('../../src/auth-config.js');
   const dir = await mkdtemp(join(tmpdir(), 'synauta-oidc-config-')); dirs.push(dir);

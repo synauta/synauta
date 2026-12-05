@@ -39,7 +39,7 @@ async function githubJSON(url: string, init: RequestInit, fetcher: typeof fetch)
 
 export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginConfig, fetcher: typeof fetch = fetch, resolveIdentity?: IdentityResolver) {
   const oidc = config.oidc && resolveIdentity ? new OidcLogin(config.oidc, auth.origin, fetcher) : undefined;
-  const sessionView = (s: {csrf: string; exp: number}) => ({csrf: s.csrf, expiresAt: s.exp,
+  const sessionView = (s: {csrf: string; exp: number; ownerId?:string}) => ({csrf: s.csrf, expiresAt: s.exp,
     ...(oidc && config.oidc?.accountUrl ? {accountUrl: config.oidc.accountUrl} : {})});
   const flows = new Map<string, Flow>();
   const ownerRate = new RateLimit(120);

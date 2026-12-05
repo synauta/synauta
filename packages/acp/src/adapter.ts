@@ -77,7 +77,7 @@ export class AcpExecutor implements Executor {
       .onRequest('session/request_permission', async ({params}) => {
         const active = state?.active;
         if (!active || active.sessionId !== params.sessionId || active.signal.aborted) return {outcome: {outcome: 'cancelled'}};
-        await active.report({state:'awaiting_permission',summary:'Waiting for permission in the agent’s own terminal.'});
+        await active.report({state:'awaiting_permission',summary:'Approval needed. Open the terminal running synauta acp connect on your agent computer.'});
         const response = await this.permission(params, active.signal,active.identity);
         if (active.signal.aborted || state?.active !== active) return {outcome: {outcome: 'cancelled'}};
         const outcome = response.outcome;

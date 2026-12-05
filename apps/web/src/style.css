@@ -63,6 +63,18 @@
 .tasks-panel .task-participant:has(input:disabled){color:var(--muted);cursor:not-allowed}
 .tasks-panel fieldset{min-width:0}
 
+.trial-access {display:grid;gap:1rem;padding:1.5rem;}
+.trial-search {display:flex;align-items:end;gap:.5rem;flex-wrap:wrap;}
+.trial-search label {flex:1 1 16rem;min-width:0;}
+.trial-users {list-style:none;padding:0;margin:0;}
+.trial-users li {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1rem;padding:1rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere;}
+.trial-users li>div:first-child {min-width:0;}
+.trial-users small,.trial-users details {color:var(--muted);font-size:.85rem;}
+.trial-actions {display:flex;flex-direction:column;align-items:end;gap:.5rem;flex-shrink:0;}
+.trial-confirm {grid-column:1 / -1;padding:1rem;border:1px solid var(--line);border-radius:12px;background:#f7f9fb;overflow-wrap:anywhere;}
+.trial-pagination {display:flex;align-items:center;justify-content:space-between;gap:1rem;}
+.platform-console{min-height:100dvh;background:#f5f8f9;overflow:auto;height:100dvh}.console-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1.25rem 2rem;background:var(--ink);color:white}.console-brand{display:flex;align-items:center;gap:.7rem;color:white;text-decoration:none;font-weight:700}.console-brand img{width:30px;height:30px}.console-brand span{font-size:.85rem;font-weight:400;border-left:1px solid #647781;padding-left:.7rem;color:#d1dce0}.console-content{max-width:1000px;margin:0 auto;padding:2.5rem 1.5rem}.console-title{margin-bottom:2rem}.console-title h1{font-size:2rem;letter-spacing:-.04em;margin:.5rem 0}.console-title p{color:var(--muted)}.console-content .trial-access{background:white;border:1px solid var(--line);border-radius:16px}.console-login{max-width:480px;margin:3rem auto;padding:2rem;background:white;border:1px solid var(--line);border-radius:16px}.console-footer{max-width:1000px;margin:0 auto;padding:0 1.5rem 2rem;color:var(--muted);font-size:.8rem}@media(max-width:600px){.console-header{padding:1rem}.console-brand{flex-wrap:wrap;gap:.4rem}.console-brand span{width:100%;border:0;padding-left:0}.console-content{padding:1.5rem 1rem}.console-content .trial-access{padding:1rem}.console-login{padding:1rem;margin:1rem 0}}
+@media(max-width:600px){.trial-users li{grid-template-columns:minmax(0,1fr)}.trial-actions{align-items:start;flex-direction:row;flex-wrap:wrap}.trial-search button{flex:1;}}
 /* Version visibility is separate from connection availability. */
 .version-notices{grid-column:1/-1;position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);z-index:30;width:min(42rem,calc(100% - 2rem))}
 .version-notices:empty{display:none}.version-notices .notice{background:#fff;border:1px solid #c7dedb;box-shadow:0 4px 24px #162c3620;padding:1rem;border-radius:12px;margin-top:.5rem}.version-notices a{margin-inline:.4rem}

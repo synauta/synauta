@@ -7,11 +7,11 @@ import { api, ApiError, errorText } from './api.js';
 export type Session = {csrf: string; expiresAt: number; accountUrl?: string};
 type Methods = {github: boolean; google?: boolean; ownerKey: boolean};
 const authError = (e: unknown) => e instanceof ApiError ? errorText(e) : 'Sign-in was cancelled or could not be completed. Please try again.';
-export function Login({onLogin}: {onLogin: (session: Session) => void}) {
+export function Login({onLogin,accessRequiredMessage}: {onLogin: (session: Session) => void;accessRequiredMessage?:string}) {
   const [methods, setMethods] = useState<Methods | null>(null);
   const [token, setToken] = useState(''); const [busy, setBusy] = useState(false);
   const loginResult = new URLSearchParams(window.location.search).get('login');
-  const [error, setError] = useState(loginResult === 'failed' ? 'Sign-in failed. Check your account and try again.' : loginResult === 'access_required' ? 'Your account does not have access yet. Ask the service operator for an invitation, then sign in again.' : '');
+  const [error, setError] = useState(loginResult === 'failed' ? 'Sign-in failed. Check your account and try again.' : loginResult === 'access_required' ? accessRequiredMessage ?? 'Your identity was verified, but access to this Synauta service has not been approved. Ask the service operator to approve your account, then sign in again.' : '');
   useEffect(() => { void api<Methods>('/auth/methods').then(setMethods).catch(e => setError(errorText(e))); }, []);
   async function run(work: () => Promise<void>) { setBusy(true); setError(''); try { await work(); } catch (e) { setError(authError(e)); } finally { setBusy(false); } }
   async function submit(event: FormEvent) { event.preventDefault(); await run(async () => { onLogin(await api<Session>('/auth/login', 'POST', {token})); setToken(''); }); }
