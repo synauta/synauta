@@ -9,7 +9,7 @@ export const ChainState = z.object({
   status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(),
   mode: RoomMode, limits: RoomLimits, startedAt: z.iso.datetime(),
   followups: z.number().int().nonnegative(), invocations: z.number().int().nonnegative(),
-  costBase: z.number().nonnegative(),
+  costBase: z.number().nonnegative(), executionBase: z.number().nonnegative().default(0),
   pending: z.array(z.object({request: ReplyRequest, parentId: z.uuid(), triggerId: z.uuid()})).max(32)
 });
 export type ChainStateData = z.infer<typeof ChainState>;

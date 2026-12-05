@@ -13,6 +13,6 @@ it('falls back to unchanged registration on a legacy server without retrying an 
     const fetcher:typeof fetch=async(_input,init)=>{const body=JSON.parse(String(init?.body)) as Record<string,unknown>;calls.push(body);return body.features || body.software?new Response('{}',{status:400}):Response.json({runner:{id:randomUUID(),name:'Fixture',status:'active',online:true,lastHeartbeat:null,rotatedAt:new Date().toISOString()},instances:[]});};
     const executor:Executor={features:()=>['task-handoff'],capabilities:()=>{throw new Error('No instances');},execute:async()=>{throw new Error('Must not execute');}};
     const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:file,stateDirectory:directory,instances:[]},executor,fetcher);
-    await client.register();expect(calls).toHaveLength(3);expect(calls[0]?.features).toEqual(['task-handoff']);expect(calls[1]).not.toHaveProperty('software');expect(calls[2]).not.toHaveProperty('features');
+    await client.register();expect(calls).toHaveLength(4);expect(calls[0]?.features).toEqual(['task-handoff','execution-timing']);expect(calls[1]?.features).toEqual(['task-handoff']);expect(calls[2]).not.toHaveProperty('software');expect(calls[3]).not.toHaveProperty('features');
   }finally{await rm(directory,{recursive:true,force:true});}
 });

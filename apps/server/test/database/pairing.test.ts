@@ -114,7 +114,7 @@ it.each(['custom','hermes'] as const)('recovers lost responses and connects a pa
     expect((await stat(first.file!)).mode & 0o077).toBe(0);
     const config=loadAcpConfig(first.file!);expect(config.agents[0]).toMatchObject({command:process.execPath,args:[],cwd:root,instanceId:approved.registrations[0]!.id});
     const token=(await readFile(config.connection.credentialFile,'utf8')).trim();const id=await runners.authenticate(auth(token));
-    await runners.register(id,{protocol:'v1',instances:[{id:config.agents[0]!.instanceId,capabilities:chatCapabilities}],repositoryBindings:[]});
+    await runners.register(id,{protocol:'v1',features:['execution-timing'],instances:[{id:config.agents[0]!.instanceId,capabilities:chatCapabilities}],repositoryBindings:[]});
     expect((await store.listModels())[0]!.available).toBe(true);
     const room=await store.createRoom({title:'Paired agent room'});await store.addParticipant(room.id,{modelId:config.agents[0]!.instanceId,handle:'agent',displayName:'Existing agent',position:0});
     await store.postMessage(room.id,'@agent Hello','setup-test');const work=await runners.claim(id,randomUUID());expect(work.work?.instance.id).toBe(config.agents[0]!.instanceId);

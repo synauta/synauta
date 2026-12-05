@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { deadlineReason } from './execution.js';
 import { RUNNER_POLICY, RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary } from '@synauta/contracts';
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes } from 'node:crypto';
@@ -218,10 +219,10 @@ export class RunnerStore {
         }
         const deadline = (row.deadline_at as Date).getTime();
         const timedOut = Date.now() >= deadline;
-        if (timedOut)
+        if (timedOut && !row.cancel_requested)
           await client.query(
-            "UPDATE runs SET cancel_requested=true,error_code='run_timeout' WHERE id=$1",
-            [row.id],
+            "UPDATE runs SET cancel_requested=true,error_code=$2 WHERE id=$1",
+            [row.id, deadlineReason(row)],
           );
         if (row.cancel_requested || timedOut)
           cancellations.push(String(row.id));
@@ -272,6 +273,7 @@ export class RunnerStore {
         handle: claim.handle,
         collaborative: claim.collaborative,
         deadlineAt: iso(row.deadline_at),
+        ...((row.runner_features as string[]).includes('execution-timing') ? {deadlineReason:deadlineReason(row)} : {}),
         limits: claim.limits,
         context: claim.context,
         nativeSession: session
@@ -355,13 +357,6 @@ export class RunnerStore {
     ) {
       status = 'failed';
       code = 'output_limit_exceeded';
-    }
-    if (
-      status === 'succeeded' &&
-      Date.now() > (row.deadline_at as Date).getTime()
-    ) {
-      status = 'failed';
-      code = 'run_timeout';
     }
     await this.store.finish(
       claim,

@@ -10,6 +10,7 @@ import type { PreparedContext } from './context.js';
 import { DomainError } from './errors.js';
 import { routeHuman } from './routing.js';
 import { ChainState } from './chains.js';
+import { chainExecutionSeconds, deadlineReason, terminalExplanation, runTiming, expiredReason } from './execution.js';
 import { TaskStore } from './task-store.js';
 import type { ChainStateData } from './chains.js';
 import type { z } from '@hono/zod-openapi';
@@ -20,7 +21,7 @@ export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.n
 const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, status: r.status, paused: r.paused, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at)});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true});
 export const messageView = (r: Row): Message => MessageView.parse({...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
-export const runView = (r: Row): Run => RunView.parse({id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd)});
+export const runView = (r: Row): Run => RunView.parse({...runTiming(r),id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd)});
 export interface ClaimedRun { run: Run; fence: number; limits: Limits; model: Model; handle: string; context: PreparedContext; collaborative: boolean }
 export interface RunOutcome { status: 'succeeded' | 'failed' | 'cancelled' | 'interrupted'; text?: string; errorCode?: string; replyRequests?: z.infer<typeof ReplyRequest>[]; usage?: {inputTokens: number | null; outputTokens: number | null; costUsd: number | null} }
 
@@ -118,7 +119,7 @@ export class RoomStore {
           const costs = await this.costs(client, String(row.chain_id));
           const running = await client.query("SELECT id FROM runs WHERE chain_id=$1 AND status='running'", [row.chain_id]);
           const exceeded = root.state.followups > next.maxFollowups || root.state.invocations > next.maxInvocations ||
-            costs.spent + costs.reserved - root.state.costBase > next.maxChainCostUsd + 1e-9 || Date.now() - Date.parse(root.state.startedAt) >= next.maxChainSeconds * 1000;
+            costs.spent + costs.reserved - root.state.costBase > next.maxChainCostUsd + 1e-9 || await chainExecutionSeconds(client, String(row.chain_id)) - root.state.executionBase >= next.maxChainSeconds;
           // Already dispatched requests cannot renegotiate provider token caps or
           // deadlines. Cancel conservatively when those execution limits narrow.
           const dispatchBoundsNarrowed = running.rowCount && (next.maxInputTokens < prior.maxInputTokens || next.maxOutputTokens < prior.maxOutputTokens || next.maxRunSeconds < prior.maxRunSeconds || next.maxChainSeconds < prior.maxChainSeconds);
@@ -146,9 +147,17 @@ export class RoomStore {
     const root = (await client.query<Row>('SELECT * FROM runs WHERE chain_id=$1 AND room_id=$2 ORDER BY queue_seq LIMIT 1', [id, room.id])).rows[0];
     if (!root) throw new DomainError('chain_not_found', 404);
     let state: ChainStateData;
-    if (root.chain_state) state = ChainState.parse(root.chain_state);
+    if (root.chain_state) {
+      state = ChainState.parse(root.chain_state);
+      if (!Object.hasOwn(root.chain_state,'executionBase')) {
+        // Legacy Continue already recorded its allowance start. Preserve it
+        // instead of charging execution from earlier allowances after upgrade.
+        state.executionBase=await chainExecutionSeconds(client,id,state.startedAt);
+        await this.saveChain(client,String(root.id),state);
+      }
+    }
     else {
-      state = {status: 'active', reason: null, mode: room.mode as Mode, limits: RoomLimits.parse(room.limits), startedAt: new Date().toISOString(), followups: 0, invocations: 0, costBase: 0, pending: []};
+      state = {status: 'active', reason: null, mode: room.mode as Mode, limits: RoomLimits.parse(room.limits), startedAt: new Date().toISOString(), followups: 0, invocations: 0, costBase: 0, executionBase: 0, pending: []};
       await this.saveChain(client, String(root.id), state);
     }
     return {id: String(root.id), state};
@@ -186,9 +195,14 @@ export class RoomStore {
   async stopLocked(client: PoolClient, id: string, room: Row, reason: string) {
     const root = await this.chain(client, id, room);
     if (root.state.status === 'stopped') return;
+    const running=(await client.query<Row>("SELECT * FROM runs WHERE chain_id=$1 AND status='running' FOR UPDATE",[id])).rows[0];
+    // The first established cause wins, even if no heartbeat has observed an
+    // elapsed deadline yet. Stop must not turn a timeout into an owner action.
+    if(running?.error_code)reason=String(running.error_code);
+    else if(running?.deadline_at instanceof Date && running.deadline_at.getTime()<=Date.now())reason=deadlineReason(running);
     root.state.status = 'stopped'; root.state.reason = reason; root.state.pending = [];
     await this.saveChain(client, root.id, root.state);
-    await client.query("UPDATE runs SET cancel_requested=true,deadline_at=CASE WHEN runner_id IS NOT NULL THEN LEAST(deadline_at,now()) ELSE deadline_at END WHERE chain_id=$1 AND status='running'", [id]);
+    await client.query("UPDATE runs SET cancel_requested=true,error_code=COALESCE(error_code,$2),deadline_at=CASE WHEN runner_id IS NOT NULL THEN LEAST(deadline_at,now()) ELSE deadline_at END WHERE chain_id=$1 AND status='running'", [id, reason]);
     await this.cancelSiblings(client, id);
     await this.event(client, root.id, 'chain_stopped', {reason});
     await this.append(client, String(room.id), 'system', 'System', `Chain stopped: ${reason}. The external agent receives a cancellation request; stopping its own work is its responsibility.`, {runId: root.id});
@@ -236,7 +250,7 @@ export class RoomStore {
       if (prior.rowCount) return;
       if (room.status !== 'active' || root.state.status !== 'paused') throw new DomainError('chain_not_paused', 409);
       const costs = await this.costs(client, id);
-      root.state = {...root.state, status: 'active', reason: null, followups: 0, invocations: 0, costBase: costs.spent + costs.reserved, limits: RoomLimits.parse(room.limits), startedAt: new Date().toISOString()};
+      root.state = {...root.state, status: 'active', reason: null, followups: 0, invocations: 0, costBase: costs.spent + costs.reserved, executionBase: await chainExecutionSeconds(client, id), limits: RoomLimits.parse(room.limits), startedAt: new Date().toISOString()};
       await this.admitPending(client, room, id, root);
       const queued = await client.query("SELECT id FROM runs WHERE chain_id=$1 AND status IN ('queued','running') LIMIT 1", [id]);
       if (!queued.rowCount && !root.state.pending.length) { root.state.status = 'completed'; await this.saveChain(client, root.id, root.state); }
@@ -347,11 +361,20 @@ export class RoomStore {
       if (model.adapter !== 'external-agent' || model.execution_target !== `runner:${remote.runnerId}`) {if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');return null;}
       if (!(await client.query("SELECT 1 FROM runners WHERE id=$1 AND owner_id=$2 AND status='active' AND last_heartbeat>clock_timestamp()-interval '45 seconds' AND instances @> jsonb_build_array(jsonb_build_object('id',$3::text))",[remote.runnerId,this.ownerId,model.id])).rowCount) {if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');return null;}
       const root = await this.chain(client, String(queued.chain_id), room);
+      const supported = (await client.query<{features:string[]}>('SELECT features FROM runners WHERE id=$1',[remote.runnerId])).rows[0]!.features.includes('execution-timing');
+      if (!supported && (root.state.limits.maxRunSeconds > 600 || root.state.limits.maxChainSeconds > 3600)) {
+        if(admittedTask) await this.tasks.deferUnsupportedAdmission(client,String(queued.chain_id));
+        else if (queued.error_code !== 'runner_upgrade_required') {
+          await client.query("UPDATE runs SET error_code='runner_upgrade_required' WHERE id=$1",[queued.id]);
+          await this.event(client,String(queued.id),'waiting',{code:'runner_upgrade_required'});
+        }
+        return null;
+      }
       const costs = await this.costs(client, String(queued.chain_id));
       const estimate = model.estimated_run_cost_usd == null ? null : Number(model.estimated_run_cost_usd);
       const family=await this.tasks.familyBudget(client,String(queued.chain_id),estimate ?? 0);
       if(family.reason){await this.stopLocked(client,String(queued.chain_id),room,family.reason);return null;}
-      const remainingSeconds = Math.min(family.remainingSeconds,root.state.limits.maxChainSeconds - (Date.now() - Date.parse(root.state.startedAt)) / 1000);
+      const remainingSeconds = Math.min(family.remainingSeconds,root.state.limits.maxChainSeconds - Math.max(0, await chainExecutionSeconds(client, String(queued.chain_id)) - root.state.executionBase));
       const reason = remainingSeconds <= 0 ? 'chain_duration_limit' : root.state.invocations >= root.state.limits.maxInvocations ? 'invocation_limit' :
         costs.spent + costs.reserved - root.state.costBase + (estimate ?? 0) > root.state.limits.maxChainCostUsd + 1e-9 ? 'cost_limit' : null;
       if (reason) { await this.pauseChain(client, root, String(room.id), reason); return null; }
@@ -388,7 +411,7 @@ export class RoomStore {
         await client.query("INSERT INTO task_events(task_id,type,detail) VALUES ($1,'missed','{\"reason\":\"start_window_expired\"}')",[expiredTask.id]);
         root.state.status='stopped';root.state.reason='start_window_expired';await this.saveChain(client,root.id,root.state);return null;
       }
-      const result = await client.query<Row>(`UPDATE runs SET status='running',fencing_token=fencing_token+1,lease_expires_at=now()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=now(),reserved_cost_usd=$6,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_features=(SELECT features FROM runners WHERE id=$7),runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id)]);
+      const result = await client.query<Row>(`UPDATE runs SET status='running',error_code=NULL,deadline_reason=$11,fencing_token=fencing_token+1,lease_expires_at=now()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=now(),reserved_cost_usd=$6,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_features=(SELECT features FROM runners WHERE id=$7),runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id),remainingSeconds <= root.state.limits.maxRunSeconds ? (family.remainingSeconds <= remainingSeconds ? 'task_family_duration_limit' : 'chain_duration_limit') : 'run_timeout']);
       await client.query('UPDATE rooms SET summary=$2,summary_upto_seq=$3 WHERE id=$1', [room.id, context.summary ? JSON.stringify(context.summary) : null, context.summary ? context.uptoSeq : null]);
       root.state.invocations++; await this.saveChain(client, root.id, root.state);
       await this.event(client, String(queued.id), 'running', {contextFromSeq: context.fromSeq, contextUptoSeq: context.uptoSeq});
@@ -416,15 +439,17 @@ export class RoomStore {
       let count = 0;
       for (const room of expiredRooms.rows) {
         await this.room(client,room.id,true);
-        const expired = await client.query<Row>("UPDATE runs SET status='interrupted',error_code='lease_expired',finished_at=now() WHERE room_id=$1 AND status='running' AND lease_expires_at<=now() RETURNING *", [room.id]);
+        const expired = await client.query<Row>("SELECT * FROM runs WHERE room_id=$1 AND status='running' AND lease_expires_at<=now() FOR UPDATE", [room.id]);
         for (const run of expired.rows) {
           count++;
+          const code=expiredReason(run);
+          await client.query("UPDATE runs SET status='interrupted',error_code=$2,finished_at=now() WHERE id=$1",[run.id,code]);
           await client.query('DELETE FROM native_sessions WHERE participant_id=$1', [run.participant_id]);
-          await this.event(client, String(run.id), 'interrupted', {code: 'lease_expired'});
+          await this.event(client, String(run.id), 'interrupted', {code});
           await this.cancelSiblings(client, String(run.chain_id));
           const root = await this.chain(client, String(run.chain_id), await this.room(client, room.id));
-          root.state.status = 'stopped'; root.state.reason = 'lease_expired'; root.state.pending = []; await this.saveChain(client, root.id, root.state);
-          await this.append(client, room.id, 'system', 'System', 'Run interrupted after its lease expired. Its outcome is unknown; an explicit retry is required.', {runId: String(run.id)});
+          root.state.status = 'stopped'; root.state.reason = code; root.state.pending = []; await this.saveChain(client, root.id, root.state);
+          await this.append(client, room.id, 'system', 'System', `${code==='lease_expired'?'Connection lease expired.':terminalExplanation(code)} No terminal acknowledgement was received. The external agent outcome is unknown; check it before an explicit retry.`, {runId: String(run.id)});
         }
       }
       return count;
@@ -434,6 +459,9 @@ export class RoomStore {
     await this.transaction(async client => {
       const room = await this.room(client, claim.run.roomId, true);
       const current = (await client.query<Row>('SELECT *,lease_expires_at>now() AS lease_valid FROM runs WHERE id=$1 FOR UPDATE', [claim.run.id])).rows[0]!;
+      if (current.status === 'running' && !current.cancel_requested && current.deadline_at && Date.now() >= (current.deadline_at as Date).getTime()) {
+        outcome = {...outcome,status:'failed',errorCode:deadlineReason(current)};
+      }
       if (remote) {
         if (current.runner_id !== remote.runnerId || Number(current.fencing_token) !== claim.fence) throw new DomainError('stale_lease', 409);
         if (current.completion_hash) { if (current.completion_hash !== remote.hash) throw new DomainError('completion_conflict',409); return; }
@@ -453,20 +481,26 @@ export class RoomStore {
       if (Number(current.fencing_token) !== claim.fence || current.result_message_id) return;
       const root = await this.chain(client, claim.run.chainId, room);
       if (current.cancel_requested && current.status === 'running') {
+        const code = String(current.error_code ?? root.state.reason ?? 'server_cancelled');
+        const timedOut = ['run_timeout','chain_duration_limit','task_family_duration_limit'].includes(code);
         const result = outcome.text ? await this.append(client, claim.run.roomId, 'participant', claim.handle, outcome.text, {replyTo: claim.run.triggerMessageId, runId: claim.run.id, late: true}) :
-          await this.append(client, claim.run.roomId, 'system', 'System', 'Run cancelled by the owner.', {runId: claim.run.id});
-        await client.query("UPDATE runs SET status='cancelled',error_code=$5,usage=$2,metering=$3,result_message_id=$4,finished_at=now(),lease_expires_at=NULL WHERE id=$1", [claim.run.id, outcome.usage ? JSON.stringify(outcome.usage) : null, outcome.usage?.costUsd != null ? 'metered' : 'unmetered', result.id, root.state.reason ?? 'owner_stopped']);
-        await this.event(client, claim.run.id, outcome.text ? 'late_result' : 'cancelled');
+          await this.append(client, claim.run.roomId, 'system', 'System', terminalExplanation(code), {runId: claim.run.id});
+        await client.query("UPDATE runs SET status=$6,error_code=$5,usage=$2,metering=$3,result_message_id=$4,finished_at=now(),lease_expires_at=NULL WHERE id=$1", [claim.run.id, outcome.usage ? JSON.stringify(outcome.usage) : null, outcome.usage?.costUsd != null ? 'metered' : 'unmetered', result.id, code, timedOut ? 'failed' : 'cancelled']);
+        await this.event(client, claim.run.id, outcome.text ? 'late_result' : timedOut ? 'failed' : 'cancelled', {code});
+        await this.cancelSiblings(client,claim.run.chainId);
+        root.state.pending=[];
+        if(timedOut)await this.pauseChain(client,root,claim.run.roomId,code);
         return;
       }
       const valid = current.status === 'running' && current.lease_valid === true;
       if (!valid) {
         if (!['running', 'interrupted'].includes(String(current.status))) return;
         if (current.status === 'running') {
-          await client.query("UPDATE runs SET status='interrupted',error_code='lease_expired',finished_at=now() WHERE id=$1", [claim.run.id]);
-          await this.event(client, claim.run.id, 'interrupted', {code: 'lease_expired'});
+          const code=expiredReason(current);
+          await client.query("UPDATE runs SET status='interrupted',error_code=$2,finished_at=now() WHERE id=$1", [claim.run.id,code]);
+          await this.event(client, claim.run.id, 'interrupted', {code});
           await this.cancelSiblings(client, claim.run.chainId);
-          root.state.status = 'stopped'; root.state.reason = 'lease_expired'; root.state.pending = []; await this.saveChain(client, root.id, root.state);
+          root.state.status = 'stopped'; root.state.reason = code; root.state.pending = []; await this.saveChain(client, root.id, root.state);
         }
         if (outcome.text) {
           const late = await this.append(client, claim.run.roomId, 'participant', claim.handle, outcome.text, {replyTo: claim.run.triggerMessageId, runId: claim.run.id, late: true});
@@ -477,7 +511,7 @@ export class RoomStore {
       }
       const message = outcome.status === 'succeeded' && outcome.text ?
         await this.append(client, claim.run.roomId, 'participant', claim.handle, outcome.text, {replyTo: claim.run.triggerMessageId, runId: claim.run.id}) :
-        await this.append(client, claim.run.roomId, 'system', 'System', `Run ${outcome.status}: ${outcome.errorCode ?? 'model_unavailable'}.`, {runId: claim.run.id});
+        await this.append(client, claim.run.roomId, 'system', 'System', terminalExplanation(outcome.errorCode ?? 'model_unavailable'), {runId: claim.run.id});
       if (outcome.status==='succeeded' && remote?.completion.attachmentIds.length) await client.query('UPDATE attachments SET message_id=$2 WHERE id=ANY($1::uuid[]) AND run_id=$3 AND message_id IS NULL', [remote.completion.attachmentIds, message.id, claim.run.id]);
       await client.query('UPDATE runs SET status=$2,usage=$3,metering=$4,error_code=$5,result_message_id=$6,finished_at=now(),lease_expires_at=NULL WHERE id=$1', [claim.run.id, outcome.status, outcome.usage ? JSON.stringify(outcome.usage) : null, outcome.usage?.costUsd != null ? 'metered' : 'unmetered', outcome.errorCode ?? null, message.id]);
       if(outcome.status==='succeeded'&&remote?.completion.attachmentIds.length) {
@@ -495,7 +529,7 @@ export class RoomStore {
       if(remote?.completion.handoffs?.length && outcome.status==='succeeded' && root.state.status!=='stopped') await this.tasks.handoffs(client,{...current,chain_accepting:root.state.status==='active'&&claim.collaborative},remote.completion.handoffs,message.id,remote.completion.attachmentIds);
       const costs = await this.costs(client, claim.run.chainId);
       if (root.state.status === 'active' && costs.spent + costs.reserved - root.state.costBase > root.state.limits.maxChainCostUsd + 1e-9) await this.pauseChain(client, root, claim.run.roomId, 'cost_overrun');
-      if (root.state.status === 'active' && ['run_timeout','output_limit_exceeded','input_limit_exceeded'].includes(outcome.errorCode ?? '')) await this.pauseChain(client, root, claim.run.roomId, outcome.errorCode!);
+      if (root.state.status === 'active' && ['run_timeout','chain_duration_limit','task_family_duration_limit','output_limit_exceeded','input_limit_exceeded'].includes(outcome.errorCode ?? '')) await this.pauseChain(client, root, claim.run.roomId, outcome.errorCode!);
       if (root.state.status === 'active') {
         const pending = await client.query("SELECT id FROM runs WHERE chain_id=$1 AND status IN ('queued','running') LIMIT 1", [claim.run.chainId]);
         if (!pending.rowCount) { root.state.status = 'completed'; await this.saveChain(client, root.id, root.state); }

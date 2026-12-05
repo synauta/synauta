@@ -9,7 +9,7 @@ const recipients=(request: Pick<TaskInput,'participantId'|'participantIds'>)=>re
 type Page<T>={items:T[];nextCursor:string|null};
 type Detail={task:Task;children:Task[];parent:Task|null;attempts:{id:string;chainId:string;createdAt:string;runs:{id:string;participantId:string;status:string;errorCode:string|null}[]}[];messages:Message[];events:Event[];nextEventCursor:string|null;nextRunCursor:string|null};
 type Event={id:string;type:string;detail:Record<string,unknown>;createdAt:string;taskId?:string|null};
-const label=(v:string)=>v.replaceAll('_',' ');
+const label=(v:string)=>v==='runner_upgrade_required'?'Connector upgrade required — run synauta runner upgrade on the agent computer':v.replaceAll('_',' ');
 const date=(v:string)=>new Date(v).toLocaleString();
 const empty:TaskInput={title:'',instructions:'',expectedResult:'',participantId:'',messageIds:[],attachmentIds:[]};
 

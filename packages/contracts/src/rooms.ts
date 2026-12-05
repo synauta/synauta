@@ -13,12 +13,12 @@ export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fi
 export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true)}).openapi('Model');
 export const RoomLimits = z.strictObject({
   maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
-  maxRunSeconds: z.number().int().min(1).max(600).default(defaults.maxRunSeconds),
+  maxRunSeconds: z.number().int().min(1).max(86400).default(defaults.maxRunSeconds),
   maxInputTokens: z.number().int().min(4096).max(200000).default(defaults.maxInputTokens),
   maxOutputTokens: z.number().int().min(1).max(16000).default(defaults.maxOutputTokens),
   maxFollowups: z.number().int().min(0).max(20).default(defaults.maxFollowups),
   maxInvocations: z.number().int().min(1).max(100).default(defaults.maxInvocations),
-  maxChainSeconds: z.number().int().min(1).max(3600).default(defaults.maxChainSeconds),
+  maxChainSeconds: z.number().int().min(1).max(86400).default(defaults.maxChainSeconds),
   maxChainCostUsd: z.number().finite().min(0.000001).max(100).default(defaults.maxChainCostUsd)
 });
 export const RoomMode = z.enum(['human_only', 'collaborative']);
@@ -44,6 +44,8 @@ export const RunView = z.strictObject({
   status: ModelRunStatus, contextFromSeq: z.number().int().nullable(), contextUptoSeq: z.number().int().nullable(),
   usage: ModelUsage.nullable(), metering: z.enum(['metered', 'unmetered']), errorCode: z.string().nullable(),
   resultMessageId: EntityId.nullable(), createdAt: z.iso.datetime(), startedAt: z.iso.datetime().nullable().default(null), finishedAt: z.iso.datetime().nullable().default(null),
+  executionRemainingSeconds: z.number().nonnegative().optional(),
+  executionSeconds: z.number().nonnegative().optional(), waitingSeconds: z.number().nonnegative().optional(),
   cancelRequested: z.boolean().default(false), reservedCostUsd: z.number().nonnegative().nullable().default(null)
 }).openapi('Run');
 export const ChainView = z.strictObject({id: EntityId, roomId: EntityId, status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(), followups: z.number().int(), invocations: z.number().int(), spentUsd: z.number().nonnegative(), reservedUsd: z.number().nonnegative(), unknownCost: z.boolean(), limits: RoomLimits, startedAt: z.iso.datetime()}).openapi('Chain');

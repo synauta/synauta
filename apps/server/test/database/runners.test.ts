@@ -62,6 +62,7 @@ async function setup(fileOutput=false) {
   });
   await runners.register(runner.runner.id, {
     protocol: 'v1',
+    features: ['execution-timing'],
     instances: [{ id: instance.id, capabilities: {...caps,fileOutput} }],
     repositoryBindings: [],
   });
@@ -284,7 +285,7 @@ describe('runner protocol persisted ownership and replay protection', () => {
   });
 });
 
-it('retains the effective chain deadline across claim replay and bounds cancellation grace', async () => {
+it('excludes queue time, retains the effective deadline across claim replay and bounds cancellation grace', async () => {
   const { runner, message } = await setup();
   await pool.query(
     "UPDATE runs SET chain_state=jsonb_set(jsonb_set(chain_state,'{limits,maxChainSeconds}','60'),'{startedAt}',to_jsonb($2::text)) WHERE id=$1",
@@ -293,10 +294,10 @@ it('retains the effective chain deadline across claim replay and bounds cancella
   const requestId = randomUUID();
   const work = (await runners.claim(runner.runner.id, requestId)).work!;
   expect(work.limits.maxRunSeconds).toBeGreaterThan(0);
-  expect(work.limits.maxRunSeconds).toBeLessThan(2);
+  expect(work.limits.maxRunSeconds).toBe(60);
   const replay = (await runners.claim(runner.runner.id, requestId)).work!;
   expect(replay.deadlineAt).toBe(work.deadlineAt);
-  expect(replay.limits.maxRunSeconds).toBeLessThan(2);
+  expect(replay.limits.maxRunSeconds).toBeCloseTo(60,1);
   const fence = {
     runId: work.lease.runId,
     fencingToken: work.lease.fencingToken,
@@ -492,6 +493,7 @@ it('advances native cursors only on accepted completion and resets them after in
   });
   await runners.register(runner.runner.id, {
     protocol: 'v1',
+    features: ['execution-timing'],
     instances: [
       {
         id: instance.id,

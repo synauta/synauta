@@ -171,14 +171,12 @@ export class RunnerClient {
     };
     let data:unknown;
     const withFeatures={...registration,...(features.length?{features}:{})};
-    try {data=await this.retry('/v1/runners/register',{...withFeatures,software:this.software});}
-    catch(error) {
-      if(!(error instanceof ProtocolError) || error.status!==400)throw error;
-      try {data=await this.retry('/v1/runners/register',withFeatures);}
-      catch(legacyError) {
-        if(!features.length || !(legacyError instanceof ProtocolError) || legacyError.status!==400)throw legacyError;
-        data=await this.retry('/v1/runners/register',registration);
-      }
+    const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
+    // Negotiate only schema incompatibility. Never hide authentication or policy errors.
+    const variants=[modern,{...withFeatures,software:this.software},withFeatures,registration];
+    for(let i=0;i<variants.length;i++) {
+      try {data=await this.retry('/v1/runners/register',variants[i]);break;}
+      catch(error) {if(!(error instanceof ProtocolError) || error.status!==400 || i===variants.length-1)throw error;}
     }
     const response=RunnerRegistered.parse(data);
     this.runnerId = response.runner.id;
@@ -194,7 +192,7 @@ export class RunnerClient {
   stop() {
     this.stopping = true;
     this.lifecycle.abort();
-    this.active?.abort();
+    this.active?.abort('runner_stopped');
   }
   async recover() {
     await mkdir(this.config.stateDirectory, { recursive: true, mode: 0o700 });
@@ -243,8 +241,8 @@ export class RunnerClient {
     const work = reply.work;
     const controller = new AbortController();
     this.active = controller;
-    if (this.stopping || reply.cancellations.includes(work.lease.runId))
-      controller.abort();
+    if (this.stopping) controller.abort('runner_stopped');
+    else if (reply.cancellations.includes(work.lease.runId)) controller.abort('server_cancelled');
     let sequence = 0;
     let completion: Completion;
     let heartbeatBusy = false;
@@ -254,7 +252,7 @@ export class RunnerClient {
     };
     const apply = (response: unknown) => {
       const control = RunnerControl.parse(response);
-      if (control.cancellations.includes(work.lease.runId)) controller.abort();
+      if (control.cancellations.includes(work.lease.runId)) controller.abort('server_cancelled');
     };
     const heartbeat = setInterval(() => {
       if (heartbeatBusy) return;
@@ -265,13 +263,13 @@ export class RunnerClient {
         leases: [fences],
       })
         .then(apply)
-        .catch(() => controller.abort())
+        .catch(() => controller.abort('connection_lost'))
         .finally(() => {
           heartbeatBusy = false;
         });
     }, 15000);
     const timeout = setTimeout(
-      () => controller.abort(),
+      () => controller.abort(work.deadlineReason ?? 'run_timeout'),
       Math.max(1, Date.parse(work.deadlineAt) - Date.now()),
     );
     let eventQueue=Promise.resolve(),eventsUnavailable=false;let reportCount=0;
@@ -281,7 +279,7 @@ export class RunnerClient {
         try {apply(await this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:++sequence,event:value},controller.signal));}
         catch(error){if(value.type!=='work_status')throw error;eventsUnavailable=true;}
       });
-      eventQueue=next;void next.catch(()=>controller.abort());return next;
+      eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next;
     };
     let pendingDelta = '';
     let lastDelta = 0;
@@ -346,10 +344,8 @@ export class RunnerClient {
     } catch {
       completion = CompletePost.parse({
         ...fences,
-        status: controller.signal.aborted ? 'cancelled' : 'failed',
-        errorCode: controller.signal.aborted
-          ? 'runner_cancelled'
-          : 'adapter_failed',
+        status: controller.signal.aborted && ['runner_stopped','server_cancelled'].includes(String(controller.signal.reason)) ? 'cancelled' : 'failed',
+        errorCode: controller.signal.aborted ? String(controller.signal.reason) : 'adapter_failed',
       });
     } finally {
       clearInterval(heartbeat);

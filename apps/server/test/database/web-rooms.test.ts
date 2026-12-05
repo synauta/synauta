@@ -146,14 +146,14 @@ describe('Web room controls and bounded collaboration', () => {
     expect(await store.claim()).toBeNull();
     expect((await store.listChains(second.room.id))[0]).toMatchObject({status: 'paused', reason: 'cost_overrun', spentUsd: 1.5});
   });
-  it('pauses dispatch without discarding queued work, and enforces chain elapsed time', async () => {
+  it('pauses dispatch without discarding queued work, and enforces cumulative chain execution time', async () => {
     const {room} = await setup({maxChainSeconds: 1});
     const accepted = await store.postMessage(room.id, '@all Begin', 'pause');
     const first = (await store.claim())!;
     await store.updateRoom(room.id, {paused: true});
     await store.finish(first, {status: 'succeeded', text: 'Current turn finishes'});
     expect(await store.claim()).toBeNull();
-    await pool.query("UPDATE runs SET chain_state=jsonb_set(chain_state,'{startedAt}',to_jsonb(to_char(now()-interval '3 seconds','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))) WHERE id=$1", [accepted.runs[0]!.id]);
+    await pool.query("UPDATE runs SET started_at=finished_at-interval '3 seconds' WHERE id=$1", [accepted.runs[0]!.id]);
     await store.updateRoom(room.id, {paused: false});
     expect(await store.claim()).toBeNull();
     expect((await store.listChains(room.id))[0]?.reason).toBe('chain_duration_limit');
