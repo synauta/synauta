@@ -3,7 +3,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { ArtifactRequest, HandoffRequest, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
+import { ArtifactRequest, CouncilDecisionRequest, HandoffRequest, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
 import { fileURLToPath } from 'node:url';
 
 export async function serveRoomTools() {
@@ -23,6 +23,14 @@ export async function serveRoomTools() {
     } catch { return {content: [{type: 'text', text: 'Room connection unavailable.'}], isError: true}; }
   });
   const features=WorkFeatures.parse(JSON.parse(process.env.SYNAUTA_ROOM_FEATURES ?? '[]'));
+  if(features.includes('governance-decisions'))server.registerTool('propose_decision',{
+    description:'Propose a structured decision for the current Council. The server classifies its level and records it after your successful reply. This never grants permission for external actions.',
+    inputSchema:{...CouncilDecisionRequest.shape,turnId:z.uuid()},
+  },async input=>{
+    try {const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'propose_decision'})});
+      return {content:[{type:'text',text:response.ok?'Decision queued for validation after this turn. It is not approval to execute.':'Decision unavailable for this turn.'}],isError:!response.ok};
+    }catch{return {content:[{type:'text',text:'Room connection unavailable.'}],isError:true};}
+  });
   if(features.includes('task-handoff'))server.registerTool('handoff_task', {
     description:'Queue a defined task for another participant after this task turn succeeds. Collaborative task turns only. The server validates and records acceptance or rejection; this does not grant permissions or complete the parent task.',
     inputSchema:{...HandoffRequest.shape,turnId:z.uuid()},

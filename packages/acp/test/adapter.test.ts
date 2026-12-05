@@ -244,3 +244,13 @@ it('resupplies a previously delivered triggering message after older scheduled w
   expect(input).toContain('Queued ordinary request');expect(input).not.toContain('Older due task delivery');
   expect(input).toContain(`Respond to triggering message ${next.context.triggerMessageId}`);
 });
+
+it('transports Council decisions without executing them and refuses them outside governed work',async()=>{
+  const value=work('fixture:decision');value.features=['governance-decisions'];
+  value.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic Council',depth:0,governance:{sessionId:randomUUID(),revisionId:randomUUID()}};
+  const result=await executor.execute(value,new AbortController().signal,async()=>{},noFiles);
+  expect(result.decisions).toHaveLength(1);expect(result.decisions?.[0]?.decision).toMatchObject({goal:'next-release',estimatedCostUsd:null});
+  expect((await events()).find(e=>e.type==='decision')).toMatchObject({isError:false,replayError:false,conflictError:true});
+  const outside={...work('fixture:decision'),features:['governance-decisions' as const]};
+  expect((await executor.execute(outside,new AbortController().signal,async()=>{},noFiles)).decisions).toEqual([]);
+});

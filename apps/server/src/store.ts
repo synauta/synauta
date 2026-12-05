@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { CouncilStore } from './council-store.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView } from '@synauta/contracts';
@@ -236,6 +237,8 @@ export class RoomStore {
       const seat = (await client.query<{id: string}>(`SELECT p.id FROM room_participants p JOIN participant_templates t ON t.id=p.template_id
         WHERE p.room_id=$1 AND p.handle=$2 AND p.enabled AND t.enabled AND t.adapter='external-agent' AND t.owner_id=$3`, [room.id, pending.request.target, this.ownerId])).rows[0];
       if (!seat) { await this.event(client, pending.parentId, 'reply_request_rejected', {target: pending.request.target, code: 'participant_unavailable'}); continue; }
+      const council=(await client.query<{agents:{participantId:string}[]}>('SELECT s.agents FROM council_sessions s JOIN tasks t ON coalesce(t.root_task_id,t.id)=s.task_id JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND s.owner_id=$2',[chainId,this.ownerId])).rows[0];
+      if(council && !council.agents.some(agent=>agent.participantId===seat.id)){await this.event(client,pending.parentId,'reply_request_rejected',{target:pending.request.target,code:'council_target_not_assigned'});continue;}
       const count = root.state.followups++;
       const source = (await client.query<{handle: string}>(`SELECT p.handle FROM runs r JOIN room_participants p ON p.id=r.participant_id
         WHERE r.id=$1 AND r.room_id=$2`, [pending.parentId, room.id])).rows[0]!;
@@ -383,6 +386,12 @@ export class RoomStore {
         continue;
       }
       const root = await this.chain(client, String(queued.chain_id), room);
+      const governed=Boolean((await client.query('SELECT 1 FROM council_sessions s JOIN tasks t ON coalesce(t.root_task_id,t.id)=s.task_id JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND s.owner_id=$2',[queued.chain_id,this.ownerId])).rowCount);
+      if(governed && !(runner.features as string[]).includes('governance-decisions')){
+        if(admittedTask)await this.tasks.deferUnsupportedAdmission(client,String(queued.chain_id),'council_connector_upgrade_required');
+        else if(queued.error_code!=='council_connector_upgrade_required'){await client.query("UPDATE runs SET error_code='council_connector_upgrade_required' WHERE id=$1",[queued.id]);await this.event(client,String(queued.id),'waiting',{code:'council_connector_upgrade_required'});}
+        continue;
+      }
       const supported = (await client.query<{features:string[]}>('SELECT features FROM runners WHERE id=$1',[remote.runnerId])).rows[0]!.features.includes('execution-timing');
       if (!supported && (root.state.limits.maxRunSeconds > 600 || root.state.limits.maxChainSeconds > 3600)) {
         if(admittedTask) await this.tasks.deferUnsupportedAdmission(client,String(queued.chain_id));
@@ -551,6 +560,10 @@ export class RoomStore {
         await this.admitPending(client, room, claim.run.chainId, root);
       }
       if(remote?.completion.handoffs?.length && outcome.status==='succeeded' && root.state.status!=='stopped') await this.tasks.handoffs(client,{...current,chain_accepting:root.state.status==='active'&&claim.collaborative},remote.completion.handoffs,message.id,remote.completion.attachmentIds);
+      if(remote?.completion.decisions?.length && outcome.status==='succeeded' && root.state.status!=='stopped') {
+        try {await new CouncilStore(this).recordFromRun(client,current,remote.completion.decisions);}
+        catch(error){if(!(error instanceof DomainError))throw error;await this.event(client,claim.run.id,'governance_decision_rejected',{reason:error.code});}
+      }
       const costs = await this.costs(client, claim.run.chainId);
       if (root.state.status === 'active' && costs.spent + costs.reserved - root.state.costBase > root.state.limits.maxChainCostUsd + 1e-9) await this.pauseChain(client, root, claim.run.roomId, 'cost_overrun');
       if (root.state.status === 'active' && ['run_timeout','chain_duration_limit','task_family_duration_limit','output_limit_exceeded','input_limit_exceeded'].includes(outcome.errorCode ?? '')) await this.pauseChain(client, root, claim.run.roomId, outcome.errorCode!);

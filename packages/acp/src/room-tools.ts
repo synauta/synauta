@@ -3,16 +3,16 @@
 import { createServer, type Server } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { ArtifactRequest, EntityId, HandoffRequest, ReplyRequest, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork } from '@synauta/contracts';
+import { ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
   private server: Server | undefined;
-  private active: {files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
+  private active: {decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
   url = '';
-  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{}) { this.active = {work, requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
-  finish() {const result={replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
+  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{}) { this.active = {work, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
+  finish() {const result={decisions:this.active?.decisions ?? [],replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
   async reportProgress(report:WorkReportInput) {
     const active=this.active;if(!active||!active.work.features?.includes('work-status')||active.reportCount>=120)return false;
     active.reportCount++;
@@ -31,8 +31,16 @@ export class RoomTools {
         if (!active) {res.writeHead(409).end(); return;}
         const chunks: Buffer[] = []; let length = 0;
         for await (const bytes of req) { length += bytes.length; if (length > (active.work.features?.includes('artifacts')?29*1024*1024:20000)) throw new Error(); chunks.push(bytes); }
-        const value=z.union([ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const value=z.union([CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         if(this.active!==active || value.turnId!==active.work.lease.runId)throw new Error();
+        if(value.type==='propose_decision') {
+          if(!active.work.features?.includes('governance-decisions') || !active.work.task?.governance)throw new Error();
+          const {turnId:_turn,type:_type,...decision}=value;void _turn;void _type;
+          const prior=active.decisions.find(row=>row.requestId===decision.requestId);
+          if(prior && JSON.stringify(prior)!==JSON.stringify(decision))throw new Error();
+          if(!prior){if(active.decisions.length>=8)throw new Error();active.decisions.push(decision);}
+          res.writeHead(200,{'content-type':'application/json'}).end('{"queued":true}');return;
+        }
         if(value.type==='publish_artifact') {
           if(!active.work.features?.includes('artifacts'))throw new Error();
           const bytes=Buffer.from(value.content,value.encoding==='base64'?'base64':'utf8');

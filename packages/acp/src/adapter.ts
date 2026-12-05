@@ -31,7 +31,7 @@ export class AcpExecutor implements Executor {
   private readonly settled=new Map<string,boolean>();
   constructor(readonly config: AcpConfig, private readonly permission: PermissionHandler) {}
 
-  features():Feature[] {return ['task-handoff','work-status','artifacts'];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions'];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -207,6 +207,7 @@ export class AcpExecutor implements Executor {
         ...(work.features?.includes('artifacts') ? ['To share a selected report or image with the room, call synauta_room.publish_artifact with this turnId, a unique requestId, filename, encoding (utf8 or base64) and content bytes. Use your own permitted file tools to read any file you choose to share. Synauta does not scan local files. Up to eight artifacts, 20 MB total, subject to the room file limit. Queued artifacts become attachments only after your successful reply; they accompany task handoffs. Never upload credentials or unrelated private files.'] : []),
         ...(work.features?.includes('work-status') ? ['Use synauta_room.report_work_status with this turnId to share concise public progress, blockers or permission waits. Do not include secrets, local paths or private reasoning. Status is separate from connection health and does not complete the task.'] : []),
         ...(work.task&&work.features?.includes('task-handoff') ? [`Current task: ${JSON.stringify(work.task)}. To delegate a defined work package to another participant, use synauta_room.handoff_task with a unique requestId, this turnId, target, title, instructions and expectedResult. Only call it for work requested by this task; a handoff is not owner acceptance. Parent/child work shares a bounded allowance.`, 'Handoffs are validated after your successful reply. Rejected handoffs are visible in task history; never claim queued work is complete.'] : []),
+        ...(work.task?.governance&&work.features?.includes('governance-decisions') ? [`Council governance: ${JSON.stringify(work.task.governance)}. Use synauta_room.propose_decision with this turnId and a unique requestId. Supply statement, rationale, goal, category, estimatedCostUsd (null when unknown), changesGovernance and dissent. Code classifies the decision after your successful turn. Neither a proposal nor an approved planning decision grants external execution permission.`] : []),
         'Shared room context follows as JSON:', JSON.stringify({title: work.context.roomTitle, participants: work.context.participants, summary: work.context.summary, triggerMessageId: trigger.id,
           messages: messages.map(({id, seq, author, body, late, attachments}) => ({id, seq, author, body, late, attachments: attachments.map(({id, filename, mediaType}) => ({id, filename, mediaType}))}))}),
       ].join('\n')}];

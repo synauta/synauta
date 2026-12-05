@@ -10,6 +10,7 @@ import {
   Usage,
 } from './adapter.js';
 import { HandoffRequest, WorkFeatures, WorkTask } from './work.js';
+import { CouncilDecisionRequest } from './governance-api.js';
 import { AttachmentView, EntityId, ModelView, RoomLimits } from './rooms.js';
 
 export const RepositoryBinding = z.strictObject({
@@ -141,6 +142,7 @@ export const EventPost = Fence.extend({
   event: RunEvent,
 });
 export const CompletePost = Fence.extend({
+  decisions: z.array(CouncilDecisionRequest).max(8).refine(v=>new Set(v.map(x=>x.requestId)).size===v.length,'Duplicate decision').optional(),
   quiescent: z.boolean().optional(),
   handoffs: z.array(HandoffRequest).max(4).refine(v => new Set(v.map(x => x.requestId)).size === v.length, 'Duplicate handoff').optional(),
   status: z.enum(['succeeded', 'failed', 'cancelled']),

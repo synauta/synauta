@@ -42,6 +42,14 @@ async function handle(message) {
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
       await record({type:'permission',decision});
       text(params.sessionId,decision.outcome.outcome==='selected'&&decision.outcome.optionId==='yes'?'Allowed by user':'Not approved');
+     } else if(requested.includes('fixture:decision')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      const args={turnId,requestId:randomUUID(),decision:{goal:'next-release',statement:'Review the release scope',rationale:'Compare alternatives.',category:'planning',estimatedCostUsd:null,changesGovernance:false,dissent:[]}};
+      const result=await session.client.callTool({name:'propose_decision',arguments:args});
+      const replay=await session.client.callTool({name:'propose_decision',arguments:args});
+      const conflict=await session.client.callTool({name:'propose_decision',arguments:{...args,decision:{...args.decision,statement:'Changed'}}});
+      await record({type:'decision',isError:result.isError??false,replayError:replay.isError??false,conflictError:conflict.isError??false});
+      text(params.sessionId,'A decision is ready for review.');
      } else if(requested.includes('fixture:artifacts')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
       await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Writing the synthetic proposal'}});

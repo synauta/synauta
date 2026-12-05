@@ -87,3 +87,16 @@
 .execution-hold {border:1px solid var(--line);border-radius:.6rem;padding:1rem;margin:.75rem 0;background:#f7f9fb;}
 .execution-hold p {margin:.4rem 0;}
 .execution-hold .mono {overflow-wrap:anywhere;}
+
+/* Governance uses a full page so long decisions remain readable. */
+.governance-shell{height:100dvh;overflow:auto;background:var(--surface,#f5f9f8)}
+.governance-page{max-width:1040px;margin:auto;padding:32px 24px 80px}
+.governance-header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.governance-card{background:white;border:1px solid #d3e1e3;border-radius:14px;padding:24px;margin:24px 0}
+.governance-card h2{margin-top:0}.governance-card label{display:grid;gap:8px;margin:16px 0;font-weight:600}
+.governance-form{display:grid;gap:4px;max-width:640px}.governance-goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:20px}
+.governance-goals article{padding:16px;border:1px solid #d3e1e3;border-radius:10px}
+.governance-decision{border-top:1px solid #d3e1e3;padding:24px 0;overflow-wrap:anywhere}
+.governance-actions{display:flex;flex-wrap:wrap;gap:12px}.preserve-lines{white-space:pre-wrap}
+.governance-card details{margin-top:18px}.governance-card summary{cursor:pointer;font-weight:600}
+@media(max-width:600px){.governance-page{padding:20px 14px 50px}.governance-card{padding:18px}.governance-header h1{font-size:1.6rem}}

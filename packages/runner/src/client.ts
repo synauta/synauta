@@ -38,6 +38,7 @@ export type AdapterResult = {
   usage: Completion['usage'];
   replyRequests: Completion['replyRequests'];
   handoffs?: Completion['handoffs'];
+  decisions?: Completion['decisions'];
   files: { filename: string; bytes: Uint8Array; uploadKey?:string }[];
 };
 export interface Executor {
@@ -203,7 +204,7 @@ export class RunnerClient {
     const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
     const concurrent={...modern,features:[...new Set([...modern.features,'concurrent-execution'])],capacity:{...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),connector:this.config.maximum??6,agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]}))}};
     // Negotiate only schema incompatibility. Never hide authentication or policy errors.
-    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration];
+    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant && Array.isArray(variant.features) && variant.features.includes('governance-decisions') ? [variant,{...variant,features:variant.features.filter(feature=>feature!=='governance-decisions')}] : [variant]);
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}
       catch(error) {if(!(error instanceof ProtocolError) || error.status!==400 || i===variants.length-1)throw error;}
@@ -395,6 +396,7 @@ export class RunnerClient {
         usage: result.usage,
         replyRequests: result.replyRequests,
         ...(work.features?.includes('task-handoff') && result.handoffs?.length ? {handoffs:result.handoffs} : {}),
+        ...(work.features?.includes('governance-decisions') && result.decisions?.length ? {decisions:result.decisions} : {}),
         attachmentIds,
       });
     } catch {
