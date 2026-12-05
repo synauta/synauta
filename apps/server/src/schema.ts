@@ -41,6 +41,10 @@ export const decisionActions = pgTable('decision_actions', {
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),decisionId:uuid('decision_id').notNull().references(()=>governanceDecisions.id),
   action:text('action').notNull(),reason:text('reason').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[uniqueIndex('decision_first_action').on(t.decisionId)]);
+export const decisionQuestionResolutions = pgTable('decision_question_resolutions', {
+  decisionId:uuid('decision_id').primaryKey().references(()=>governanceDecisions.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  reason:text('reason').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+});
 export const decisionProposalChecks = pgTable('decision_proposal_checks', {
   decisionId:uuid('decision_id').primaryKey().references(()=>governanceDecisions.id), ownerId:uuid('owner_id').notNull().references(()=>owners.id),
   evidence:jsonb('evidence'),error:text('error'),fence:uuid('fence'),checkedAt:timestamp('checked_at',{withTimezone:true}).defaultNow().notNull(),
@@ -68,8 +72,9 @@ export const approvalEvents = pgTable('approval_events', {
 },t=>[uniqueIndex('approval_event_once').on(t.approvalId,t.action)]);
 export const goalProgress = pgTable('goal_progress', {
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),revisionId:uuid('revision_id').notNull().references(()=>governanceRevisions.id),
+  decisionId:uuid('decision_id').references(()=>governanceDecisions.id),
   goal:text('goal').notNull(),status:text('status').notNull(),note:text('note').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
-},t=>[index('goal_progress_owner').on(t.ownerId,t.createdAt),check('goal_progress_status',sql`${t.status} IN ('on_track','at_risk','blocked','done')`)]);
+},t=>[uniqueIndex('goal_progress_decision').on(t.decisionId),index('goal_progress_owner').on(t.ownerId,t.createdAt),check('goal_progress_status',sql`${t.status} IN ('on_track','at_risk','blocked','done')`)]);
 
 // Authentication identity is a non-secret subject reference, never a bearer token.
 export const owners = pgTable('owners', {

@@ -193,7 +193,7 @@ function App() {
   const fragment = /(?:^|\s)@([a-z0-9_-]*)$/.exec(text.slice(0, caret));
   const suggestions = fragment ? ['all', ...(state?.participants.filter(p => p.enabled).map(p => p.handle) ?? [])].filter(handle => handle.startsWith(fragment[1] ?? '')) : [];
   const filtered = rooms.filter(item => (showArchived || item.status === 'active') && item.title.toLowerCase().includes(search.toLowerCase()));
-  if(governanceOpen)return <div className="governance-shell"><GovernancePanel rooms={rooms} approvalId={approvalId} digestId={digestId} close={()=>{setGovernanceOpen(false);setApprovalId(null);history.replaceState(null,'',selected?'#room='+selected:window.location.pathname);}} openRoom={id=>{setSelected(id);window.location.hash="room="+id;setGovernanceOpen(false);setApprovalId(null);}}/></div>;
+  if(governanceOpen)return <div className="governance-shell"><GovernancePanel rooms={rooms} approvalId={approvalId} digestId={digestId} close={()=>{setGovernanceOpen(false);setApprovalId(null);setDigestId(null);history.replaceState(null,'',selected?'#room='+selected:window.location.pathname);}} openRoom={id=>{setSelected(id);window.location.hash="room="+id;setGovernanceOpen(false);setApprovalId(null);setDigestId(null);}}/></div>;
   return <div className="workspace">
     <VersionNotices info={versions} hasDraft={Boolean(text || pending || uploading || busy || panel || Object.values(draftFiles).some(files=>files.length))}/>
     <aside className={`sidebar ${mobileRooms ? 'mobile-open' : ''}`}>

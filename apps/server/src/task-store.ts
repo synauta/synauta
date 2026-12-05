@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { councilAgendaPages } from '@synauta/contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { ActionApprovalRequest, ApprovalContinuation, RoomLimits, ScheduleView, TaskView, taskParticipantIds } from '@synauta/contracts';
@@ -50,11 +51,11 @@ export class TaskStore {
   }
   async workContext(chainId: string,runId?:string) {
     const t=(await this.store.pool.query<Row>('SELECT t.* FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND t.owner_id=$2',[chainId,this.store.ownerId])).rows[0];
-    const council=t ? (await this.store.pool.query<{id:string;revision_id:string}>('SELECT id,revision_id FROM council_sessions WHERE task_id=$1 AND owner_id=$2',[t.root_task_id ?? t.id,this.store.ownerId])).rows[0] : undefined;
+    const council=t ? (await this.store.pool.query<{id:string;revision_id:string;agenda:unknown}>('SELECT id,revision_id,agenda FROM council_sessions WHERE task_id=$1 AND owner_id=$2',[t.root_task_id ?? t.id,this.store.ownerId])).rows[0] : undefined;
     const row=t&&runId ? (await this.store.pool.query<Row>('SELECT * FROM approval_requests WHERE id=$1 AND owner_id=$2 AND continuation_run_id=$3',[t.approval_id,this.store.ownerId,runId])).rows[0]:undefined;
     const request=row?ActionApprovalRequest.parse(row.request):undefined;
     const approval=row&&request?ApprovalContinuation.parse({approvalId:row.id,status:row.status,payloadHash:row.payload_hash,action:request.action,expiresAt:iso(row.expires_at),reason:row.reason,instructions:request.continuation}):undefined;
-    return t ? {...(approval?{approval}:{}),...(council ? {governance:{sessionId:council.id,revisionId:council.revision_id}} : {}),id:String(t.id),rootId:String(t.root_task_id ?? t.id),parentId:t.parent_task_id?String(t.parent_task_id):null,title:(t.request as TaskInput).title,depth:Number(t.depth)} : null;
+    return t ? {...(approval?{approval}:{}),...(council ? {governance:{sessionId:council.id,revisionId:council.revision_id,agendaPages:councilAgendaPages(council.agenda)}} : {}),id:String(t.id),rootId:String(t.root_task_id ?? t.id),parentId:t.parent_task_id?String(t.parent_task_id):null,title:(t.request as TaskInput).title,depth:Number(t.depth)} : null;
   }
   /** The room lock serializes the entire task family, including all retry attempts. */
   async familyBudget(c: PoolClient, chainId: string, estimate=0) {

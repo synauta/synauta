@@ -69,10 +69,31 @@ an operator rollout decision, not a requirement for local development.
    Approve, Reject or Ask records planning judgment. It does not grant permission
    for deployment, spending, messages or an agent's terminal operation.
 
-The prompt currently prioritizes four goals and bounded recent progress/activity.
-The complete agenda is saved. Questions appear in later agendas until future
-resolution tracking is implemented. Unknown categories/goals require correction;
-unknown costs are visible. No recurring Council is enabled automatically.
+The initial prompt is abbreviated. During a Council, agents read the complete
+immutable agenda with `synauta_room.read_council_agenda`, starting at page zero and
+following `nextPage`. It includes all active goal definitions, charter, policies,
+roles, selected participants and latest goal observations. The server validates
+page bounds before queuing work. Reading a page requires the current turn's
+scoped credential; old turns and ordinary rooms cannot read that snapshot.
+
+The agenda includes the oldest 50 unresolved owner questions and the latest 50
+decisions, with an explicit count of additional questions. Questions stay open
+until you select **Resolve question** and supply a note. Agents answer with
+`answersAsk` pointing to a question in that session's agenda. An answer is not
+acceptance or a rewritten original decision. Resolving removes the question from
+future agendas; already-queued snapshots remain immutable. The original Ask and
+any exported record stay unchanged, and the resolution is recorded separately.
+
+Agents can include `progress: {status, note}` in a `goal_progress` decision.
+Policy L1 records an operational observation after a successful turn; policy L0
+only records the proposal. Requesting L1 cannot turn an L0 rule into permission:
+it requires owner review instead. L2 waits for the owner's approval and L3 has no
+effect. A `done` observation always requires at least L2 owner approval. Every
+applied observation links its source decision, and retries cannot apply it twice.
+This does not change Git goals, completion criteria, credentials or permissions.
+Owner-entered observations are labeled separately. Unknown categories/goals
+require correction; unreported costs stay unknown. No recurring Council is enabled
+automatically.
 
 ## Specific action approvals
 
@@ -155,13 +176,15 @@ it is not silently substituted on retry. No reader token is reused for writing.
 These mechanics follow GitHub's [commit comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits)
 and [create-file API](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents).
 
-## Not available in this preview
+## Remaining operator and live gates
 
-Daily Council scheduling, safe action-approval parking/resume, approval consumption
-and expiry, daily digests, email/webhook notifications, automatic PR generation and
-a monthly cost ledger are not implemented yet. A source webhook is
-not a notification webhook. Real GitHub App and live-agent verification remain
-pending. The staged plan defines those separate exit gates.
+Real GitHub App/writer configuration, existing-agent acceptance and useful
+unattended trials remain pending. Synauta does not automatically generate or merge
+governance PRs; selected existing agents use their own Git permissions to propose
+changes. Monthly allocation is an operational estimate, not a provider billing
+ledger or an enforced external spending cap. Source webhooks request a verified
+poll; notification Webhooks send summaries. They use separate credentials. No
+production integration or recurring task was enabled by this development work.
 
 ### Daily Council and monthly allocation
 

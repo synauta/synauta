@@ -273,3 +273,13 @@ it('transports Council decisions without executing them and refuses them outside
   const outside={...work('fixture:decision'),features:['governance-decisions' as const]};
   expect((await executor.execute(outside,new AbortController().signal,async()=>{},noFiles)).decisions).toEqual([]);
 });
+
+it('pages the immutable Council agenda only for the authenticated active turn',async()=>{
+ const tools=new RoomTools();await tools.start();const w=work();w.features=['governance-decisions'];w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Council',depth:0,governance:{sessionId:randomUUID(),revisionId:randomUUID(),agendaPages:['{"goals":','["last-goal"]}']}};tools.begin(w);
+ const send=(page:number,turnId=w.lease.runId,token=tools.token)=>fetch(tools.url,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify({type:'read_council_agenda',page,turnId})});
+ try{
+  expect(await (await send(0)).json()).toEqual({page:0,totalPages:2,content:'{"goals":',nextPage:1});expect(await (await send(1)).json()).toMatchObject({nextPage:null});
+  for(const bad of [-1,2,1.1])expect((await send(bad)).status).toBe(400);expect((await send(0,randomUUID())).status).toBe(400);expect((await send(0,w.lease.runId,'bad')).status).toBe(403);
+  tools.end();expect((await send(0)).status).toBe(409);const other=work();other.features=['governance-decisions'];tools.begin(other);expect((await send(0,other.lease.runId)).status).toBe(400);
+ }finally{await tools.close();}
+});

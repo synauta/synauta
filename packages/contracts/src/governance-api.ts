@@ -29,11 +29,13 @@ export const DecisionSubmission = z.strictObject({
     pullRequest:z.strictObject({repository:GovernanceSourceConfig.shape.repository,number:z.number().int().positive().safe(),headCommit:z.string().regex(/^[a-f0-9]{40}$/)}).optional(),
   }).optional(),
   reviewOf:EntityId.optional(),
+  answersAsk:EntityId.optional(),
+  progress:z.strictObject({status:GoalStatus,note:z.string().trim().min(1).max(4000)}).optional(),
 });
 export const GoalProgressInput = z.strictObject({goal:GovernanceId, status:GoalStatus, note:z.string().trim().min(1).max(4000)});
 export const CouncilStart = z.strictObject({roomId:EntityId, agents:z.array(z.strictObject({role:GovernanceId,participantId:EntityId})).min(2).max(16)});
 export const CouncilDecisionRequest = z.strictObject({requestId:EntityId, decision:DecisionSubmission});
-export const DecisionView = z.strictObject({id:EntityId,sessionId:EntityId,roomId:EntityId,revisionId:EntityId,runId:EntityId.nullable(),goal:GovernanceId,statement:z.string(),rationale:z.string(),dissent:z.array(z.string()),level:DecisionLevel,rule:z.string(),status:z.enum(['recorded','pending','approved','rejected','asked']),malformed:z.boolean(),classificationInput:DecisionSubmission,createdAt:z.iso.datetime()});
+export const DecisionView = z.strictObject({id:EntityId,sessionId:EntityId,roomId:EntityId,revisionId:EntityId,runId:EntityId.nullable(),goal:GovernanceId,statement:z.string(),rationale:z.string(),dissent:z.array(z.string()),level:DecisionLevel,rule:z.string(),status:z.enum(['recorded','pending','approved','rejected','asked']),malformed:z.boolean(),question:z.strictObject({text:z.string(),resolvedAt:z.iso.datetime().nullable(),resolution:z.string().nullable()}).nullable().default(null),answers:z.array(EntityId).default([]),classificationInput:DecisionSubmission,createdAt:z.iso.datetime()});
 export const DecisionAction = z.strictObject({action:z.enum(['approve','reject','ask']),reason:z.string().trim().max(2000).default('')}).refine(value=>value.action!=='ask'||value.reason.length>0,'Ask requires a question');
 export const CouncilSessionView = z.strictObject({id:EntityId,roomId:EntityId,revisionId:EntityId,taskId:EntityId,createdAt:z.iso.datetime()});
 export const DecisionPage = z.strictObject({items:z.array(DecisionView),nextCursor:EntityId.nullable()});
@@ -42,7 +44,7 @@ export type GovernanceDecision=z.infer<typeof DecisionView>;
 export type GovernanceDecisionPage=z.infer<typeof DecisionPage>;
 export type CouncilSession=z.infer<typeof CouncilSessionView>;
 
-export const GoalProgressView=GoalProgressInput.extend({revisionId:EntityId,recordedAt:z.iso.datetime()});
+export const GoalProgressView=GoalProgressInput.extend({revisionId:EntityId,recordedAt:z.iso.datetime(),decisionId:EntityId.nullable().default(null)});
 export const GoalProgressList=z.array(GoalProgressView);
 export type GoalProgressEntry=z.infer<typeof GoalProgressView>;
 
