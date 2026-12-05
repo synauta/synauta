@@ -18,6 +18,7 @@ import {
   RunnerRegistered,
   RunnerSecret,
   RunnerView,
+  CapacityPolicy, RepositoryBinding, ExecutionHold, ResolveHold,
 } from '@synauta/contracts';
 import { DomainError } from './errors.js';
 import type { RunnerStore } from './runner-store.js';
@@ -52,7 +53,7 @@ export function isRunnerRoute(method: string, path: string) {
   return (
     (method === 'POST' &&
       (/^\/v1\/runners\/(register|[a-f0-9-]{36}\/heartbeat)$/.test(path) ||
-        /^\/v1\/runs\/(claim|[a-f0-9-]{36}\/(events|complete|files))$/.test(
+        /^\/v1\/runs\/(claim|[a-f0-9-]{36}\/(events|complete|files|settle))$/.test(
           path,
         ))) ||
     (method === 'GET' &&
@@ -60,6 +61,13 @@ export function isRunnerRoute(method: string, path: string) {
   );
 }
 export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
+  app.openapi(createRoute({method:'get',path:'/v1/repository-bindings',security:owner,responses:{...errors,200:json(z.array(RepositoryBinding))}}),async c=>c.json(await runners.store.admission.bindings(),200));
+  app.openapi(createRoute({method:'post',path:'/v1/repository-bindings',security:owner,request:{body:body(RepositoryBinding.omit({id:true}))},responses:{...errors,200:json(RepositoryBinding)}}),async c=>c.json(await runners.store.admission.createBinding(RepositoryBinding.omit({id:true}).parse(await c.req.json()).name),200));
+  app.openapi(createRoute({method:'patch',path:'/v1/runners/{id}/capacity',security:owner,request:{params:IdParam,body:body(CapacityPolicy)},responses:{...errors,200:json(ok)}}),async c=>{await runners.store.admission.policy(c.req.valid('param').id,CapacityPolicy.parse(await c.req.json()));return c.json({ok:true as const},200);});
+  app.openapi(createRoute({method:'get',path:'/v1/runs/{id}/holds',security:owner,request:{params:IdParam},responses:{...errors,200:json(z.array(ExecutionHold))}}),async c=>c.json(await runners.store.admission.holds(undefined,c.req.valid('param').id),200));
+  app.openapi(createRoute({method:'post',path:'/v1/runs/{id}/resolve-hold',security:owner,request:{params:IdParam,body:body(ResolveHold)},responses:{...errors,200:json(ok)}}),async c=>{await runners.store.admission.resolve(c.req.valid('param').id,ResolveHold.parse(await c.req.json()));return c.json({ok:true as const},200);});
+  const settlement=z.strictObject({fencingToken:z.number().int().positive(),quiescent:z.literal(true)});
+  app.openapi(createRoute({method:'post',path:'/v1/runs/{id}/settle',security:machine,request:{params:IdParam,body:body(settlement)},responses:{...errors,200:json(ok)}}),async c=>c.json(await runners.settle(await runners.authenticate(c.req.raw),c.req.valid('param').id,settlement.parse(await c.req.json()).fencingToken),200));
   app.openAPIRegistry.registerComponent('securitySchemes', 'runnerBearer', {
     type: 'http',
     scheme: 'bearer',

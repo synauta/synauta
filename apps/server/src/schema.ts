@@ -76,6 +76,7 @@ export const attachments = pgTable('attachments', {
   check('attachment_filename', sql`char_length(${t.filename}) BETWEEN 1 AND 255`)]);
 
 export const runners = pgTable('runners', {
+  capacityPolicy:jsonb('capacity_policy').notNull().default({connector:6,agents:[]}),capacityAdvertisement:jsonb('capacity_advertisement'),
   software: jsonb('software'),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), name: text('name').notNull(),
   credentialHash: text('credential_hash').notNull().unique(), previousHash: text('previous_hash'), previousUntil: timestamp('previous_until', {withTimezone: true}),
@@ -158,3 +159,17 @@ export const taskEvents = pgTable('task_events', {
 export const taskCommands = pgTable('task_commands', {
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),requestKey:text('request_key').notNull(),requestHash:text('request_hash').notNull(),result:jsonb('result').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[uniqueIndex('task_commands_idempotency').on(t.ownerId,t.requestKey)]);
+
+// Admission is serialized per owner; allocations survive an uncertain terminal outcome.
+export const repositoryBindings = pgTable('repository_bindings', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  name:text('name').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('repository_binding_owner_name').on(t.ownerId,t.name)]);
+export const executionAllocations = pgTable('execution_allocations', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  runId:uuid('run_id').notNull().unique().references(()=>runs.id),roomId:uuid('room_id').notNull().references(()=>rooms.id),
+  runnerId:uuid('runner_id').notNull().references(()=>runners.id),instanceId:uuid('instance_id').notNull().references(()=>participantTemplates.id),
+  repositoryBindingId:uuid('repository_binding_id').references(()=>repositoryBindings.id),
+  createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),releasedAt:timestamp('released_at',{withTimezone:true}),
+  resolvedBy:uuid('resolved_by').references(()=>owners.id),resolution:text('resolution'),
+},t=>[uniqueIndex('allocated_repository').on(t.ownerId,t.repositoryBindingId).where(sql`${t.releasedAt} IS NULL`),uniqueIndex('allocated_room').on(t.roomId).where(sql`${t.releasedAt} IS NULL`),index('allocated_capacity').on(t.ownerId,t.runnerId,t.instanceId).where(sql`${t.releasedAt} IS NULL`)]);

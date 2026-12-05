@@ -3,9 +3,10 @@
 import { readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { z } from 'zod';
-const localInstance = z.strictObject({id: z.uuid()});
+const localInstance = z.strictObject({id: z.uuid(), maximum: z.number().int().min(1).max(5).optional()});
 export const RunnerConfig = z.strictObject({
   server: z.url(),
+  maximum: z.number().int().min(1).max(32).optional(),
   credentialFile: z.string(),
   stateDirectory: z.string(),
   accessClientIdFile: z.string().optional(),

@@ -4,18 +4,18 @@ import { createInterface } from 'node:readline/promises';
 import { stripVTControlCharacters } from 'node:util';
 import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk';
 
-export type PermissionHandler = (request: RequestPermissionRequest, signal: AbortSignal) => Promise<RequestPermissionResponse>;
+export type PermissionHandler = (request: RequestPermissionRequest, signal: AbortSignal, context?:{agent:string;room:string;runId:string}) => Promise<RequestPermissionResponse>;
 const cancelled: RequestPermissionResponse = {outcome: {outcome: 'cancelled'}};
 export const printable = (value: string) => [...stripVTControlCharacters(value)].filter(char => char === '\n' || char === '\t' || (char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127)).join('').slice(0, 12000);
 export function serializePermissions(handler: PermissionHandler): PermissionHandler {
   let queue = Promise.resolve();
-  return (request, signal) => {
-    const response = queue.then(() => signal.aborted ? cancelled : handler(request, signal));
+  return (request, signal, context) => {
+    const response = queue.then(() => signal.aborted ? cancelled : handler(request, signal, context));
     queue = response.then(() => {}, () => {});
     return response;
   };
 }
-export const terminalPermission: PermissionHandler = serializePermissions(async (request, signal) => {
+export const terminalPermission: PermissionHandler = serializePermissions(async (request, signal, context) => {
   if (signal.aborted) return cancelled;
   if (!process.stdin.isTTY || !process.stderr.isTTY) {
     console.error('Agent permission requires an interactive terminal. Request cancelled.');
@@ -23,6 +23,7 @@ export const terminalPermission: PermissionHandler = serializePermissions(async 
   }
   const terminal = createInterface({input: process.stdin, output: process.stderr});
   try {
+    if(context)console.error(`\nAgent: ${printable(context.agent)} · Room: ${printable(context.room)} · Run: ${context.runId}`);
     console.error('\nAgent permission request: ' + printable(request.toolCall.title ?? 'Tool operation'));
     if (request.toolCall.rawInput !== undefined) console.error(printable(JSON.stringify(request.toolCall.rawInput)));
     request.options.forEach((option, index) => console.error(`${index + 1}. ${printable(option.name)} (${option.kind})`));

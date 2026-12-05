@@ -16,6 +16,24 @@ export const RepositoryBinding = z.strictObject({
   id: EntityId,
   name: z.string().trim().min(1).max(100),
 });
+export const CapacityPolicy = z.strictObject({
+  connector: z.number().int().min(1).max(32),
+  agents: z.array(z.strictObject({id: EntityId, maximum: z.number().int().min(1).max(5)})).max(32),
+});
+export const CapacityAdvertisement = z.strictObject({
+  mappingRevision: EntityId.optional(),
+  connector: z.number().int().min(1).max(32),
+  agents: z.array(z.strictObject({id: EntityId, maximum: z.number().int().min(1).max(5), verified: z.number().int().min(1).max(5), repositoryBindingIds: z.array(EntityId).max(32)})).max(32),
+});
+export const CapacityView = z.strictObject({
+  policy: CapacityPolicy, connector: z.number().int().min(1).max(32), active: z.number().int().nonnegative(),
+  agents: z.array(z.strictObject({id: EntityId, name:z.string(), configured:z.number().int(), effective:z.number().int(), active:z.number().int(), reason:z.string().nullable()})),
+});
+export const ExecutionHold = z.strictObject({
+  id:EntityId, runId:EntityId, roomId:EntityId, roomTitle:z.string(), runnerId:EntityId, instanceId:EntityId,
+  repositoryBindingId:EntityId.nullable(), repositoryName:z.string().nullable(), since:z.iso.datetime(), uncertain:z.boolean(),
+});
+export const ResolveHold = z.strictObject({holdId:EntityId, confirmedStopped:z.literal(true), resolution:z.string().trim().min(1).max(1000)});
 const Fence = z.strictObject({
   runId: EntityId,
   fencingToken: z.number().int().positive(),
@@ -31,6 +49,8 @@ export const RunnerView = z.strictObject({
   lastHeartbeat: z.iso.datetime().nullable(),
   rotatedAt: z.iso.datetime(),
   repositoryBindings: z.array(RepositoryBinding).default([]),
+  capacity: CapacityView.optional(),
+  holds: z.array(ExecutionHold).optional(),
   software: RunnerSoftware.nullable().optional(),
   versionStatus:z.strictObject({status:z.enum(['unknown','unsupported','update_available','current']),message:z.string().max(1000)}).optional(),
 });
@@ -39,6 +59,7 @@ export const RunnerSecret = z.strictObject({
   credential: z.string().regex(/^[a-f0-9]{64}$/),
 });
 export const RunnerRegister = z.strictObject({
+  capacity: CapacityAdvertisement.optional(),
   protocol: z.string().regex(/^v[1-9][0-9]?$/),
   software: RunnerSoftware.optional(),
   features: WorkFeatures.optional(),
@@ -118,6 +139,7 @@ export const EventPost = Fence.extend({
   event: RunEvent,
 });
 export const CompletePost = Fence.extend({
+  quiescent: z.boolean().optional(),
   handoffs: z.array(HandoffRequest).max(4).refine(v => new Set(v.map(x => x.requestId)).size === v.length, 'Duplicate handoff').optional(),
   status: z.enum(['succeeded', 'failed', 'cancelled']),
   text: z.string().max(65536).default(''),

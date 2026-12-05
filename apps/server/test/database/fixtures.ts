@@ -14,6 +14,12 @@ export class ProtocolRoomStore extends RoomStore {
     await connections.register(connection.runner.id,{protocol:'v1',features:['execution-timing'],instances:[{id:instance.id,capabilities:chatCapabilities}],repositoryBindings:[]});
     return instance;
   }
+  override async finish(...args:Parameters<RoomStore['finish']>) {
+    await super.finish(...args);
+    // This synthetic harness is synchronous: returning its result proves it stopped.
+    // Real connectors exercise fenced acknowledgements in runners/concurrency tests.
+    await this.pool.query("UPDATE execution_allocations SET released_at=now(),resolution='synthetic_harness_stopped' WHERE run_id=$1 AND released_at IS NULL AND EXISTS (SELECT 1 FROM runs WHERE id=$1 AND status<>'running')",[args[0].run.id]);
+  }
   override async claim(seconds=30, remote?: {runnerId:string;requestId:string}) {
     if (remote) return super.claim(seconds,remote);
     const rows = await this.pool.query<{id:string}>('SELECT id FROM runners WHERE owner_id=$1 ORDER BY id',[this.ownerId]);

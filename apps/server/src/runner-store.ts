@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { deadlineReason } from './execution.js';
+import {admissionLock} from './admission.js';
 import { RUNNER_POLICY, RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary } from '@synauta/contracts';
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes } from 'node:crypto';
@@ -72,12 +73,9 @@ export class RunnerStore {
     return row.id;
   }
   async list() {
-    return (
-      await this.store.pool.query<Row>(
-        'SELECT * FROM runners WHERE owner_id=$1 ORDER BY name,id',
-        [this.store.ownerId],
-      )
-    ).rows.map(row => view(row, true));
+    const rows=(await this.store.pool.query<Row>('SELECT * FROM runners WHERE owner_id=$1 ORDER BY name,id',[this.store.ownerId])).rows;
+    const holds=await this.store.admission.holds();
+    return Promise.all(rows.map(async row=>({...view(row,true),capacity:await this.store.admission.capacity(row),holds:holds.filter(h=>h.runnerId===row.id)})));
   }
   async create(name: string) {
     const credential = randomBytes(32).toString('hex');
@@ -103,7 +101,7 @@ export class RunnerStore {
   async revoke(id: string) {
     return this.store.transaction(async c => {
       // Same runner-then-room lock order as claim, closing the revoke/admit race.
-      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`claim:${id}`]);
+      await admissionLock(c,this.store.ownerId);
       const row=(await c.query<Row>("UPDATE runners SET status='revoked',previous_hash=NULL,previous_until=NULL WHERE id=$1 AND owner_id=$2 RETURNING *",[id,this.store.ownerId])).rows[0];
       if(!row) throw new DomainError('runner_not_found',404);
       const rooms=(await c.query<{id:string}>("SELECT DISTINCT r.id FROM rooms r JOIN room_participants p ON p.room_id=r.id JOIN participant_templates t ON t.id=p.template_id WHERE r.owner_id=$1 AND t.execution_target=$2 ORDER BY r.id",[this.store.ownerId,`runner:${id}`])).rows;
@@ -121,6 +119,10 @@ export class RunnerStore {
       await this.store.pool.query("UPDATE runners SET software=$2,last_heartbeat=NULL WHERE id=$1 AND owner_id=$3", [id, JSON.stringify(input.software ?? null), this.store.ownerId]);
       throw new DomainError('runner_unsupported', 409, {minimumVersion:RUNNER_POLICY.minimumVersion, protocol:RUNNER_POLICY.protocol, message:compatibility.status==='unsupported'?compatibility.message:'Unsupported runner protocol. Run synauta runner upgrade, then restart the connector.'});
     }
+    return this.store.transaction(async c=> {
+    await admissionLock(c,this.store.ownerId);
+    const previous=(await c.query<Row>("SELECT * FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'",[id,this.store.ownerId])).rows[0];
+    if(!previous)throw new DomainError('unauthorized',401);
     const instances = (await this.store.listModels()).filter(
       (m) => m.executionTarget === 'runner:' + id,
     );
@@ -134,8 +136,26 @@ export class RunnerStore {
       // access or authorize tools; those policies remain in the agent's harness.
       void caps;
     }
+    if(input.repositoryBindings.length&&!input.capacity?.mappingRevision)throw new DomainError('repository_mapping_revision_required');
+    if(Boolean(input.capacity)!==(input.features??[]).includes('concurrent-execution'))throw new DomainError('capacity_negotiation_required');
+    for(const binding of input.repositoryBindings) await this.store.admission.validateBinding(c,binding.id);
+    if(input.capacity){
+      if(input.capacity.agents.length!==input.instances.length || new Set(input.capacity.agents.map(a=>a.id)).size!==input.capacity.agents.length)throw new DomainError('invalid_capacity');
+      for(const agent of input.capacity.agents){
+        if(!input.instances.some(i=>i.id===agent.id) || agent.repositoryBindingIds.some(binding=>!input.repositoryBindings.some(b=>b.id===binding)))throw new DomainError('invalid_capacity');
+      }
+    }
+    const mappings=(value:unknown)=>JSON.stringify(((value as {agents?:{id:string;repositoryBindingIds:string[]}[]}|null)?.agents??[]).map(a=>({id:a.id,bindings:[...a.repositoryBindingIds].sort()})).sort((a,b)=>a.id.localeCompare(b.id)));
+    if(mappings(previous.capacity_advertisement)!==mappings(input.capacity) || (previous.capacity_advertisement as {mappingRevision?:string}|null)?.mappingRevision!==input.capacity?.mappingRevision || JSON.stringify(previous.repository_bindings)!==JSON.stringify(input.repositoryBindings)) {
+      const rooms=(await c.query<{id:string}>("SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND EXISTS (SELECT 1 FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE p.room_id=r.id AND t.execution_target=$2) ORDER BY r.id FOR UPDATE OF r",[this.store.ownerId,`runner:${id}`])).rows;
+      for(const room of rooms)await this.store.room(c,room.id,true);
+      const busy=(await c.query(`SELECT 1 FROM execution_allocations WHERE runner_id=$1 AND released_at IS NULL UNION ALL SELECT 1 FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE t.execution_target=$2 AND q.status IN ('queued','running') UNION ALL SELECT 1 FROM tasks task JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE t.execution_target=$2 AND task.active AND task.state='waiting' LIMIT 1`,[id,`runner:${id}`])).rowCount;
+      // First capability registration may add unbound instances, but never remap live work.
+      const hasBindings=(v:unknown)=>((v as {agents?:{repositoryBindingIds:string[]}[]}|null)?.agents??[]).some(a=>a.repositoryBindingIds.length>0);
+      if(busy && (hasBindings(previous.capacity_advertisement)||hasBindings(input.capacity)||(previous.repository_bindings as unknown[]).length||input.repositoryBindings.length))throw new DomainError('repository_mapping_busy',409);
+    }
     for (const instance of input.instances)
-      await this.store.pool.query(
+      await c.query(
         'UPDATE participant_templates SET image_input=$2,file_input=$3 WHERE id=$1 AND owner_id=$4',
         [
           instance.id,
@@ -149,14 +169,15 @@ export class RunnerStore {
     )
       throw new DomainError('duplicate_instance');
     const row = (
-      await this.store.pool.query<Row>(
-        "UPDATE runners SET instances=$2,repository_bindings=$3,features=$4,software=$5,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
+      await c.query<Row>(
+        "UPDATE runners SET instances=$2,repository_bindings=$3,features=$4,software=$5,capacity_advertisement=$6,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
         [
           id,
           JSON.stringify(input.instances),
           JSON.stringify(input.repositoryBindings),
           JSON.stringify((input.features ?? [])),
           JSON.stringify(input.software ?? null),
+          JSON.stringify(input.capacity ?? null),
         ],
       )
     ).rows[0];
@@ -164,11 +185,12 @@ export class RunnerStore {
     return {
       ...(input.features ? {features:WorkFeatures.parse(row.features)} : {}),
       ...(input.software ? {compatibility} : {}),
-      runner: view(row, Boolean(input.software)),
+      runner: {...view(row, Boolean(input.software)),...(input.capacity?{capacity:await this.store.admission.capacity(row)}:{})},
       instances: instances.filter((i) =>
         input.instances.some((a) => a.id === i.id),
       ),
     };
+    });
   }
   async held(
     client: PoolClient,
@@ -251,7 +273,7 @@ export class RunnerStore {
         claim.run.id,
       ])
     ).rows[0]!;
-    const room = await this.store.getRoom(claim.run.roomId);
+    const allocation=(await this.store.pool.query<Row>('SELECT repository_binding_id FROM execution_allocations WHERE run_id=$1',[claim.run.id])).rows[0];
     const session = (
       await this.store.pool.query<Row>(
         'SELECT * FROM native_sessions WHERE participant_id=$1 AND runner_id=$2 AND owner_id=$3',
@@ -282,7 +304,7 @@ export class RunnerStore {
               deliveredUptoSeq: session.delivered_upto_seq,
             }
           : null,
-        repositoryBindingId: room.repositoryBindingId,
+        repositoryBindingId: allocation?.repository_binding_id ?? null,
       }),
       cancellations: row.cancel_requested ? [claim.run.id] : [],
     };
@@ -324,6 +346,18 @@ export class RunnerStore {
       runnerId: id,
       leases: [{ runId: input.runId, fencingToken: input.fencingToken }],
     });
+  }
+  async settle(id:string,runId:string,fence:number) {
+    await this.transaction(async c=>{
+      const run=(await c.query<Row>('SELECT q.* FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND q.runner_id=$2 AND r.owner_id=$3 FOR UPDATE OF q',[runId,id,this.store.ownerId])).rows[0];
+      if(!run || run.fencing_token!==fence)throw new DomainError('stale_lease',409);
+      if(!(run.runner_features as string[]).includes('concurrent-execution'))throw new DomainError('feature_not_negotiated',409);
+      // Late terminal acknowledgement reconciles resources only, never publishes a late result.
+      if(run.status==='running' && (run.lease_expires_at as Date).getTime()>Date.now())throw new DomainError('run_still_active',409);
+      const released=await c.query("UPDATE execution_allocations SET released_at=now(),resolution='connector_quiescent_acknowledgement' WHERE run_id=$1 AND released_at IS NULL RETURNING id",[runId]);
+      if(released.rowCount)await c.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'execution_reconciled','{}')",[runId]);
+    });
+    return {ok:true as const};
   }
   async complete(id: string, input: z.infer<typeof CompletePost>) {
     const row = (

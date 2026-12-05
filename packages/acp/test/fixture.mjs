@@ -18,9 +18,9 @@ async function handle(message) {
   if(method==='initialize') {
     await record({type:'initialize',pid:process.pid,capabilities:params.clientCapabilities});
     if(process.argv.includes('--delay-initialize')) return;
-    write({id,result:{protocolVersion:1,agentInfo:{name:'synthetic-harness',version:'1'},agentCapabilities:{promptCapabilities:{image:true,embeddedContext:true}}}});
+    write({id,result:{protocolVersion:1,agentInfo:{name:'synthetic-harness',version:process.argv.includes('--next-version')?'2':'1'},agentCapabilities:{promptCapabilities:{image:true,embeddedContext:true}}}});
   } else if(method==='session/new') {
-    const sessionId='fixture-'+(sessions.size+1);
+    const sessionId='fixture-'+process.pid+'-'+(sessions.size+1);
     const tool=params.mcpServers[0];
     const client=new Client({name:'fixture-agent',version:'1'});
     const transport=new StdioClientTransport({command:tool.command,args:tool.args,env:Object.fromEntries(tool.env.map(({name,value})=>[name,value]))});
