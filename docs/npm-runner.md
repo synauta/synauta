@@ -8,9 +8,9 @@ Choose one installation method for the `synauta` command:
 
 | Method | Command | Runtime and release channel |
 | --- | --- | --- |
-| npm stable | `npm install -g synauta@latest` | Uses your supported Node installation; check the dated [publication record](https://github.com/synauta/synauta/blob/main/docs/verification/v0.2.1-release.md) |
+| npm stable | `npm install -g synauta@latest` | Uses your supported Node installation; check the dated [publication record](https://github.com/synauta/synauta/blob/main/docs/verification/v0.2.2-release.md) |
 | Homebrew stable | `brew install synauta/tap/synauta` | Installs the tap's verified stable version with managed Node; macOS and Linux |
-| npm exact v0.2 | `npm install -g synauta@0.2.1` | Stable M1–M4 connector with version visibility and manual upgrades; check the release record |
+| npm exact v0.2 | `npm install -g synauta@0.2.2` | Stable connector with bounded concurrency, execution-only budgets and manual upgrades; check the release record |
 
 The independent [Homebrew tap](https://github.com/synauta/homebrew-tap) installs the same stable npm artifact and retains its licenses. Its wrapper selects Homebrew's Node without changing PATH for your agents. Upgrade with `brew update` and `brew upgrade synauta`. The stable tap does not install prereleases automatically; M2–M4 require a 0.2 connector and a restarted connection.
 
