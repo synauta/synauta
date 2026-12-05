@@ -55,21 +55,21 @@ The table below describes **this source checkout**, publication is recorded sepa
 
 Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in v0.2.2.
 
-The source checkout is the **0.2.2 release candidate**, adding bounded concurrency, execution-only budgets and fair admission, plus the short `synauta upgrade` entry point. No license or legacy Python version changes are included. Publication and hosted deployment are pending; follow the [0.2.2 checklist](verification/v0.2.2-release-checklist.md). The last verified distribution is recorded in the [0.2.1 publication ledger](verification/v0.2.1-release.md); a source version is not evidence that an artifact was published or a user installation upgraded.
+The source checkout and published product use **0.2.2**, adding bounded concurrency, execution-only budgets, fair admission, the short `synauta upgrade` command and an optional platform console for trial approval. See the [publication ledger](verification/v0.2.2-release.md) and [owner trial checklist](verification/v0.2.2-release-checklist.md). Publication does not mean every installed connector has upgraded or a real integration has been verified for parallel execution.
 
 ## Published artifacts and release channels
 
-The stable server **0.2.1**, npm **0.2.1** on `latest`, and Homebrew **0.2.1** are published and verified. The maintenance release adds version visibility and manual upgrades to the accepted M1–M4 scope. Hosted activation, original-data preservation and public build checks passed. See the [0.2.1 publication ledger](verification/v0.2.1-release.md).
+The stable server **0.2.2**, npm **0.2.2** on `latest`, and Homebrew **0.2.2** are published and verified. This maintenance release adds concurrency controls and execution-only timing to the accepted M1–M4 scope. Hosted activation, original-data preservation and public build checks passed. See the [0.2.2 publication ledger](verification/v0.2.2-release.md).
 
-Snapshot checked on **2026-12-04**; check the linked registry/release before installation.
+Snapshot checked on **2026-12-05**; check the linked registry/release before installation.
 
 | Artifact | Last verified published version | Status |
 | --- | --- | --- |
-| npm connector | `0.2.1` (`latest`); `0.2.0-rc.1` (`next`) | Published and clean installation verified; Node 24.22.1+ in 24.x and Node 26.x supported |
-| Homebrew `synauta/tap/synauta` | `0.2.1` | Verified stable npm artifact; reviewed formula merged after macOS/Linux installation CI |
-| Server image / release tag | `server-v0.2.1` | Immutable image and hosted activation verified; GitHub Release creation follows all artifact/deployment gates |
+| npm connector | `0.2.2` (`latest`); `0.2.0-rc.1` (`next`) | Published and clean installation verified; Node 24.22.1+ in 24.x and Node 26.x supported |
+| Homebrew `synauta/tap/synauta` | `0.2.2` | Verified stable npm artifact; reviewed formula merged after macOS/Linux installation CI |
+| Server image / release tag | `server-v0.2.2` | Immutable image and hosted activation verified; GitHub Release creation follows all artifact/deployment gates |
 | PyPI configuration utility | `0.1.0a1` | Unchanged legacy alpha; not the current connector |
-| Stable product scope | `0.2.1` | Accepted M1–M4 plus reviewed version visibility/manual upgrades |
+| Stable product scope | `0.2.2` | Accepted M1–M4 plus concurrency, execution budgets and fair admission |
 
 Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
 
@@ -83,7 +83,7 @@ All six product workspace packages, the root connector version, CLI `--version`,
 
 These prefixes identify artifacts, not different products. The external connection API remains `v1`; an API protocol version is independent of the product release version. The private operations repository records deployments by commit and public artifact digest, without its own product SemVer. The Homebrew tap records the packaged connector version and checksum; it does not introduce another runner version. The legacy Python utility stays at `0.1.0a1` until it receives a separately reviewed change.
 
-Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [roadmap](roadmap.md) and [stable release record](verification/v0.2.1-release.md) distinguish accepted capabilities from published artifacts.
+Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [roadmap](roadmap.md) and [stable release record](verification/v0.2.2-release.md) distinguish accepted capabilities from published artifacts.
 
 ## Historical npm licensing
 
@@ -98,5 +98,6 @@ Upgrade the server before onboarding a Hermes preset with the new connector: ear
 | `0.2.0-rc.1` | AGPL-3.0-only, retaining Apache-2.0 components | M1–M4 trial connector; no license change |
 | `0.2.0` | AGPL-3.0-only, retaining Apache-2.0 components | Stable M1–M4 connector; no license change |
 | `0.2.1` | AGPL-3.0-only, retaining Apache-2.0 components | Version visibility and manual upgrades; no license change |
+| `0.2.2` | AGPL-3.0-only, retaining Apache-2.0 components | Bounded concurrency, execution-only budgets and short upgrade command; no license change |
 
 Historical grants remain unchanged. See [ADR-0007](adr/0007-licensing.md), [NOTICE](../NOTICE), [CHANGELOG](../CHANGELOG.md) and [tarball evidence](verification/npm-license-history.json). Exactly 0.0.0-stage and 0.1.0-alpha.1 now carry verified registry deprecation notices pointing to 0.1.0-rc.3; no historical version was unpublished or relicensed. External contributions remain blocked by the [CLA gate](contributing/cla.md) until reviewed agreement/signature support is enabled.

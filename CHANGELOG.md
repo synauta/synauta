@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.2 — Unreleased
+## 0.2.2 — 2026-12-05
 
 Concurrency, execution-only budgets and fair admission, following ADR-0014.
 [Upgrade and trial checklist](docs/verification/v0.2.2-release-checklist.md).
@@ -23,7 +23,7 @@ Concurrency, execution-only budgets and fair admission, following ADR-0014.
   retain `synauta runner upgrade` as an identical alias. Preserve pairing, local
   agent configuration and the existing foreground/service restart boundaries.
 - Align all current product packages to 0.2.2; retain v1 negotiation, package
-  licenses and the separate legacy Python version. Publication is pending.
+  licenses and the separate legacy Python version. npm, Homebrew and the server image are published; hosted activation passed. See the [publication ledger](docs/verification/v0.2.2-release.md).
 - Add an optional operator-only platform console for Trial access for explicit pilot admission
   through the existing Keycloak role. Isolate it from workspace sessions and APIs.
   Keep private workspaces, separate service

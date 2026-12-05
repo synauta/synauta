@@ -25,7 +25,8 @@ Read each ADR's status and superseding references when consulting older decision
 ## Current release validation
 
 - [Package, version and license inventory](packages-and-releases.md)
-- [Published 0.2.1 artifacts and activation evidence](verification/v0.2.1-release.md)
+- [Published 0.2.2 artifacts and activation evidence](verification/v0.2.2-release.md)
+- [Historical 0.2.1 publication](verification/v0.2.1-release.md)
 - [Accepted 0.2 scope and limitations](verification/v0.2-acceptance.md)
 - [OIDC and workspace isolation evidence](verification/oidc-workspaces.md)
 - [Changelog](../CHANGELOG.md)
