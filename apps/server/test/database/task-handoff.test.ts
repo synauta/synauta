@@ -16,7 +16,7 @@ async function setup(limits:Record<string,number>={}) {
   const room=await store.createRoom({title:'Synthetic handoff room',mode:'collaborative',limits});
   const a=await store.createModel({name:'A',providerRef:'mock',model:'a'}),b=await store.createModel({name:'B',providerRef:'mock',model:'b'});
   const alpha=await store.addParticipant(room.id,{modelId:a.id,handle:'alpha',displayName:'Alpha',position:0}),beta=await store.addParticipant(room.id,{modelId:b.id,handle:'beta',displayName:'Beta',position:1});
-  for(const m of [a,b])await runners.register(m.executionTarget.slice(7),{protocol:'v1',features:['task-handoff'],instances:[{id:m.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+  for(const m of [a,b])await runners.register(m.executionTarget.slice(7),{protocol:'v1',features:['task-handoff','execution-timing'],instances:[{id:m.id,capabilities:chatCapabilities}],repositoryBindings:[]});
   const request=TaskRequest.parse({title:'Create a proposal',instructions:'Prepare a synthetic proposal and request review.',participantId:alpha.id});
   return {room,a,b,alpha,beta,request};
 }
@@ -25,7 +25,7 @@ const claim=async (id:string)=>(await runners.claim(id.slice(7),randomUUID())).w
 const finish=async (w:RemoteWork,handoffs?:Handoff[])=>{const data=CompletePost.parse({runId:w.lease.runId,fencingToken:w.lease.fencingToken,status:'succeeded',text:'Synthetic work result',...(handoffs?{handoffs}:{})});return runners.complete(w.instance.executionTarget.slice(7),data);};
 const detail=(room:string,id:string)=>store.tasks.detail(room,id,{limit:50});
 it('negotiates optional work features without changing legacy claim payloads',async()=>{
-  const {room,a,request}=await setup();await runners.register(a.executionTarget.slice(7),{protocol:'v1',instances:[{id:a.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+  const {room,a,request}=await setup({maxRunSeconds:600,maxChainSeconds:3600});await runners.register(a.executionTarget.slice(7),{protocol:'v1',instances:[{id:a.id,capabilities:chatCapabilities}],repositoryBindings:[]});
   await store.tasks.create(room.id,{request},randomUUID());const w=await claim(a.executionTarget);
   expect(w).not.toHaveProperty('features');expect(w).not.toHaveProperty('task');expect(RunnerWork.omit({features:true,task:true}).parse(w)).toEqual(w);
   await finish(w,[handoff()]);expect((await store.tasks.list(room.id,'tasks',{limit:50})).items).toHaveLength(1);

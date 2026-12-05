@@ -2,6 +2,13 @@
 
 Status: implementation contract within the owner's authorized v0.2 scope, 2026-12-03. The owner chose to test M1–M4 together; M1 real-agent acceptance is deferred, not claimed passed. Implement and verify each milestone in sequence, then independently review the complete candidate before release.
 
+D0 amendment, 2026-12-05: [ADR-0014](0014-concurrency-and-execution-limits.md)
+aligns ordinary chains and task families on cumulative execution accounting for
+v0.2.2, excluding queued intervals while retaining shared family allowances.
+Live ACP permission prompts still count as execution. Future parked approval
+requests release execution leases and count as waiting; their design is reserved
+as ADR-0018. This amendment is a design boundary, not an implemented approval flow.
+
 ## Existing boundaries
 
 Use the existing room, task, runner lease and ACP session. Each agent retains its account, harness, tools, credentials and permissions. No replacement agents, model providers, credential import, mandatory sandbox, new repository or storage service is introduced. Human-only rooms remain owner-directed. Product text and documentation are English.

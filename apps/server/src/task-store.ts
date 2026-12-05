@@ -5,6 +5,7 @@ import { RoomLimits, ScheduleView, TaskView, taskParticipantIds } from '@synauta
 import type { Handoff, Message, ScheduleInput, TaskInput } from '@synauta/contracts';
 import { attachmentView, hydrateAttachments } from './attachments.js';
 import { ChainState } from './chains.js';
+import { executionSecondsSql } from './execution.js';
 import { DomainError } from './errors.js';
 import { latestSlot, nextSlot, previewCalendar } from './task-calendar.js';
 import { messageView, runView } from './store.js';
@@ -52,7 +53,7 @@ export class TaskStore {
     const root=await this.task(c,String(task.room_id),String(task.root_task_id ?? task.id));
     const room=await this.store.room(c,String(task.room_id));const limits=this.familyLimits(root,room);
     const totals=(await c.query<{count:string;seconds:string;cost:string}>(`SELECT count(*) FILTER (WHERE q.started_at IS NOT NULL)::text AS count,
-      coalesce(sum(greatest(0,extract(epoch FROM coalesce(q.finished_at,clock_timestamp())-q.started_at))) FILTER (WHERE q.started_at IS NOT NULL),0)::text AS seconds,
+      coalesce(sum(${executionSecondsSql('q')}) FILTER (WHERE q.started_at IS NOT NULL),0)::text AS seconds,
       coalesce(sum(coalesce((q.usage->>'costUsd')::numeric,q.reserved_cost_usd,0)),0)::text AS cost
       FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id JOIN tasks t ON t.id=a.task_id WHERE coalesce(t.root_task_id,t.id)=$1`,[root.id])).rows[0]!;
     const remainingSeconds=limits.maxChainSeconds-Number(totals.seconds);
@@ -316,6 +317,12 @@ export class TaskStore {
     await c.query('INSERT INTO task_attempts(task_id,chain_id,root_run_id) VALUES ($1,$2,$3)',[task.id,chain,run.id]);
     await this.change(c,task,'running',null,true);return this.store.room(c,id);
   }
+  async deferUnsupportedAdmission(c:PoolClient,chainId:string) {
+    const attempt=(await c.query<{task_id:string}>('SELECT task_id FROM task_attempts WHERE chain_id=$1',[chainId])).rows[0]!;
+    await c.query('ROLLBACK TO SAVEPOINT task_admission');
+    const row=(await c.query<Row>('SELECT * FROM tasks WHERE id=$1',[attempt.task_id])).rows[0]!;
+    await this.change(c,row,'waiting','runner_upgrade_required',true);
+  }
   async attachReferences(c: PoolClient, trigger: Message): Promise<Message> {
     const task=(await c.query<Row>('SELECT t.request FROM tasks t JOIN task_attempts a ON a.task_id=t.id JOIN runs q ON q.id=a.root_run_id WHERE q.trigger_message_id=$1',[trigger.id])).rows[0];
     if(!task) return trigger;
@@ -336,7 +343,9 @@ export class TaskStore {
     const waiting=rows.filter(r=>r.state==='waiting').map(r=>r.id);
     const reasons=waiting.length ? (await c.query<{id:string;reason:string}>(`SELECT task.id, CASE
       WHEN NOT (${allTargetsOnlineSql}) THEN 'agent_offline'
-      WHEN r.paused THEN 'room_paused' WHEN NOT (${idleSql}) THEN 'room_busy' ELSE 'waiting_for_agent_claim' END AS reason
+      WHEN r.paused THEN 'room_paused'
+      WHEN task.reason='runner_upgrade_required' AND NOT (coalesce(runner.features,'[]'::jsonb) ? 'execution-timing') AND ((r.limits->>'maxRunSeconds')::numeric>600 OR (r.limits->>'maxChainSeconds')::numeric>3600) THEN 'runner_upgrade_required'
+      WHEN NOT (${idleSql}) THEN 'room_busy' ELSE 'waiting_for_agent_claim' END AS reason
       FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target
       WHERE task.id=ANY($1::uuid[]) AND task.owner_id=$2`,[waiting,this.store.ownerId])).rows : [];
     return rows.map(row=>taskView({...row,reason:reasons.find(r=>r.id===row.id)?.reason ?? row.reason}));

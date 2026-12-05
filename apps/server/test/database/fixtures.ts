@@ -11,7 +11,7 @@ export class ProtocolRoomStore extends RoomStore {
     const connections = new RunnerStore(this, new RunStreams());
     const connection = await connections.create('Synthetic external connection');
     const instance = await super.createModel({...input,kind:'agent',adapter:'external-agent',executionTarget:'runner:'+connection.runner.id});
-    await connections.register(connection.runner.id,{protocol:'v1',instances:[{id:instance.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+    await connections.register(connection.runner.id,{protocol:'v1',features:['execution-timing'],instances:[{id:instance.id,capabilities:chatCapabilities}],repositoryBindings:[]});
     return instance;
   }
   override async claim(seconds=30, remote?: {runnerId:string;requestId:string}) {

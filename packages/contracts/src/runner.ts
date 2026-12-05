@@ -98,7 +98,8 @@ export const RunnerWork = z.strictObject({
   handle: z.string(),
   collaborative: z.boolean(),
   deadlineAt: z.iso.datetime(),
-  limits: RoomLimits.extend({ maxRunSeconds: z.number().positive().max(600) }),
+  deadlineReason: z.enum(['run_timeout','chain_duration_limit','task_family_duration_limit']).optional(),
+  limits: RoomLimits.extend({ maxRunSeconds: z.number().positive().max(86400) }),
   context: TranscriptContext,
   nativeSession: z
     .strictObject({
