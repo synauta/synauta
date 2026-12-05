@@ -148,7 +148,7 @@ it('offers task handoff only for negotiated sessions and deduplicates the active
 it('reports a permission wait without granting permission or exposing request arguments',async()=>{
  const reports:unknown[]=[];const w={...work('fixture:permission'),features:['work-status' as const]};
  const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);});
- expect(result.text).toBe('Not approved');expect(reports).toEqual([{state:'awaiting_permission',summary:'Waiting for permission in the agent’s own terminal.'},{state:'working',summary:'Permission prompt resolved; agent turn resumed.'}]);
+ expect(result.text).toBe('Not approved');expect(reports).toEqual([{state:'awaiting_permission',summary:'Approval needed. Open the terminal running synauta acp connect on your agent computer.'},{state:'working',summary:'Permission prompt resolved; agent turn resumed.'}]);
 });
 it('accepts explicit progress in human-led rooms and rejects cross-turn and inactive reports',async()=>{
  const tools=new RoomTools();await tools.start();const w={...work(),collaborative:false,features:['work-status' as const]},reports:unknown[]=[];tools.begin(w,async report=>{reports.push(report);});

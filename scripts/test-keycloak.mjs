@@ -35,7 +35,7 @@ try {
   await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
   const origin = `https://127.0.0.1:${proxy.address().port}`;
   const realm = {
-    realm: 'synauta-test', enabled: true, sslRequired: 'all', registrationAllowed: false,
+    realm: 'synauta-test', enabled: true, sslRequired: 'all', registrationAllowed: false,adminPermissionsEnabled:true,
     displayName: 'Synauta', loginTheme: 'synauta-password-test', accountTheme: 'synauta',
     attributes: {frontendUrl: origin},
     // Render provider choices without contacting upstreams. Tests use only local
@@ -43,7 +43,7 @@ try {
     identityProviders: ['github', 'google'].map(alias => ({alias, providerId: alias,
       displayName: alias === 'github' ? 'GitHub' : 'Google', enabled: true, trustEmail: false,
       config: {clientId: 'synthetic-unused-provider', clientSecret: 'synthetic-unused-secret'}})),
-    roles: {client: {'synauta-web': [{name: 'synauta-user'}]}},
+    roles: {client: {'synauta-web': [{name: 'synauta-user'},{name:'unrelated-role'}]}},
     clients: [{clientId: 'synauta-web', protocol: 'openid-connect', publicClient: false,
       secret: 'synthetic-client-secret-only', standardFlowEnabled: true, directAccessGrantsEnabled: false,
       implicitFlowEnabled: false, serviceAccountsEnabled: false, fullScopeAllowed: true,
@@ -51,13 +51,15 @@ try {
       attributes: {'pkce.code.challenge.method': 'S256', 'id.token.signed.response.alg': 'RS256'},
       protocolMappers: [{name: 'Synauta admission', protocol: 'openid-connect', protocolMapper: 'oidc-usermodel-client-role-mapper',
         config: {'usermodel.clientRoleMapping.clientId': 'synauta-web', 'claim.name': 'resource_access.synauta-web.roles',
-          'jsonType.label': 'String', multivalued: 'true', 'id.token.claim': 'true', 'access.token.claim': 'true'}}]}],
+          'jsonType.label': 'String', multivalued: 'true', 'id.token.claim': 'true', 'access.token.claim': 'true'}}]},
+      ...['test-setup','trial-access'].map(clientId=>({clientId,protocol:'openid-connect',publicClient:false,
+        secret:'synthetic-service-secret-only',standardFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:true,fullScopeAllowed:true}))],
     users: ['owner', 'friend', 'outsider'].map((username, i) => ({
       id: `00000000-0000-4000-8000-00000000000${i + 1}`, username, enabled: true,
       firstName: username, lastName: 'Synthetic', email: `${username}@example.invalid`, emailVerified: true,
       credentials: [{type: 'password', value: 'synthetic-password-only', temporary: false}],
-      ...(username === 'outsider' ? {} : {clientRoles: {'synauta-web': ['synauta-user']}})
-    }))
+      ...(username === 'outsider' ? {federatedIdentities:[{identityProvider:'google',userId:'synthetic-outsider',userName:'outsider@example.invalid'}]} : {clientRoles: {'synauta-web': ['synauta-user']}})
+    })).concat([{username:'service-account-test-setup',enabled:true,serviceAccountClientId:'test-setup',clientRoles:{'realm-management':['realm-admin']}}])
   };
   const importRoot = join(root, 'import'), themeRoot = join(root, 'themes');
   mkdirSync(importRoot); mkdirSync(themeRoot);

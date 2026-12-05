@@ -6,3 +6,4 @@ export * from './tasks.js';
 
 export * from './work.js';
 export * from './version.js';
+export * from './trial-access.js';

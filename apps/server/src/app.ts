@@ -23,6 +23,8 @@ import type { RunStreams } from './live.js';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { HTTPException } from 'hono/http-exception';
 import type { IdentityResolver } from './oidc.js';
+import {TrialAccess} from './trial-access.js';
+import {registerTrialAccess} from './trial-access-routes.js';
 
 export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; browserAuth?: BrowserAuth; resolveIdentity?: IdentityResolver; registerLogin?: boolean }
 export function createApp({ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments, browserAuth, resolveIdentity, registerLogin = true}: AppDependencies) {
@@ -79,6 +81,7 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
   app.get('/v1/updates',async c=>c.json(await versions.updates()));
   app.openAPIRegistry.registerComponent('securitySchemes', 'ownerBearer', {type: 'http', scheme: 'bearer'});
   if (registerLogin) registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, authFetch, resolveIdentity);
+  registerTrialAccess(app,auth,registerLogin&&loginConfig?.oidc?.trialAccess?new TrialAccess(loginConfig.oidc,authFetch):undefined);
   registerWeb(app, auth, {store, ownerToken, streams});
   if (attachments) registerAttachments(app, attachments);
   if (runners) registerRunners(app, runners);

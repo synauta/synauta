@@ -58,3 +58,14 @@ Before activation: independently review the implementation, exercise two isolate
 accounts against a real realm, verify the existing-owner mapping and runner
 continuity, and retain a database/attachment backup plus the old login configuration.
 No Google or GitHub credential is part of source control.
+
+## Operator entry for trial admission
+
+The owner requested an in-product approval entry on 2026-12-05. The optional
+Trial access page implements the existing explicit role grant; it does not replace
+this decision with a local allowlist or automatic enrollment. Only the bootstrap
+operator's browser may review identities and grant/revoke the configured
+non-composite role through a dedicated, narrowly scoped Keycloak service account.
+Ordinary owners and agent tokens cannot administer trial access. It cannot change
+the operator, service accounts, profiles, credentials or identity linking. See
+[configuration and revocation limits](../trial-access.md).

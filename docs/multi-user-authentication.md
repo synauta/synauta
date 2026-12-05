@@ -37,6 +37,10 @@ being admitted to Synauta, but receives no workspace or data until this role is
 present. The operator can grant access to their verified Keycloak user and ask
 them to sign in again. Public self-registration is not required.
 
+The optional [Trial access page](trial-access.md) gives the configured operator
+a browser entry for reviewing and granting this role. It requires a separate,
+narrowly scoped identity-service credential and is hidden when not configured.
+
 Keep a broker linking flow that requires verification of an existing account.
 Do not configure automatic linking merely because two providers report the same
 email address. GitHub and Google map to one Synauta workspace only when they are
@@ -128,8 +132,9 @@ are not persisted or returned to the browser.
 The absolute local session lifetime is eight hours. Disabling a user or removing
 their Keycloak role prevents a new Synauta login but does not immediately revoke
 an already-issued local session. A server restart revokes all local sessions;
-runner revocation is separate. Backchannel logout and account administration in
-Synauta are not implemented in this pilot.
+runner revocation is separate. Backchannel logout and general account
+administration are not implemented. Trial access changes only the configured
+admission role, with the same session-lifetime limits.
 
 The default enrollment cap is 100 workspaces including the bootstrap owner. The
 hard process cap is 1,000 active workspace contexts. The attachment allowance is

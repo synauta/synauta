@@ -87,6 +87,7 @@ export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachme
         ownerId = auth.owner(c.req.raw);
       }
       if (!ownerId) throw new DomainError('unauthorized', 401);
+      if(c.req.path.startsWith('/v1/operator/'))return publicApp.fetch(c.req.raw,c.env);
       return context(ownerId).app.fetch(c.req.raw, c.env);
     } catch (error) {
       if (!rejected.allow()) return c.json({error: 'rate_limited'}, 429);
