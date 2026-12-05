@@ -76,6 +76,7 @@ export const attachments = pgTable('attachments', {
   check('attachment_filename', sql`char_length(${t.filename}) BETWEEN 1 AND 255`)]);
 
 export const runners = pgTable('runners', {
+  acceptingWork:boolean('accepting_work').notNull().default(true),
   capacityPolicy:jsonb('capacity_policy').notNull().default({connector:6,agents:[]}),capacityAdvertisement:jsonb('capacity_advertisement'),
   software: jsonb('software'),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), name: text('name').notNull(),
@@ -145,6 +146,7 @@ export const tasks = pgTable('tasks', {
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),updatedAt:timestamp('updated_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[index('tasks_family').on(t.rootTaskId),uniqueIndex('task_handoff_once').on(t.sourceRunId,t.handoffKey),check('task_depth',sql`${t.depth} BETWEEN 0 AND 4`),index('tasks_room_page').on(t.roomId,t.createdAt,t.id),index('tasks_waiting').on(t.state,t.startBy),uniqueIndex('one_active_schedule_task').on(t.scheduleId).where(sql`${t.active}`),check('tasks_state',sql`${t.state} IN ('waiting','running','reply_received','needs_attention','completed','cancelled','missed','skipped')`)]);
 export const taskAttempts = pgTable('task_attempts', {
+  dueAt:timestamp('due_at',{withTimezone:true}),
   id:uuid('id').defaultRandom().primaryKey(),taskId:uuid('task_id').notNull().references(()=>tasks.id),chainId:uuid('chain_id').notNull().unique(),rootRunId:uuid('root_run_id').notNull().references(()=>runs.id),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 });
@@ -173,3 +175,9 @@ export const executionAllocations = pgTable('execution_allocations', {
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),releasedAt:timestamp('released_at',{withTimezone:true}),
   resolvedBy:uuid('resolved_by').references(()=>owners.id),resolution:text('resolution'),
 },t=>[uniqueIndex('allocated_repository').on(t.ownerId,t.repositoryBindingId).where(sql`${t.releasedAt} IS NULL`),uniqueIndex('allocated_room').on(t.roomId).where(sql`${t.releasedAt} IS NULL`),index('allocated_capacity').on(t.ownerId,t.runnerId,t.instanceId).where(sql`${t.releasedAt} IS NULL`)]);
+
+// Snapshot of the current fairness round; serialized by the owner admission lock.
+export const admissionRounds = pgTable('admission_rounds', {
+  ownerId:uuid('owner_id').primaryKey().references(()=>owners.id),
+  round:integer('round').notNull().default(0),pending:jsonb('pending').notNull().default([]),
+});

@@ -73,6 +73,21 @@ export class RunnerClient {
   private readonly inFlight=new Set<string>();
   private recovery=Promise.resolve();
   private concurrent=false;
+  private reportsReadiness=false;
+  private acceptingWork:boolean|undefined;
+  private readiness=Promise.resolve();
+  private syncReadiness() {
+    const next=this.readiness.then(async()=>{
+      const pause=await activeUpgrade(this.config.stateDirectory);
+      if(this.reportsReadiness&&this.acceptingWork!==!pause){
+        await this.request('/v1/runners/'+this.runnerId+'/heartbeat',{runnerId:this.runnerId,leases:[],acceptingWork:!pause},this.lifecycle.signal);
+        this.acceptingWork=!pause;
+      }
+      return pause;
+    });
+    this.readiness=next.then(()=>{},()=>{});
+    return next;
+  }
   private capacity=1;
   private capacitySignature='';
   private advertisedConcurrency(){return JSON.stringify(this.config.instances.map(i=>[i.id,this.executor.concurrency?.(i.id)??1]));}
@@ -188,7 +203,7 @@ export class RunnerClient {
     const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
     const concurrent={...modern,features:[...new Set([...modern.features,'concurrent-execution'])],capacity:{...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),connector:this.config.maximum??6,agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]}))}};
     // Negotiate only schema incompatibility. Never hide authentication or policy errors.
-    const variants=[...(this.executor.concurrency?[concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration];
+    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration];
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}
       catch(error) {if(!(error instanceof ProtocolError) || error.status!==400 || i===variants.length-1)throw error;}
@@ -197,6 +212,8 @@ export class RunnerClient {
     this.runnerId = response.runner.id;
     this.capacitySignature=signature;
     this.concurrent=response.features?.includes('concurrent-execution')===true;
+    this.reportsReadiness=response.features?.includes('admission-readiness')===true;
+    this.acceptingWork=undefined;
     if(registration.repositoryBindings.length&&!this.concurrent)throw new Error('Repository protection requires a server and connector supporting concurrent execution');
     this.capacity=this.concurrent?Math.min(this.config.maximum??6,response.runner.capacity?.connector??1):1;
     this.reportsSoftware = Boolean(response.runner.software);
@@ -411,7 +428,7 @@ export class RunnerClient {
     const worker=async()=>{
       while(!this.stopping){
         try{
-          const pause=await activeUpgrade(this.config.stateDirectory);
+          const pause=await this.syncReadiness();
           if(pause){await activity(this.active.size||this.inFlight.size?'running':'paused',pause.token);await new Promise(resolve=>setTimeout(resolve,500));continue;}
           await activity('running');
           if(this.concurrent&&this.capacitySignature!==this.advertisedConcurrency())await this.register();
@@ -428,7 +445,10 @@ export class RunnerClient {
     const maintain=async()=>{
       while(!this.stopping){
         await new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);this.lifecycle.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,5000);this.lifecycle.signal.addEventListener('abort',done,{once:true});});
-        if(!this.stopping)try{await this.recover();}catch(error){this.stop();throw error;}
+        if(!this.stopping){
+          try{await this.syncReadiness();}catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}}
+          try{await this.recover();}catch(error){this.stop();throw error;}
+        }
       }
     };
     const outcomes=await Promise.allSettled([...Array.from({length:this.capacity},()=>worker()),maintain()]);

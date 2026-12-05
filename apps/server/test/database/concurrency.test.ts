@@ -38,7 +38,7 @@ it('atomically admits three independent rooms, queues the fourth, and replays on
 it('limits unverified integrations to one and preserves FIFO inside a room',async()=>{
   const a=await agent(undefined,1),r=await a.room(),other=await a.room();await post(r.id);await post(r.id);await post(other.id);
   const first=(await a.claim())!;expect(await a.claim()).toBeNull();expect((await runners.list())[0]?.capacity?.agents[0]?.effective).toBe(1);
-  await a.complete(first);expect((await a.claim())?.roomId).toBe(r.id);
+  await a.complete(first);const rotated=(await a.claim())!;expect(rotated.roomId).toBe(other.id);await a.complete(rotated);expect((await a.claim())?.roomId).toBe(r.id);
 });
 it('serializes shared repositories across agents and connections and lets unrelated rooms progress',async()=>{
   const binding=await store.admission.createBinding('Shared checkout'),a=await agent(binding),b=await agent(binding);

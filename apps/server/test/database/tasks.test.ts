@@ -117,8 +117,9 @@ it('delivers delayed and retried attachment requests through the unchanged 0.1 A
     await connections.register(runnerId,{protocol:'v1',features:['execution-timing'],instances:[{id:a.id,capabilities:executor.capabilities(a.id)}],repositoryBindings:[]});
     const bytes=Buffer.from('Synthetic scheduled attachment');const file=await files.upload(room.id,'proposal.txt',bytes.length,new ReadableStream({start(c){c.enqueue(bytes);c.close();}}));
     await store.postMessage(room.id,'Shared attachment',randomUUID(),[file.id]);
+    await store.postMessage(room.id,'@alpha An earlier ordinary request',randomUUID());
     const task=await store.tasks.create(room.id,{request:{...request,attachmentIds:[file.id]}},randomUUID());
-    await store.postMessage(room.id,'@alpha A newer ordinary request',randomUUID());
+    await store.postMessage(room.id,'A newer context note',randomUUID());
     let lastSeq=0;
     for(let turn=0;turn<3;turn++) {
       if(turn===2)await store.tasks.action(room.id,task.id,'retry',randomUUID());
@@ -136,7 +137,7 @@ it('delivers delayed and retried attachment requests through the unchanged 0.1 A
 it('rolls back provisional task admission when runner freshness expires before claim',async()=>{
   const {room,request,a}=await setup();const task=await store.tasks.create(room.id,{request},randomUUID());
   await pool.query("UPDATE runners SET last_heartbeat=clock_timestamp()-interval '44 seconds' WHERE id=$1",[a.executionTarget.slice(7)]);
-  const original=store.tasks.admit.bind(store.tasks);const spy=vi.spyOn(store.tasks,'admit').mockImplementation(async(c,id)=>{const found=await original(c,id);if(found)await c.query('SELECT pg_sleep(1.2)');return found;});
+  const original=store.tasks.admit.bind(store.tasks);const spy=vi.spyOn(store.tasks,'admit').mockImplementation(async(c,id,roomId,taskId)=>{const found=await original(c,id,roomId,taskId);if(found)await c.query('SELECT pg_sleep(1.2)');return found;});
   try{expect(await store.claim(30,{runnerId:a.executionTarget.slice(7),requestId:randomUUID()})).toBeNull();}finally{spy.mockRestore();}
   expect(await store.listRuns(room.id)).toHaveLength(0);expect((await detail(room.id,task.id)).task).toMatchObject({state:'waiting',active:true});expect((await store.history(room.id)).messages).toHaveLength(1);
   await pool.query('UPDATE runners SET last_heartbeat=now() WHERE id=$1',[a.executionTarget.slice(7)]);await store.postMessage(room.id,'@alpha Ordinary work',randomUUID());expect((await store.claim())?.context.messages.find(m=>m.body==='@alpha Ordinary work')).toBeDefined();

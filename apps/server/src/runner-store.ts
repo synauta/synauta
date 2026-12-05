@@ -75,7 +75,7 @@ export class RunnerStore {
   async list() {
     const rows=(await this.store.pool.query<Row>('SELECT * FROM runners WHERE owner_id=$1 ORDER BY name,id',[this.store.ownerId])).rows;
     const holds=await this.store.admission.holds();
-    return Promise.all(rows.map(async row=>({...view(row,true),capacity:await this.store.admission.capacity(row),holds:holds.filter(h=>h.runnerId===row.id)})));
+    return Promise.all(rows.map(async row=>({...view(row,true),acceptingWork:Boolean(row.accepting_work),capacity:await this.store.admission.capacity(row),holds:holds.filter(h=>h.runnerId===row.id)})));
   }
   async create(name: string) {
     const credential = randomBytes(32).toString('hex');
@@ -170,7 +170,7 @@ export class RunnerStore {
       throw new DomainError('duplicate_instance');
     const row = (
       await c.query<Row>(
-        "UPDATE runners SET instances=$2,repository_bindings=$3,features=$4,software=$5,capacity_advertisement=$6,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
+        "UPDATE runners SET instances=$2,repository_bindings=$3,features=$4,software=$5,capacity_advertisement=$6,accepting_work=CASE WHEN $4::jsonb ? 'admission-readiness' THEN accepting_work ELSE true END,last_heartbeat=now() WHERE id=$1 AND status='active' RETURNING *",
         [
           id,
           JSON.stringify(input.instances),
@@ -218,9 +218,16 @@ export class RunnerStore {
     if (runnerCompatibility(input.software).status === 'unsupported') throw new DomainError('runner_unsupported',409,{minimumVersion:RUNNER_POLICY.minimumVersion,protocol:RUNNER_POLICY.protocol,message:runnerCompatibility(input.software).message});
     if (input.runnerId !== id) throw new DomainError('runner_mismatch', 403);
     return this.transaction(async (client) => {
+      // A drain changes admission, not the validity of existing execution leases.
+      // Lease-only heartbeats never overwrite readiness from the serialized loop.
+      if(input.acceptingWork!==undefined){
+        await admissionLock(client,this.store.ownerId);
+        const registered=(await client.query("SELECT features FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'",[id,this.store.ownerId])).rows[0];
+        if(!registered?.features.includes('admission-readiness'))throw new DomainError('readiness_negotiation_required');
+      }
       await client.query(
-        "UPDATE runners SET last_heartbeat=now(),software=CASE WHEN $2::jsonb IS NULL THEN software ELSE $2::jsonb END WHERE id=$1 AND status='active'",
-        [id, input.software ? JSON.stringify(input.software) : null],
+        "UPDATE runners SET last_heartbeat=clock_timestamp(),software=CASE WHEN $2::jsonb IS NULL THEN software ELSE $2::jsonb END,accepting_work=coalesce($3,accepting_work) WHERE id=$1 AND status='active'",
+        [id, input.software ? JSON.stringify(input.software) : null,input.acceptingWork??null],
       );
       const cancellations: string[] = [];
       const leases: {

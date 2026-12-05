@@ -56,6 +56,7 @@ export class AdmissionStore {
     });
   }
   async blocked(c:PoolClient,runner:Row,instanceId:string,room:Row):Promise<string|null> {
+    if(runner.accepting_work===false)return 'connector_draining';
     const cap=effectiveCapacity(runner,instanceId);
     if(room.repository_binding_id){
       if(!(await c.query('SELECT 1 FROM repository_bindings WHERE id=$1 AND owner_id=$2',[room.repository_binding_id,this.store.ownerId])).rowCount)return 'repository_binding_required';
@@ -72,7 +73,7 @@ export class AdmissionStore {
     return null;
   }
   async allocate(c:PoolClient,runId:string,runnerId:string,instanceId:string,room:Row) {
-    await c.query('INSERT INTO execution_allocations(owner_id,run_id,room_id,runner_id,instance_id,repository_binding_id) VALUES ($1,$2,$3,$4,$5,$6)',[this.store.ownerId,runId,room.id,runnerId,instanceId,room.repository_binding_id??null]);
+    await c.query('INSERT INTO execution_allocations(owner_id,run_id,room_id,runner_id,instance_id,repository_binding_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp())',[this.store.ownerId,runId,room.id,runnerId,instanceId,room.repository_binding_id??null]);
   }
   async resolve(runId:string,input:z.infer<typeof ResolveHold>) {
     await this.store.transaction(async c=>{

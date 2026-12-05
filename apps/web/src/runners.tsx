@@ -53,7 +53,7 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     const members = connectionAgents(connection, agents);
     const compatibility=connection.versionStatus ?? runnerCompatibility(connection.software);
     return <section className="runner-card" key={connection.id} aria-label={connection.name}>
-      <div className="connection-heading"><strong>{connection.name}</strong><span className={`agent-state ${connection.status==='active' && connection.online?'ready':''}`}>{connection.status === 'revoked' ? 'Disconnected' : connection.online ? 'Online' : 'Offline'}</span></div>
+      <div className="connection-heading"><strong>{connection.name}</strong><span className={`agent-state ${connection.status==='active' && connection.online?'ready':''}`}>{connection.status === 'revoked' ? 'Disconnected' : connection.online ? connection.acceptingWork===false ? 'Finishing work before upgrade' : 'Online' : 'Offline'}</span></div>
       <div className={`connector-version ${compatibility.status}`}><strong>{connection.software?.host ?? 'Host unknown'}</strong> · {connection.software?.version ?? 'Version unknown'} {compatibility.status!=='unknown' && <>· {compatibility.status.replaceAll('_',' ')}</>}
         <p>{compatibility.message}</p><a href={UPGRADE_GUIDE} target="_blank" rel="noreferrer">Upgrade instructions</a>
         <p className="small-note">{connection.lastHeartbeat ? `${connection.software ? 'Last reported' : 'Last seen'}: ${new Date(connection.lastHeartbeat).toLocaleString()}` : 'No version heartbeat received.'} This is the running connector, not just the installed package.</p>
