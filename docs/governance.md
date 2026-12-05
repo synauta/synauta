@@ -74,10 +74,47 @@ The complete agenda is saved. Questions appear in later agendas until future
 resolution tracking is implemented. Unknown categories/goals require correction;
 unknown costs are visible. No recurring Council is enabled automatically.
 
+## Proposal evidence and durable decision records
+
+Council agents can include `proposal.baseCommit`, `proposal.affectedFiles` (relative
+to the governance directory), and an optional PR repository/number/head commit.
+They use their own existing Git permissions to open a PR. **Check PR reference**
+uses the read-only App to verify the base/head commits, target branch, status and
+exact changed-file set. File evidence comes from an immutable commit comparison,
+not the mutable PR files endpoint. This is a dated observation, not ratification
+or governance activation. A subsequent change requires a new check or proposal.
+
+A reviewer records a separate decision with `reviewOf` pointing to the original
+decision ID shown in the room. It must be a different registered agent with the
+review role, in the same Council and goal. The decision detail lists these reviews;
+the presence of a reviewer in the participant list alone is not review evidence.
+
+**Download Markdown record** freezes a final planning decision, owner action and
+current PR evidence once. It includes bounded peer-review excerpts, IDs and hashes;
+the complete reviews stay accessible by their IDs. Later reviews do not rewrite
+the exported snapshot. Repeated downloads return the same bytes and SHA-256.
+
+Git projection is optional and separate from the source reader. The operator may
+set `GOVERNANCE_WRITER_CONFIG_FILE` for a dedicated App with contents **write** on
+an explicitly selected audit repository. The file has `appId`, `privateKeyFile`
+and `grants`, as above, but each grant additionally specifies `branch` and
+`directory` for the decision records. Use a branch whose rules permit this App to
+create records; write rejection is shown rather than bypassing branch protection.
+The UI shows the exact destination before the owner selects **Publish record**.
+No configuration enables automatic publication. Repository readers can see the
+export, so select a destination with suitable access.
+
+Projection creates `<directory>/<decision-id>.md` without an update SHA. Existing
+identical bytes reconcile a retry; different bytes produce a visible conflict and
+are never overwritten. A changed configured destination requires operator review;
+it is not silently substituted on retry. No reader token is reused for writing.
+These mechanics follow GitHub's [commit comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits)
+and [create-file API](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents).
+
 ## Not available in this preview
 
 Daily Council scheduling, safe action-approval parking/resume, approval consumption
-and expiry, daily digests, email/webhook notifications, proposal PR generation and
-append-only Git decision projection and a monthly cost ledger are not implemented yet. A source webhook is
+and expiry, daily digests, email/webhook notifications, automatic PR generation and
+a monthly cost ledger are not implemented yet. A source webhook is
 not a notification webhook. Real GitHub App and live-agent verification remain
 pending. The staged plan defines those separate exit gates.

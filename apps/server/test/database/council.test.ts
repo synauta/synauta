@@ -11,6 +11,10 @@ import { RunnerStore } from '../../src/runner-store.js';
 import { RunStreams } from '../../src/live.js';
 import { applyMigrations } from '../../src/database.js';
 import { createApp } from '../../src/app.js';
+import { DecisionRecordStore } from '../../src/decision-record-store.js';
+import { DecisionWriterError } from '../../src/decision-writer.js';
+import type { z } from '@hono/zod-openapi';
+import type { DecisionSubmission } from '@synauta/contracts';
 const url=process.env.TEST_DATABASE_URL;
 if(!url||!/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname))throw new Error('Dedicated TEST_DATABASE_URL required');
 const pool=new pg.Pool({connectionString:url,max:10});
@@ -36,7 +40,7 @@ async function room() {
   return {roomId:room.id,agents};
 }
 const proposal={statement:'Confirm next release scope',rationale:'Owner judgment is required.',goal:'next-release',category:'governance',estimatedCostUsd:0,changesGovernance:true,dissent:['Review the deadline.']};
-async function reply(decision=proposal,handoff=false){
+async function reply(decision:z.infer<typeof DecisionSubmission>=proposal,handoff=false){
   const claimed=await store.claim();expect(claimed).toBeTruthy();
   const connections=new RunnerStore(store,new RunStreams());
   await connections.complete(claimed!.model.executionTarget.slice(7),CompletePost.parse({runId:claimed!.run.id,fencingToken:claimed!.fence,status:'succeeded',text:'A structured decision is ready.',...(handoff?{handoffs:[HandoffRequest.parse({requestId:randomUUID(),target:'reviewer',title:'Review the decision',instructions:'Review scope and record dissent.'})]}:{}),decisions:[{requestId:randomUUID(),decision}]}));
@@ -112,4 +116,65 @@ it('rejects invitations to unassigned participants and waits after connector dow
 it('does not retry a cancelled Council using a superseded governance revision',async()=>{
   const input=await room();const session=await council.start(input,randomUUID());await revise();
   await expect(store.tasks.action(input.roomId,session.taskId,'retry',randomUUID())).rejects.toMatchObject({code:'governance_revision_changed'});
+});
+it('links an independent reviewer to a concrete decision and freezes deterministic Markdown',async()=>{
+  const input=await room();await council.start(input,randomUUID());
+  await reply({...proposal,proposal:{baseCommit:sha,affectedFiles:['policies.yaml']}});
+  const first=(await council.decisions()).items[0]!,records=new DecisionRecordStore(governance);
+  await expect(records.export(first.id)).rejects.toMatchObject({code:'decision_not_final'});
+  await reply({...proposal,statement:'Peer review',rationale:'Narrow the policy before rollout.',reviewOf:first.id});
+  expect((await records.detail(first.id)).reviews).toHaveLength(1);
+  await council.decide(first.id,'ask','Please narrow the policy.');
+  const exports=await Promise.all([records.export(first.id),records.export(first.id)]);expect(exports[0]).toEqual(exports[1]);
+  expect(exports[0]!.markdown).toContain('Narrow the policy before rollout.');expect(exports[0]!.markdown).toContain('Please narrow the policy.');
+  await expect(records.publish(first.id,'')).rejects.toMatchObject({code:'decision_writer_not_configured'});
+  expect((await records.detail(first.id)).writerConfigured).toBe(false);
+});
+it('rejects cross-session reviews and rolls back the entire decision batch without failing its reply',async()=>{
+  const input=await room();await council.start(input,randomUUID());await reply();await reply();
+  const first=(await council.decisions()).items.find(d=>d.statement===proposal.statement)!;
+  const next=await council.start(input,randomUUID());void next;
+  const claimed=(await store.claim())!;
+  await new RunnerStore(store,new RunStreams()).complete(claimed.model.executionTarget.slice(7),CompletePost.parse({runId:claimed.run.id,fencingToken:claimed.fence,status:'succeeded',text:'Reply survives rejected decisions.',decisions:[{requestId:randomUUID(),decision:proposal},{requestId:randomUUID(),decision:{...proposal,reviewOf:first.id}}]}));
+  expect((await pool.query('SELECT id FROM governance_decisions WHERE run_id=$1',[claimed.run.id])).rowCount).toBe(0);
+  expect((await store.getRun(claimed.run.id)).status).toBe('succeeded');
+});
+it('refuses a review of the same registered agent even with the reviewer role',async()=>{
+  const input=await room();await council.start(input,randomUUID());await reply();const run=await reply();
+  const own=(await council.decisions()).items.find(d=>d.runId===run.run.id)!;
+  const raw=(await pool.query('SELECT * FROM runs WHERE id=$1',[run.run.id])).rows[0]!;
+  await expect(store.transaction(c=>council.recordFromRun(c,raw,[{requestId:randomUUID(),decision:{...proposal,reviewOf:own.id}}]))).rejects.toMatchObject({code:'independent_review_target_required'});
+});
+it('reconciles projection retries, exposes conflicts and never silently changes destination',async()=>{
+  await council.start(await room(),randomUUID());await reply();const id=(await council.decisions()).items[0]!.id;await council.decide(id,'approve','Approved');
+  let calls=0,fail=true;
+  const records=new DecisionRecordStore(governance,()=>({destination:()=>`https://github.com/example/audit/blob/records/${id}.md`,append:async()=>{calls++;if(fail)throw new DecisionWriterError('decision_projection_conflict');}}));
+  expect((await records.publish(id,`https://github.com/example/audit/blob/records/${id}.md`)).export).toMatchObject({status:'failed',lastError:'decision_projection_conflict'});fail=false;
+  expect((await records.publish(id,`https://github.com/example/audit/blob/records/${id}.md`)).export?.status).toBe('sent');await records.publish(id,`https://github.com/example/audit/blob/records/${id}.md`);expect(calls).toBe(2);
+  const otherDestination=new DecisionRecordStore(governance,()=>({destination:()=> 'https://github.com/example/other/blob/main/record.md',append:async()=>{throw new Error('Must not write');}}));
+  await expect(otherDestination.publish(id,'https://github.com/example/other/blob/main/record.md')).rejects.toMatchObject({code:'decision_destination_changed'});
+});
+it('isolates decision detail, export and proposal verification from another owner',async()=>{
+  await council.start(await room(),randomUUID());await reply();const id=(await council.decisions()).items[0]!.id;
+  const other=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Other',$1) RETURNING id",[randomUUID()])).rows[0]!;
+  const records=new DecisionRecordStore(new GovernanceStore(new ProtocolRoomStore(pool,other.id)));
+  for(const action of [()=>records.detail(id),()=>records.export(id),()=>records.verifyProposal(id),()=>records.publish(id,`https://github.com/example/audit/blob/records/${id}.md`)])await expect(action()).rejects.toMatchObject({code:'decision_not_found'});
+});
+it('keeps approval lock order compatible with activation and peer-review completion',async()=>{
+  const input=await room();await council.start(input,randomUUID());await reply();const id=(await council.decisions()).items[0]!.id;
+  const activation=await pool.connect(),completion=await pool.connect();let approval:Promise<unknown>|undefined;
+  try {
+    await activation.query('BEGIN');await activation.query('SELECT id FROM governance_sources WHERE owner_id=$1 FOR UPDATE',[store.ownerId]);
+    await completion.query('BEGIN');await completion.query("SET LOCAL lock_timeout='1s'");await completion.query('SELECT id FROM rooms WHERE id=$1 FOR UPDATE',[input.roomId]);
+    approval=council.decide(id,'approve','Accepted');
+    let blocked=false;
+    for(let i=0;i<100&&!blocked;i++) {
+      blocked=Boolean((await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT active_revision_id FROM governance_sources%'")).rowCount);
+      if(!blocked)await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    expect(blocked).toBe(true);
+    // Approval must not hold this decision while waiting for the source lock.
+    await completion.query('SELECT id FROM governance_decisions WHERE id=$1 FOR UPDATE',[id]);
+    await completion.query('COMMIT');await activation.query('COMMIT');await approval;
+  }finally{await completion.query('ROLLBACK');await activation.query('ROLLBACK');completion.release();activation.release();await approval?.catch(()=>{});}
 });

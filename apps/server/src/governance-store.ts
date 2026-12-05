@@ -53,8 +53,8 @@ export class GovernanceStore {
         if (!current || current.generation !== reserved.generation || current.poll_fence !== reserved.poll_fence) throw new GovernanceSourceError('governance_source_changed');
         const found = (await c.query<Row>('SELECT id FROM governance_revisions WHERE source_id=$1 AND generation=$2 AND commit_sha=$3',[current.id,current.generation,candidate.commit])).rows[0];
         if (found) { await c.query('UPDATE governance_sources SET last_error=NULL WHERE id=$1',[current.id]); return; }
-        const revision = (await c.query<{id:string}>(`INSERT INTO governance_revisions(owner_id,source_id,generation,commit_sha,merged_by,pull_request,snapshot)
-          VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,[this.store.ownerId,current.id,current.generation,candidate.commit,candidate.mergedBy,candidate.pullRequest,JSON.stringify(GovernanceBundle.parse(snapshot))])).rows[0]!;
+        const revision = (await c.query<{id:string}>(`INSERT INTO governance_revisions(owner_id,source_id,generation,commit_sha,merged_by,pull_request,snapshot,source_config)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,[this.store.ownerId,current.id,current.generation,candidate.commit,candidate.mergedBy,candidate.pullRequest,JSON.stringify(GovernanceBundle.parse(snapshot)),JSON.stringify(config)])).rows[0]!;
         const active=(await c.query<Row>(`SELECT s.task_id,s.room_id,r.snapshot FROM council_sessions s JOIN governance_revisions r ON r.id=s.revision_id JOIN tasks t ON t.id=s.task_id WHERE s.owner_id=$1 AND EXISTS (SELECT 1 FROM tasks family WHERE coalesce(family.root_task_id,family.id)=t.id AND family.active) ORDER BY s.room_id,s.id`,[this.store.ownerId])).rows;
         for(const session of active) {
           if(!governanceTightens(GovernanceBundle.parse(session.snapshot),snapshot))continue;

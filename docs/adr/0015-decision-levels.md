@@ -57,13 +57,30 @@ The full agenda is retained for audit; the current prompt prioritizes four goals
 
 A planning decision is not an [ADR-0018](0018-approval-requests.md) action approval.
 This preview does not park/resume execution, consume action hashes, grant agent
-terminal permissions, publish approved decisions to Git or send notifications.
+terminal permissions or send notifications.
 Those are separately tested implementation slices in the
 [implementation plan](../specs/v0.3-implementation-plan.md).
 
 Independent agents can use tools outside Synauta. Synauta's classification and
 queue are coordination controls, not a security sandbox over those tools. Costs
 that an agent does not report remain unknown; time limits can still be enforced.
+
+## Proposal and record projection follow-up
+
+Typed proposals bind their affected governance files and optional PR reference to
+the Council's exact source commit. Read-only verification checks immutable base/head
+comparison evidence and the PR's repository, base branch and current status. A
+different assigned reviewer links a separate decision through `reviewOf`; this is
+registered-agent independence, not proof of different underlying models or humans.
+
+Final decision exports freeze once by decision ID. They contain the complete
+primary decision and bounded review references/excerpts with hashes so accepted
+review volume cannot make a record permanently unexportable. Later reviews remain
+in the application. A separately configured writer can create the record in an
+operator-selected Git destination after the owner sees and confirms that destination.
+Retries compare exact bytes; conflicting files are never overwritten. The read-only
+source credential is not escalated. Neither projection nor planning ratification
+activates governance; protected human-merge verification still controls activation.
 
 ## Verification and consequences
 

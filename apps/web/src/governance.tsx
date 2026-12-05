@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { GovernanceState, GovernanceDecisionPage, GovernanceDecision, GoalProgressEntry, Room, RoomParticipant, CouncilSession } from '@synauta/contracts';
 import { api, errorText } from './api.js';
+import { DecisionRecordPanel } from './decision-record.js';
 type Overview=GovernanceState;
 type Decision=GovernanceDecision;
 
@@ -66,6 +67,7 @@ export function GovernancePanel({rooms,close,openRoom}:{rooms:Room[];close:()=>v
 function DecisionCard({decision,busy,decide,openRoom}:{decision:Decision;busy:boolean;decide:(action:'approve'|'reject'|'ask',reason:string)=>Promise<void>;openRoom:(id:string)=>void}) {
   const [reason,setReason]=useState('');
   return <article className="governance-decision"><div className="governance-header"><strong>{decision.level} · {decision.status}</strong><button onClick={()=>openRoom(decision.roomId)}>Open room</button></div><h3>{decision.statement}</h3><p className="preserve-lines">{decision.rationale}</p>{decision.dissent.length>0&&<div><strong>Dissent</strong>{decision.dissent.map((text,i)=><p key={i}>{text}</p>)}</div>}<p className="small-note">Goal: {decision.goal} · Rule: {decision.rule} · {new Date(decision.createdAt).toLocaleString()}</p><p className="small-note">Category: {decision.classificationInput.category} · Estimated cost: {decision.classificationInput.estimatedCostUsd===null?'Unknown':`$${decision.classificationInput.estimatedCostUsd}`} · Changes governance: {decision.classificationInput.changesGovernance?'Yes':'No'}</p>{decision.malformed&&<p role="status">This proposal has an unknown category or goal. Ask the agent for a corrected decision before approval.</p>}<details><summary>Traceability</summary><p className="small-note">Revision: {decision.revisionId}<br/>Session: {decision.sessionId}<br/>Run: {decision.runId??'None'}</p></details>
+    <DecisionRecordPanel decision={decision}/>
     {decision.status==='pending'&&<><label>Reason or question<textarea value={reason} maxLength={2000} onChange={event=>setReason(event.target.value)}/></label><div className="governance-actions"><button className="primary" disabled={busy||decision.malformed} onClick={()=>void decide('approve',reason)}>Approve decision</button><button disabled={busy} onClick={()=>void decide('reject',reason)}>Reject</button><button disabled={busy||!reason.trim()} onClick={()=>void decide('ask',reason)}>Ask for more</button></div></>}
   </article>;
 }

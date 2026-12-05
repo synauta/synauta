@@ -15,7 +15,7 @@ export const governanceRevisions = pgTable('governance_revisions', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   sourceId: uuid('source_id').notNull().references(() => governanceSources.id), generation: integer('generation').notNull(),
   commitSha: text('commit_sha').notNull(), mergedBy: text('merged_by').notNull(), pullRequest: integer('pull_request').notNull(),
-  snapshot: jsonb('snapshot').notNull(), activatedAt: timestamp('activated_at',{withTimezone:true}).defaultNow().notNull(),
+  snapshot: jsonb('snapshot').notNull(), sourceConfig:jsonb('source_config'), activatedAt: timestamp('activated_at',{withTimezone:true}).defaultNow().notNull(),
 }, t => [uniqueIndex('governance_revision_commit').on(t.sourceId,t.generation,t.commitSha), check('governance_revision_sha',sql`${t.commitSha} ~ '^[a-f0-9]{40}$'`)]);
 export const governanceEvents = pgTable('governance_events', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
@@ -40,6 +40,15 @@ export const decisionActions = pgTable('decision_actions', {
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),decisionId:uuid('decision_id').notNull().references(()=>governanceDecisions.id),
   action:text('action').notNull(),reason:text('reason').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[uniqueIndex('decision_first_action').on(t.decisionId)]);
+export const decisionProposalChecks = pgTable('decision_proposal_checks', {
+  decisionId:uuid('decision_id').primaryKey().references(()=>governanceDecisions.id), ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  evidence:jsonb('evidence'),error:text('error'),fence:uuid('fence'),checkedAt:timestamp('checked_at',{withTimezone:true}).defaultNow().notNull(),
+});
+export const decisionExports = pgTable('decision_exports', {
+  decisionId:uuid('decision_id').primaryKey().references(()=>governanceDecisions.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  markdown:text('markdown').notNull(),sha256:text('sha256').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+  status:text('status').notNull().default('ready'),lastError:text('last_error'),destination:text('destination'),fence:uuid('fence'),reservedUntil:timestamp('reserved_until',{withTimezone:true}),
+},t=>[check('decision_export_status',sql`${t.status} IN ('ready','sending','sent','failed')`)]);
 export const goalProgress = pgTable('goal_progress', {
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),revisionId:uuid('revision_id').notNull().references(()=>governanceRevisions.id),
   goal:text('goal').notNull(),status:text('status').notNull(),note:text('note').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),

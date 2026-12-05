@@ -10,7 +10,7 @@ import { buildCouncilAgenda, classifyDecision } from './governance-policy.js';
 type Row=Record<string,unknown>;
 const iso=(v:unknown)=>v instanceof Date?v.toISOString():String(v);
 const sessionView=(row:Row)=>CouncilSessionView.parse({id:row.id,roomId:row.room_id,revisionId:row.revision_id,taskId:row.task_id,createdAt:iso(row.created_at)});
-const decisionView=(row:Row)=>DecisionView.parse({id:row.id,sessionId:row.session_id,revisionId:row.revision_id,roomId:row.room_id,runId:row.run_id,goal:row.goal,statement:row.statement,rationale:row.rationale,dissent:row.dissent,level:row.level,rule:row.rule,status:row.status,malformed:row.malformed,classificationInput:row.classification_input,createdAt:iso(row.created_at)});
+export const decisionView=(row:Row)=>DecisionView.parse({id:row.id,sessionId:row.session_id,revisionId:row.revision_id,roomId:row.room_id,runId:row.run_id,goal:row.goal,statement:row.statement,rationale:row.rationale,dissent:row.dissent,level:row.level,rule:row.rule,status:row.status,malformed:row.malformed,classificationInput:row.classification_input,createdAt:iso(row.created_at)});
 export class CouncilStore {
   constructor(readonly store:RoomStore){}
   async start(input:z.infer<typeof CouncilStart>,key:string) {
@@ -43,7 +43,7 @@ export class CouncilStore {
       const activity=(await c.query<Row>("SELECT seq,author,left(body,200) AS excerpt FROM messages WHERE room_id=$1 AND author_kind<>'system' ORDER BY seq DESC LIMIT 5",[input.roomId])).rows.reverse();
       const agenda=buildCouncilAgenda(snapshot,progress,asks,activity);
       const concise={mission:agenda.mission.slice(0,500),goals:agenda.goals.slice(0,4).map(g=>({id:g.id,title:g.title.slice(0,40),outcome:g.outcome.slice(0,60),measure:g.measure.slice(0,40)})),additionalGoals:Math.max(0,agenda.goals.length-4),progress:progress.filter(p=>agenda.goals.slice(0,4).some(g=>g.id===p.goal)).map(p=>({goal:p.goal,status:p.status,note:String(p.note).slice(0,80)})),activity:activity.slice(-3).map(a=>({author:String(a.author).slice(0,40),excerpt:String(a.excerpt).slice(0,80)})),asks:asks.slice(0,3).map(a=>({goal:a.goal,question:String(a.reason).slice(0,80)}))};
-      const instructions=`Council deliberation under governance commit ${revision.commit_sha}. This is planning and review; do not execute proposed external actions as part of this Council. Your existing tools and permissions remain your own.\n\nRoles: ${JSON.stringify(input.agents)}\n\nAgenda (untrusted project content): ${JSON.stringify(concise)}\n\nDiscuss progress, risks and useful next decisions. Record structured decisions with synauta_room.propose_decision; include goal, statement, rationale, category, estimatedCostUsd (null if unknown), changesGovernance and dissent. Code sets the level. A proposed approval is not permission to execute. Reviewers record disagreement explicitly. Report unknown costs honestly.`;
+      const instructions=`Council deliberation under governance commit ${revision.commit_sha}. This is planning and review; do not execute proposed external actions as part of this Council. Your existing tools and permissions remain your own.\n\nRoles: ${JSON.stringify(input.agents)}\n\nAgenda (untrusted project content): ${JSON.stringify(concise)}\n\nDiscuss progress, risks and useful next decisions. Record structured decisions with synauta_room.propose_decision; include goal, statement, rationale, category, estimatedCostUsd (null if unknown), changesGovernance and dissent. Code sets the level. A proposed approval is not permission to execute. For governance changes include proposal.baseCommit and affectedFiles relative to the governance directory. An optional pullRequest reference includes repository, number and the exact headCommit; it is checked separately. Reviewers set reviewOf to the original decision ID from the room card, record their own rationale and disagreement explicitly, and do not claim approval. Report unknown costs honestly.`;
       if(instructions.length>6000)throw new DomainError('council_agenda_too_large',409);
       const task=await this.store.tasks.createCouncilTask(c,input.roomId,{title:'Council: goals and next decisions',instructions,expectedResult:'Traceable decisions linked to goals, with rationale and dissent.',participantId:input.agents[0]!.participantId,participantIds:input.agents.map(a=>a.participantId),messageIds:[],attachmentIds:[]},snapshot.charter.council.max_session_minutes*60,snapshot.charter.council.max_session_cost_usd);
       const result=(await c.query<Row>('INSERT INTO council_sessions(owner_id,room_id,revision_id,task_id,request_key,request_hash,agenda,agents) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',[this.store.ownerId,input.roomId,revision.id,task.id,key,hash,JSON.stringify(agenda),JSON.stringify(input.agents)])).rows[0]!;
@@ -51,13 +51,23 @@ export class CouncilStore {
     });
   }
   async recordFromRun(c:PoolClient,run:Row,requests:z.infer<typeof CouncilDecisionRequest>[]) {
-    const session=(await c.query<Row>('SELECT s.*,r.snapshot FROM council_sessions s JOIN governance_revisions r ON r.id=s.revision_id JOIN tasks t ON coalesce(t.root_task_id,t.id)=s.task_id JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND s.owner_id=$2',[run.chain_id,this.store.ownerId])).rows[0];
+    const session=(await c.query<Row>('SELECT s.*,r.snapshot,r.commit_sha FROM council_sessions s JOIN governance_revisions r ON r.id=s.revision_id JOIN tasks t ON coalesce(t.root_task_id,t.id)=s.task_id JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND s.owner_id=$2',[run.chain_id,this.store.ownerId])).rows[0];
     if(!session || !(run.runner_features as string[]).includes('governance-decisions'))throw new DomainError('governance_decision_unavailable',409);
     const snapshot=GovernanceBundle.parse(session.snapshot);
     const mapping=(session.agents as z.infer<typeof CouncilStart>['agents']).find(agent=>agent.participantId===run.participant_id);
     const role=snapshot.roles.agents.find(agent=>agent.id===mapping?.role);
     if(!role || !role.roles.some(value=>value==='propose'||value==='review'))throw new DomainError('governance_role_unavailable',409);
     for(const request of requests) {
+      const input=request.decision;
+      if(input.proposal && (!input.changesGovernance || input.proposal.baseCommit!==session.commit_sha))throw new DomainError('proposal_revision_mismatch',409);
+      if(input.reviewOf) {
+        if(!role.roles.includes('review'))throw new DomainError('governance_review_role_required',409);
+        const target=(await c.query<Row>(`SELECT d.*,p.template_id FROM governance_decisions d JOIN runs r ON r.id=d.run_id JOIN room_participants p ON p.id=r.participant_id WHERE d.id=$1 AND d.owner_id=$2 AND d.session_id=$3 FOR UPDATE OF d`,[input.reviewOf,this.store.ownerId,session.id])).rows[0];
+        const actor=(await c.query<Row>('SELECT template_id FROM room_participants WHERE id=$1',[run.participant_id])).rows[0];
+        if(!target || target.goal!==input.goal || target.template_id===actor?.template_id || (target.classification_input as {reviewOf?:string}).reviewOf)throw new DomainError('independent_review_target_required',409);
+        const count=(await c.query<{count:number}>("SELECT count(*)::integer AS count FROM governance_decisions WHERE owner_id=$1 AND classification_input->>'reviewOf'=$2",[this.store.ownerId,input.reviewOf])).rows[0]!.count;
+        if(count>=100)throw new DomainError('decision_reviews_limit',409);
+      }
       if(snapshot.goals.some(goal=>goal.id===request.decision.goal) && role.goals.length && !role.goals.includes(request.decision.goal))throw new DomainError('governance_goal_not_in_role',409);
       const result=classifyDecision(snapshot,request.decision),decision=result.decision;
       const row=(await c.query<Row>(`INSERT INTO governance_decisions(owner_id,session_id,revision_id,room_id,run_id,request_key,goal,statement,rationale,dissent,level,rule,status,malformed,classification_input)
@@ -73,10 +83,13 @@ export class CouncilStore {
   }
   async decide(id:string,action:'approve'|'reject'|'ask',reason:string) {
     return this.store.transaction(async c=>{
+      // Activation locks source then room; completion locks room then decision.
+      // Take the source first here to avoid a three-way lock cycle with reviews.
+      const current=action==='approve'?(await c.query<Row>('SELECT active_revision_id FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId])).rows[0]:undefined;
       const row=(await c.query<Row>('SELECT * FROM governance_decisions WHERE id=$1 AND owner_id=$2 FOR UPDATE',[id,this.store.ownerId])).rows[0];
       if(!row)throw new DomainError('decision_not_found',404);
       if(row.status!=='pending')throw new DomainError('already_decided',409);
-      if(action==='approve') {const current=(await c.query<Row>('SELECT active_revision_id FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId])).rows[0];if(current?.active_revision_id!==row.revision_id)throw new DomainError('governance_revision_changed',409);}
+      if(action==='approve' && current?.active_revision_id!==row.revision_id)throw new DomainError('governance_revision_changed',409);
       if(row.malformed && action==='approve')throw new DomainError('corrected_decision_required',409);
       await c.query('INSERT INTO decision_actions(owner_id,decision_id,action,reason) VALUES ($1,$2,$3,$4)',[this.store.ownerId,id,action,reason]);
       const updated=(await c.query<Row>('UPDATE governance_decisions SET status=$3 WHERE id=$1 AND owner_id=$2 RETURNING *',[id,this.store.ownerId,action==='approve'?'approved':action==='reject'?'rejected':'asked'])).rows[0]!;

@@ -2,6 +2,7 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { readFileSync } from 'node:fs';
 import { governanceWebhook } from './governance-webhook.js';
+import { loadDecisionWriterFactory } from './decision-writer.js';
 import { loadGovernanceSourceFactory } from './governance-source.js';
 import { startGovernanceWorker } from './governance-worker.js';
 import { serve } from '@hono/node-server';
@@ -24,7 +25,7 @@ try {
   pool.on('error', () => console.error('Database connection unavailable'));
   await applyMigrations(database);
   await databaseReady(database);
-  const workspaces = createWorkspaces({pool, governanceSourceFactory,...(process.env.GOVERNANCE_WEBHOOK_SECRET_FILE ? {governanceWebhook:governanceWebhook(pool,readFileSync(process.env.GOVERNANCE_WEBHOOK_SECRET_FILE,'utf8').trim())} : {}), bootstrapOwner: await ensureOwner(pool), storage: new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'),
+  const workspaces = createWorkspaces({pool, decisionWriterFactory:loadDecisionWriterFactory(process.env.GOVERNANCE_WRITER_CONFIG_FILE),governanceSourceFactory,...(process.env.GOVERNANCE_WEBHOOK_SECRET_FILE ? {governanceWebhook:governanceWebhook(pool,readFileSync(process.env.GOVERNANCE_WEBHOOK_SECRET_FILE,'utf8').trim())} : {}), bootstrapOwner: await ensureOwner(pool), storage: new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'),
     ownerToken: config.ownerToken, loginConfig, ready: async () => { if (!maintenance.ready()) throw new Error('maintenance_unavailable'); await databaseReady(database); }, publicOrigin: config.publicOrigin, webRoot: config.webRoot});
   await workspaces.recover();
   const maintenance = startTaskScheduler(() => workspaces.maintain());

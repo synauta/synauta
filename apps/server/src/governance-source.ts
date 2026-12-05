@@ -2,14 +2,17 @@
 import { createHash, createSign } from 'node:crypto';
 import { readFileSync, lstatSync } from 'node:fs';
 import { z } from '@hono/zod-openapi';
-import { GOVERNANCE_LIMITS, type GovernanceSourceInput } from '@synauta/contracts';
+import { GOVERNANCE_LIMITS, type GovernanceSourceInput, type ProposalVerification, type GovernanceDecision } from '@synauta/contracts';
 
 export class GovernanceSourceError extends Error {
   constructor(readonly code: string) { super(code); }
 }
 export interface GovernanceCandidate { commit: string; mergedBy: string; pullRequest: number; files: Record<string,string> }
 /** Implementations must verify evidence themselves; callers cannot supply approval proofs. */
-export interface GovernanceSource { read(config: GovernanceSourceInput): Promise<GovernanceCandidate> }
+export interface GovernanceSource {
+  read(config: GovernanceSourceInput): Promise<GovernanceCandidate>;
+  verifyProposal?(config:GovernanceSourceInput,proposal:NonNullable<GovernanceDecision['classificationInput']['proposal']>):Promise<ProposalVerification>;
+}
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const githubUser = z.object({id:z.number().int().positive().safe(), type:z.string()});
 const fail = (code: string): never => { throw new GovernanceSourceError(code); };
@@ -33,6 +36,27 @@ async function githubJson(fetcher: typeof fetch, path: string, token: string, bo
 
 export class GitHubGovernanceSource implements GovernanceSource {
   constructor(private readonly token: () => Promise<string>, private readonly fetcher: typeof fetch = fetch) {}
+  async verifyProposal(config:GovernanceSourceInput,proposal:NonNullable<GovernanceDecision['classificationInput']['proposal']>):Promise<ProposalVerification> {
+    const reference=proposal.pullRequest;
+    if(!reference || reference.repository.toLowerCase()!==config.repository.toLowerCase())return fail('proposal_repository_mismatch');
+    const token=await this.token(),signal=AbortSignal.timeout(60000),prefix=`/repos/${config.repository.split('/').map(encodeURIComponent).join('/')}/pulls/${reference.number}`;
+    const get=(path:string)=>githubJson(this.fetcher,prefix+path,token,undefined,signal);
+    try {
+      const shape=z.object({number:z.number(),state:z.enum(['open','closed']),merged:z.boolean(),draft:z.boolean(),head:z.object({sha}),base:z.object({sha,ref:z.string(),repo:z.object({full_name:z.string()})}),changed_files:z.number().int().nonnegative()});
+      const pr=shape.parse(await get(''));
+      if(pr.number!==reference.number || pr.base.repo.full_name.toLowerCase()!==config.repository.toLowerCase() || pr.base.ref!==config.branch || pr.base.sha!==proposal.baseCommit || pr.head.sha!==reference.headCommit)return fail('proposal_revision_mismatch');
+      if(pr.changed_files!==proposal.affectedFiles.length)return fail('proposal_files_mismatch');
+      // File evidence is pinned to immutable SHAs, never the mutable PR files route.
+      const comparison=z.object({base_commit:z.object({sha}),merge_base_commit:z.object({sha}),files:z.array(z.object({filename:z.string(),previous_filename:z.string().optional()})).max(300)}).parse(await githubJson(this.fetcher,`/repos/${config.repository}/compare/${proposal.baseCommit}...${reference.headCommit}?per_page=1&page=1`,token,undefined,signal));
+      if(comparison.base_commit.sha!==proposal.baseCommit || comparison.merge_base_commit.sha!==proposal.baseCommit)return fail('proposal_revision_mismatch');
+      const files=comparison.files;
+      const expected=new Set(proposal.affectedFiles.map(path=>config.directory+'/'+path));
+      if(files.length!==expected.size || files.some(file=>!expected.delete(file.filename) || file.previous_filename && !proposal.affectedFiles.some(path=>config.directory+'/'+path===file.previous_filename)) || expected.size)return fail('proposal_files_mismatch');
+      const latest=shape.parse(await get(''));
+      if(JSON.stringify(latest)!==JSON.stringify(pr))return fail('proposal_changed_during_check');
+      return {repository:config.repository,number:pr.number,baseCommit:pr.base.sha,headCommit:pr.head.sha,state:pr.merged?'merged':pr.state,draft:pr.draft,checkedAt:new Date().toISOString(),url:`https://github.com/${config.repository}/pull/${pr.number}`};
+    }catch(error){if(error instanceof GovernanceSourceError)throw error;return fail('github_invalid_response');}
+  }
   async read(config: GovernanceSourceInput): Promise<GovernanceCandidate> {
     const signal = AbortSignal.timeout(90000);
     const token = await this.token();

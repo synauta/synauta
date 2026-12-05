@@ -4,10 +4,19 @@ import { z } from '@hono/zod-openapi';
 import { CouncilStart, CouncilSessionView, DecisionAction, DecisionPage, DecisionView, EntityId, GoalProgressInput, GoalProgressList, IdParam, RequestHeaders, ErrorResponse, GovernanceOverview, GovernanceSourceConfig } from '@synauta/contracts';
 import { CouncilStore } from './council-store.js';
 import type { GovernanceStore } from './governance-store.js';
-export function registerGovernance(app:OpenAPIHono, governance:GovernanceStore) {
+import { DecisionRecord, DecisionExport } from '@synauta/contracts';
+import { DecisionRecordStore } from './decision-record-store.js';
+import type { DecisionWriterFactory } from './decision-writer.js';
+export function registerGovernance(app:OpenAPIHono, governance:GovernanceStore,writerFactory?:DecisionWriterFactory) {
   const council=new CouncilStore(governance.store);
+  const records=new DecisionRecordStore(governance,writerFactory);
   const responses = {200:{description:'Workspace governance',content:{'application/json':{schema:GovernanceOverview}}},400:{description:'Invalid request',content:{'application/json':{schema:ErrorResponse}}},401:{description:'Authentication required',content:{'application/json':{schema:ErrorResponse}}},409:{description:'Configuration unavailable',content:{'application/json':{schema:ErrorResponse}}}};
   const security = [{ownerBearer:[]}];
+  const recordResponse={...responses,200:{description:'Decision evidence and export',content:{'application/json':{schema:DecisionRecord}}}};
+  app.openapi(createRoute({method:'get',path:'/v1/governance/decisions/{id}',security,request:{params:IdParam},responses:recordResponse}),async c=>c.json(await records.detail(c.req.valid('param').id),200));
+  app.openapi(createRoute({method:'post',path:'/v1/governance/decisions/{id}/verify-proposal',security,request:{params:IdParam},responses:recordResponse}),async c=>c.json(await records.verifyProposal(c.req.valid('param').id),200));
+  app.openapi(createRoute({method:'post',path:'/v1/governance/decisions/{id}/export',security,request:{params:IdParam},responses:{...responses,200:{description:'Immutable Markdown snapshot',content:{'application/json':{schema:DecisionExport}}}}}),async c=>c.json(await records.export(c.req.valid('param').id),200));
+  app.openapi(createRoute({method:'post',path:'/v1/governance/decisions/{id}/publish',security,request:{params:IdParam,body:{required:true,content:{'application/json':{schema:z.strictObject({expectedDestination:z.string().max(600)})}}}},responses:recordResponse}),async c=>c.json(await records.publish(c.req.valid('param').id,c.req.valid('json').expectedDestination),200));
   app.openapi(createRoute({method:'get',path:'/v1/governance',security,responses}),async c => c.json(await governance.overview(),200));
   app.openapi(createRoute({method:'put',path:'/v1/governance/source',security,request:{body:{required:true,content:{'application/json':{schema:GovernanceSourceConfig}}}},responses}),async c => c.json(await governance.configure(c.req.valid('json')),200));
   app.openapi(createRoute({method:'post',path:'/v1/governance/sync',security,responses}),async c => c.json(await governance.reconcile(true),200));

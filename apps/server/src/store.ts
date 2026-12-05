@@ -561,8 +561,9 @@ export class RoomStore {
       }
       if(remote?.completion.handoffs?.length && outcome.status==='succeeded' && root.state.status!=='stopped') await this.tasks.handoffs(client,{...current,chain_accepting:root.state.status==='active'&&claim.collaborative},remote.completion.handoffs,message.id,remote.completion.attachmentIds);
       if(remote?.completion.decisions?.length && outcome.status==='succeeded' && root.state.status!=='stopped') {
-        try {await new CouncilStore(this).recordFromRun(client,current,remote.completion.decisions);}
-        catch(error){if(!(error instanceof DomainError))throw error;await this.event(client,claim.run.id,'governance_decision_rejected',{reason:error.code});}
+        await client.query('SAVEPOINT council_decisions');
+        try {await new CouncilStore(this).recordFromRun(client,current,remote.completion.decisions);await client.query('RELEASE SAVEPOINT council_decisions');}
+        catch(error){if(!(error instanceof DomainError))throw error;await client.query('ROLLBACK TO SAVEPOINT council_decisions');await client.query('RELEASE SAVEPOINT council_decisions');await this.event(client,claim.run.id,'governance_decision_rejected',{reason:error.code});}
       }
       const costs = await this.costs(client, claim.run.chainId);
       if (root.state.status === 'active' && costs.spent + costs.reserved - root.state.costBase > root.state.limits.maxChainCostUsd + 1e-9) await this.pauseChain(client, root, claim.run.roomId, 'cost_overrun');

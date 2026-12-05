@@ -46,3 +46,20 @@ it('refuses a symlink in the governance bundle',async()=>{
   const response={truncated:false,tree:[{path:'governance/roles.yaml',mode:'120000',type:'blob',sha:commit,size:10}]};
   await expect(github({[`/git/trees/${commit}?recursive=1`]:response}).source.read(config)).rejects.toMatchObject({code:'governance_unsafe_file'});
 });
+const proposal={baseCommit:commit,affectedFiles:['policies.yaml'],pullRequest:{repository:'example/project',number:9,headCommit:'b'.repeat(40)}};
+const pull={number:9,state:'open',merged:false,draft:false,head:{sha:'b'.repeat(40)},base:{sha:commit,ref:'main',repo:{full_name:'example/project'}},changed_files:1};
+it('verifies a PR reference against its exact base, head and affected files without activating it',async()=>{
+  const f=github({'/pulls/9':pull,[`/compare/${commit}...${'b'.repeat(40)}?per_page=1&page=1`]:{base_commit:{sha:commit},merge_base_commit:{sha:commit},files:[{filename:'governance/policies.yaml'}]}});
+  expect(await f.source.verifyProposal(config,proposal)).toMatchObject({state:'open',baseCommit:commit,headCommit:'b'.repeat(40)});
+  expect(f.requests).toHaveLength(3);expect(f.requests.some(url=>url.includes('/pulls/9/files'))).toBe(false);
+});
+it('refuses foreign repositories, moved PR heads and unrelated files',async()=>{
+  await expect(github().source.verifyProposal(config,{...proposal,pullRequest:{...proposal.pullRequest,repository:'other/project'}})).rejects.toMatchObject({code:'proposal_repository_mismatch'});
+  await expect(github({'/pulls/9':{...pull,head:{sha:'c'.repeat(40)}}}).source.verifyProposal(config,proposal)).rejects.toMatchObject({code:'proposal_revision_mismatch'});
+  await expect(github({'/pulls/9':pull,[`/compare/${commit}...${'b'.repeat(40)}?per_page=1&page=1`]:{base_commit:{sha:commit},merge_base_commit:{sha:commit},files:[{filename:'app.ts'}]}}).source.verifyProposal(config,proposal)).rejects.toMatchObject({code:'proposal_files_mismatch'});
+});
+it('cannot attest transient PR file contents when the PR head moves away and back',async()=>{
+  const f=github({'/pulls/9':pull,'/pulls/9/files?per_page=100&page=1':[{filename:'governance/policies.yaml'}],
+    [`/compare/${commit}...${'b'.repeat(40)}?per_page=1&page=1`]:{base_commit:{sha:commit},merge_base_commit:{sha:commit},files:[{filename:'app.ts'}]}});
+  await expect(f.source.verifyProposal(config,proposal)).rejects.toMatchObject({code:'proposal_files_mismatch'});
+});

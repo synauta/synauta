@@ -9,3 +9,4 @@ export * from './version.js';
 export * from './trial-access.js';
 export * from './governance.js';
 export * from './governance-api.js';
+export * from './decision-records.js';
