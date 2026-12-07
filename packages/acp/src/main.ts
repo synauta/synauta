@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { RunnerClient } from '@synauta/runner';
-import { loadAcpConfig } from './config.js';
+import { describeUnavailable, loadAcpConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
 import {mkdir, lstat, writeFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 export { AcpExecutor } from './adapter.js';
-export { loadAcpConfig } from './config.js';
+export { describeUnavailable, loadAcpConfig, type UnavailableAgent } from './config.js';
 export { setupAcp } from './setup.js';
 
 export async function runAcp(file: string, check = false) {
   const config = loadAcpConfig(file);
+  if (config.unavailable?.length) console.error(describeUnavailable(config.unavailable));
   const root = config.connection.stateDirectory;
   let lock: string | undefined;
   if (!check) {
