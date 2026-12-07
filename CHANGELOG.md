@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Print why a connector is not online, once per distinct reason, and keep
+  retrying with backoff up to 30 seconds. A rejected credential names the file
+  to update after rotation; recovery prints `Connected to Synauta.`
+- Keep the other agents of a connection online when one agent's working
+  directory or repository checkout is missing; name the missing path.
+- Restart a connector service that exits with an error after 30 seconds
+  (launchd `KeepAlive`/`SuccessfulExit`, systemd `Restart=on-failure`).
+  Rerunning `synauta runner service install` updates an existing unmodified
+  service to this policy after its current work finishes.
+
 ## 0.2.2 — 2026-12-05
 
 Concurrency, execution-only budgets and fair admission, following ADR-0014.

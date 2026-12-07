@@ -101,6 +101,22 @@ The service retains `SYNAUTA_UPDATE_CHECK` and `SYNAUTA_UPDATE_CACHE_DIR` when
 set during installation. A failed initial service start can be retried with the
 same install command; existing verified service files are reused.
 
+The service starts at login and after a restart of the computer. If the
+connector exits with an error, launchd or systemd starts it again after 30
+seconds; a requested stop or upgrade stop is not undone. Rerunning the install
+command for an existing, unmodified service updates its generated launchd job or
+systemd unit to the current restart policy. A running service is first asked to
+finish its current work, as during an upgrade.
+
+**When a connection does not come online:** the connector prints the reason on
+the terminal, or in `service.log` in its state directory for a service, and keeps
+retrying. A rejected credential names the credential file to update after a
+runner credential is rotated or revoked. If an agent's working directory or
+repository checkout was moved or deleted, only that agent stays offline and the
+connector names the missing path; move the folder back or update the path in
+`acp.json`, then restart the connector. Changing the computer's name does not
+affect the connection.
+
 `synauta upgrade --yes` asks only these recorded services to stop claiming work,
 waits for their idle acknowledgement, installs the package and restarts them.
 If a service cannot become idle within 30 seconds, no package is changed. Let

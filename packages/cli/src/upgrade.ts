@@ -20,8 +20,8 @@ export function serviceContents(service:Service,node:string,path:string) {
   const args=[node,service.cli,'acp','connect','--config',service.config];
   const env={PATH:path,...service.updateCheck?{SYNAUTA_UPDATE_CHECK:service.updateCheck}:{},...service.updateCache?{SYNAUTA_UPDATE_CACHE_DIR:service.updateCache}:{}};
   if(args.concat(Object.values(env)).some(v=>/[\r\n\0]/.test(v)))throw new Error('Service paths must not contain control characters');
-  if(service.platform==='darwin')return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>${service.id}</string><key>ProgramArguments</key><array>${args.map(a=>`<string>${xml(a)}</string>`).join('')}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><false/><key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k,v])=>`<key>${k}</key><string>${xml(v)}</string>`).join('')}</dict><key>StandardOutPath</key><string>${xml(join(service.state,'service.log'))}</string><key>StandardErrorPath</key><string>${xml(join(service.state,'service.log'))}</string></dict></plist>\n`;
-  return `[Unit]\nDescription=Synauta existing-agent connector\n[Service]\nType=simple\nExecStart=${args.map(arg=>systemd(arg)).join(' ')}\n${Object.entries(env).map(([k,v])=>'Environment='+systemd(k+'='+v,false)).join('\n')}\nRestart=no\nTimeoutStopSec=30\n[Install]\nWantedBy=default.target\n`;
+  if(service.platform==='darwin')return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>${service.id}</string><key>ProgramArguments</key><array>${args.map(a=>`<string>${xml(a)}</string>`).join('')}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>30</integer><key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k,v])=>`<key>${k}</key><string>${xml(v)}</string>`).join('')}</dict><key>StandardOutPath</key><string>${xml(join(service.state,'service.log'))}</string><key>StandardErrorPath</key><string>${xml(join(service.state,'service.log'))}</string></dict></plist>\n`;
+  return `[Unit]\nDescription=Synauta existing-agent connector\n[Service]\nType=simple\nExecStart=${args.map(arg=>systemd(arg)).join(' ')}\n${Object.entries(env).map(([k,v])=>'Environment='+systemd(k+'='+v,false)).join('\n')}\nRestart=on-failure\nRestartSec=30\nTimeoutStopSec=30\n[Install]\nWantedBy=default.target\n`;
 }
 async function privateService(path:string):Promise<Service>{
   const stat=await lstat(path);if(!stat.isFile() || stat.mode&0o077)throw new Error('Service record must be a private regular file');
@@ -65,7 +65,11 @@ export async function installService(file:string,yes:boolean) {
   if(!yes){console.info('Run again with --yes to install and start this service.');return;}
   const record=join(root(),id+'.json');
   const previous=await lstat(record).then(()=>true,()=>false);
-  if(previous){const existing=await privateService(record);if(existing.cli!==service.cli)throw new Error('This configuration already has a service from another installation.');await control(existing,'start');console.info('Existing owned service started. Confirm its status in Agents & connections.');return;}
+  if(previous){
+    const existing=await privateService(record);if(existing.cli!==service.cli)throw new Error('This configuration already has a service from another installation.');
+    if(existing.unitHash!==service.unitHash){await updateService(existing,service,contents,record);console.info('Existing owned service updated and started. Confirm its status in Agents & connections.');return;}
+    await control(existing,'start');console.info('Existing owned service started. Confirm its status in Agents & connections.');return;
+  }
   try{await lstat(join(service.state,'acp.lock'));throw new Error('Stop the existing foreground connector before installing its service.');}catch(e){if(!(e && typeof e==='object' && 'code' in e && e.code==='ENOENT'))throw e;}
   await mkdir(root(),{recursive:true,mode:0o700});await mkdir(dirname(unit),{recursive:true});await mkdir(service.state,{recursive:true,mode:0o700});
   await writeFile(record,JSON.stringify(service),{flag:'wx',mode:0o600});
@@ -91,6 +95,17 @@ async function waitStopped(service:Service){
     await new Promise(resolve=>setTimeout(resolve,500));
   }
   throw new Error('The connector did not finish stopping. Check its service before restarting; pairing was preserved.');
+}
+// Rewrites an unmodified owned unit, for example to adopt a newer restart policy.
+// A running connector is first paused at idle so no agent turn is interrupted.
+async function updateService(existing:Service,next:Service,contents:string,record:string){
+  const running=await isRunning(existing);let request:UpgradeRequest|undefined;
+  try{
+    if(running){await pause(existing,value=>{request=value;});await control(existing,'stop');await waitStopped(existing);}
+    else if(existing.platform==='darwin')await control(existing,'stop').catch(()=>{});
+    await writeFile(existing.unit,contents,{mode:0o600});await writeFile(record,JSON.stringify(next),{mode:0o600});
+  }finally{if(request)await clearUpgrade(existing.state,request);}
+  try{await control(next,'start');}catch{throw new Error('Service files were updated, but the service could not start. Retry the same service install command; agent configuration was preserved.');}
 }
 export function upgradePlan(method:InstallKind) {
   if(method==='npm')return {command:upgradeCommand(method),file:'npm',args:['install','-g','synauta@latest']};

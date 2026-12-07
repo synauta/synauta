@@ -136,7 +136,7 @@ export async function pollSetup(directory: string, fetcher: typeof fetch = fetch
   const agents = pending.agents.map(a => ({...a,instanceId:registrations.find(r => r.localId === a.instanceId)!.id}));
   const file = join(directory,'acp.json');
   await savePrivate(file,JSON.stringify({connectionFile:'connection.json',agents},null,2)+'\n');
-  loadAcpConfig(file);
+  if (loadAcpConfig(file).unavailable?.length) throw new Error('A selected working directory is missing. Choose an existing folder and resume setup.');
   return {status:result.status,file};
 }
 export async function checkSetup(file: string, replyTest: boolean) {
