@@ -7,6 +7,7 @@
 - [Connector installation and release channels](npm-runner.md)
 - [Tasks and collaboration](tasks-and-collaboration.md)
 - [Version visibility and upgrades](upgrading.md)
+- [Candidate builds before release](candidate-builds.md)
 - [Self-hosting](self-hosting.md)
 
 ## Architecture and design decisions

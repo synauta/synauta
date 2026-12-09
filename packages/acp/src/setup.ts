@@ -8,6 +8,7 @@ import { homedir, hostname } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { AgentKind, PairingClaim, PairingClaimed, PairingCode, PairingPolled, RoomLimits, ModelView, type PairingAgentInput, type RemoteWork } from '@synauta/contracts';
+import { userPaths } from '@synauta/runner';
 import { agentConfigSchema, loadAcpConfig, type AgentConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
@@ -61,7 +62,7 @@ export async function selectAgent(ask: Ask, find = findExecutable): Promise<Sele
     if (!binary) throw new Error('Select an existing executable by its absolute path. Sign in to that agent normally before connecting.');
     harness = {kind,executable:binary};
     const adapter = kind === 'codex' ? 'codex-acp' : 'claude-agent-acp';
-    suggested = await find(adapter) ?? await find(join(homedir(),'.local/share/synauta/acp-adapters/node_modules/.bin',adapter)) ?? '';
+    suggested = await find(adapter) ?? await find(join(userPaths().data,'acp-adapters/node_modules/.bin',adapter)) ?? await find(join(homedir(),'.local/share/synauta/acp-adapters/node_modules/.bin',adapter)) ?? '';
     if (!suggested) console.info(`ACP adapter not found: ${adapter}. Install the adapter for your existing agent using its official instructions, then run setup again. Synauta does not install or replace the agent.`);
   } else if (kind === 'hermes') {
     suggested = await find('hermes') ?? '';
@@ -180,7 +181,7 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
       for(const agent of agents)console.info(JSON.stringify({name:agent.name,kind:agent.kind,command:agent.config.command,args:agent.config.args,cwd:agent.config.cwd,harness:agent.config.harness},null,2));
       console.info('Selected local programs will run in the chosen directories with their normal tools, permissions, accounts and billing. Synauta stores only its own connection credential.');
       if ((await ask('Continue with these selections? yes/no','no')).toLowerCase() !== 'yes') throw new Error('Setup cancelled before pairing.');
-      directory = await startSetup(server,code,deviceName,agents,join(homedir(),'.local/share/synauta/connections'));
+      directory = await startSetup(server,code,deviceName,agents,join(userPaths().data,'connections'));
     }
     console.info('Resume if interrupted: synauta acp setup --resume '+quoteArgument(directory));
     const claim = await claimSetup(directory,fetcher);

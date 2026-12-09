@@ -78,6 +78,25 @@ if((args.includes('bootstrap') || args.includes('enable')) && process.env.FIXTUR
     const updateCalls=(await readFile(log,'utf8')).trim().split('\n').map(JSON.parse);
     assert.ok(updateCalls.some(c=>c.args.includes('bootout') || c.args.includes('stop')));
     assert.equal(await readFile(join(state,'upgrade-request'),'utf8').catch(()=>null),null);
+    // A candidate with SYNAUTA_HOME keeps its own records, label and upgrade path.
+    const nextHome=join(home,'.synauta-next'),nextState=join(nextHome,'conn-state'),nextConfig=join(home,'next-acp.json'),nextConnection=join(home,'next-connection.json');
+    const candidate={SYNAUTA_HOME:nextHome,SYNAUTA_CANDIDATE:'0123456789ab'};
+    await writeFile(nextConnection,JSON.stringify({server:'http://127.0.0.1:1',credentialFile:'unused',stateDirectory:nextState,instances:[{id}]}),{mode:0o600});
+    await writeFile(nextConfig,JSON.stringify({connectionFile:nextConnection,agents:[{instanceId:id,command:process.execPath,args:[],cwd:home}]}),{mode:0o600});
+    const defaultRecords=await readdir(join(home,'.local/state/synauta/services'));
+    await writeFile(log,'');
+    await run(['runner','service','install','--config',nextConfig,'--yes'],candidate);
+    assert.deepEqual(await readdir(join(home,'.local/state/synauta/services')),defaultRecords);
+    const nextRecords=await readdir(join(nextHome,'state','services'));assert.equal(nextRecords.length,1);
+    const nextRecord=JSON.parse(await readFile(join(nextHome,'state','services',nextRecords[0]),'utf8'));
+    assert.match(nextRecord.id,/^ai\.synauta\.connector\.synautanext[0-9a-f]{6}\.[0-9a-f]{16}$/);assert.notEqual(nextRecord.unit,record.unit);
+    const nextUnit=await readFile(nextRecord.unit,'utf8');assert.ok(nextUnit.includes(nextHome) && nextUnit.includes('0123456789ab'));
+    assert.equal(await readFile(record.unit,'utf8').then(text=>text.includes('SYNAUTA_HOME')),false);
+    await writeFile(log,'');
+    await assert.rejects(run(['upgrade','--yes'],candidate),/candidate build 0123456789ab/);
+    assert.equal((await readFile(log,'utf8')).includes('"install"'),false);
+    assert.match((await run(['version'],candidate)).stdout,/candidate 0123456789ab\)\nHome: /);
+    await assert.rejects(run(['runner','service','install','--config',nextConfig],{SYNAUTA_HOME:'relative/home'}),/absolute path/);
   } finally {clearInterval(acknowledger);while(busy)await new Promise(resolve=>setTimeout(resolve,20));await rm(home,{recursive:true,force:true});}
   console.info(`Installed CLI upgrade lifecycle passed (${basename(dirname(cli))}; simulated ${process.platform} service manager).`);
 }

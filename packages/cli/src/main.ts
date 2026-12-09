@@ -51,7 +51,7 @@ async function main() {
   if (values.help || positionals.length === 0) { console.info(help); return; }
   if(positionals.join(' ')==='version'){
     if(Object.keys(values).length)throw new Error('Use synauta version without options');
-    console.info(`Synauta ${BUILD_INFO.version}${BUILD_INFO.dirty?' (development build)':''}\nCommit: ${BUILD_INFO.commit}\nBuilt: ${BUILD_INFO.buildTime}\nRunner protocol: v${RUNNER_POLICY.protocol.min}–v${RUNNER_POLICY.protocol.max}`);return;
+    console.info(`Synauta ${BUILD_INFO.version}${BUILD_INFO.dirty?' (development build)':''}${process.env.SYNAUTA_CANDIDATE?` (candidate ${process.env.SYNAUTA_CANDIDATE})`:''}${process.env.SYNAUTA_HOME?`\nHome: ${process.env.SYNAUTA_HOME}`:''}\nCommit: ${BUILD_INFO.commit}\nBuilt: ${BUILD_INFO.buildTime}\nRunner protocol: v${RUNNER_POLICY.protocol.min}–v${RUNNER_POLICY.protocol.max}`);return;
   }
   const required = (key: keyof typeof values) => { const value = values[key]; if (typeof value !== 'string' || !value) throw new Error(`Missing --${key}`); return value; };
   const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));

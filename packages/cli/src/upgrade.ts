@@ -5,20 +5,20 @@ import {mkdir,readFile,readdir,writeFile,rm,realpath,lstat} from 'node:fs/promis
 import {homedir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
-import {currentInstallMethod,currentInstallPrefix,requestUpgrade,clearUpgrade,type UpgradeRequest} from '@synauta/runner';
+import {currentInstallMethod,currentInstallPrefix,requestUpgrade,clearUpgrade,userPaths,type UpgradeRequest} from '@synauta/runner';
 import {loadAcpConfig} from '@synauta/acp';
 import {upgradeCommand,UPGRADE_GUIDE,type InstallKind} from '@synauta/contracts';
 
 const exec=promisify(execFile);
-const root=()=>join(homedir(),'.local','state','synauta','services');
-type Service={id:string;config:string;state:string;unit:string;platform:'darwin'|'linux';cli:string;method:InstallKind;unitHash:string;updateCheck?:string;updateCache?:string};
-export const serviceId=(config:string)=>'ai.synauta.connector.'+createHash('sha256').update(config).digest('hex').slice(0,16);
+const root=()=>join(userPaths().state,'services');
+type Service={id:string;config:string;state:string;unit:string;platform:'darwin'|'linux';cli:string;method:InstallKind;unitHash:string;updateCheck?:string;updateCache?:string;home?:string;candidate?:string};
+export const serviceId=(config:string)=>userPaths().servicePrefix+createHash('sha256').update(config).digest('hex').slice(0,16);
 const xml=(value:string)=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&apos;');
 // systemd expands percent specifiers and dollar variables even in quoted values.
 const systemd=(value:string,expandDollar=true)=>'"'+value.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%').replaceAll('$',()=>expandDollar?'$$':'$')+'"';
 export function serviceContents(service:Service,node:string,path:string) {
   const args=[node,service.cli,'acp','connect','--config',service.config];
-  const env={PATH:path,...service.updateCheck?{SYNAUTA_UPDATE_CHECK:service.updateCheck}:{},...service.updateCache?{SYNAUTA_UPDATE_CACHE_DIR:service.updateCache}:{}};
+  const env={PATH:path,...service.updateCheck?{SYNAUTA_UPDATE_CHECK:service.updateCheck}:{},...service.updateCache?{SYNAUTA_UPDATE_CACHE_DIR:service.updateCache}:{},...service.home?{SYNAUTA_HOME:service.home}:{},...service.candidate?{SYNAUTA_CANDIDATE:service.candidate}:{}};
   if(args.concat(Object.values(env)).some(v=>/[\r\n\0]/.test(v)))throw new Error('Service paths must not contain control characters');
   if(service.platform==='darwin')return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>${service.id}</string><key>ProgramArguments</key><array>${args.map(a=>`<string>${xml(a)}</string>`).join('')}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>30</integer><key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k,v])=>`<key>${k}</key><string>${xml(v)}</string>`).join('')}</dict><key>StandardOutPath</key><string>${xml(join(service.state,'service.log'))}</string><key>StandardErrorPath</key><string>${xml(join(service.state,'service.log'))}</string></dict></plist>\n`;
   return `[Unit]\nDescription=Synauta existing-agent connector\n[Service]\nType=simple\nExecStart=${args.map(arg=>systemd(arg)).join(' ')}\n${Object.entries(env).map(([k,v])=>'Environment='+systemd(k+'='+v,false)).join('\n')}\nRestart=on-failure\nRestartSec=30\nTimeoutStopSec=30\n[Install]\nWantedBy=default.target\n`;
@@ -58,7 +58,7 @@ export async function installService(file:string,yes:boolean) {
   const cli=original.replace(/^(.*)\/Cellar\/synauta\/[^/]+\/(.*)$/, '$1/opt/synauta/$2');
   const node=process.execPath.replace(/^(.*)\/Cellar\/node\/[^/]+\/(.*)$/, '$1/opt/node/$2');
   if(cli.includes('/Cellar/') || cli.includes('/runtime/') || currentInstallMethod()==='source')throw new Error('Install the published package and invoke its stable bin path before installing a service.');
-  const service:Service={id,config,state:loaded.connection.stateDirectory,unit,platform:process.platform,cli,method,unitHash:'',...process.env.SYNAUTA_UPDATE_CHECK?{updateCheck:process.env.SYNAUTA_UPDATE_CHECK}:{},...process.env.SYNAUTA_UPDATE_CACHE_DIR?{updateCache:process.env.SYNAUTA_UPDATE_CACHE_DIR}:{}};
+  const service:Service={id,config,state:loaded.connection.stateDirectory,unit,platform:process.platform,cli,method,unitHash:'',...process.env.SYNAUTA_UPDATE_CHECK?{updateCheck:process.env.SYNAUTA_UPDATE_CHECK}:{},...process.env.SYNAUTA_UPDATE_CACHE_DIR?{updateCache:process.env.SYNAUTA_UPDATE_CACHE_DIR}:{},...userPaths().home?{home:userPaths().home!}:{},...process.env.SYNAUTA_CANDIDATE?{candidate:process.env.SYNAUTA_CANDIDATE}:{}};
   const contents=serviceContents(service,node,process.env.PATH ?? '/usr/bin:/bin');
   service.unitHash=createHash('sha256').update(contents).digest('hex');
   console.info(`Install a user connector service for ${config}. Agent permissions remain unchanged; permission requests needing a terminal will be cancelled. Use foreground acp connect if your agent needs interactive approval.`);
@@ -113,6 +113,8 @@ export function upgradePlan(method:InstallKind) {
   return null;
 }
 export async function upgradeRunner(yes:boolean) {
+  // A candidate build is replaced by its installer, never by the public registry.
+  if(process.env.SYNAUTA_CANDIDATE)throw new Error(`This is candidate build ${process.env.SYNAUTA_CANDIDATE}. Update it by reinstalling the candidate; no package or service was changed.`);
   const method=currentInstallMethod(),plan=upgradePlan(method);
   console.info(`Installation: ${method}. Upgrade guide: ${UPGRADE_GUIDE}`);
   if(!plan){console.info('Installation method is not a supported global package installation. Update using the original installation method; no command was run.');if(yes)throw new Error('Cannot safely choose an upgrade command for this installation.');return;}

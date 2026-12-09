@@ -2,6 +2,7 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { readFile, writeFile, mkdir, rename, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { userPaths } from './home.js';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   ClaimResponse,
@@ -20,7 +21,7 @@ import {
 } from '@synauta/contracts';
 import type { z } from 'zod';
 import type { Config } from './config.js';
-import {hostname, homedir} from 'node:os';
+import {hostname} from 'node:os';
 import {UpdateChecker} from '@synauta/contracts/updates';
 import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
@@ -73,7 +74,7 @@ export class RunnerClient {
   private runnerId = '';
   private reportsSoftware = false;
   private software = RunnerSoftware.parse({version:BUILD_INFO.version,commit:BUILD_INFO.commit,buildTime:BUILD_INFO.buildTime,host:hostname().slice(0,253),protocol:RUNNER_POLICY.protocol,installMethod:currentInstallMethod()});
-  private readonly updates = new UpdateChecker(join(process.env.SYNAUTA_UPDATE_CACHE_DIR ?? join(homedir(),'.cache','synauta'),'npm.json'),'npm');
+  private readonly updates = new UpdateChecker(join(userPaths().cache,'npm.json'),'npm');
   private nextUpdateCheck = 0;
   private async updateNotice() {
     if(Date.now()<this.nextUpdateCheck)return;

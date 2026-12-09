@@ -32,6 +32,7 @@
     "setup:local": "node scripts/setup-local.mjs",
     "package:runner": "pnpm build && node scripts/package-runner.mjs",
     "test:package": "node scripts/test-runner-package.mjs",
+    "next:connector": "node scripts/install-candidate.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
     "check:inventory": "node scripts/check-product-inventory.mjs",
     "inventory:write": "node scripts/check-product-inventory.mjs --write"

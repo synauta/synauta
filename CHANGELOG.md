@@ -11,6 +11,9 @@
   (launchd `KeepAlive`/`SuccessfulExit`, systemd `Restart=on-failure`).
   Rerunning `synauta runner service install` updates an existing unmodified
   service to this policy after its current work finishes.
+- Add `SYNAUTA_HOME` and `pnpm next:connector` to install an unreleased commit
+  as a separate `synauta-next` command with its own connections, services and
+  cache. See [candidate builds](docs/candidate-builds.md).
 
 ## 0.2.2 — 2026-12-05
 
