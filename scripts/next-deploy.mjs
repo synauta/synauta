@@ -31,7 +31,7 @@ const env = JSON.parse(readFileSync(values.env, 'utf8'));
 const plain = value => typeof value === 'string' && /^[A-Za-z0-9_./:@-]+$/.test(value);
 if (!plain(env.ssh) || !plain(env.directory) || !env.directory.startsWith('/') || !/^[a-z0-9-]+$/.test(env.project ?? '')
   || !Number.isInteger(env.port) || env.port < 1024 || env.port > 65535 || !Number.isInteger(env.uid)
-  || !/^https:\/\/[a-z0-9.-]+$/.test(env.publicOrigin ?? '')) throw new Error('Invalid environment file. See --help.');
+  || !/^https:\/\/[a-z0-9.-]+(:[0-9]{2,5})?$/.test(env.publicOrigin ?? '')) throw new Error('Invalid environment file. See --help.');
 if (/(^|-)hosted$|prod/.test(env.project)) throw new Error('Refusing a production-looking Compose project name.');
 
 const remote = (script, input) => {
