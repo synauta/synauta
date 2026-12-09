@@ -11,7 +11,9 @@ keep their own accounts, tools, permissions and billing.
 
 ## Configure the identity provider
 
-Use a dedicated realm and an OIDC confidential client, for example `synauta-web`.
+Run the identity service with Synauta's own deployment, as described in
+[identity service](identity-service.md); do not place the realm in another
+product's Keycloak. Use a dedicated realm and an OIDC confidential client, for example `synauta-web`.
 Enable the authorization code flow with S256 PKCE. Set the exact client redirect
 URI to `https://rooms.example.invalid/auth/oidc/callback`, replacing the example
 origin. Keep RS256 ID-token signing. Do not enable implicit or password grants.

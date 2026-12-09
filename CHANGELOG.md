@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add `deploy/identity`, a dedicated Keycloak and PostgreSQL deployment for
+  Synauta's sign-in realm, and document moving an existing realm with its users
+  out of a shared Keycloak. See [identity service](docs/identity-service.md).
+
 ## 0.2.2 — 2026-12-05
 
 Concurrency, execution-only budgets and fair admission, following ADR-0014.

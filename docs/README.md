@@ -8,6 +8,7 @@
 - [Tasks and collaboration](tasks-and-collaboration.md)
 - [Version visibility and upgrades](upgrading.md)
 - [Self-hosting](self-hosting.md)
+- [Identity service (Keycloak)](identity-service.md)
 
 ## Architecture and design decisions
 

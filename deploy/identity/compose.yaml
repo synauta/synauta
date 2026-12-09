@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Synauta's own identity service: Keycloak plus a dedicated PostgreSQL.
+# Run from a private deployment directory, with explicit .env and project name.
+# It shares no container, network or volume with any other product.
+name: ${COMPOSE_PROJECT_NAME:?Choose a dedicated Compose project}
+x-logging: &logging
+  driver: json-file
+  options: {max-size: 10m, max-file: "3"}
+services:
+  database:
+    image: postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    environment:
+      POSTGRES_USER: keycloak
+      POSTGRES_DB: keycloak
+      POSTGRES_PASSWORD_FILE: /run/secrets/identity-database-password
+    secrets: [identity-database-password]
+    volumes: [identity-postgres-data:/var/lib/postgresql]
+    networks: [database]
+    mem_limit: 384m
+    cpus: 1
+    pids_limit: 128
+    logging: *logging
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U keycloak -d keycloak"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.0@sha256:27b3230fbabb8c9ff3c66c864cf09dcd8a41aca82e5100679d109ef0eeb05741
+    # Read the database password from the Compose secret instead of the
+    # environment, so it does not appear in `docker inspect`.
+    entrypoint:
+      - /bin/bash
+      - -c
+      - 'export KC_DB_PASSWORD="$$(< /run/secrets/identity-database-password)"; exec /opt/keycloak/bin/kc.sh "$$@"'
+      - kc.sh
+    command:
+      - start
+      - --http-enabled=true
+      - --hostname=${IDENTITY_PUBLIC_URL:?Set the public HTTPS identity URL}
+      - --hostname-strict=true
+      - --proxy-headers=xforwarded
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://database:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_POOL_MIN_SIZE: "2"
+      KC_DB_POOL_INITIAL_SIZE: "2"
+      KC_DB_POOL_MAX_SIZE: "10"
+      KC_CACHE: local
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_ACCESS_LOG_ENABLED: "false"
+      JAVA_OPTS_KC_HEAP: -Xms128m -Xmx384m
+    # Optional and private: KC_BOOTSTRAP_ADMIN_USERNAME and
+    # KC_BOOTSTRAP_ADMIN_PASSWORD for a temporary master-realm administrator.
+    env_file:
+      - path: .local/identity/admin.env
+        required: false
+    secrets: [identity-database-password]
+    volumes:
+      - ${IDENTITY_THEME_DIR:?Set the reviewed themes/synauta directory}:/opt/keycloak/themes/synauta:ro
+      - ./.local/identity/import:/opt/keycloak/data/import:ro
+    networks: [database, identity]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 1.5
+    pids_limit: 256
+    logging: *logging
+    depends_on:
+      database: {condition: service_healthy}
+    healthcheck:
+      # The image has no curl; ask the management port with bash.
+      test:
+        - CMD
+        - /bin/bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    restart: unless-stopped
+networks:
+  # PostgreSQL has no route outside this project.
+  database:
+    internal: true
+  # Keycloak's private HTTP listener for the identity edge and the platform
+  # console. Not internal: Keycloak brokers sign-in to GitHub and Google.
+  identity:
+    name: ${IDENTITY_NETWORK:?Name the private identity network}
+volumes:
+  identity-postgres-data:
+secrets:
+  identity-database-password:
+    file: .local/secrets/identity-database
