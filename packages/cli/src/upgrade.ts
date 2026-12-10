@@ -48,6 +48,13 @@ async function isRunning(service:Service){
   if(service.platform==='darwin')return exec('launchctl',['print',`gui/${process.getuid!()}/${service.id}`]).then(r=>/\n\s*pid = [1-9][0-9]*\n/.test(r.stdout),()=>false);
   return exec('systemctl',['--user','is-active','--quiet',service.id+'.service']).then(()=>true,()=>false);
 }
+/** Why this installation cannot run a background service, or null when it can. */
+export function serviceSupported():string|null {
+  if(process.platform!=='darwin' && process.platform!=='linux')return 'Background services are available on macOS and Linux.';
+  const cli=resolve(process.argv[1]??'');
+  if(currentInstallMethod()==='source'||cli.includes('/runtime/'))return 'Background services need the published package (npm install -g synauta).';
+  return null;
+}
 export async function installService(file:string,yes:boolean) {
   if(process.platform!=='darwin' && process.platform!=='linux')throw new Error('Managed connector services support macOS and Linux. Use acp connect in a terminal on other platforms.');
   const config=await realpath(resolve(file));const loaded=loadAcpConfig(config);

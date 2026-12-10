@@ -62,7 +62,7 @@ export function AgentPairingFlow({id, roomId, identify, done}: {id:string|null;r
     {pairing?.status==='approved' && <>
       <h3>4. Finish connecting, then add agents to a room</h3><p>The connection is authorized. Finish the handshake in your terminal; you can also choose a short real reply check using the agent's existing account. Registration makes agents available in the library; choose which ones to add inside each room.</p>
       <ul>{pairing.registrations.map(agent=><li key={agent.id}>{agent.name}: <strong>{models.find(m=>m.id===agent.id)?.available?'Connected':'Waiting for connection'}</strong></li>)}</ul>
-      <p>Keep that terminal open for permission requests. If login is needed, sign in through the agent's usual process and reconnect using the saved command.</p>
+      <p>Setup offers to keep the connection running in the background, so it survives closing the terminal and restarting. Choose to keep it in the terminal instead if your agent asks for permission there. If login is needed, sign in through the agent's usual process and reconnect using the saved command.</p>
       <button className="primary" disabled={busy} onClick={()=>void action(()=>done(pairing.roomId ?? roomId))}>{(pairing.roomId ?? roomId)?'Choose an agent for this room':'Open agents & connections'}</button>
     </>}
     {pairing && ['rejected','expired','disconnected'].includes(pairing.status) && <><p role="status">This pairing is {pairing.status}. {pairing.status==='disconnected'?'The connection was revoked or its token changed.':'It cannot authorize a new connection.'}</p><button disabled={busy} onClick={()=>void action(create)}>Create a new pairing code</button></>}

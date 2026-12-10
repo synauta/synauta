@@ -39,7 +39,7 @@ Install and sign in to your agent through its usual tools. An ACP entry point mu
 4. Check the local summary and continue. The wizard saves a private recovery file before sending the proposal and prints a resume command.
 5. Open the printed approval URL in your signed-in Synauta browser. Compare the fingerprint and selected agents with your terminal, then approve. A code alone cannot authorize a connection.
 6. Finish in the terminal. The wizard checks ACP initialization. You may choose a short real reply check for each agent; this uses its existing account and billing. Initialization alone does not prove login or response capability.
-7. Keep the connection terminal open. Return to the Room, choose a registered agent and select **Add to room**. Send a question using its mention handle. Add the other agents the same way.
+7. Choose whether the connection runs in the background (the default on macOS and Linux with the published package) or in this terminal. A background connection survives closing the terminal and restarting; keep it in the terminal if your agent asks for permission there. Return to the Room, choose a registered agent and select **Add to room**. Send a question using its mention handle. Add the other agents the same way.
 
 The wizard writes mode-0600 files inside a mode-0700 connection directory under `~/.local/share/synauta/connections/`. These include only Synauta's own connection credential and local command/configuration references, not imported agent credentials. Keep them outside public repositories. The web server stores the credential hash, connection identity and registrations. It never supplies executable paths, arguments or working directories.
 

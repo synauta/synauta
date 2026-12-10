@@ -72,6 +72,20 @@ async function main() {
     if (Object.keys(values).some(key => !['server','code','resume'].includes(key)) || values.resume && (values.server || values.code)) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
     const {setupAcp, runAcp} = await import('@synauta/acp');
     const file = await setupAcp({...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {}});
+    // Prefer a background service: the connection then survives closing the
+    // terminal and restarting the computer. Interactive permission prompts need
+    // the foreground mode, which stays one answer away.
+    const {serviceSupported,installService} = await import('./upgrade.js');
+    const unsupported = serviceSupported();
+    if (unsupported) console.info(`${unsupported} Running in this terminal instead.`);
+    else if (process.stdin.isTTY) {
+      const {createInterface} = await import('node:readline/promises');
+      const prompt = createInterface({input: process.stdin, output: process.stdout});
+      let answer = '';
+      try { answer = (await prompt.question('Run this connection in the background, so it keeps working after you close this terminal or restart? Choose no if your agent asks for permission in the terminal. yes/no [yes] ')).trim().toLowerCase(); } finally { prompt.close(); }
+      if (answer === '' || answer === 'y' || answer === 'yes') { await installService(file, true); return; }
+      console.info('Running in this terminal. To move it to the background later: synauta runner service install --config '+JSON.stringify(file)+' --yes');
+    }
     await runAcp(file); return;
   }
   if (positionals.join(' ') === 'acp connect' || positionals.join(' ') === 'acp check') {
