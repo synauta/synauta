@@ -302,6 +302,10 @@ export class RoomStore {
       return {message, runs: queued, replayed: false};
     });
   }
+  /** The sequence of the newest message; a cheap change check for live streams. */
+  async latestSeq(roomId: string) {
+    return Number((await this.pool.query<{next_seq: number}>('SELECT next_seq FROM rooms WHERE id=$1 AND owner_id=$2', [roomId, this.ownerId])).rows[0]?.next_seq ?? 0);
+  }
   async history(roomId: string, after = 0, limit = 100) {
     await this.room(this.pool, roomId);
     const result = (await this.pool.query<Row>(`SELECT m.*, task.id AS task_id,task.request->>'title' AS task_title FROM

@@ -188,7 +188,9 @@ function App() {
   if (!session) return <main className="login-screen"><section className="login-card"><div className="brand"><Mark/><span>Synauta</span></div><h1>Think together.<br/>Keep the conversation.</h1><p className="muted">A shared room for your questions and independent perspectives.</p><Login onLogin={() => { window.location.replace('/'); }}/>{error && <p role="alert" className="error">{error}</p>}<p className="login-foot">Your workspace. Your agents. Your conversation.</p></section><div className="login-art" aria-hidden="true"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="orbit orbit-three"/><span>Different minds.<br/>One shared context.</span></div></main>;
 
   const room = state?.room;
-  const active = state?.runs.filter(run => run.status === 'running' || run.status === 'queued') ?? [];
+  // A reply that has arrived replaces its live draft even before the next room state.
+  const replied = new Set(messages.map(message => message.runId).filter(Boolean));
+  const active = state?.runs.filter(run => (run.status === 'running' || run.status === 'queued') && !replied.has(run.id)) ?? [];
   const pausedChains = state?.chains.filter(chain => chain.status === 'paused') ?? [];
   const fragment = /(?:^|\s)@([a-z0-9_-]*)$/.exec(text.slice(0, caret));
   const suggestions = fragment ? ['all', ...(state?.participants.filter(p => p.enabled).map(p => p.handle) ?? [])].filter(handle => handle.startsWith(fragment[1] ?? '')) : [];

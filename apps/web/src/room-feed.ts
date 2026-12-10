@@ -14,7 +14,7 @@ export function roomFeed<T>(roomId: string, handlers: {
   unauthorized: () => void;
 }) {
   let source: EventSource | null = null;
-  let closed = false, polling = false, after = 0, lastFrame = Date.now();
+  let closed = false, polling = false, after = 0, lastFrame = Date.now(), failures = 0;
   const accept = (messages: Message[]) => {
     if (closed) return;
     handlers.messages(messages);
@@ -28,7 +28,7 @@ export function roomFeed<T>(roomId: string, handlers: {
     source = current; lastFrame = Date.now();
     const listen = (event: string, receive: (data: string) => void) => current.addEventListener(event, value => {
       if (closed || source !== current) return;
-      lastFrame = Date.now();
+      lastFrame = Date.now(); failures = 0;
       handlers.connection('live');
       try { receive((value as MessageEvent<string>).data); } catch { handlers.connection('reconnecting'); }
     });
@@ -40,7 +40,13 @@ export function roomFeed<T>(roomId: string, handlers: {
     current.onerror = () => {
       if (closed || source !== current) return;
       handlers.connection('reconnecting');
-      void catchUp();
+      // The browser retries a dropped stream itself, but not a refused one
+      // (an expired access window or a full server): catch up, which also
+      // renews the sign-in, then reconnect promptly instead of waiting for the stall check.
+      if (current.readyState === EventSource.CLOSED) {
+        const delay = Math.min(10000, 1000 * 2 ** failures++);
+        void catchUp().finally(() => window.setTimeout(() => { if (!closed && source === current) connect(); }, delay));
+      } else void catchUp();
     };
   };
   const catchUp = async () => {
@@ -56,7 +62,7 @@ export function roomFeed<T>(roomId: string, handlers: {
       }
     } catch (error) {
       if (!closed && error instanceof ApiError && error.status === 401) {
-        source?.close(); handlers.unauthorized();
+        source?.close(); source = null; handlers.unauthorized();
       }
     } finally { polling = false; }
   };
