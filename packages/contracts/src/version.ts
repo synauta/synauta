@@ -25,7 +25,11 @@ export const VersionInfo = z.strictObject({
   releaseUrl:z.string().url(), upgradeUrl:z.string().url(), updatesEnabled:z.boolean(),
 });
 export type VersionDetails = z.infer<typeof VersionInfo>;
-export const releaseNotes = (version:string) => `https://github.com/synauta/synauta/releases/tag/server-v${SoftwareVersion.parse(version)}`;
+/** Releases before 0.3.0 were tagged server-vX.Y.Z; later ones vX.Y.Z. */
+export const releaseNotes = (version:string) => {
+  const value=SoftwareVersion.parse(version),[major=0,minor=0]=value.split('.').map(Number);
+  return `https://github.com/synauta/synauta/releases/tag/${major===0&&minor<3?'server-v':'v'}${value}`;
+};
 export function upgradeCommand(method:InstallKind) {
   return method === 'npm' ? 'npm install -g synauta@latest' : method === 'homebrew' ? 'brew update && brew upgrade synauta/tap/synauta' : 'synauta runner upgrade';
 }

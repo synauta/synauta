@@ -56,7 +56,7 @@ export class UpdateChecker {
           const reader=response.body.getReader();let size=0;const chunks:Uint8Array[]=[];
           try {for(;;){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>262144)throw new Error('Metadata too large');chunks.push(value);}}finally{await reader.cancel();}
           const data=JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string,unknown>;
-          const value=this.source==='npm'?data.version:typeof data.tag_name==='string' && data.draft===false && data.prerelease===false?data.tag_name.replace(/^server-v/,''):null;
+          const value=this.source==='npm'?data.version:typeof data.tag_name==='string' && data.draft===false && data.prerelease===false?data.tag_name.replace(/^(server-)?v/,''):null;
           const version=SoftwareVersion.parse(value);
           if(version.includes('-'))throw new Error('Stable releases only');
           current.latestVersion=version;await this.save(current);
