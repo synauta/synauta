@@ -27,7 +27,8 @@ try {
   pool.on('error', () => console.error('Database connection unavailable'));
   await applyMigrations(database);
   await databaseReady(database);
-  const workspaces = createWorkspaces({pool, notificationFactory:loadNotificationFactory(process.env.NOTIFICATION_CONFIG_FILE,config.publicOrigin), decisionWriterFactory:loadDecisionWriterFactory(process.env.GOVERNANCE_WRITER_CONFIG_FILE),governanceSourceFactory,...(process.env.GOVERNANCE_WEBHOOK_SECRET_FILE ? {governanceWebhook:governanceWebhook(pool,readFileSync(process.env.GOVERNANCE_WEBHOOK_SECRET_FILE,'utf8').trim())} : {}), bootstrapOwner: await ensureOwner(pool), storage: new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'),
+  const contitextSetting = process.env.CONTITEXT_API_URL?.trim();
+  const workspaces = createWorkspaces({pool, contitextApiUrl: contitextSetting === 'off' ? null : contitextSetting || undefined, notificationFactory:loadNotificationFactory(process.env.NOTIFICATION_CONFIG_FILE,config.publicOrigin), decisionWriterFactory:loadDecisionWriterFactory(process.env.GOVERNANCE_WRITER_CONFIG_FILE),governanceSourceFactory,...(process.env.GOVERNANCE_WEBHOOK_SECRET_FILE ? {governanceWebhook:governanceWebhook(pool,readFileSync(process.env.GOVERNANCE_WEBHOOK_SECRET_FILE,'utf8').trim())} : {}), bootstrapOwner: await ensureOwner(pool), storage: new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'),
     ownerToken: config.ownerToken, loginConfig, ready: async () => { if (!maintenance.ready()) throw new Error('maintenance_unavailable'); await databaseReady(database); }, publicOrigin: config.publicOrigin, webRoot: config.webRoot});
   await workspaces.restoreSessions();
   await workspaces.recover();

@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
+import type { Pool } from 'pg';
+import { z } from '@hono/zod-openapi';
+import { DomainError } from './errors.js';
+
+/**
+ * Optional link from a Synauta workspace to its owner's Contitext account.
+ * Synauta signs in as the person (OAuth 2.1 with PKCE, `context` scope) to show
+ * a room's project and latest handoff. Agents keep their own Contitext
+ * connections; this token is never sent to them.
+ */
+export const CONTITEXT_DEFAULT_API = 'https://api.contitext.com';
+const FLOW_MS = 10 * 60 * 1000;
+const HANDOFF_MS = 60 * 1000;
+
+const ProtectedResource = z.object({resource: z.string().url(), authorization_servers: z.array(z.string().url()).min(1)});
+const AuthorizationServer = z.object({issuer: z.string().url(), authorization_endpoint: z.string().url(), token_endpoint: z.string().url(), registration_endpoint: z.string().url().optional()});
+const Me = z.object({user: z.string().min(1).max(200), name: z.string().nullable().optional()});
+const Project = z.object({project: z.string(), full_name: z.string(), display_name: z.string().nullable().optional(), role: z.string(), state: z.string()});
+const Status = z.object({full_name: z.string(), display_name: z.string().nullable().optional(), latest_handoff: z.object({payload: z.record(z.string(), z.unknown()), author: z.string().nullable().optional(), created_at: z.string()}).nullable()});
+
+export type ContitextProject = {ref: string; fullName: string; displayName: string; role: string};
+export type ContitextHandoff = {project: string; displayName: string; summary: string | null; nextAction: string | null; author: string | null; at: string | null};
+type Flow = {ownerId: string; verifier: string; tokenEndpoint: string; clientId: string; redirectUri: string; expires: number};
+/** Shared across workspaces so room admission can read it without network access. */
+const handoffCache = new Map<string, {value: ContitextHandoff; at: number}>();
+export function cachedHandoff(ownerId: string, project: string): ContitextHandoff | null {
+  const cached = handoffCache.get(`${ownerId}:${project}`);
+  return cached && Date.now() - cached.at < 60 * 60 * 1000 ? cached.value : null;
+}
+type Metadata = {resource: string; issuer: string; authorizationEndpoint: string; tokenEndpoint: string; registrationEndpoint?: string};
+
+export class ContitextIntegration {
+  readonly apiUrl: string;
+  private readonly key: Buffer;
+  private readonly flows = new Map<string, Flow>();
+  private readonly handoffs = handoffCache;
+  private metadata: {value: Metadata; at: number} | undefined;
+
+  constructor(private readonly pool: Pool, private readonly origin: string, secret: string, apiUrl = CONTITEXT_DEFAULT_API, private readonly fetcher: typeof fetch = fetch) {
+    const url = new URL(apiUrl);
+    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) throw new Error('Contitext must be reached over HTTPS');
+    this.apiUrl = url.origin;
+    this.key = Buffer.from(hkdfSync('sha256', secret, 'synauta', 'contitext-token-v1', 32));
+  }
+  get redirectUri() { return `${this.origin}/integrations/contitext/callback`; }
+
+  async status(ownerId: string) {
+    const link = await this.link(ownerId, false);
+    return link ? {linked: true as const, account: link.account, defaultProject: link.defaultProject, apiUrl: this.apiUrl} : {linked: false as const, apiUrl: this.apiUrl};
+  }
+
+  /** Begin linking: returns the Contitext sign-in URL to open in the browser. */
+  async start(ownerId: string): Promise<string> {
+    const meta = await this.discover();
+    const clientId = await this.client(meta);
+    for (const [state, flow] of this.flows) if (flow.expires <= Date.now()) this.flows.delete(state);
+    if (this.flows.size > 1000) throw new DomainError('rate_limited', 429);
+    const state = randomBytes(32).toString('base64url'), verifier = randomBytes(32).toString('base64url');
+    this.flows.set(state, {ownerId, verifier, tokenEndpoint: meta.tokenEndpoint, clientId, redirectUri: this.redirectUri, expires: Date.now() + FLOW_MS});
+    const url = new URL(meta.authorizationEndpoint);
+    url.search = new URLSearchParams({response_type: 'code', client_id: clientId, redirect_uri: this.redirectUri, scope: 'context', state,
+      code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', resource: meta.resource}).toString();
+    return url.href;
+  }
+
+  /** Complete linking from the authorization server's redirect. The server-held state identifies the workspace. */
+  async finish(callback: URL): Promise<string> {
+    const state = callback.searchParams.get('state') ?? '', code = callback.searchParams.get('code');
+    const flow = this.flows.get(state);
+    this.flows.delete(state);
+    if (!flow || flow.expires <= Date.now() || !code || code.length > 2048) throw new DomainError('contitext_link_failed', 400);
+    const response = await this.fetcher(flow.tokenEndpoint, {method: 'POST', headers: {'content-type': 'application/x-www-form-urlencoded', accept: 'application/json'},
+      body: new URLSearchParams({grant_type: 'authorization_code', code, redirect_uri: flow.redirectUri, client_id: flow.clientId, code_verifier: flow.verifier}), signal: AbortSignal.timeout(15000)});
+    if (!response.ok) throw new DomainError('contitext_link_failed', 503);
+    const token = z.object({access_token: z.string().min(1).max(4096)}).parse(await response.json()).access_token;
+    const me = Me.parse(await this.api(token, '/v1/me'));
+    await this.pool.query(`INSERT INTO contitext_links(owner_id,api_url,account,token) VALUES ($1,$2,$3,$4)
+      ON CONFLICT (owner_id) DO UPDATE SET api_url=EXCLUDED.api_url,account=EXCLUDED.account,token=EXCLUDED.token`, [flow.ownerId, this.apiUrl, me.user, this.seal(token)]);
+    return flow.ownerId;
+  }
+
+  async unlink(ownerId: string) {
+    await this.pool.query('DELETE FROM contitext_links WHERE owner_id=$1', [ownerId]);
+    for (const key of this.handoffs.keys()) if (key.startsWith(ownerId + ':')) this.handoffs.delete(key);
+  }
+
+  async projects(ownerId: string): Promise<ContitextProject[]> {
+    const link = (await this.link(ownerId))!;
+    return z.array(Project).parse(await this.api(link.token, '/v1/projects')).map(p => ({ref: p.project, fullName: p.full_name, displayName: p.display_name ?? p.project, role: p.role}));
+  }
+
+  async setDefault(ownerId: string, project: string | null) {
+    await this.link(ownerId, true);
+    await this.pool.query('UPDATE contitext_links SET default_project=$2 WHERE owner_id=$1', [ownerId, project]);
+  }
+
+  async defaultProject(ownerId: string): Promise<string | null> {
+    return (await this.pool.query<{default_project: string | null}>('SELECT default_project FROM contitext_links WHERE owner_id=$1', [ownerId])).rows[0]?.default_project ?? null;
+  }
+
+  /** The project's latest handoff, cached briefly. Null when the workspace is not linked. */
+  async handoff(ownerId: string, project: string, fresh = false): Promise<ContitextHandoff | null> {
+    const cacheKey = `${ownerId}:${project}`, cached = this.handoffs.get(cacheKey);
+    if (!fresh && cached && Date.now() - cached.at < HANDOFF_MS) return cached.value;
+    const link = await this.link(ownerId, false);
+    if (!link) return null;
+    const resolved = z.object({full_name: z.string()}).parse(await this.api(link.token, `/v1/resolve?project=${encodeURIComponent(project)}`));
+    const [owner, name] = resolved.full_name.split('/');
+    const status = Status.parse(await this.api(link.token, `/v1/projects/${encodeURIComponent(owner!)}/${encodeURIComponent(name!)}`));
+    const payload = status.latest_handoff?.payload ?? {};
+    const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim().slice(0, 2000) : null;
+    const value: ContitextHandoff = {project, displayName: status.display_name ?? project, summary: text(payload.summary), nextAction: text(payload.next_action),
+      author: status.latest_handoff?.author ?? null, at: status.latest_handoff?.created_at ?? null};
+    this.handoffs.set(cacheKey, {value, at: Date.now()});
+    return value;
+  }
+
+  private async link(ownerId: string, required = true): Promise<{account: string; token: string; defaultProject: string | null} | null> {
+    const row = (await this.pool.query<{account: string; token: string; default_project: string | null; api_url: string}>('SELECT * FROM contitext_links WHERE owner_id=$1', [ownerId])).rows[0];
+    if (!row || row.api_url !== this.apiUrl) { if (required) throw new DomainError('contitext_not_linked', 409); return null; }
+    let token: string;
+    try { token = this.open(row.token); }
+    catch { if (required) throw new DomainError('contitext_relink_required', 409); return null; }
+    return {account: row.account, token, defaultProject: row.default_project};
+  }
+
+  private async api(token: string, path: string): Promise<unknown> {
+    const response = await this.fetcher(this.apiUrl + path, {headers: {authorization: `Bearer ${token}`, accept: 'application/json'}, signal: AbortSignal.timeout(10000)});
+    if (response.status === 401) throw new DomainError('contitext_relink_required', 409);
+    if (response.status === 404 || response.status === 403) throw new DomainError('contitext_project_unavailable', 404);
+    if (!response.ok) throw new DomainError('contitext_unavailable', 503);
+    return response.json();
+  }
+
+  private async discover(): Promise<Metadata> {
+    if (this.metadata && Date.now() - this.metadata.at < 60 * 60 * 1000) return this.metadata.value;
+    const get = async (url: string) => {
+      const response = await this.fetcher(url, {headers: {accept: 'application/json'}, signal: AbortSignal.timeout(10000)});
+      if (!response.ok) throw new DomainError('contitext_unavailable', 503);
+      return response.json();
+    };
+    const resource = ProtectedResource.parse(await get(`${this.apiUrl}/.well-known/oauth-protected-resource/mcp`));
+    const issuer = resource.authorization_servers[0]!.replace(/\/$/, '');
+    const server = AuthorizationServer.parse(await get(`${issuer}/.well-known/oauth-authorization-server`));
+    if (server.issuer.replace(/\/$/, '') !== issuer) throw new DomainError('contitext_unavailable', 503);
+    const value: Metadata = {resource: resource.resource, issuer, authorizationEndpoint: server.authorization_endpoint, tokenEndpoint: server.token_endpoint,
+      ...(server.registration_endpoint ? {registrationEndpoint: server.registration_endpoint} : {})};
+    this.metadata = {value, at: Date.now()};
+    return value;
+  }
+
+  /** One public client per authorization server and redirect address, registered once (RFC 7591). */
+  private async client(meta: Metadata): Promise<string> {
+    const existing = (await this.pool.query<{client_id: string}>('SELECT client_id FROM oauth_clients WHERE issuer=$1 AND redirect_uri=$2', [meta.issuer, this.redirectUri])).rows[0];
+    if (existing) return existing.client_id;
+    if (!meta.registrationEndpoint) throw new DomainError('contitext_unavailable', 503);
+    const response = await this.fetcher(meta.registrationEndpoint, {method: 'POST', headers: {'content-type': 'application/json', accept: 'application/json'}, signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({client_name: 'Synauta', client_uri: this.origin, redirect_uris: [this.redirectUri], grant_types: ['authorization_code'], response_types: ['code'], token_endpoint_auth_method: 'none', scope: 'context'})});
+    if (!response.ok) throw new DomainError('contitext_unavailable', 503);
+    const clientId = z.object({client_id: z.string().min(1).max(500)}).parse(await response.json()).client_id;
+    await this.pool.query('INSERT INTO oauth_clients(issuer,redirect_uri,client_id) VALUES ($1,$2,$3) ON CONFLICT (issuer,redirect_uri) DO NOTHING', [meta.issuer, this.redirectUri, clientId]);
+    return (await this.pool.query<{client_id: string}>('SELECT client_id FROM oauth_clients WHERE issuer=$1 AND redirect_uri=$2', [meta.issuer, this.redirectUri])).rows[0]!.client_id;
+  }
+
+  private seal(token: string) {
+    const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', this.key, iv);
+    const body = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()]);
+    return 'v1:' + Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64');
+  }
+  private open(sealed: string) {
+    if (!sealed.startsWith('v1:')) throw new Error('Unknown token format');
+    const raw = Buffer.from(sealed.slice(3), 'base64');
+    const decipher = createDecipheriv('aes-256-gcm', this.key, raw.subarray(0, 12));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8');
+  }
+}

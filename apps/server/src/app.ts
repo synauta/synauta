@@ -24,13 +24,15 @@ import type { AttachmentService } from './attachments.js';
 import { registerAuth } from './auth-routes.js';
 import type { LoginConfig } from './auth-config.js';
 import { registerWeb } from './web-routes.js';
+import type { ContitextIntegration } from './contitext.js';
+import { registerContitext, registerContitextCallback } from './contitext-routes.js';
 import type { RunStreams } from './live.js';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { HTTPException } from 'hono/http-exception';
 import type { IdentityResolver } from './oidc.js';
 
-export interface AppDependencies { notificationFactory?:NotificationFactory; decisionWriterFactory?:DecisionWriterFactory; governanceWebhook?: (request:Request)=>Promise<Response>; governanceSourceFactory?: GovernanceSourceFactory; ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; browserAuth?: BrowserAuth; resolveIdentity?: IdentityResolver; registerLogin?: boolean }
-export function createApp({notificationFactory,decisionWriterFactory, governanceWebhook, governanceSourceFactory, ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments, browserAuth, resolveIdentity, registerLogin = true}: AppDependencies) {
+export interface AppDependencies { contitext?: ContitextIntegration; notificationFactory?:NotificationFactory; decisionWriterFactory?:DecisionWriterFactory; governanceWebhook?: (request:Request)=>Promise<Response>; governanceSourceFactory?: GovernanceSourceFactory; ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; browserAuth?: BrowserAuth; resolveIdentity?: IdentityResolver; registerLogin?: boolean }
+export function createApp({contitext, notificationFactory,decisionWriterFactory, governanceWebhook, governanceSourceFactory, ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments, browserAuth, resolveIdentity, registerLogin = true}: AppDependencies) {
   const versions = versionServices(publicOrigin);
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
   const runners = store ? new RunnerStore(store, streams, attachments) : undefined;
@@ -89,6 +91,8 @@ export function createApp({notificationFactory,decisionWriterFactory, governance
   if (attachments) registerAttachments(app, attachments);
   if (runners) registerRunners(app, runners);
   if (runners) registerPairings(app, new PairingStore(runners));
+  if (store && contitext) registerContitext(app, store, contitext);
+  if (!store && contitext) registerContitextCallback(app, contitext);
   if (store) { registerGovernance(app, new GovernanceStore(store, governanceSourceFactory),decisionWriterFactory,notificationFactory); registerRooms(app, store); registerTasks(app, store); }
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {

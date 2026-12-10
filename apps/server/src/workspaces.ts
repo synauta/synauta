@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { PairingClaim, PairingPoll } from '@synauta/contracts';
+import { ContitextIntegration, CONTITEXT_DEFAULT_API } from './contitext.js';
 import { createApp, type AppDependencies } from './app.js';
 import { BrowserAuth, RateLimit } from './browser-auth.js';
 import { RoomStore } from './store.js';
@@ -34,11 +35,17 @@ async function pairingBody(request: Request): Promise<unknown> {
 }
 
 /** A credential selects one owner before entering the existing scoped routes. */
-export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachments'> & {
+export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachments' | 'contitext'> & {
   pool: Pool; bootstrapOwner: string; storage: AttachmentStorage;
+  /** Contitext API base; null turns the optional integration off. */
+  contitextApiUrl?: string | null;
 }) {
-  const {pool, bootstrapOwner, storage} = deps;
-  const origin = deps.publicOrigin ?? 'http://localhost';
+  const {pool, bootstrapOwner, storage} = input;
+  const origin = input.publicOrigin ?? 'http://localhost';
+  // Only a remote (HTTPS) deployment can receive Contitext's sign-in redirect.
+  const contitext = input.contitextApiUrl === null || !origin.startsWith('https://') ? undefined
+    : new ContitextIntegration(pool, origin, input.ownerToken, input.contitextApiUrl ?? CONTITEXT_DEFAULT_API);
+  const deps = {...input, ...(contitext ? {contitext} : {})};
   const auth = deps.browserAuth ?? new BrowserAuth(deps.ownerToken, origin, bootstrapOwner);
   const identities = deps.loginConfig?.oidc ? new IdentityStore(pool, deps.loginConfig.oidc, bootstrapOwner) : undefined;
   const publicApp = createApp({...deps, browserAuth: auth, ...(identities ? {resolveIdentity: identity => identities.resolve(identity)} : {})});

@@ -77,6 +77,22 @@ export const goalProgress = pgTable('goal_progress', {
 },t=>[uniqueIndex('goal_progress_decision').on(t.decisionId),index('goal_progress_owner').on(t.ownerId,t.createdAt),check('goal_progress_status',sql`${t.status} IN ('on_track','at_risk','blocked','done')`)]);
 
 // Authentication identity is a non-secret subject reference, never a bearer token.
+/** A workspace's optional link to a Contitext account; the token is encrypted at rest. */
+export const contitextLinks = pgTable('contitext_links', {
+  ownerId: uuid('owner_id').primaryKey().references(() => owners.id, {onDelete: 'cascade'}),
+  apiUrl: text('api_url').notNull(),
+  account: text('account').notNull(),
+  token: text('token').notNull(),
+  defaultProject: text('default_project'),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+});
+/** OAuth clients this server registered with an authorization server (RFC 7591). */
+export const oauthClients = pgTable('oauth_clients', {
+  issuer: text('issuer').notNull(),
+  redirectUri: text('redirect_uri').notNull(),
+  clientId: text('client_id').notNull(),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [uniqueIndex('oauth_clients_issuer_redirect').on(t.issuer, t.redirectUri)]);
 /** Browser sign-ins; `id` is the SHA-256 of the cookie value. */
 export const browserSessions = pgTable('browser_sessions', {
   id: text('id').primaryKey(),
@@ -113,7 +129,7 @@ export const rooms = pgTable('rooms', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
   status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
-  repositoryBindingId: uuid('repository_binding_id'), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
+  repositoryBindingId: uuid('repository_binding_id'), contitextProject: text('contitext_project'), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
 export const roomParticipants = pgTable('room_participants', {
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id),

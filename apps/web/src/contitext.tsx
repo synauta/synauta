@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { useEffect, useState } from 'react';
+import type { Room } from '@synauta/contracts';
+import { api, ApiError, errorText } from './api.js';
+
+/** Optional Contitext integration. Everything here stays hidden when the server does not offer it. */
+type Status = {linked: boolean; account?: string; defaultProject?: string | null; apiUrl: string};
+type Project = {ref: string; fullName: string; displayName: string; role: string};
+type Handoff = {project: string; displayName: string; summary: string | null; nextAction: string | null; author: string | null; at: string | null};
+
+function useStatus(): [Status | null, () => Promise<void>] {
+  const [status, setStatus] = useState<Status | null>(null);
+  const load = async () => { try { setStatus(await api<Status>('/v1/integrations/contitext')); } catch { setStatus(null); } };
+  useEffect(() => { void load(); }, []);
+  return [status, load];
+}
+function useProjects(linked: boolean): [Project[], string] {
+  const [projects, setProjects] = useState<Project[]>([]), [error, setError] = useState('');
+  useEffect(() => {
+    if (!linked) return;
+    let live = true;
+    void api<Project[]>('/v1/integrations/contitext/projects').then(value => { if (live) setProjects(value); }).catch(e => { if (live) setError(message(e)); });
+    return () => { live = false; };
+  }, [linked]);
+  return [projects, error];
+}
+const message = (error: unknown) => error instanceof ApiError && error.message === 'contitext_relink_required' ? 'Contitext no longer accepts this link. Connect again.' : error instanceof ApiError && error.message === 'contitext_unavailable' ? 'Contitext is unavailable right now.' : errorText(error);
+
+/** Account settings: link, choose a default project for new rooms, unlink. */
+export function ContitextAccount() {
+  const [status, reload] = useStatus();
+  const [projects, projectError] = useProjects(Boolean(status?.linked));
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [notice] = useState(() => {
+    const url = new URL(window.location.href), value = url.searchParams.get('contitext');
+    if (value) { url.searchParams.delete('contitext'); window.history.replaceState(null, '', url.href); }
+    return value;
+  });
+  if (!status) return null;
+  const run = async (fn: () => Promise<void>) => { setBusy(true); setError(''); try { await fn(); await reload(); } catch (e) { setError(message(e)); } finally { setBusy(false); } };
+  return <section className="settings-form"><h3>Contitext</h3>
+    <p>Optional. Link your Contitext account to choose a project for a room and see its latest handoff there. Your agents keep using their own Contitext connections; Synauta never passes this link to them.</p>
+    {notice === 'linked' && status.linked && <p role="status">Contitext is linked.</p>}
+    {notice === 'failed' && <p role="alert">Linking Contitext did not finish. Try again.</p>}
+    {status.linked ? <>
+      <p>Linked as <strong>{status.account}</strong>.</p>
+      <label>Default project for new rooms<select disabled={busy} value={status.defaultProject ?? ''} onChange={e => void run(async () => { await api('/v1/integrations/contitext/default', 'PUT', {project: e.target.value || null}); })}>
+        <option value="">None</option>{projects.map(p => <option key={p.ref} value={p.ref}>{p.displayName} ({p.ref})</option>)}
+      </select></label>
+      <button className="text-button" disabled={busy} onClick={() => void run(async () => { await api('/v1/integrations/contitext', 'DELETE'); })}>Disconnect Contitext</button>
+      <p className="small-note">Disconnecting removes the link here. To end its access in Contitext too, revoke the "Synauta" token in your Contitext account.</p>
+    </> : <button className="primary" disabled={busy} onClick={() => void run(async () => { const {url} = await api<{url: string}>('/v1/integrations/contitext/link', 'POST'); window.location.assign(url); })}>Connect Contitext</button>}
+    {(error || projectError) && <p role="alert">{error || projectError}</p>}
+  </section>;
+}
+
+/** Room settings: choose this room's project, or none. Hidden until the account is linked. */
+export function ContitextRoomSettings({room, changed}: {room: Room; changed: () => Promise<void>}) {
+  const [status] = useStatus();
+  const [projects, projectError] = useProjects(Boolean(status?.linked));
+  const [error, setError] = useState('');
+  if (!status?.linked) return null;
+  const current = room.contitextProject ?? '';
+  const known = projects.some(p => p.ref === current);
+  return <section className="settings-form"><h3>Contitext project</h3>
+    <p>Agents in this room are told which project to use with their own Contitext connections. The room shows its latest handoff.</p>
+    <label>Project<select value={current} onChange={e => { setError(''); void api(`/v1/rooms/${room.id}`, 'PATCH', {contitextProject: e.target.value || null}).then(changed).catch(x => setError(message(x))); }}>
+      <option value="">None</option>{current && !known && <option value={current}>{current}</option>}
+      {projects.map(p => <option key={p.ref} value={p.ref}>{p.displayName} ({p.ref})</option>)}
+    </select></label>
+    {(error || projectError) && <p role="alert">{error || projectError}</p>}
+  </section>;
+}
+
+/** A compact strip under the room header with the project's latest handoff. */
+export function ContitextBanner({room}: {room: Room}) {
+  const [handoff, setHandoff] = useState<Handoff | null>(null), [error, setError] = useState(''), [open, setOpen] = useState(false);
+  const load = (fresh = false) => api<Handoff | null>(`/v1/rooms/${room.id}/contitext${fresh ? '?fresh=1' : ''}`).then(value => { setHandoff(value); setError(''); }).catch(e => setError(message(e)));
+  useEffect(() => { setHandoff(null); setError(''); if (room.contitextProject) void load(); }, [room.id, room.contitextProject]);
+  if (!room.contitextProject) return null;
+  return <div className="notice contitext-banner">
+    <div><strong>Contitext · {handoff?.displayName ?? room.contitextProject}</strong>
+      {error ? <span> {error}</span> : handoff?.summary ? <span> {open ? handoff.summary : handoff.summary.split('\n')[0]!.slice(0, 160)}</span> : handoff && <span> No handoff yet.</span>}
+      {open && handoff?.nextAction && <p><strong>Next:</strong> {handoff.nextAction}</p>}
+      {open && handoff?.at && <p className="small-note">{handoff.author ?? 'Unknown'} · {new Date(handoff.at).toLocaleString()}</p>}
+    </div>
+    <div>{handoff?.summary && <button className="text-button" onClick={() => setOpen(!open)}>{open ? 'Less' : 'More'}</button>}<button className="text-button" onClick={() => void load(true)}>Refresh</button></div>
+  </div>;
+}

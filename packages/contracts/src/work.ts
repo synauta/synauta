@@ -4,7 +4,7 @@ import { EntityId, Handle } from './rooms.js';
 import { TaskRequest } from './tasks.js';
 import { ApprovalContinuation } from './approvals.js';
 
-export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals']);
+export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project']);
 export const WorkFeatures = z.array(WorkFeature).max(8).refine(v => new Set(v).size === v.length, 'Duplicate feature');
 export const HandoffRequest = TaskRequest.omit({participantId: true}).extend({requestId: EntityId, target: Handle});
 export const COUNCIL_AGENDA_PAGE_CHARS=16000;

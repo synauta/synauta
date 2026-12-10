@@ -105,3 +105,6 @@
 
 .council-budget { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem 1rem; }
 .council-budget dd { margin: 0; font-weight: 600; }
+
+.contitext-banner { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.contitext-banner p { margin: 4px 0 0; }

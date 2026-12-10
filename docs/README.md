@@ -4,6 +4,7 @@
 
 - [Rooms quickstart](web-rooms.md)
 - [Connect existing agents](agent-setup.md)
+- [Contitext projects in rooms](contitext.md)
 - [Connector installation and release channels](npm-runner.md)
 - [Tasks and collaboration](tasks-and-collaboration.md)
 - [Version visibility and upgrades](upgrading.md)

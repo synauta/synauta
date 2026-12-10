@@ -94,6 +94,8 @@ export const Claim = z.strictObject({
 });
 export const TranscriptContext = z.strictObject({
   participants: z.array(z.string()).optional(),
+  /** The room's Contitext project, sent only to connectors with the contitext-project feature. */
+  contitext: z.strictObject({project: z.string().max(200), handoff: z.string().max(4000).nullable()}).optional(),
   fromSeq: z.number().int().nonnegative(),
   uptoSeq: z.number().int().nonnegative(),
   triggerMessageId: EntityId,
