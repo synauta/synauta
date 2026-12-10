@@ -21,7 +21,7 @@ import {
 } from '@synauta/contracts';
 import type { z } from 'zod';
 import type { Config } from './config.js';
-import {hostname} from 'node:os';
+import {computerName} from './computer-name.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
 import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
@@ -76,7 +76,7 @@ export interface Executor {
 export class RunnerClient {
   private runnerId = '';
   private reportsSoftware = false;
-  private software = RunnerSoftware.parse({version:BUILD_INFO.version,commit:BUILD_INFO.commit,buildTime:BUILD_INFO.buildTime,host:hostname().slice(0,253),protocol:RUNNER_POLICY.protocol,installMethod:currentInstallMethod()});
+  private software = RunnerSoftware.parse({version:BUILD_INFO.version,commit:BUILD_INFO.commit,buildTime:BUILD_INFO.buildTime,host:computerName().slice(0,253),protocol:RUNNER_POLICY.protocol,installMethod:currentInstallMethod()});
   private readonly updates = new UpdateChecker(join(userPaths().cache,'npm.json'),'npm');
   private nextUpdateCheck = 0;
   private async updateNotice() {
@@ -290,6 +290,9 @@ export class RunnerClient {
         await this.deliver(completion);await rm(path,{force:true});
         } catch(error) {
           if(error instanceof ProtocolError&&error.unsupported)throw error;
+          // A rejected credential is reported once by the connection loop; keep the
+          // journals for when the credential is restored instead of blaming each run.
+          if(error instanceof ProtocolError&&(error.status===401||error.status===403))break;
           console.error('A saved run is awaiting reconciliation; its journal and server hold are retained.');
         }
       }

@@ -18,6 +18,11 @@
 - Optionally link a Contitext account, choose a default project for new rooms and
   a project per room. Rooms show the project's latest handoff, and agents are
   told the project to use with their own Contitext connections.
+- Ask before rotating a connection token, and say on an offline connection when
+  its connector is still using the token from before a rotation. A connector
+  with a rejected credential no longer reports each saved run as awaiting
+  reconciliation. New connections are named after the computer (its macOS
+  computer name) instead of its network host name.
 - Publish releases from a `vX.Y.Z` tag through CI (npm with provenance, the
   server image, then the GitHub Release), with a written compatibility promise.
 - Goals and governance (G1–G5): see [the implementation plan](docs/specs/v0.3-implementation-plan.md).

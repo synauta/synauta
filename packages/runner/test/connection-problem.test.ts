@@ -41,3 +41,18 @@ it('reports a rejected credential once, keeps retrying, and announces recovery',
     expect(errors.at(-1)).toBe('Connected to Synauta.');
   }finally{vi.useRealTimers();spy.mockRestore();await rm(directory,{recursive:true,force:true});}
 });
+
+it('keeps saved run journals without blaming them when the credential is rejected',async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'synauta-journal-credential-')),file=join(directory,'credential');await writeFile(file,'a'.repeat(64),{mode:0o600});
+  for(let i=0;i<3;i++){const id=randomUUID();await writeFile(join(directory,`run-${id}.json`),JSON.stringify({phase:'claiming',requestId:id}));}
+  const errors:string[]=[];const spy=vi.spyOn(console,'error').mockImplementation((message:unknown)=>{errors.push(String(message));});
+  try{
+    const fetcher:typeof fetch=async()=>Response.json({error:'unauthorized'},{status:401});
+    const executor:Executor={capabilities:()=>{throw new Error('No instances');},execute:async()=>{throw new Error('Must not execute');}};
+    const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:file,stateDirectory:directory,instances:[]},executor,fetcher);
+    await client.recover();
+    expect(errors.filter(e=>e.includes('awaiting reconciliation'))).toHaveLength(0);
+    const {readdir}=await import('node:fs/promises');
+    expect((await readdir(directory)).filter(f=>f.startsWith('run-'))).toHaveLength(3);
+  }finally{spy.mockRestore();await rm(directory,{recursive:true,force:true});}
+});

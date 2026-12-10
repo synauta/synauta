@@ -7,6 +7,7 @@ export { loadConfig, RunnerConfig, readSecret } from './config.js';
 export type { Config } from './config.js';
 export {currentInstallMethod, currentInstallPrefix, installMethod} from './installation.js';
 export {userPaths} from './home.js';
+export {computerName} from './computer-name.js';
 export type {UserPaths} from './home.js';
 export {activeUpgrade,requestUpgrade,clearUpgrade} from './upgrade-state.js';
 export type {UpgradeRequest} from './upgrade-state.js';

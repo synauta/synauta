@@ -4,11 +4,11 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
-import { homedir, hostname } from 'node:os';
+import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { AgentKind, PairingClaim, PairingClaimed, PairingCode, PairingPolled, RoomLimits, ModelView, type PairingAgentInput, type RemoteWork } from '@synauta/contracts';
-import { userPaths } from '@synauta/runner';
+import { userPaths, computerName } from '@synauta/runner';
 import { agentConfigSchema, loadAcpConfig, type AgentConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
@@ -177,7 +177,7 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
       do {
         agents.push(await selectAgent(ask));
       } while (agents.length < 16 && (await ask('Add another existing agent? yes/no','no')).toLowerCase() === 'yes');
-      const deviceName = await ask('Connection name',hostname());
+      const deviceName = await ask('Connection name',computerName());
       for(const agent of agents)console.info(JSON.stringify({name:agent.name,kind:agent.kind,command:agent.config.command,args:agent.config.args,cwd:agent.config.cwd,harness:agent.config.harness},null,2));
       console.info('Selected local programs will run in the chosen directories with their normal tools, permissions, accounts and billing. Synauta stores only its own connection credential.');
       if ((await ask('Continue with these selections? yes/no','no')).toLowerCase() !== 'yes') throw new Error('Setup cancelled before pairing.');

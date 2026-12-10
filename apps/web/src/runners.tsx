@@ -49,6 +49,13 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
+  // A token rotated after the connector's last contact, or one whose old token
+  // ran out its two-minute grace while the connector was still using it.
+  const staleToken = (connection: RunnerInfo) => {
+    if (connection.status !== 'active' || connection.online || !connection.lastHeartbeat) return false;
+    const gap = Date.parse(connection.lastHeartbeat) - Date.parse(connection.rotatedAt);
+    return gap < 0 || (gap >= 60000 && gap <= 130000);
+  };
   const card = (connection: RunnerInfo) => {
     const members = connectionAgents(connection, agents);
     const compatibility=connection.versionStatus ?? runnerCompatibility(connection.software);
@@ -63,9 +70,11 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
       <CapacitySettings connection={connection} save={async policy=>{await api(`/v1/runners/${connection.id}/capacity`,'PATCH',policy);await refresh();}}/>
       {connection.holds?.map(hold=><HoldSummary key={hold.id} hold={hold} {...openRun?{openRun}:{}}/>)}
       {connection.status === 'active' && <>
-        {!connection.online && <p className="small-note">Run the saved reconnect command on this computer. You do not need to pair it again.</p>}
+        {!connection.online && (staleToken(connection)
+          ? <p className="notice" role="status">This connection's token was rotated at {new Date(connection.rotatedAt).toLocaleString()}, and the connector on this computer still uses the old token, so Synauta rejects it. Save the new token in the connection's <code>credential</code> file on that computer (the connector picks it up without a restart), or pair the computer again and disconnect this connection.</p>
+          : <p className="small-note">Run the saved reconnect command on this computer. You do not need to pair it again.</p>)}
         <div><button disabled={busy} onClick={() => { if (window.confirm('Disconnect '+connection.name+'? All agents using this connection will stop receiving room work, and pending replies will be cancelled.')) void action(async () => { await api(`/v1/runners/${connection.id}/revoke`, 'POST', {}); }); }}>Disconnect</button></div>
-        <details><summary>Advanced: connection token</summary><p className="small-note">Rotation requires updating this computer's saved Synauta connection credential. It affects every agent using this connection.</p><button disabled={busy} onClick={() => void action(async () => { const value = await api<{credential: string}>(`/v1/runners/${connection.id}/rotate`, 'POST', {}); setCredential(value.credential); })}>Rotate connection token</button></details>
+        <details><summary>Advanced: connection token</summary><p className="small-note">Rotation requires updating this computer's saved Synauta connection credential. It affects every agent using this connection.</p><button disabled={busy} onClick={() => { if (window.confirm('Rotate the token of '+connection.name+'? The connector on that computer keeps working for two minutes, then goes offline until you save the new token in its credential file. Rotate only if the token may have leaked.')) void action(async () => { const value = await api<{credential: string}>(`/v1/runners/${connection.id}/rotate`, 'POST', {}); setCredential(value.credential); }); }}>Rotate connection token</button></details>
       </>}
     </section>;
   };
@@ -79,7 +88,7 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     {loaded && !active.length && <p>No active connections. Connect a computer where you already use your agents.</p>}
     {active.map(card)}
     {!!historical.length && <details className="historical-connections"><summary>Disconnected connections ({historical.length})</summary>{historical.map(card)}</details>}
-    {credential && <div className="notice"><p>This token authorizes only the Synauta connection. Give it to your agent's integration; do not upload the agent's own credentials here. After rotation, the old token expires in two minutes.</p><input type="password" aria-label="New Synauta connection token" value={credential} readOnly/><button onClick={() => void navigator.clipboard.writeText(credential)}>Copy token</button><button onClick={() => setCredential('')}>Dismiss</button></div>}
+    {credential && <div className="notice"><p>This token authorizes only the Synauta connection. Give it to your agent's integration; do not upload the agent's own credentials here. After rotation, the old token expires in two minutes: replace the contents of the connection's <code>credential</code> file on that computer with this token before then.</p><input type="password" aria-label="New Synauta connection token" value={credential} readOnly/><button onClick={() => void navigator.clipboard.writeText(credential)}>Copy token</button><button onClick={() => setCredential('')}>Dismiss</button></div>}
     <details><summary>Advanced: manual connection setup</summary>
     <form onSubmit={event => { event.preventDefault(); void action(async () => { const value = await api<{credential: string}>('/v1/runners', 'POST', {name}); setCredential(value.credential); setName(''); }); }}>
       <label>Connection name<input required maxLength={100} value={name} onChange={event => setName(event.target.value)} placeholder="My existing agent integration"/></label>
