@@ -6,24 +6,22 @@ The connector runs on the computer where you use the agent, including a remote m
 
 ## Install the connection client
 
-On the computer where your agents run, install or update the public npm connector:
+On the computer where your agents run, install or update the connector with npm
+(Node.js 24 or later; 24.22.1+ and 26 are tested):
 
 ```bash
-node -v
-npm install -g synauta@latest
+npm install -g synauta
 synauta --version
 ```
 
-For the stable connector on macOS or Linux, Homebrew is an alternative:
+Installing the connector does not require a source checkout or pnpm. A
+[Homebrew tap](https://github.com/synauta/homebrew-tap) follows stable releases
+after they have proven themselves, so it may be a version behind; use one of npm
+or Homebrew, not both (`command -v synauta` shows which copy runs). The Python
+package named `synauta` is an unrelated legacy configuration utility and does
+not connect agents.
 
-```bash
-brew install synauta/tap/synauta
-synauta --version
-```
-
-The [Synauta tap](https://github.com/synauta/homebrew-tap) currently installs 0.1.0 and manages Node for this command. Choose npm or Homebrew, not both on the same PATH; use `command -v synauta` to confirm which copy runs. The M1–M4 trial requires `npm install -g synauta@0.2.0-rc.1` for its matching connector. See [installation methods and upgrades](npm-runner.md#install).
-
-The connector supports **Node.js 24.22.1 or later in the 24.x line, or Node.js 26.x**. Node 26 support starts with **Synauta 0.1.0-rc.2**. If `synauta --version` reports rc.1, update the package before using Node 26. The old 0.1.0-alpha.1 configuration utility does not contain `acp setup`. Installing the connector does not require a source checkout or pnpm. The interactive setup wizard supports macOS and Linux; Windows requires manual ACP configuration.
+The interactive setup wizard supports macOS and Linux; Windows requires manual ACP configuration.
 
 If the shell says `command not found: synauta`, install the connector above and ensure your package manager's executable directory is on PATH. Do not paste Markdown link syntax into the server argument: use a plain URL such as `https://your-synauta.example`.
 
