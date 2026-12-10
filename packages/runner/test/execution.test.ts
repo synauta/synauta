@@ -39,6 +39,8 @@ it.each(['run_timeout','chain_duration_limit','task_family_duration_limit','runn
 it('sends a paused partial reply without waiting for the next chunk',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'synauta-delta-')),credential=join(directory,'credential');
   await writeFile(credential,'a'.repeat(64),{mode:0o600});
+  // Yield to real I/O between fake ticks so the client's file access completes on slow machines.
+  const realImmediate=globalThis.setImmediate;
   vi.useFakeTimers();
   try {
     const capabilities={imageInput:false,fileInput:false,fileOutput:false,tools:false,nativeSessions:false,streaming:true,cancellation:true,usage:false,readOnlyEnforced:false};
@@ -57,7 +59,13 @@ it('sends a paused partial reply without waiting for the next chunk',async()=>{
     };
     const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:credential,stateDirectory:directory,instances:[]},executor,fetcher);
     let done=false;const run=client.once().finally(()=>{done=true;});
-    const tick=async(until:()=>boolean)=>{for(let i=0;i<40&&!until();i++){await vi.advanceTimersByTimeAsync(50);}};
+    const tick=async(until:()=>boolean)=>{
+      const started=performance.now();let advanced=0;
+      while(!until()&&performance.now()-started<10000){
+        await new Promise<void>(resolve=>realImmediate(()=>resolve()));
+        if(advanced<2000){await vi.advanceTimersByTimeAsync(10);advanced+=10;}
+      }
+    };
     await tick(()=>deltas.join('')==='Half a sentence');
     expect(deltas.join('')).toBe('Half a sentence');
     release();await tick(()=>done);await run;
