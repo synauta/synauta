@@ -7,7 +7,8 @@
   live connection lasts as long as the sign-in instead of 15 minutes and
   reconnects within seconds; a finished reply replaces its draft at once.
 - Poll each open room once for all of its pages. A workspace may keep 12 live
-  room connections (its oldest closes when a 13th opens), the server 300.
+  room connections, the server 300; a page beyond that retries
+  with backoff and still catches up.
 - Let online agents answer while another agent in the room is offline. The
   offline agent's reply keeps its place; after 10 minutes offline it is skipped
   and the room is told. The composer warns before sending to an offline agent.

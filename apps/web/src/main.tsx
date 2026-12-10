@@ -197,7 +197,7 @@ function App() {
   const pausedChains = state?.chains.filter(chain => chain.status === 'paused') ?? [];
   const fragment = /(?:^|\s)@([a-z0-9_-]*)$/.exec(text.slice(0, caret));
   // Tell the sender before sending that a mentioned agent is offline.
-  const offlineMentions = (state?.participants ?? []).filter(p => p.enabled && !p.available && (new RegExp(`(^|\\s)@(${p.handle}|all)\\b`).test(text)));
+  const offlineMentions = (state?.participants ?? []).filter(p => p.enabled && !p.available && (new RegExp(`(^|\\s)@(${p.handle}|all)(?![A-Za-z0-9_-])`).test(text)));
   const suggestions = fragment ? ['all', ...(state?.participants.filter(p => p.enabled).map(p => p.handle) ?? [])].filter(handle => handle.startsWith(fragment[1] ?? '')) : [];
   const filtered = rooms.filter(item => (showArchived || item.status === 'active') && item.title.toLowerCase().includes(search.toLowerCase()));
   if(governanceOpen)return <div className="governance-shell"><GovernancePanel rooms={rooms} approvalId={approvalId} digestId={digestId} close={()=>{setGovernanceOpen(false);setApprovalId(null);setDigestId(null);history.replaceState(null,'',selected?'#room='+selected:window.location.pathname);}} openRoom={id=>{setSelected(id);window.location.hash="room="+id;setGovernanceOpen(false);setApprovalId(null);setDigestId(null);}}/></div>;

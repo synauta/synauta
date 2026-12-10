@@ -31,11 +31,15 @@ const fetcher:typeof fetch=async(input,init)=>{
   return Response.json({error:'not_found'},{status:404});
 };
 async function link(integration:ContitextIntegration){
-  const start=new URL(await integration.start(store.ownerId));
+  const begun=await integration.start(store.ownerId),start=new URL(begun.url);
   expect(start.origin+start.pathname).toBe(`${as}/oauth/authorize`);
   expect(Object.fromEntries(start.searchParams)).toMatchObject({client_id:'synauta-client',scope:'context',code_challenge_method:'S256',resource:`${api}/mcp`,redirect_uri:`${origin}/integrations/contitext/callback`});
   const callback=new URL(`${origin}/integrations/contitext/callback`);callback.search=new URLSearchParams({state:start.searchParams.get('state')!,code:'good'}).toString();
-  expect(await integration.finish(callback)).toBe(store.ownerId);
+  await expect(integration.finish(callback,undefined)).rejects.toMatchObject({code:'contitext_link_failed'});
+  const again=await integration.start(store.ownerId);callback.searchParams.set('state',new URL(again.url).searchParams.get('state')!);
+  await expect(integration.finish(callback,begun.binding)).rejects.toMatchObject({code:'contitext_link_failed'});
+  const third=await integration.start(store.ownerId);callback.searchParams.set('state',new URL(third.url).searchParams.get('state')!);
+  expect(await integration.finish(callback,third.binding)).toBe(store.ownerId);
 }
 
 it('links an account with PKCE, keeps the token encrypted and lists projects',async()=>{
@@ -56,12 +60,12 @@ it('links an account with PKCE, keeps the token encrypted and lists projects',as
 
 it('rejects a callback with an unknown or reused state',async()=>{
   const integration=new ContitextIntegration(pool,origin,'a'.repeat(64),api,fetcher);
-  const start=new URL(await integration.start(store.ownerId));
+  const begun=await integration.start(store.ownerId),start=new URL(begun.url);
   const callback=new URL(`${origin}/integrations/contitext/callback?code=good&state=${'x'.repeat(43)}`);
-  await expect(integration.finish(callback)).rejects.toMatchObject({code:'contitext_link_failed'});
+  await expect(integration.finish(callback,begun.binding)).rejects.toMatchObject({code:'contitext_link_failed'});
   callback.searchParams.set('state',start.searchParams.get('state')!);
-  await integration.finish(callback);
-  await expect(integration.finish(callback)).rejects.toMatchObject({code:'contitext_link_failed'});
+  await integration.finish(callback,begun.binding);
+  await expect(integration.finish(callback,begun.binding)).rejects.toMatchObject({code:'contitext_link_failed'});
 });
 
 it('gives new rooms the default project and tells a capable connector about it',async()=>{

@@ -54,6 +54,7 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
     let found = contexts.get(ownerId);
     if (!found) {
       const store = new RoomStore(pool, ownerId), attachments = new AttachmentService(pool, ownerId, storage);
+      store.contitextDefaults = Boolean(contitext);
       // Active spaces remain resident so upload locks, SSE limits and transient
       // drafts cannot be reset by cache eviction. Enrollment is operator-bounded.
       if (contexts.size >= 1000) throw new DomainError('workspace_capacity', 503);

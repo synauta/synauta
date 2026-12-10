@@ -50,8 +50,7 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/events', security, request: {params: IdParam, query: z.object({after: z.coerce.number().int().min(0).max(2147483647).default(0)})}, responses: {...errors, 200: {description: 'Durable messages, room state and transient drafts over SSE', content: {'text/event-stream': {schema: z.string()}}}}}), async c => {
     const id = c.req.valid('param').id;
     await store.getRoom(id);
-    let closeStream = () => {};
-    const release = watch.admit(() => closeStream());
+    const release = watch.admit();
     if (!release) { c.header('Retry-After', '5'); return c.json({error: 'stream_limit'}, 429); }
     const cursor = c.req.header('last-event-id');
     let after = cursor && /^\d{1,10}$/.test(cursor) && Number(cursor) <= 2147483647 ? Number(cursor) : c.req.valid('query').after;
@@ -60,7 +59,6 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
     // A browser stream lives as long as its sign-in, not its short access window; logout ends it.
     const alive = () => bearer ? Date.now() < bearerExpiresAt : auth.session(c.req.raw, true) !== null;
     const response = streamSSE(c, async stream => {
-      closeStream = () => stream.abort();
       const pending = new Map<string, Draft>((streams?.current(id) ?? []).map(d => [d.runId, d]));
       const unsubscribe = streams?.subscribe(id, draft => pending.set(draft.runId, draft));
       let snapshot: RoomSnapshot | undefined;

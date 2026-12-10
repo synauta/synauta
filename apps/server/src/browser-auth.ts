@@ -3,8 +3,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 /** `id` is the SHA-256 of the cookie value; the cookie value itself is never stored. */
-interface BrowserSession { id: string; exp: number; csrf: string; refreshExp: number; authenticatedAt: number; ownerId?: string }
-export type StoredSession = Omit<BrowserSession, 'exp'>;
+interface BrowserSession { id: string; exp: number; csrf: string; refreshExp: number; authenticatedAt: number; ownerId?: string; saving?: Promise<boolean> | undefined }
+export type StoredSession = Omit<BrowserSession, 'exp' | 'saving'>;
 /** Durable sign-ins, so a restart or deployment does not sign everyone out. */
 export interface SessionPersistence {
   load(): Promise<StoredSession[]>;
@@ -92,14 +92,17 @@ export class BrowserAuth {
     const key = randomBytes(32).toString('base64url'), now = Date.now();
     const session: BrowserSession = {id: hashKey(key), exp: now + ACCESS_MS, csrf: randomBytes(32).toString('base64url'), refreshExp: now + IDLE_MS, authenticatedAt: now, ...(ownerId ? {ownerId} : {})};
     this.sessions.set(session.id, session);
-    void this.persistence?.save(this.stored(session)).catch(() => console.error('Sign-in could not be saved; it will end on restart'));
+    this.persist(session);
     return {cookie: this.cookie(key, IDLE_MS / 1000), session};
   }
   /** Renew access and slide the sign-in; a session removed from the database ends here. */
   async refresh(request: Request): Promise<{session: BrowserSession; cookie: string} | null> {
     const session = this.session(request, true), key = readCookie(request, COOKIE);
     if (!session || !key || !this.sameOrigin(request) || !equal(request.headers.get('x-synauta-csrf') ?? '', session.csrf)) return null;
-    if (this.persistence && !(await this.persistence.exists(session.id).catch(() => true))) { this.sessions.delete(session.id); return null; }
+    // A sign-in issued here may still be on its way to the database (or its write
+    // failed): wait for it, and write it again if needed, rather than ending it.
+    if (session.saving && !(await session.saving)) this.persist(session);
+    else if (this.persistence && !session.saving && !(await this.persistence.exists(session.id).catch(() => true))) { this.sessions.delete(session.id); return null; }
     const now = Date.now(), refreshExp = Math.min(now + IDLE_MS, session.authenticatedAt + ABSOLUTE_MS);
     // Write the slid expiry at most hourly.
     if (refreshExp - session.refreshExp > 60 * 60 * 1000) { session.refreshExp = refreshExp; void this.persistence?.save(this.stored(session)).catch(() => {}); }
@@ -110,6 +113,11 @@ export class BrowserAuth {
   revoke(id: string | undefined) { if (id) { this.sessions.delete(id); void this.persistence?.remove(id).catch(() => {}); } }
   logout(request: Request) { const key = readCookie(request, COOKIE); if (key) this.revoke(hashKey(key)); }
   clearCookie() { return this.cookie('', 0); }
-  private stored({exp: _exp, ...rest}: BrowserSession): StoredSession { return rest; }
+  private persist(session: BrowserSession) {
+    if (!this.persistence) return;
+    session.saving = this.persistence.save(this.stored(session)).then(() => { session.saving = undefined; return true; },
+      () => { console.error('Sign-in could not be saved yet; retrying on next use'); return false; });
+  }
+  private stored({exp: _exp, saving: _saving, ...rest}: BrowserSession): StoredSession { return rest; }
   private cookie(value: string, age: number) { return `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${this.secure ? '; Secure' : ''}`; }
 }

@@ -36,4 +36,4 @@ server, or to `off` to turn the integration off. Synauta registers itself with
 that server's sign-in service once (OAuth dynamic client registration) using
 the redirect address `https://YOUR-ORIGIN/integrations/contitext/callback`.
 Tokens are encrypted with a key derived from the owner key; changing the owner
-key requires people to link Contitext again.
+key requires people to link Contitext again; the settings panel says so.

@@ -85,6 +85,23 @@ it('restores saved sign-ins after a restart and ends one removed from storage', 
   try { expect(await restarted.refresh(request)).toBeNull(); expect(restarted.session(request, true)).toBeNull(); } finally { clock.mockRestore(); }
 });
 
+it('keeps a new sign-in whose save is slow or failed instead of ending it', async () => {
+  const saved = new Map<string, StoredSession>(); let release!: () => void; let fail = true;
+  const persistence: SessionPersistence = {load: async () => [], remove: async id => { saved.delete(id); }, exists: async id => saved.has(id),
+    save: async s => { if (fail) { fail = false; await new Promise<void>(resolve => { release = resolve; }); throw new Error('database unavailable'); } saved.set(s.id, s); }};
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const auth = new BrowserAuth(token, origin); await auth.attach(persistence);
+    const login = auth.issue('owner-a');
+    const request = new Request(origin, {headers: {cookie: login.cookie, origin, 'x-synauta-csrf': login.session.csrf}});
+    const refreshing = auth.refresh(request); release();
+    expect((await refreshing)?.session.ownerId).toBe('owner-a');
+    await Promise.resolve(); await Promise.resolve();
+    expect(saved.has(login.session.id)).toBe(true);
+    expect(await auth.refresh(request)).not.toBeNull();
+  } finally { errors.mockRestore(); }
+});
+
 it('removes passkey endpoints and advertises only configured login methods', async () => {
   const app = createApp({ownerToken: token, publicOrigin: origin, ready: async () => {}, loginConfig: {ownerKeyLogin: true}});
   expect(await (await app.request('/auth/methods')).json()).toEqual({github: false, ownerKey: true});

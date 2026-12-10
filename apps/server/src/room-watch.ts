@@ -14,22 +14,21 @@ type Listener = (snapshot: RoomSnapshot) => void;
  */
 export class RoomWatch {
   private readonly rooms = new Map<string, {listeners: Set<Listener>; last?: RoomSnapshot; timer?: ReturnType<typeof setTimeout> | undefined; started?: boolean}>();
-  private readonly streams: {close: () => void}[] = [];
+  private streams = 0;
   constructor(private readonly load: (roomId: string) => Promise<RoomSnapshot>, private readonly intervalMs = 1000) {}
 
-  /** Admit a stream; the oldest stream of this workspace is closed when full. Returns null when the process is full. */
-  admit(close: () => void): (() => void) | null {
-    if (this.streams.length >= STREAMS_PER_WORKSPACE) this.streams.shift()!.close();
-    else if (processStreams >= STREAMS_PER_PROCESS) return null;
-    else processStreams++;
-    const entry = {close};
-    this.streams.push(entry);
+  /**
+   * Admit a stream, or return null when this workspace or the process is full.
+   * A refused page retries with backoff; closing an older page instead would make
+   * it reconnect and close the next one, so pages would keep evicting each other.
+   */
+  admit(): (() => void) | null {
+    if (this.streams >= STREAMS_PER_WORKSPACE || processStreams >= STREAMS_PER_PROCESS) return null;
+    this.streams++; processStreams++;
     let released = false;
     return () => {
       if (released) return;
-      released = true;
-      const index = this.streams.indexOf(entry);
-      if (index >= 0) { this.streams.splice(index, 1); processStreams--; }
+      released = true; this.streams--; processStreams--;
     };
   }
 

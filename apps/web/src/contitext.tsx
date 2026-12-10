@@ -4,7 +4,7 @@ import type { Room } from '@synauta/contracts';
 import { api, ApiError, errorText } from './api.js';
 
 /** Optional Contitext integration. Everything here stays hidden when the server does not offer it. */
-type Status = {linked: boolean; account?: string; defaultProject?: string | null; apiUrl: string};
+type Status = {linked: boolean; relinkRequired?: boolean; account?: string; defaultProject?: string | null; apiUrl: string};
 type Project = {ref: string; fullName: string; displayName: string; role: string};
 type Handoff = {project: string; displayName: string; summary: string | null; nextAction: string | null; author: string | null; at: string | null};
 
@@ -42,6 +42,7 @@ export function ContitextAccount() {
     <p>Optional. Link your Contitext account to choose a project for a room and see its latest handoff there. Your agents keep using their own Contitext connections; Synauta never passes this link to them.</p>
     {notice === 'linked' && status.linked && <p role="status">Contitext is linked.</p>}
     {notice === 'failed' && <p role="alert">Linking Contitext did not finish. Try again.</p>}
+    {status.relinkRequired && <p role="alert">The link to {status.account} can no longer be read because this server's owner key changed. Connect Contitext again; rooms keep their projects.</p>}
     {status.linked ? <>
       <p>Linked as <strong>{status.account}</strong>.</p>
       <label>Default project for new rooms<select disabled={busy} value={status.defaultProject ?? ''} onChange={e => void run(async () => { await api('/v1/integrations/contitext/default', 'PUT', {project: e.target.value || null}); })}>

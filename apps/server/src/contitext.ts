@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Pool } from 'pg';
 import { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -22,7 +22,7 @@ const Status = z.object({full_name: z.string(), display_name: z.string().nullabl
 
 export type ContitextProject = {ref: string; fullName: string; displayName: string; role: string};
 export type ContitextHandoff = {project: string; displayName: string; summary: string | null; nextAction: string | null; author: string | null; at: string | null};
-type Flow = {ownerId: string; verifier: string; tokenEndpoint: string; clientId: string; redirectUri: string; expires: number};
+type Flow = {ownerId: string; binding: string; verifier: string; tokenEndpoint: string; clientId: string; redirectUri: string; expires: number};
 /** Shared across workspaces so room admission can read it without network access. */
 const handoffCache = new Map<string, {value: ContitextHandoff; at: number}>();
 export function cachedHandoff(ownerId: string, project: string): ContitextHandoff | null {
@@ -48,29 +48,38 @@ export class ContitextIntegration {
 
   async status(ownerId: string) {
     const link = await this.link(ownerId, false);
-    return link ? {linked: true as const, account: link.account, defaultProject: link.defaultProject, apiUrl: this.apiUrl} : {linked: false as const, apiUrl: this.apiUrl};
+    if (link) return {linked: true as const, account: link.account, defaultProject: link.defaultProject, apiUrl: this.apiUrl};
+    // A saved link this server can no longer read (the owner key changed) needs connecting again.
+    const stale = (await this.pool.query<{account: string}>('SELECT account FROM contitext_links WHERE owner_id=$1 AND api_url=$2', [ownerId, this.apiUrl])).rows[0];
+    return stale ? {linked: false as const, relinkRequired: true as const, account: stale.account, apiUrl: this.apiUrl} : {linked: false as const, apiUrl: this.apiUrl};
   }
 
-  /** Begin linking: returns the Contitext sign-in URL to open in the browser. */
-  async start(ownerId: string): Promise<string> {
+  /**
+   * Begin linking: returns the Contitext sign-in URL and a browser binding.
+   * The binding goes in a cookie of the browser that started, and the callback
+   * must present it, so a sign-in URL sent to someone else cannot link their
+   * Contitext account to this workspace.
+   */
+  async start(ownerId: string): Promise<{url: string; binding: string}> {
     const meta = await this.discover();
     const clientId = await this.client(meta);
     for (const [state, flow] of this.flows) if (flow.expires <= Date.now()) this.flows.delete(state);
     if (this.flows.size > 1000) throw new DomainError('rate_limited', 429);
-    const state = randomBytes(32).toString('base64url'), verifier = randomBytes(32).toString('base64url');
-    this.flows.set(state, {ownerId, verifier, tokenEndpoint: meta.tokenEndpoint, clientId, redirectUri: this.redirectUri, expires: Date.now() + FLOW_MS});
+    const state = randomBytes(32).toString('base64url'), verifier = randomBytes(32).toString('base64url'), binding = randomBytes(32).toString('base64url');
+    this.flows.set(state, {ownerId, binding: createHash('sha256').update(binding).digest('hex'), verifier, tokenEndpoint: meta.tokenEndpoint, clientId, redirectUri: this.redirectUri, expires: Date.now() + FLOW_MS});
     const url = new URL(meta.authorizationEndpoint);
     url.search = new URLSearchParams({response_type: 'code', client_id: clientId, redirect_uri: this.redirectUri, scope: 'context', state,
       code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', resource: meta.resource}).toString();
-    return url.href;
+    return {url: url.href, binding};
   }
 
   /** Complete linking from the authorization server's redirect. The server-held state identifies the workspace. */
-  async finish(callback: URL): Promise<string> {
+  async finish(callback: URL, binding: string | undefined): Promise<string> {
     const state = callback.searchParams.get('state') ?? '', code = callback.searchParams.get('code');
     const flow = this.flows.get(state);
     this.flows.delete(state);
-    if (!flow || flow.expires <= Date.now() || !code || code.length > 2048) throw new DomainError('contitext_link_failed', 400);
+    if (!flow || flow.expires <= Date.now() || !code || code.length > 2048 || !binding ||
+      !timingSafeEqual(Buffer.from(createHash('sha256').update(binding).digest('hex')), Buffer.from(flow.binding))) throw new DomainError('contitext_link_failed', 400);
     const response = await this.fetcher(flow.tokenEndpoint, {method: 'POST', headers: {'content-type': 'application/x-www-form-urlencoded', accept: 'application/json'},
       body: new URLSearchParams({grant_type: 'authorization_code', code, redirect_uri: flow.redirectUri, client_id: flow.clientId, code_verifier: flow.verifier}), signal: AbortSignal.timeout(15000)});
     if (!response.ok) throw new DomainError('contitext_link_failed', 503);

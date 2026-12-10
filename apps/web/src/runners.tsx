@@ -49,12 +49,13 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
-  // A token rotated after the connector's last contact, or one whose old token
-  // ran out its two-minute grace while the connector was still using it.
-  const staleToken = (connection: RunnerInfo) => {
-    if (connection.status !== 'active' || connection.online || !connection.lastHeartbeat) return false;
+  // 'certain': the token was rotated after the connector last reported, so it
+  // still holds the old one. 'likely': it stopped as a rotation's two-minute
+  // grace ran out (a connection stopped that soon after pairing looks the same).
+  const staleToken = (connection: RunnerInfo): 'certain' | 'likely' | null => {
+    if (connection.status !== 'active' || connection.online || !connection.lastHeartbeat) return null;
     const gap = Date.parse(connection.lastHeartbeat) - Date.parse(connection.rotatedAt);
-    return gap < 0 || (gap >= 60000 && gap <= 130000);
+    return gap < 0 ? 'certain' : gap >= 60000 && gap <= 130000 ? 'likely' : null;
   };
   const card = (connection: RunnerInfo) => {
     const members = connectionAgents(connection, agents);
@@ -71,7 +72,9 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
       {connection.holds?.map(hold=><HoldSummary key={hold.id} hold={hold} {...openRun?{openRun}:{}}/>)}
       {connection.status === 'active' && <>
         {!connection.online && (staleToken(connection)
-          ? <p className="notice" role="status">This connection's token was rotated at {new Date(connection.rotatedAt).toLocaleString()}, and the connector on this computer still uses the old token, so Synauta rejects it. Save the new token in the connection's <code>credential</code> file on that computer (the connector picks it up without a restart), or pair the computer again and disconnect this connection.</p>
+          ? <p className="notice" role="status">{staleToken(connection) === 'certain'
+            ? <>This connection's token was rotated at {new Date(connection.rotatedAt).toLocaleString()}, after its connector last reported, so the connector still has the old token and Synauta will reject it.</>
+            : <>If you rotated this connection's token at {new Date(connection.rotatedAt).toLocaleString()}, the connector stopped when the old token expired two minutes later.</>} Save the new token in the connection's <code>credential</code> file on that computer (the connector picks it up without a restart), or pair the computer again and disconnect this connection.</p>
           : <p className="small-note">Run the saved reconnect command on this computer. You do not need to pair it again.</p>)}
         <div><button disabled={busy} onClick={() => { if (window.confirm('Disconnect '+connection.name+'? All agents using this connection will stop receiving room work, and pending replies will be cancelled.')) void action(async () => { await api(`/v1/runners/${connection.id}/revoke`, 'POST', {}); }); }}>Disconnect</button></div>
         <details><summary>Advanced: connection token</summary><p className="small-note">Rotation requires updating this computer's saved Synauta connection credential. It affects every agent using this connection.</p><button disabled={busy} onClick={() => { if (window.confirm('Rotate the token of '+connection.name+'? The connector on that computer keeps working for two minutes, then goes offline until you save the new token in its credential file. Rotate only if the token may have leaked.')) void action(async () => { const value = await api<{credential: string}>(`/v1/runners/${connection.id}/rotate`, 'POST', {}); setCredential(value.credential); }); }}>Rotate connection token</button></details>

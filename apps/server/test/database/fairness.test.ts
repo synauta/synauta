@@ -181,3 +181,13 @@ it('skips a reply whose agent stays offline past the window and tells the room (
   await pool.query('UPDATE runners SET last_heartbeat=now() WHERE id=$1',[a.id]);
   expect(await a.claim()).toBeNull();
 });
+it('skips a reply whose agent left an online connection (G6)',async()=>{
+  const a=await connection(),b=await connection(),r=await a.room();
+  await store.addParticipant(r.id,{modelId:b.model.id,handle:'beta',displayName:'Beta',position:1});
+  // The connection stays online but no longer carries this agent.
+  await pool.query("UPDATE runners SET instances='[]'::jsonb WHERE id=$1",[a.id]);
+  const offline=await ordinary(r.id,1);
+  expect((await store.listRuns(r.id)).find(run=>run.triggerMessageId===offline)?.errorCode).toBe('agent_offline');
+  expect(await store.skipOffline()).toBe(1);
+  expect((await store.listRuns(r.id)).find(v=>v.triggerMessageId===offline)?.status).toBe('cancelled');
+});

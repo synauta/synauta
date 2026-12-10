@@ -43,6 +43,8 @@ export class RoomStore {
   readonly admission = new AdmissionStore(this);
   readonly fairAdmission = new FairAdmissionStore(this);
   private readonly lockedRooms = new WeakMap<PoolClient, Set<string>>();
+  /** False when this deployment has no Contitext integration: new rooms then get no default project. */
+  contitextDefaults = true;
   constructor(readonly pool: Pool, readonly ownerId: string) {}
   async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
@@ -88,7 +90,7 @@ export class RoomStore {
     await this.admission.validateBinding(this.pool,input.repositoryBindingId);
     // Without an explicit choice a new room uses the workspace's default Contitext project, if any.
     const result = await this.pool.query<Row>(`INSERT INTO rooms(owner_id,title,limits,mode,repository_binding_id,contitext_project) VALUES ($1,$2,$3,$4,$5,
-      CASE WHEN $6::boolean THEN $7 ELSE (SELECT default_project FROM contitext_links WHERE owner_id=$1) END) RETURNING *`, [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only', input.repositoryBindingId ?? null, input.contitextProject !== undefined, input.contitextProject ?? null]);
+      CASE WHEN $6::boolean THEN $7 WHEN $8::boolean THEN (SELECT default_project FROM contitext_links WHERE owner_id=$1) END) RETURNING *`, [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only', input.repositoryBindingId ?? null, input.contitextProject !== undefined, input.contitextProject ?? null, this.contitextDefaults]);
     return roomView(result.rows[0]!);
   }
   async listRooms(): Promise<Room[]> { return (await this.pool.query<Row>('SELECT * FROM rooms WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 100', [this.ownerId])).rows.map(roomView); }
@@ -352,7 +354,8 @@ export class RoomStore {
           AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.chain_id=q.chain_id)
           AND NOT EXISTS (SELECT 1 FROM room_participants tp JOIN participant_templates tt ON tt.id=tp.template_id
             JOIN runners tr ON 'runner:'||tr.id::text=tt.execution_target AND tr.owner_id=$1
-            WHERE tp.id=q.participant_id AND tr.status='active' AND tr.last_heartbeat>clock_timestamp()-make_interval(mins=>$2))
+            WHERE tp.id=q.participant_id AND tr.status='active' AND tr.last_heartbeat>clock_timestamp()-make_interval(mins=>$2)
+              AND tr.instances @> jsonb_build_array(jsonb_build_object('id',tt.id)))
         ORDER BY q.queue_seq LIMIT 100`, [this.ownerId, windowMinutes])).rows;
       for (const run of stale) {
         const room = await this.room(client, String(run.room_id), true);
