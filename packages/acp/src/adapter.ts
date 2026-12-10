@@ -77,12 +77,18 @@ export class AcpExecutor implements Executor {
       .onRequest('session/request_permission', async ({params}) => {
         const active = state?.active;
         if (!active || active.sessionId !== params.sessionId || active.signal.aborted) return {outcome: {outcome: 'cancelled'}};
-        await active.report({state:'awaiting_permission',summary:'Approval needed. Open the terminal running synauta acp connect on your agent computer.'});
+        // A background service has no terminal to ask in: say so plainly instead of
+        // pointing to a terminal that does not exist. Tool details stay private.
+        const background = !process.stdin.isTTY || !process.stderr.isTTY;
+        if (background) {
+          await active.report({state:'blocked',summary:'The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To approve steps, run this connection in a terminal (synauta acp connect).'});
+        } else await active.report({state:'awaiting_permission',summary:'Approval needed. Answer in the terminal running synauta acp connect on your agent computer.'});
         const response = await this.permission(params, active.signal,active.identity);
         if (active.signal.aborted || state?.active !== active) return {outcome: {outcome: 'cancelled'}};
         const outcome = response.outcome;
         if (outcome.outcome === 'selected' && !params.options.some(option => option.optionId === outcome.optionId)) return {outcome: {outcome: 'cancelled'}};
-        await active.report({state:'working',summary:'Permission prompt resolved; agent turn resumed.'});
+        // In the background the decline notice stays visible for the rest of the turn.
+        if (!background) await active.report({state:'working',summary:'Permission prompt resolved; agent turn resumed.'});
         return response;
       })
       .onNotification('session/update', ({params}) => {

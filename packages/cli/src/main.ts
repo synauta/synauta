@@ -82,7 +82,7 @@ async function main() {
       const {createInterface} = await import('node:readline/promises');
       const prompt = createInterface({input: process.stdin, output: process.stdout});
       let answer: string;
-      try { answer = (await prompt.question('Run this connection in the background, so it keeps working after you close this terminal or restart? Choose no if your agent asks for permission in the terminal. yes/no [yes] ')).trim().toLowerCase(); } finally { prompt.close(); }
+      try { answer = (await prompt.question('Run this connection in the background, so it keeps working after you close this terminal or restart? In the background, steps your agent wants you to approve in the terminal are declined; choose no to keep approving them here. yes/no [yes] ')).trim().toLowerCase(); } finally { prompt.close(); }
       if (answer === '' || answer === 'y' || answer === 'yes') { await installService(file, true); return; }
       console.info('Running in this terminal. To move it to the background later: synauta runner service install --config '+JSON.stringify(file)+' --yes');
     }
