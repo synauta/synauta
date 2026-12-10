@@ -356,12 +356,16 @@ export class RunnerClient {
     };
     let pendingDelta = '';
     let lastDelta = 0;
+    // Batch deltas, but never hold a tail: an agent may pause mid-sentence to think or use tools.
+    let trailing: ReturnType<typeof setTimeout> | undefined;
     const flush = async (force = false) => {
-      if (
-        !pendingDelta ||
-        (!force && Date.now() - lastDelta < 250 && pendingDelta.length < 4096)
-      )
+      if (!pendingDelta) return;
+      const wait = 250 - (Date.now() - lastDelta);
+      if (!force && wait > 0 && pendingDelta.length < 4096) {
+        trailing ??= setTimeout(() => { trailing = undefined; void flush(true).catch(() => {}); }, wait);
         return;
+      }
+      if (trailing) { clearTimeout(trailing); trailing = undefined; }
       const text = pendingDelta;
       pendingDelta = '';
       lastDelta = Date.now();
@@ -388,6 +392,7 @@ export class RunnerClient {
       finished=true;
       if(!result.text)throw new Error('Agent returned no public reply');
       await flush(true);
+      if (trailing) { clearTimeout(trailing); trailing = undefined; }
       await eventQueue;
       if (controller.signal.aborted) throw new Error('Cancelled');
       const attachmentIds: string[] = [];
@@ -433,6 +438,7 @@ export class RunnerClient {
     } finally {
       clearInterval(heartbeat);
       clearTimeout(timeout);
+      if (trailing) clearTimeout(trailing);
       this.active.delete(work.lease.runId);
     }
     const stopped=this.executor.quiescent?.(work)===true;
