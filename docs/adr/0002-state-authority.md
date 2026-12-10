@@ -1,6 +1,6 @@
 # ADR-0002 — Governance and operational state
 
-**Status:** Accepted, 2026-11-30. Architecture direction is fixed now; implementation arrives with the governance features.
+**Status:** Accepted, 2026-11-30. The governance parts (Git as the authority for charters, goals, policies and roles, activation by merge, proposals as Git branches, and "Git unavailable") are superseded by [ADR-0019](0019-governance-rules-in-synauta.md): rules live in Synauta. The operational-state, configuration, secrets and emergency-control parts remain in force.
 
 **Decision.** Git is the authoritative source for declarative governance state. PostgreSQL is the authoritative source for operational state. Every artifact has exactly one authoritative source; there is no bidirectional synchronization.
 

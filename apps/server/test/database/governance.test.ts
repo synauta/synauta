@@ -1,52 +1,55 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { GovernanceSourceConfig } from '@synauta/contracts';
+import { GOVERNANCE_TEMPLATE } from '@synauta/contracts';
 import { RoomStore } from '../../src/store.js';
 import { GovernanceStore } from '../../src/governance-store.js';
-import { GovernanceSourceError, type GovernanceCandidate } from '../../src/governance-source.js';
 import { applyMigrations } from '../../src/database.js';
 import { createApp } from '../../src/app.js';
+import { governanceDocument } from './fixtures.js';
 const url=process.env.TEST_DATABASE_URL;
 if(!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname))throw new Error('Dedicated TEST_DATABASE_URL required');
 const pool=new pg.Pool({connectionString:url,max:8});
-const config=GovernanceSourceConfig.parse({provider:'github',repository:'example/project',branch:'main',workspace:'example-project',installationId:'12',approvedHumanIds:['17']});
-const fixture=():GovernanceCandidate=>({commit:'a'.repeat(40),mergedBy:'17',pullRequest:8,files:Object.fromEntries(['charter.yaml','roles.yaml','policies.yaml','goals/next-release.yaml'].map(name=>[name,readFileSync(`examples/governance/${name}`,'utf8')]))});
-let store:RoomStore,governance:GovernanceStore,candidate:GovernanceCandidate;
+let store:RoomStore,governance:GovernanceStore;
 beforeAll(async()=>{await applyMigrations(pool);});
-beforeEach(async()=>{const owner=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Example',$1) RETURNING id",[randomUUID()])).rows[0]!;store=new RoomStore(pool,owner.id);candidate=fixture();governance=new GovernanceStore(store,()=>({read:async()=>candidate}));});
+beforeEach(async()=>{const owner=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Example',$1) RETURNING id",[randomUUID()])).rows[0]!;store=new RoomStore(pool,owner.id);governance=new GovernanceStore(store);});
 afterAll(async()=>{await pool.end();});
-const due=()=>pool.query("UPDATE governance_sources SET poll_after=now()-interval '1 second',checked_at=now()-interval '1 minute' WHERE owner_id=$1",[store.ownerId]);
-it('activates an immutable revision idempotently and keeps it on invalid input',async()=>{
-  await governance.configure(config);const first=await governance.reconcile();expect(first.revision?.commit).toBe(candidate.commit);
-  await due();await governance.reconcile();expect((await pool.query('SELECT id FROM governance_revisions WHERE owner_id=$1',[store.ownerId])).rowCount).toBe(1);
-  candidate={...candidate,commit:'b'.repeat(40),files:{...candidate.files,'roles.yaml':'invalid'}};
-  await due();const rejected=await governance.reconcile();expect(rejected.lastError).toBe('governance_validation_failed');expect(rejected.revision).toEqual(first.revision);
+const count=async()=>(await pool.query('SELECT id FROM governance_revisions WHERE owner_id=$1',[store.ownerId])).rowCount;
+
+it('starts without rules and offers a valid template',async()=>{
+  const empty=await governance.overview();expect(empty.revision).toBeNull();
+  const saved=await governance.save(empty.template,null);expect(saved.revision).toMatchObject({number:1,document:GOVERNANCE_TEMPLATE});
+  expect(saved.revision?.snapshot.goals.map(goal=>goal.id)).toEqual(['next-release']);
 });
-it('keeps the last revision when GitHub is unavailable',async()=>{
-  await governance.configure(config);const first=await governance.reconcile();await due();
-  const failed=new GovernanceStore(store,()=>({read:async()=>{throw new GovernanceSourceError('github_unavailable');}}));
-  const result=await failed.reconcile();expect(result.revision?.id).toBe(first.revision?.id);expect(result.lastError).toBe('github_unavailable');
+it('numbers each saved version, ignores an unchanged save and keeps the old version on invalid input',async()=>{
+  const first=(await governance.save(governanceDocument,null)).revision!;
+  expect((await governance.save(governanceDocument,first.id)).revision?.id).toBe(first.id);expect(await count()).toBe(1);
+  await expect(governance.save(governanceDocument.replace('default: L1','default: L9'),first.id)).rejects.toMatchObject({issues:[expect.objectContaining({path:expect.stringContaining('policies')})]});
+  expect((await governance.overview()).revision?.id).toBe(first.id);
+  const second=(await governance.save(governanceDocument.replace('monthly_usd: 60','monthly_usd: 40'),first.id)).revision!;
+  expect(second).toMatchObject({number:2});expect(second.snapshot.charter.budget.monthly_usd).toBe(40);
+  expect((await pool.query("SELECT kind FROM governance_events WHERE owner_id=$1 ORDER BY created_at",[store.ownerId])).rows.map(row=>row.kind)).toEqual(['revision_activated','revision_activated']);
 });
-it('fences an in-flight result when the owner changes source configuration',async()=>{
-  await governance.configure(config);let complete!:(candidate:GovernanceCandidate)=>void;
-  const blocked=new GovernanceStore(store,()=>({read:()=>new Promise(resolve=>{complete=resolve;})}));
-  const pending=blocked.reconcile();await expect.poll(()=>Boolean(complete)).toBe(true);
-  await governance.configure({...config,workspace:'new-project'});complete(candidate);await pending;
-  expect((await governance.overview()).revision).toBeNull();
+it('refuses a save based on an older version',async()=>{
+  const first=(await governance.save(governanceDocument,null)).revision!;
+  await governance.save(governanceDocument.replace('monthly_usd: 60','monthly_usd: 50'),first.id);
+  await expect(governance.save(governanceDocument.replace('monthly_usd: 60','monthly_usd: 10'),first.id)).rejects.toMatchObject({code:'governance_changed'});
+  await expect(governance.save(governanceDocument,null)).rejects.toMatchObject({code:'governance_changed'});
 });
-it('serializes simultaneous pollers and preserves one active snapshot',async()=>{
-  await governance.configure(config);await Promise.all(Array.from({length:5},()=>governance.reconcile()));
-  expect((await pool.query('SELECT id FROM governance_revisions WHERE owner_id=$1',[store.ownerId])).rowCount).toBe(1);
+it('serializes simultaneous first saves into one version',async()=>{
+  const results=await Promise.allSettled(Array.from({length:5},()=>governance.save(governanceDocument,null)));
+  expect(results.filter(r=>r.status==='fulfilled').length).toBeGreaterThanOrEqual(1);expect(await count()).toBe(1);
 });
-it('isolates sources and rejects an unconfigured installation before any network access',async()=>{
-  await governance.configure(config);await governance.reconcile();
+it('isolates owners and serves the rules only to the authenticated owner',async()=>{
+  await governance.save(governanceDocument,null);
   const otherOwner=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Other',$1) RETURNING id",[randomUUID()])).rows[0]!;
-  const other=new GovernanceStore(new RoomStore(pool,otherOwner.id));expect((await other.overview()).revision).toBeNull();
-  await expect(other.configure(config)).rejects.toMatchObject({code:'governance_installation_not_configured'});
-  const app=createApp({store,ownerToken:'a'.repeat(64),ready:async()=>{}});
+  expect((await new GovernanceStore(new RoomStore(pool,otherOwner.id)).overview()).revision).toBeNull();
+  const app=createApp({store,ownerToken:'a'.repeat(64),ready:async()=>{}}),auth={authorization:`Bearer ${'a'.repeat(64)}`,'content-type':'application/json'};
   expect((await app.request('/v1/governance')).status).toBe(401);
-  expect((await app.request('/v1/governance',{headers:{authorization:`Bearer ${'a'.repeat(64)}`}})).status).toBe(200);
+  const current=await (await app.request('/v1/governance',{headers:auth})).json() as {revision:{id:string;number:number}};expect(current.revision.number).toBe(1);
+  const invalid=await app.request('/v1/governance',{method:'PUT',headers:auth,body:JSON.stringify({document:'charter: [secret-value',expectedRevisionId:current.revision.id})});
+  expect(invalid.status).toBe(400);const body=await invalid.text();expect(body).toContain('governance_invalid');expect(body).not.toContain('secret-value');
+  const saved=await app.request('/v1/governance',{method:'PUT',headers:auth,body:JSON.stringify({document:GOVERNANCE_TEMPLATE,expectedRevisionId:current.revision.id})});
+  expect(saved.status).toBe(200);expect(((await saved.json()) as {revision:{number:number}}).revision.number).toBe(2);
 });

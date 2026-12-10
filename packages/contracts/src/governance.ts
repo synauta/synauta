@@ -14,27 +14,25 @@ const timezone = z.string().min(1).max(100).refine(value => {
 // v0.3 has one daily Council occurrence; arbitrary cron is intentionally unsupported.
 const dailyCron = z.string().regex(/^(?:[0-9]|[1-5][0-9]) (?:[0-9]|1[0-9]|2[0-3]) \* \* \*$/, 'Use a daily minute hour * * * schedule');
 export const GovernanceCharter = z.strictObject({
-  schema: z.literal('synauta/charter@1'), workspace: GovernanceId,
-  mission: prose(4000), principles: z.array(prose(500)).max(40), constraints: z.array(prose(1000)).max(40),
+  mission: prose(4000), principles: z.array(prose(500)).max(40).default([]), constraints: z.array(prose(1000)).max(40).default([]),
   budget: z.strictObject({ monthly_usd: dollars }),
   council: z.strictObject({ schedule: dailyCron, timezone, max_session_minutes: z.number().int().min(1).max(1440), max_session_cost_usd: dollars }),
   autonomy: z.strictObject({ default_level: DecisionLevel }),
 });
 export const GovernanceGoal = z.strictObject({
-  schema: z.literal('synauta/goal@1'), id: GovernanceId, title: prose(200), outcome: prose(4000), measure: prose(2000),
+  id: GovernanceId, title: prose(200), outcome: prose(4000), measure: prose(2000),
   priority: z.enum(['low', 'normal', 'high', 'critical']), due: z.iso.date().optional(), owner: prose(100),
 });
 export const GovernancePolicyRule = z.union([
   z.strictObject({ when: z.strictObject({ changes_governance: z.boolean().optional(), cost_usd_over: dollars.optional(), category: z.array(DecisionCategory).min(1).max(20).optional() }).refine(value => Object.keys(value).length > 0, 'A rule needs a condition'), level: DecisionLevel }),
   z.strictObject({ default: DecisionLevel }),
 ]);
-export const GovernancePolicies = z.strictObject({ schema: z.literal('synauta/policies@1'), rules: z.array(GovernancePolicyRule).min(1).max(100) }).superRefine((value, ctx) => {
+export const GovernancePolicies = z.strictObject({ rules: z.array(GovernancePolicyRule).min(1).max(100) }).superRefine((value, ctx) => {
   const defaults = value.rules.flatMap((rule, i) => 'default' in rule ? [i] : []);
   if (defaults.length > 1 || defaults.length === 1 && defaults[0] !== value.rules.length - 1)
     ctx.addIssue({ code: 'custom', path: ['rules'], message: 'At most one default rule, placed last' });
 });
 export const GovernanceRoles = z.strictObject({
-  schema: z.literal('synauta/roles@1'),
   agents: z.array(z.strictObject({ id: GovernanceId, roles: z.array(z.enum(['participate', 'propose', 'review'])).min(1).max(3), goals: z.array(GovernanceId).max(100).default([]) })).max(64),
 });
 export const GovernanceBundle = z.strictObject({
@@ -57,46 +55,79 @@ export const GovernanceBundle = z.strictObject({
   });
 });
 export type GovernanceSnapshot = z.infer<typeof GovernanceBundle>;
-export type GovernanceIssue = { file: string; path: string; message: string };
+export type GovernanceIssue = { path: string; message: string };
 export type GovernanceValidation = { ok: true; snapshot: GovernanceSnapshot; issues: [] } | { ok: false; issues: GovernanceIssue[] };
-export const GOVERNANCE_LIMITS = { fileBytes: 65536, bundleBytes: 1_048_576, files: 103 } as const;
+/** The owner edits one document; it must fit in an ordinary API request. */
+export const GOVERNANCE_DOCUMENT_MAX_BYTES = 60_000;
 
-/** Pure bounded parser shared by CLI and reconciler. Never returns source excerpts. */
-export function validateGovernanceFiles(files: Record<string, string>): GovernanceValidation {
-  const issues: GovernanceIssue[] = [];
-  const names = Object.keys(files).sort();
-  if (names.length > GOVERNANCE_LIMITS.files || names.reduce((n, name) => n + new TextEncoder().encode(files[name]).length, 0) > GOVERNANCE_LIMITS.bundleBytes)
-    return { ok: false, issues: [{ file: 'governance', path: '', message: 'Governance bundle exceeds size limits' }] };
-  const parsed: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-  for (const name of names) {
-    if (!/^(charter|policies|roles)\.yaml$|^goals\/[a-z][a-z0-9_.-]{0,79}\.yaml$/.test(name)) {
-      issues.push({ file: 'governance', path: '', message: 'Unexpected governance file path' }); continue;
-    }
-    const source = files[name]!;
-    if (new TextEncoder().encode(source).length > GOVERNANCE_LIMITS.fileBytes) {
-      issues.push({ file: name, path: '', message: 'File exceeds 64 KiB' }); continue;
-    }
-    try {
-      const doc = parseDocument(source, { version: '1.2', schema: 'core', uniqueKeys: true, stringKeys: true, prettyErrors: false });
-      let unsafe = false;
-      visit(doc, (_key, node) => { if (isAlias(node) || node && typeof node === 'object' && ('anchor' in node && node.anchor || 'tag' in node && node.tag)) unsafe = true; });
-      if (unsafe || doc.errors.length || doc.warnings.length) throw new Error('invalid_yaml');
-      parsed[name] = doc.toJS({ maxAliasCount: 0 }) as unknown;
-    } catch { issues.push({ file: name, path: '', message: 'Use one valid YAML 1.2 document without aliases, anchors, tags or duplicate keys' }); }
-  }
-  for (const name of ['charter.yaml', 'policies.yaml', 'roles.yaml'])
-    if (!(name in files)) issues.push({ file: name, path: '', message: 'Required file is missing' });
-  if (issues.length) return { ok: false, issues };
-  const goalFiles = names.filter(name => name.startsWith('goals/'));
-  const result = GovernanceBundle.safeParse({ charter: parsed['charter.yaml'], policies: parsed['policies.yaml'], roles: parsed['roles.yaml'], goals: goalFiles.map(name => parsed[name]) });
+/** Pure bounded parser for the owner's governance document. Never returns document excerpts. */
+export function validateGovernanceDocument(source: string): GovernanceValidation {
+  if (new TextEncoder().encode(source).length > GOVERNANCE_DOCUMENT_MAX_BYTES)
+    return { ok: false, issues: [{ path: '', message: 'The rules are larger than 60 KB' }] };
+  let parsed: unknown;
+  try {
+    const doc = parseDocument(source, { version: '1.2', schema: 'core', uniqueKeys: true, stringKeys: true, prettyErrors: false });
+    let unsafe = false;
+    visit(doc, (_key, node) => { if (isAlias(node) || node && typeof node === 'object' && ('anchor' in node && node.anchor || 'tag' in node && node.tag)) unsafe = true; });
+    if (unsafe || doc.errors.length || doc.warnings.length) throw new Error('invalid_yaml');
+    parsed = doc.toJS({ maxAliasCount: 0 }) as unknown;
+  } catch { return { ok: false, issues: [{ path: '', message: 'Use one valid YAML document without aliases, anchors, tags or duplicate keys' }] }; }
+  const result = GovernanceBundle.safeParse(parsed);
   if (!result.success) return { ok: false, issues: result.error.issues.map(issue => ({
-    file: issue.path[0] === 'goals' && typeof issue.path[1] === 'number' ? goalFiles[issue.path[1]] ?? 'goals/' : `${String(issue.path[0] ?? 'governance')}.yaml`,
     path: issue.path.map(String).join('.'),
     // Zod messages for unrecognized keys may contain private input; report only a safe code.
     message: issue.code === 'custom' ? issue.message : `Invalid field (${issue.code})`,
   })) };
-  result.data.goals.forEach((goal, i) => {
-    if (goalFiles[i] !== `goals/${goal.id}.yaml`) issues.push({ file: goalFiles[i]!, path: 'id', message: 'Goal ID must match its filename' });
-  });
-  return issues.length ? { ok: false, issues } : { ok: true, snapshot: result.data, issues: [] };
+  return { ok: true, snapshot: result.data, issues: [] };
 }
+
+/** Starting rules offered to an owner who has none yet. */
+export const GOVERNANCE_TEMPLATE = `# Rules for this workspace's goals and Council.
+# Only you can change them, here in Synauta. Agents can suggest changes.
+
+charter:
+  mission: Deliver a useful, reliable project with independently operated agents.
+  principles: [human-ownership, traceable-decisions]
+  constraints:
+    - Agents keep their own tools, credentials and permissions.
+  budget:
+    monthly_usd: 20
+  council:
+    schedule: "0 9 * * *"      # minute hour * * * (daily)
+    timezone: America/Toronto
+    max_session_minutes: 20
+    max_session_cost_usd: 2
+  autonomy:
+    default_level: L2
+
+# Decision levels: L0 record only, L1 agents may proceed,
+# L2 waits for your approval, L3 is refused. The first matching rule applies.
+policies:
+  rules:
+    - when: {category: [deletion_of_user_data, production_deploy]}
+      level: L3
+    - when: {changes_governance: true}
+      level: L2
+    - when: {cost_usd_over: 5}
+      level: L2
+    - when: {category: [external_communication, pricing, licensing]}
+      level: L2
+    - default: L1
+
+roles:
+  agents:
+    - id: proposer
+      roles: [participate, propose]
+      goals: [next-release]
+    - id: reviewer
+      roles: [participate, review]
+      goals: [next-release]
+
+goals:
+  - id: next-release
+    title: Prepare the next release
+    outcome: A reviewed candidate is ready for owner acceptance.
+    measure: The owner accepts the documented scope and verification results.
+    priority: high
+    owner: me
+`;

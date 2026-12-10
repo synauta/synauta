@@ -4,7 +4,7 @@ let renewal: Promise<number> | null = null;
 let csrf = '';
 export function setCsrf(value: string) { csrf = value; }
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code: string) { super(code.replaceAll('_', ' ')); }
+  constructor(readonly status: number, readonly code: string, readonly body: unknown = null) { super(code.replaceAll('_', ' ')); }
 }
 export async function request(path: string, method = 'GET', body?: unknown, key?: string, retried = false): Promise<Response> {
   const headers: Record<string, string> = {};
@@ -27,7 +27,7 @@ export async function request(path: string, method = 'GET', body?: unknown, key?
     const code = error && typeof error === 'object' && 'error' in error && typeof error.error === 'string' ? error.error : 'request_failed';
     if (code === 'session_changed') window.location.replace('/');
     if (response.status === 401 && path.startsWith('/v1/')) window.dispatchEvent(new Event('synauta:unauthorized'));
-    throw new ApiError(response.status, code);
+    throw new ApiError(response.status, code, error);
   }
   return response;
 }

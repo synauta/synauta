@@ -38,7 +38,7 @@ export class ApprovalStore {
     if(!(run.runner_features as string[]).includes('action-approvals'))throw new DomainError('approval_connector_upgrade_required',409);
     const context=(await c.query<Row>(`SELECT t.id AS task_id,coalesce(t.root_task_id,t.id) AS root_task_id,t.state,t.active,s.revision_id,s.agents,r.snapshot,p.template_id,p.display_name,g.active_revision_id
       FROM task_attempts a JOIN tasks t ON t.id=a.task_id JOIN council_sessions s ON s.task_id=coalesce(t.root_task_id,t.id) AND s.owner_id=t.owner_id
-      JOIN governance_revisions r ON r.id=s.revision_id JOIN governance_sources g ON g.owner_id=t.owner_id JOIN room_participants p ON p.id=$2 AND p.room_id=t.room_id
+      JOIN governance_revisions r ON r.id=s.revision_id JOIN workspace_governance g ON g.owner_id=t.owner_id JOIN room_participants p ON p.id=$2 AND p.room_id=t.room_id
       WHERE a.chain_id=$1 AND t.owner_id=$3 AND t.room_id=$4`,[run.chain_id,run.participant_id,this.store.ownerId,run.room_id])).rows[0];
     if(!context || !context.active || context.state==='cancelled')throw new DomainError('approval_task_unavailable',409);
     if(context.revision_id!==context.active_revision_id)throw new DomainError('governance_revision_changed',409);
@@ -65,7 +65,7 @@ export class ApprovalStore {
   }
   async decide(id:string,action:'approve'|'reject',reason:string) {
     const result=await this.store.transaction(async c=>{
-      const source=(await c.query<Row>('SELECT active_revision_id FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId])).rows[0];
+      const source=(await c.query<Row>('SELECT active_revision_id FROM workspace_governance WHERE owner_id=$1 FOR SHARE',[this.store.ownerId])).rows[0];
       const hint=await this.get(c,id);await this.store.room(c,String(hint.room_id),true);
       const row=await this.expireLocked(c,await this.get(c,id,true));
       if(row.status!=='pending')return {error:row.status==='expired'?'approval_expired':'already_decided'} as const;
@@ -85,7 +85,7 @@ export class ApprovalStore {
     if(row.status!=='approved')throw new DomainError('approval_not_approved',409);
     if(row.payload_hash!==payloadHash)throw new DomainError('approval_payload_mismatch',409);
     if(row.consumed_at)throw new DomainError('approval_already_consumed',409);
-    const current=(await c.query<Row>('SELECT active_revision_id FROM governance_sources WHERE owner_id=$1',[this.store.ownerId])).rows[0];
+    const current=(await c.query<Row>('SELECT active_revision_id FROM workspace_governance WHERE owner_id=$1',[this.store.ownerId])).rows[0];
     if(current?.active_revision_id!==row.revision_id)throw new DomainError('governance_revision_changed',409);
     const updated=(await c.query<Row>('UPDATE approval_requests SET consumed_at=clock_timestamp(),consumed_run_id=$3,consumed_fence=$4 WHERE id=$1 AND owner_id=$2 AND expires_at>clock_timestamp() AND consumed_at IS NULL RETURNING *',[id,this.store.ownerId,run.id,run.fencing_token])).rows[0];
     if(!updated)throw new DomainError('approval_expired',409);
@@ -103,7 +103,7 @@ export class ApprovalStore {
   async resumeResolved() {
     const candidates=(await this.store.pool.query<Row>("SELECT id FROM approval_requests WHERE owner_id=$1 AND status IN ('approved','rejected','expired') AND resumed_at IS NULL ORDER BY decided_at,id LIMIT 100",[this.store.ownerId])).rows;
     for(const candidate of candidates)await this.store.transaction(async c=>{
-      const source=(await c.query<Row>('SELECT active_revision_id FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId])).rows[0];
+      const source=(await c.query<Row>('SELECT active_revision_id FROM workspace_governance WHERE owner_id=$1 FOR SHARE',[this.store.ownerId])).rows[0];
       const hint=await this.get(c,String(candidate.id)),room=await this.store.room(c,String(hint.room_id),true),row=await this.get(c,String(candidate.id),true);
       if(row.resumed_at || row.status==='pending'||row.status==='withdrawn')return;
       const task=(await c.query<Row>('SELECT * FROM tasks WHERE id=$1 AND owner_id=$2',[row.task_id,this.store.ownerId])).rows[0]!;

@@ -52,8 +52,6 @@ jobs:
         run: node scripts/check-product-inventory.mjs && node --test tests/product-inventory.test.mjs
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck && pnpm lint && pnpm test
-      - name: Validate synthetic governance example
-        run: node js/cli.mjs governance validate examples/governance
       - run: pnpm test:package
       - run: pnpm test:db
         env:

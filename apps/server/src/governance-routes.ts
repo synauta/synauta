@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi';
 import { z } from '@hono/zod-openapi';
-import { CouncilStart, CouncilScheduleInput, CouncilBudget, ScheduleView, CouncilSessionView, DecisionAction, DecisionPage, DecisionView, EntityId, GoalProgressInput, GoalProgressList, IdParam, RequestHeaders, ErrorResponse, GovernanceOverview, GovernanceSourceConfig } from '@synauta/contracts';
+import { CouncilStart, CouncilScheduleInput, CouncilBudget, ScheduleView, CouncilSessionView, DecisionAction, DecisionPage, DecisionView, EntityId, GoalProgressInput, GoalProgressList, IdParam, RequestHeaders, ErrorResponse, GovernanceOverview, GovernanceSave, GovernanceSaveRejected } from '@synauta/contracts';
 import { CouncilStore } from './council-store.js';
-import type { GovernanceStore } from './governance-store.js';
+import { GovernanceInvalid, type GovernanceStore } from './governance-store.js';
 import { DecisionRecord, DecisionExport, ApprovalPage, ApprovalView, ApprovalDecision } from '@synauta/contracts';
 import { DecisionRecordStore } from './decision-record-store.js';
-import type { DecisionWriterFactory } from './decision-writer.js';
 import { NotificationStore } from './notification-store.js';
 import { DigestStore } from './digest-store.js';
 import type { NotificationFactory } from './notification-adapters.js';
 import { NotificationSettings, NotificationPreferenceUpdate, DeliveryPage, DailyDigest, DigestPage } from '@synauta/contracts';
-export function registerGovernance(app:OpenAPIHono, governance:GovernanceStore,writerFactory?:DecisionWriterFactory,notificationFactory?:NotificationFactory) {
+export function registerGovernance(app:OpenAPIHono, governance:GovernanceStore,notificationFactory?:NotificationFactory) {
   const council=new CouncilStore(governance.store);
-  const records=new DecisionRecordStore(governance,writerFactory);
+  const records=new DecisionRecordStore(governance);
   const responses = {200:{description:'Workspace governance',content:{'application/json':{schema:GovernanceOverview}}},400:{description:'Invalid request',content:{'application/json':{schema:ErrorResponse}}},401:{description:'Authentication required',content:{'application/json':{schema:ErrorResponse}}},409:{description:'Configuration unavailable',content:{'application/json':{schema:ErrorResponse}}}};
   const security = [{ownerBearer:[]}];
   const notifications=new NotificationStore(governance.store,notificationFactory),digests=new DigestStore(governance.store,notifications);
@@ -28,12 +27,13 @@ export function registerGovernance(app:OpenAPIHono, governance:GovernanceStore,w
   app.openapi(createRoute({method:'post',path:'/v1/governance/approvals/{id}/actions',security,request:{params:IdParam,body:{required:true,content:{'application/json':{schema:ApprovalDecision}}}},responses:{...responses,200:{description:'Approval outcome recorded',content:{'application/json':{schema:ApprovalView}}}}}),async c=>{const input=c.req.valid('json');return c.json(await approvals.decide(c.req.valid('param').id,input.action,input.reason),200);});
   const recordResponse={...responses,200:{description:'Decision evidence and export',content:{'application/json':{schema:DecisionRecord}}}};
   app.openapi(createRoute({method:'get',path:'/v1/governance/decisions/{id}',security,request:{params:IdParam},responses:recordResponse}),async c=>c.json(await records.detail(c.req.valid('param').id),200));
-  app.openapi(createRoute({method:'post',path:'/v1/governance/decisions/{id}/verify-proposal',security,request:{params:IdParam},responses:recordResponse}),async c=>c.json(await records.verifyProposal(c.req.valid('param').id),200));
   app.openapi(createRoute({method:'post',path:'/v1/governance/decisions/{id}/export',security,request:{params:IdParam},responses:{...responses,200:{description:'Immutable Markdown snapshot',content:{'application/json':{schema:DecisionExport}}}}}),async c=>c.json(await records.export(c.req.valid('param').id),200));
-  app.openapi(createRoute({method:'post',path:'/v1/governance/decisions/{id}/publish',security,request:{params:IdParam,body:{required:true,content:{'application/json':{schema:z.strictObject({expectedDestination:z.string().max(600)})}}}},responses:recordResponse}),async c=>c.json(await records.publish(c.req.valid('param').id,c.req.valid('json').expectedDestination),200));
   app.openapi(createRoute({method:'get',path:'/v1/governance',security,responses}),async c => c.json(await governance.overview(),200));
-  app.openapi(createRoute({method:'put',path:'/v1/governance/source',security,request:{body:{required:true,content:{'application/json':{schema:GovernanceSourceConfig}}}},responses}),async c => c.json(await governance.configure(c.req.valid('json')),200));
-  app.openapi(createRoute({method:'post',path:'/v1/governance/sync',security,responses}),async c => c.json(await governance.reconcile(true),200));
+  app.openapi(createRoute({method:'put',path:'/v1/governance',security,request:{body:{required:true,content:{'application/json':{schema:GovernanceSave}}}},responses:{...responses,400:{description:'The rules are not valid',content:{'application/json':{schema:GovernanceSaveRejected}}}}}),async c => {
+    const input=c.req.valid('json');
+    try { return c.json(await governance.save(input.document,input.expectedRevisionId),200); }
+    catch(error) { if(error instanceof GovernanceInvalid) return c.json({error:'governance_invalid' as const,issues:error.issues},400); throw error; }
+  });
   app.openapi(createRoute({method:'get',path:'/v1/council/budget',security,responses:{...responses,200:{description:'Monthly operational allocation, not provider billing',content:{'application/json':{schema:CouncilBudget}}}}}),async c=>c.json(await council.budget(),200));
   app.openapi(createRoute({method:'get',path:'/v1/council/schedule',security,responses:{...responses,200:{description:'Opt-in daily Council',content:{'application/json':{schema:ScheduleView.nullable()}}}}}),async c=>c.json(await council.scheduleStatus(),200));
   app.openapi(createRoute({method:'put',path:'/v1/council/schedule',security,request:{headers:RequestHeaders,body:{required:true,content:{'application/json':{schema:CouncilScheduleInput}}}},responses:{...responses,200:{description:'Daily Council enabled',content:{'application/json':{schema:ScheduleView}}}}}),async c=>c.json(await council.configureSchedule(c.req.valid('json'),c.req.valid('header')['idempotency-key']),200));

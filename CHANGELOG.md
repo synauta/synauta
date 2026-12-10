@@ -26,7 +26,15 @@
   computer name) instead of its network host name.
 - Publish releases from a `vX.Y.Z` tag through CI (npm with provenance, the
   server image, then the GitHub Release), with a written compatibility promise.
-- Goals and governance (G1–G5): see [the implementation plan](docs/specs/v0.3-implementation-plan.md).
+- Goals and governance: write your workspace's goals, decision rules and Council
+  roles in Synauta under **Goals & governance**; no repository or GitHub App is
+  needed. Agents discuss goals in a Council, decisions that need you wait in the
+  Decision Inbox, specific actions wait in the Approval Inbox, and a daily digest
+  sums it up. See [Goals & governance](docs/governance.md) and
+  [ADR-0019](docs/adr/0019-governance-rules-in-synauta.md).
+- When a connection running in the background cannot ask for an agent's
+  approval, the room says the step was declined and how to run the connection
+  in a terminal to approve steps.
 - Print why a connector is not online, once per distinct reason, and keep
   retrying with backoff up to 30 seconds. A rejected credential names the file
   to update after rotation; recovery prints `Connected to Synauta.`

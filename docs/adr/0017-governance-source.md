@@ -1,6 +1,6 @@
 # ADR-0017: GovernanceSource and verified activation
 
-Status: proposed architecture; implemented in the v0.3 development preview for owner review.
+Status: Superseded by [ADR-0019](0019-governance-rules-in-synauta.md) on 2026-12-10. Removed before release; kept for history.
 Date: 2026-12-05.
 
 Extends [ADR-0002](0002-state-authority.md). The owner authorized implementation,

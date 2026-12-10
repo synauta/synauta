@@ -12,7 +12,6 @@ const help = `Synauta room and runner commands
   acp check --config FILE
   acp setup --server URL --code CODE
   acp setup --resume DIRECTORY
-  governance validate [DIRECTORY] (offline; no owner credentials)
   status
   version
   --version
@@ -43,15 +42,6 @@ A failed request is never automatically resent.
 Persist the request key shown on stderr to safely retry a message after a lost response.`;
 
 async function main() {
-  if (process.argv[2] === 'governance') {
-    const args = process.argv.slice(3);
-    if (args[0] !== 'validate' || args.length > 2 || args[1]?.startsWith('-')) throw new Error('Use synauta governance validate [directory]');
-    const { validateGovernanceDirectory } = await import('./governance.js');
-    const result = await validateGovernanceDirectory(args[1] ?? 'governance');
-    console.info(JSON.stringify(result.ok ? { valid: true, workspace: result.snapshot.charter.workspace, goals: result.snapshot.goals.length } : { valid: false, issues: result.issues }, null, 2));
-    if (!result.ok) process.exitCode = 1;
-    return;
-  }
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},

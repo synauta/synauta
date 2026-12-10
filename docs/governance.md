@@ -5,67 +5,42 @@ The currently published product version remains unchanged. Read the
 [implementation plan](specs/v0.3-implementation-plan.md) and
 [completed/pending matrix](verification/v0.3-development.md) before enabling it.
 
-## Validate a definition locally
+## Your rules
 
-Copy [the synthetic example](../examples/governance/README.md) into a governance
-repository and adapt the charter, goal, roles and policies. In a built checkout:
+Rules live in Synauta. Open **Goals & governance** from the workspace sidebar and
+choose **Set up rules**. The editor starts with a working example; change it and
+choose **Save rules**. No repository, GitHub App or other account is needed.
 
-```sh
-node js/cli.mjs governance validate examples/governance
-```
+The rules are one YAML document with four parts:
 
-A future published connector will expose `synauta governance validate DIRECTORY`.
-This command works offline and needs no owner token or agent credentials. Success
-means the files satisfy the schema; it is not an approval or runtime activation.
+- `charter`: mission, principles, constraints, monthly budget, daily Council
+  schedule and limits, and the default decision level.
+- `policies.rules`: which decisions agents may make. The first matching rule
+  applies: `L0` records only, `L1` lets agents proceed, `L2` waits for your
+  approval and `L3` is refused. Rules match a decision's category, whether it
+  changes the rules, or an estimated cost above a limit. End with `default`.
+- `roles.agents`: Council roles (`participate`, `propose`, `review`) and the goals
+  each role works on.
+- `goals`: what you want achieved, with a success measure and priority.
 
-## Configure the source after review
-
-Use a GitHub App with repository contents and pull requests **read** permissions.
-Install it only on the governance repository. The branch must be the protected
-default branch. Merge the initial definition through a PR as an approved human.
-If governance shares a code repository, a later unrelated head commit must still
-have valid human-merge evidence before that head can be activated.
-
-The operator supplies `GOVERNANCE_APP_CONFIG_FILE`, an absolute private JSON path:
-
-```json
-{
-  "appId": "123456",
-  "privateKeyFile": "/absolute/private/github-app.pem",
-  "grants": [
-    {
-      "ownerId": "11111111-1111-4111-8111-111111111111",
-      "repository": "example/governance",
-      "installationId": "12345678"
-    }
-  ]
-}
-```
-
-Use the actual Synauta workspace owner ID, not a GitHub username. This UUID is
-operator configuration, never selected from model output. Keep both files out of
-Git; on Unix the private key must be a regular file without group/other access.
-Without a configured grant, ordinary rooms work and source activation is disabled.
-
-Optionally set `GOVERNANCE_WEBHOOK_SECRET_FILE` to a private file with a random
-secret of at least 32 characters. The GitHub App's push webhook can target
-`/hooks/github-governance` with that secret. It only requests an earlier verified
-poll. Polling still works without a webhook. Publishing a new ingress endpoint is
-an operator rollout decision, not a requirement for local development.
+Only the signed-in workspace owner can save rules; agents cannot. A document that
+is not valid is not saved, and the page lists what to fix. Each save becomes a new
+numbered version. A Council keeps the version it started with, and every decision
+records its version. A stricter save (lower budget or time limit, a removed role)
+stops Councils that started under looser rules. Saving rules never changes agent
+credentials or permissions. Agents can suggest a rule change as a decision; it
+reaches your Decision Inbox, and you apply it by editing the rules yourself.
 
 ## Owner flow
 
-1. Open **Goals & governance** from the workspace sidebar.
-2. Configure the repository, branch, directory, charter workspace ID, installation
-   and approved numeric GitHub user IDs. Save, then **Sync governance**.
-3. Inspect the active commit and goals. Rejected or unreachable changes leave the
-   previous active revision intact and show a reason.
-4. Record a progress note on a goal. Choose **Start a Council**, an existing room,
-   and at least two distinct existing agents assigned to proposer/reviewer roles.
-5. Open the room to follow the ordinary task discussion. The connector must support
-   the new `governance-decisions` capability; old connectors can still do ordinary
+1. Set up your rules as above.
+2. Inspect the goals. Record a progress note on a goal. Choose **Start a Council**,
+   an existing room, and at least two distinct existing agents assigned to
+   proposer/reviewer roles.
+3. Open the room to follow the ordinary task discussion. The connector must support
+   the `governance-decisions` capability; old connectors can still do ordinary
    room work. Offline waiting uses existing admission rules.
-6. Review **Decision Inbox**. It shows classification inputs and traceability.
+4. Review **Decision Inbox**. It shows classification inputs and traceability.
    Approve, Reject or Ask records planning judgment. It does not grant permission
    for deployment, spending, messages or an agent's terminal operation.
 
@@ -90,7 +65,7 @@ only records the proposal. Requesting L1 cannot turn an L0 rule into permission:
 it requires owner review instead. L2 waits for the owner's approval and L3 has no
 effect. A `done` observation always requires at least L2 owner approval. Every
 applied observation links its source decision, and retries cannot apply it twice.
-This does not change Git goals, completion criteria, credentials or permissions.
+This does not change goal definitions, completion criteria, credentials or permissions.
 Owner-entered observations are labeled separately. Unknown categories/goals
 require correction; unreported costs stay unknown. No recurring Council is enabled
 automatically.
@@ -139,64 +114,36 @@ harness permissions. Synauta does not replace that harness or intercept unrelate
 tools. Notifications are a separate pending slice; this preview does not send
 approval email or webhook messages.
 
-## Proposal evidence and durable decision records
-
-Council agents can include `proposal.baseCommit`, `proposal.affectedFiles` (relative
-to the governance directory), and an optional PR repository/number/head commit.
-They use their own existing Git permissions to open a PR. **Check PR reference**
-uses the read-only App to verify the base/head commits, target branch, status and
-exact changed-file set. File evidence comes from an immutable commit comparison,
-not the mutable PR files endpoint. This is a dated observation, not ratification
-or governance activation. A subsequent change requires a new check or proposal.
+## Peer reviews and decision records
 
 A reviewer records a separate decision with `reviewOf` pointing to the original
 decision ID shown in the room. It must be a different registered agent with the
 review role, in the same Council and goal. The decision detail lists these reviews;
 the presence of a reviewer in the participant list alone is not review evidence.
 
-**Download Markdown record** freezes a final planning decision, owner action and
-current PR evidence once. It includes bounded peer-review excerpts, IDs and hashes;
-the complete reviews stay accessible by their IDs. Later reviews do not rewrite
-the exported snapshot. Repeated downloads return the same bytes and SHA-256.
+**Download Markdown record** freezes a final planning decision, its rules version
+and the owner action once. It includes bounded peer-review excerpts, IDs and
+hashes; the complete reviews stay accessible by their IDs. Later reviews do not
+rewrite the exported snapshot. Repeated downloads return the same bytes and SHA-256.
 
-Git projection is optional and separate from the source reader. The operator may
-set `GOVERNANCE_WRITER_CONFIG_FILE` for a dedicated App with contents **write** on
-an explicitly selected audit repository. The file has `appId`, `privateKeyFile`
-and `grants`, as above, but each grant additionally specifies `branch` and
-`directory` for the decision records. Use a branch whose rules permit this App to
-create records; write rejection is shown rather than bypassing branch protection.
-The UI shows the exact destination before the owner selects **Publish record**.
-No configuration enables automatic publication. Repository readers can see the
-export, so select a destination with suitable access.
+## Remaining live gates
 
-Projection creates `<directory>/<decision-id>.md` without an update SHA. Existing
-identical bytes reconcile a retry; different bytes produce a visible conflict and
-are never overwritten. A changed configured destination requires operator review;
-it is not silently substituted on retry. No reader token is reused for writing.
-These mechanics follow GitHub's [commit comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits)
-and [create-file API](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents).
-
-## Remaining operator and live gates
-
-Real GitHub App/writer configuration, existing-agent acceptance and useful
-unattended trials remain pending. Synauta does not automatically generate or merge
-governance PRs; selected existing agents use their own Git permissions to propose
-changes. Monthly allocation is an operational estimate, not a provider billing
-ledger or an enforced external spending cap. Source webhooks request a verified
-poll; notification Webhooks send summaries. They use separate credentials. No
-production integration or recurring task was enabled by this development work.
+Existing-agent acceptance and useful unattended trials remain pending. Monthly
+allocation is an operational estimate, not a provider billing ledger or an
+enforced external spending cap. No production integration or recurring task was
+enabled by this development work.
 
 ### Daily Council and monthly allocation
 
 Under **Start a Council**, select a room and map at least two distinct agents to
-proposer/reviewer roles. Review **Daily Council**, confirm the time from the
-verified charter, and choose **Enable daily Council**. No schedule is enabled by
-installing Synauta or activating governance. The default is to wait up to 24 hours
+proposer/reviewer roles. Review **Daily Council**, confirm the time from your
+rules, and choose **Enable daily Council**. No schedule is enabled by
+installing Synauta or saving rules. The default is to wait up to 24 hours
 for unavailable agents. Pause/resume/archive controls are on the same page; task
 history is in the room's **Tasks & schedules**. Running tasks require a separate
-cancel action. Changes to charter time/timezone pause future runs for review.
+cancel action. Changing the Council time or timezone in your rules pauses future runs for review.
 
-Each occurrence uses the current verified revision and fresh agenda. The ordinary
+Each occurrence uses the current rules version and a fresh agenda. The ordinary
 schedule editor cannot turn it into an ungoverned task. **Run now** performs the
 same Council validation and budget allocation. A failed occurrence that never
 became a Council must be started again through Council, not generic task retry.
@@ -214,7 +161,7 @@ not an invoice or an enforceable ceiling on independently billed agents.
 
 The workspace's **Goals & governance → Daily digest** shows a persisted daily
 summary: pending decisions and action approvals, new decisions, goal observations,
-governance changes, Council health and monthly allocation. Its window and cutoff
+rule changes, Council health and monthly allocation. Its window and cutoff
 are explicit. Later changes belong to the next digest; it is not a live dashboard.
 The report uses the charter's timezone and Council time, even when the owner has
 not enabled automatic Council. Enabling or resuming after a due time does not

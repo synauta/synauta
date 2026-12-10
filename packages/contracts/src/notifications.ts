@@ -11,7 +11,7 @@ export const DailyDigest=z.strictObject({
  decisions:z.strictObject({recorded:count,pending:count,rejected:count}),
  decided:z.array(z.strictObject({id:EntityId,level:z.string(),statement:z.string()})).max(20),
  goalChanges:count,goals:z.array(z.strictObject({goal:z.string(),status:z.string(),note:z.string()})).max(50),
- governance:z.strictObject({activated:count,rejected:count,proposals:count}),
+ governance:z.strictObject({revisions:count,proposals:count}),
  sessions:z.strictObject({created:count,active:count,attention:count,skipped:count,missed:count}),budget:CouncilBudget,
 });
 export const DigestPage=z.strictObject({items:z.array(DailyDigest).max(20),nextCursor:EntityId.nullable()});

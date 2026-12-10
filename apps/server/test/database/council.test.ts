@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, HandoffRequest, GovernanceSourceConfig } from '@synauta/contracts';
-import { ProtocolRoomStore } from './fixtures.js';
+import { CompletePost, HandoffRequest } from '@synauta/contracts';
+import { ProtocolRoomStore, governanceDocument, saveRevision } from './fixtures.js';
 import { GovernanceStore } from '../../src/governance-store.js';
 import { CouncilStore } from '../../src/council-store.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -12,21 +11,18 @@ import { RunStreams } from '../../src/live.js';
 import { applyMigrations } from '../../src/database.js';
 import { createApp } from '../../src/app.js';
 import { DecisionRecordStore } from '../../src/decision-record-store.js';
-import { DecisionWriterError } from '../../src/decision-writer.js';
 import type { z } from '@hono/zod-openapi';
 import type { DecisionSubmission } from '@synauta/contracts';
 const url=process.env.TEST_DATABASE_URL;
 if(!url||!/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname))throw new Error('Dedicated TEST_DATABASE_URL required');
 const pool=new pg.Pool({connectionString:url,max:10});
-const source=GovernanceSourceConfig.parse({provider:'github',repository:'example/project',branch:'main',workspace:'example-project',installationId:'12',approvedHumanIds:['17']});
 let store:ProtocolRoomStore,governance:GovernanceStore,council:CouncilStore;
-let files:Record<string,string>,sha:string;
+let doc:string;
 beforeAll(async()=>{await applyMigrations(pool);});
 beforeEach(async()=>{
   const owner=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Example',$1) RETURNING id",[randomUUID()])).rows[0]!;
   store=new ProtocolRoomStore(pool,owner.id);council=new CouncilStore(store);
-  files=Object.fromEntries(['charter.yaml','roles.yaml','policies.yaml','goals/next-release.yaml'].map(name=>[name,readFileSync(`examples/governance/${name}`,'utf8')]));sha='a'.repeat(40);
-  governance=new GovernanceStore(store,()=>({read:async()=>({commit:sha,mergedBy:'17',pullRequest:8,files})}));await governance.configure(source);await governance.reconcile();
+  doc=governanceDocument;governance=new GovernanceStore(store);await governance.save(doc,null);
 });
 afterAll(async()=>{await pool.end();});
 async function room() {
@@ -47,8 +43,8 @@ async function reply(decision:z.infer<typeof DecisionSubmission>=proposal,handof
   return claimed!;
 }
 async function revise(tighten=true) {
-  if(tighten)files={...files,'charter.yaml':files['charter.yaml']!.replace('max_session_minutes: 20','max_session_minutes: 1')};
-  sha='b'.repeat(40);await pool.query("UPDATE governance_sources SET poll_after=now()-interval '1 second' WHERE owner_id=$1",[store.ownerId]);return governance.reconcile();
+  if(tighten)doc=doc.replace('max_session_minutes: 20','max_session_minutes: 1');
+  await saveRevision(governance,doc);return governance.overview();
 }
 it('creates one revision-bound task atomically and delivers decisions from the existing runner pipeline',async()=>{
   const input=await room(),key=randomUUID();const sessions=await Promise.all([council.start(input,key),council.start(input,key)]);expect(sessions[0]!.id).toBe(sessions[1]!.id);
@@ -70,7 +66,7 @@ it('keeps a rejected L3 decision immutable and returns Ask in the next agenda',a
 it('cancels governed work on tightening while leaving ordinary room work active',async()=>{
   const input=await room();const session=await council.start(input,randomUUID());const claimed=await store.claim();expect(claimed).toBeTruthy();
   const ordinary=await room();const task=await store.tasks.create(ordinary.roomId,{request:{title:'Ordinary task',instructions:'Discuss a separate topic.',participantId:ordinary.agents[0]!.participantId,expectedResult:'A response',messageIds:[],attachmentIds:[]}},randomUUID());
-  expect((await revise()).revision?.commit).toBe(sha);
+  expect((await revise()).revision?.number).toBe(2);
   expect((await pool.query('SELECT state,reason FROM tasks WHERE id=$1',[session.taskId])).rows[0]).toMatchObject({state:'cancelled',reason:'governance_tightened'});
   expect((await store.getRun(claimed!.run.id)).cancelRequested).toBe(true);
   expect((await pool.query('SELECT active FROM tasks WHERE id=$1',[task.id])).rows[0]?.active).toBe(true);
@@ -119,7 +115,7 @@ it('does not retry a cancelled Council using a superseded governance revision',a
 });
 it('links an independent reviewer to a concrete decision and freezes deterministic Markdown',async()=>{
   const input=await room();await council.start(input,randomUUID());
-  await reply({...proposal,proposal:{baseCommit:sha,affectedFiles:['policies.yaml']}});
+  await reply(proposal);
   const first=(await council.decisions()).items[0]!,records=new DecisionRecordStore(governance);
   await expect(records.export(first.id)).rejects.toMatchObject({code:'decision_not_final'});
   await reply({...proposal,statement:'Peer review',rationale:'Narrow the policy before rollout.',reviewOf:first.id});
@@ -127,8 +123,7 @@ it('links an independent reviewer to a concrete decision and freezes determinist
   await council.decide(first.id,'ask','Please narrow the policy.');
   const exports=await Promise.all([records.export(first.id),records.export(first.id)]);expect(exports[0]).toEqual(exports[1]);
   expect(exports[0]!.markdown).toContain('Narrow the policy before rollout.');expect(exports[0]!.markdown).toContain('Please narrow the policy.');
-  await expect(records.publish(first.id,'')).rejects.toMatchObject({code:'decision_writer_not_configured'});
-  expect((await records.detail(first.id)).writerConfigured).toBe(false);
+  expect((await records.detail(first.id)).export?.sha256).toBe(exports[0]!.sha256);
 });
 it('rejects cross-session reviews and rolls back the entire decision batch without failing its reply',async()=>{
   const input=await room();await council.start(input,randomUUID());await reply();await reply();
@@ -145,31 +140,22 @@ it('refuses a review of the same registered agent even with the reviewer role',a
   const raw=(await pool.query('SELECT * FROM runs WHERE id=$1',[run.run.id])).rows[0]!;
   await expect(store.transaction(c=>council.recordFromRun(c,raw,[{requestId:randomUUID(),decision:{...proposal,reviewOf:own.id}}]))).rejects.toMatchObject({code:'independent_review_target_required'});
 });
-it('reconciles projection retries, exposes conflicts and never silently changes destination',async()=>{
-  await council.start(await room(),randomUUID());await reply();const id=(await council.decisions()).items[0]!.id;await council.decide(id,'approve','Approved');
-  let calls=0,fail=true;
-  const records=new DecisionRecordStore(governance,()=>({destination:()=>`https://github.com/example/audit/blob/records/${id}.md`,append:async()=>{calls++;if(fail)throw new DecisionWriterError('decision_projection_conflict');}}));
-  expect((await records.publish(id,`https://github.com/example/audit/blob/records/${id}.md`)).export).toMatchObject({status:'failed',lastError:'decision_projection_conflict'});fail=false;
-  expect((await records.publish(id,`https://github.com/example/audit/blob/records/${id}.md`)).export?.status).toBe('sent');await records.publish(id,`https://github.com/example/audit/blob/records/${id}.md`);expect(calls).toBe(2);
-  const otherDestination=new DecisionRecordStore(governance,()=>({destination:()=> 'https://github.com/example/other/blob/main/record.md',append:async()=>{throw new Error('Must not write');}}));
-  await expect(otherDestination.publish(id,'https://github.com/example/other/blob/main/record.md')).rejects.toMatchObject({code:'decision_destination_changed'});
-});
-it('isolates decision detail, export and proposal verification from another owner',async()=>{
+it('isolates decision detail and export from another owner',async()=>{
   await council.start(await room(),randomUUID());await reply();const id=(await council.decisions()).items[0]!.id;
   const other=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Other',$1) RETURNING id",[randomUUID()])).rows[0]!;
   const records=new DecisionRecordStore(new GovernanceStore(new ProtocolRoomStore(pool,other.id)));
-  for(const action of [()=>records.detail(id),()=>records.export(id),()=>records.verifyProposal(id),()=>records.publish(id,`https://github.com/example/audit/blob/records/${id}.md`)])await expect(action()).rejects.toMatchObject({code:'decision_not_found'});
+  for(const action of [()=>records.detail(id),()=>records.export(id)])await expect(action()).rejects.toMatchObject({code:'decision_not_found'});
 });
 it('keeps approval lock order compatible with activation and peer-review completion',async()=>{
   const input=await room();await council.start(input,randomUUID());await reply();const id=(await council.decisions()).items[0]!.id;
   const activation=await pool.connect(),completion=await pool.connect();let approval:Promise<unknown>|undefined;
   try {
-    await activation.query('BEGIN');await activation.query('SELECT id FROM governance_sources WHERE owner_id=$1 FOR UPDATE',[store.ownerId]);
+    await activation.query('BEGIN');await activation.query('SELECT id FROM workspace_governance WHERE owner_id=$1 FOR UPDATE',[store.ownerId]);
     await completion.query('BEGIN');await completion.query("SET LOCAL lock_timeout='1s'");await completion.query('SELECT id FROM rooms WHERE id=$1 FOR UPDATE',[input.roomId]);
     approval=council.decide(id,'approve','Accepted');
     let blocked=false;
     for(let i=0;i<100&&!blocked;i++) {
-      blocked=Boolean((await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT active_revision_id FROM governance_sources%'")).rowCount);
+      blocked=Boolean((await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT active_revision_id FROM workspace_governance%'")).rowCount);
       if(!blocked)await new Promise(resolve=>setTimeout(resolve,10));
     }
     expect(blocked).toBe(true);
@@ -181,7 +167,7 @@ it('keeps approval lock order compatible with activation and peer-review complet
 
 it('delivers every goal and full observation through immutable agenda pages rather than the short prompt',async()=>{
  const input=await room();
- for(let i=0;i<80;i++)files[`goals/extra-${i}.yaml`]=files['goals/next-release.yaml']!.replace('id: next-release',`id: extra-${i}`).replace('Ship the next usable release',`Additional release ${i}`);
+ for(let i=0;i<80;i++)doc+=`  - id: extra-${i}\n    title: Additional release ${i}\n    outcome: A reviewed candidate is ready for owner acceptance.\n    measure: Owner accepts the documented scope and verification results.\n    priority: high\n    owner: example-owner\n`;
  await revise(false);await council.progress({goal:'next-release',status:'at_risk',note:'Full observation '+ 'z'.repeat(3900)});
  const session=await council.start(input,randomUUID()),claimed=await store.claim();expect(claimed).toBeTruthy();
  const context=await store.tasks.workContext(claimed!.run.chainId,claimed!.run.id),pages=context!.governance!.agendaPages;
@@ -213,7 +199,7 @@ it('holds mismatched progress effects for correction and does not silently apply
 });
 
 it('keeps policy L0 progress record-only and refuses model-requested escalation to automatic effects',async()=>{
- files['policies.yaml']=files['policies.yaml']!.replace('default: L1','default: L0');await revise(false);const input=await room();await council.start(input,randomUUID());
+ doc=doc.replace('default: L1','default: L0');await revise(false);const input=await room();await council.start(input,randomUUID());
  const note={...proposal,category:'goal_progress',changesGovernance:false,progress:{status:'on_track' as const,note:'Synthetic observation'}};
  await reply(note);expect((await council.decisions()).items[0]?.level).toBe('L0');expect(await council.progressList()).toEqual([]);
  await reply({...note,proposedLevel:'L1'});const requested=(await council.decisions()).items[0]!;expect(requested).toMatchObject({level:'L2',status:'pending'});expect(await council.progressList()).toEqual([]);

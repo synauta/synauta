@@ -21,7 +21,7 @@ export function classifyDecision(snapshot:GovernanceSnapshot, input:unknown) {
       level=policy.level;rule=`policies.rules.${i}`;break;
     }
   }
-  const malformed=!!raw.progress&&(raw.category!=='goal_progress'||raw.changesGovernance===true||!!raw.proposal||!!raw.reviewOf) || !category.success || !parsed.success || !snapshot.goals.some(goal=>goal.id===parsed.data?.goal);
+  const malformed=!!raw.progress&&(raw.category!=='goal_progress'||raw.changesGovernance===true||!!raw.reviewOf) || !category.success || !parsed.success || !snapshot.goals.some(goal=>goal.id===parsed.data?.goal);
   const floors:string[]=[];
   if(raw.progress&&(raw.progress as {status?:unknown}).status==='done'){level=higher(level,'L2');floors.push('completion_requires_owner');}
   if(raw.estimatedCostUsd===null && snapshot.policies.rules.some(policy=>'when' in policy && policy.when.cost_usd_over!==undefined)){level=higher(level,'L2');floors.push('cost_unknown');}

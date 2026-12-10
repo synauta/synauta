@@ -42,8 +42,8 @@ const vars = `set -euo pipefail
 export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
 DIR='${env.directory}'; PROJECT='${env.project}'; PORT='${env.port}'; ORIGIN='${env.publicOrigin}'; UID_='${env.uid}'
 SHARED="$DIR/shared"
-# An optional operator-written local.override.yaml (for example governance or
-# notification configuration) is kept across deployments.
+# An optional operator-written local.override.yaml (for example notification
+# configuration) is kept across deployments.
 compose() { docker compose -p "$PROJECT" --project-directory "$SHARED" -f "$RELEASE/compose.yaml" -f "$SHARED/release.override.yaml" $( [ -f "$SHARED/local.override.yaml" ] && printf -- '-f %s' "$SHARED/local.override.yaml" ) "$@"; }
 `;
 

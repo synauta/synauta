@@ -48,7 +48,7 @@ question. Approve against a superseded revision is refused; start a fresh Counci
 A rejected, approved or asked decision cannot be overwritten. Recent Ask items
 appear in the next agenda; tracking a question as fully addressed is future work.
 
-Goal definitions stay in Git. Owner progress is a separate observation in the
+Goal definitions are part of the owner's rules ([ADR-0019](0019-governance-rules-in-synauta.md)). Owner progress is a separate observation in the
 database; it does not edit the goal's outcome or success criteria. Agents receive
 bounded progress, recent room activity and questions in their Council instructions.
 The full agenda is retained for audit; the current prompt prioritizes four goals.
@@ -76,11 +76,9 @@ registered-agent independence, not proof of different underlying models or human
 Final decision exports freeze once by decision ID. They contain the complete
 primary decision and bounded review references/excerpts with hashes so accepted
 review volume cannot make a record permanently unexportable. Later reviews remain
-in the application. A separately configured writer can create the record in an
-operator-selected Git destination after the owner sees and confirms that destination.
-Retries compare exact bytes; conflicting files are never overwritten. The read-only
-source credential is not escalated. Neither projection nor planning ratification
-activates governance; protected human-merge verification still controls activation.
+in the application. Records are downloaded; they are not written to a repository
+([ADR-0019](0019-governance-rules-in-synauta.md)). Planning ratification never
+changes the rules; only the owner's save does.
 
 ## Verification and consequences
 

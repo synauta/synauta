@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { validateGovernanceFiles } from '@synauta/contracts';
+import { GOVERNANCE_TEMPLATE, validateGovernanceDocument } from '@synauta/contracts';
 import { classifyDecision, governanceTightens } from '../../src/governance-policy.js';
-const validation=validateGovernanceFiles(Object.fromEntries(['charter.yaml','roles.yaml','policies.yaml','goals/next-release.yaml'].map(name=>[name,readFileSync(`examples/governance/${name}`,'utf8')])));
+const validation=validateGovernanceDocument(GOVERNANCE_TEMPLATE);
 if(!validation.ok)throw new Error('Invalid fixture');const snapshot=validation.snapshot;
 const decision={statement:'Review the candidate',rationale:'Independent review reduces release risk.',goal:'next-release',category:'review',estimatedCostUsd:0,changesGovernance:false,dissent:[]};
 it('applies code policy before model suggestions, including governance and unknown categories',()=>{

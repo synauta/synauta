@@ -27,7 +27,7 @@ export const ActionPayload=z.strictObject({
 }).refine(value=>!validJson(value.parameters)||new TextEncoder().encode(canonicalActionJson(value)).length<=16384,'Action exceeds 16 KiB');
 export const ActionApprovalRequest=z.strictObject({
   requestId:EntityId,
-  decision:DecisionSubmission.omit({proposal:true,reviewOf:true,answersAsk:true,progress:true}),
+  decision:DecisionSubmission.omit({reviewOf:true,answersAsk:true,progress:true}),
   action:ActionPayload,
   urgency:z.enum(['normal','urgent']).default('normal'),
   expiresInSeconds:z.number().int().min(60).max(86400).default(86400),

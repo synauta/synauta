@@ -153,7 +153,7 @@ export class TaskStore {
     return this.store.transaction(async c=>{
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`task-command:${this.store.ownerId}:${key}`]);
       await councilBudgetLock(c,this.store.ownerId);
-      await c.query('SELECT id FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId]);
+      await c.query('SELECT id FROM workspace_governance WHERE owner_id=$1 FOR SHARE',[this.store.ownerId]);
       const room=await this.store.room(c,roomId,true);
       const prior=(await c.query<Row>('SELECT * FROM task_commands WHERE owner_id=$1 AND request_key=$2',[this.store.ownerId,key])).rows[0];
       if (prior) {if(prior.request_hash!==hash) throw new DomainError('idempotency_conflict',409);return prior.result as T;}
@@ -256,7 +256,7 @@ export class TaskStore {
       } else if(action==='retry') {
         if(row.active || !['reply_received','needs_attention','missed','skipped','cancelled'].includes(String(row.state))) throw new DomainError('task_not_retryable',409);
         if(room.status!=='active') throw new DomainError('room_not_active',409);
-        const governed=(await c.query<{revision_id:string;active_revision_id:string}>('SELECT s.revision_id,g.active_revision_id FROM council_sessions s JOIN governance_sources g ON g.owner_id=s.owner_id WHERE s.task_id=$1 AND s.owner_id=$2',[row.root_task_id ?? row.id,this.store.ownerId])).rows[0];
+        const governed=(await c.query<{revision_id:string;active_revision_id:string}>('SELECT s.revision_id,g.active_revision_id FROM council_sessions s JOIN workspace_governance g ON g.owner_id=s.owner_id WHERE s.task_id=$1 AND s.owner_id=$2',[row.root_task_id ?? row.id,this.store.ownerId])).rows[0];
         if(!governed&&row.schedule_id&&(await c.query('SELECT 1 FROM task_schedules WHERE id=$1 AND council IS NOT NULL',[row.schedule_id])).rowCount)throw new DomainError('start_council_again',409);
         if(governed && governed.revision_id!==governed.active_revision_id)throw new DomainError('governance_revision_changed',409);
         if((await c.query('SELECT 1 FROM tasks WHERE parent_task_id=$1',[id])).rowCount)throw new DomainError('retry_child_or_create_task',409);
@@ -333,7 +333,7 @@ export class TaskStore {
     const ids=(await this.store.pool.query<{id:string}>(`SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND (EXISTS (SELECT 1 FROM task_schedules s WHERE s.room_id=r.id AND s.status='active' AND s.next_due_at<=$2) OR EXISTS (SELECT 1 FROM tasks t WHERE t.room_id=r.id AND t.active AND t.state='waiting' AND t.start_by<=$2)) ORDER BY r.id LIMIT 100`,[this.store.ownerId,now])).rows;
     for(const {id} of ids) await this.store.transaction(async c=>{
       await councilBudgetLock(c,this.store.ownerId);
-      await c.query('SELECT id FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId]);
+      await c.query('SELECT id FROM workspace_governance WHERE owner_id=$1 FOR SHARE',[this.store.ownerId]);
       await this.store.room(c,id,true);await this.reconcile(c,id,now);
       const due=(await c.query<Row>("SELECT * FROM task_schedules WHERE room_id=$1 AND status='active' AND next_due_at<=$2 ORDER BY next_due_at,id",[id,now])).rows;
       for(const s of due) {

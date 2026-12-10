@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { ActionApprovalRequest, CompletePost, GovernanceSourceConfig, type RemoteWork, type ApprovalRequest } from '@synauta/contracts';
-import { chatCapabilities } from './fixtures.js';
+import { ActionApprovalRequest, CompletePost, type RemoteWork, type ApprovalRequest } from '@synauta/contracts';
+import { chatCapabilities, governanceDocument, saveRevision } from './fixtures.js';
 import { RoomStore } from '../../src/store.js';
 import { GovernanceStore } from '../../src/governance-store.js';
 import { CouncilStore } from '../../src/council-store.js';
@@ -15,14 +14,12 @@ const url=process.env.TEST_DATABASE_URL;
 if(!url||!/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname))throw new Error('Dedicated TEST_DATABASE_URL required');
 const pool=new pg.Pool({connectionString:url,max:12});
 let store:RoomStore,runners:RunnerStore,governance:GovernanceStore,council:CouncilStore;
-let files:Record<string,string>,sha:string;
+
 beforeAll(()=>applyMigrations(pool));afterAll(()=>pool.end());
 beforeEach(async()=>{
   const owner=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Approval fixture',$1) RETURNING id",[randomUUID()])).rows[0]!;
   store=new RoomStore(pool,owner.id);runners=new RunnerStore(store);council=new CouncilStore(store);
-  files=Object.fromEntries(['charter.yaml','roles.yaml','policies.yaml','goals/next-release.yaml'].map(name=>[name,readFileSync(`examples/governance/${name}`,'utf8')]));sha='a'.repeat(40);
-  governance=new GovernanceStore(store,()=>({read:async()=>({commit:sha,mergedBy:'17',pullRequest:8,files})}));
-  await governance.configure(GovernanceSourceConfig.parse({provider:'github',repository:'example/project',branch:'main',workspace:'example-project',installationId:'12',approvedHumanIds:['17']}));await governance.reconcile();
+  governance=new GovernanceStore(store);await governance.save(governanceDocument,null);
 });
 const request=()=>ActionApprovalRequest.parse({requestId:randomUUID(),decision:{statement:'Publish the approved release note',rationale:'Review the exact content before publication.',goal:'next-release',category:'governance',estimatedCostUsd:0,changesGovernance:true,dissent:[]},action:{operation:'publish.note',parameters:{repository:'example/project',title:'Release note',body:'Reviewed example content'}},continuation:'Report the outcome and continue the review.'});
 async function setup(){
@@ -110,7 +107,7 @@ it('withdraws cancelled work and never resumes after governance changes, with ow
   const app=createApp({store,ownerToken:'a'.repeat(64),ready:async()=>{}});expect((await app.request('/v1/governance/approvals')).status).toBe(401);
   await store.tasks.action(f.room.id,a.taskId,'cancel',randomUUID());expect((await store.approvals.detail(a.id)).status).toBe('withdrawn');await store.approvals.resumeResolved();expect(await f.claim()).toBeNull();
   const g=await setup();await g.finish(g.work,request());const b=(await store.approvals.list()).items[0]!;await store.approvals.decide(b.id,'approve','');
-  sha='b'.repeat(40);await pool.query("UPDATE governance_sources SET poll_after=now()-interval '1 second' WHERE owner_id=$1",[store.ownerId]);await governance.reconcile();await store.approvals.resumeResolved();expect(await g.claim()).toBeNull();
+  await saveRevision(governance,governanceDocument);await store.approvals.resumeResolved();expect(await g.claim()).toBeNull();
   expect((await store.approvals.detail(b.id)).continuationRunId).toBeNull();
 });
 it('refuses stale fences, post-approval expiry and old connectors, without reusing already consumed grants',async()=>{

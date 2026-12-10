@@ -94,7 +94,7 @@
 .governance-header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
 .governance-card{background:white;border:1px solid #d3e1e3;border-radius:14px;padding:24px;margin:24px 0}
 .governance-card h2{margin-top:0}.governance-card label{display:grid;gap:8px;margin:16px 0;font-weight:600}
-.governance-form{display:grid;gap:4px;max-width:640px}.governance-goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:20px}
+.governance-form{display:grid;gap:4px;max-width:640px}.governance-rules{width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;line-height:1.45;tab-size:2}.governance-goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:20px}
 .governance-goals article{padding:16px;border:1px solid #d3e1e3;border-radius:10px}
 .governance-decision{border-top:1px solid #d3e1e3;padding:24px 0;overflow-wrap:anywhere}
 .governance-actions{display:flex;flex-wrap:wrap;gap:12px}.preserve-lines{white-space:pre-wrap}

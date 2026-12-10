@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
 import type { GovernanceState, GovernanceDecisionPage, GovernanceDecision, GoalProgressEntry, Room, RoomParticipant, CouncilSession } from '@synauta/contracts';
-import { api, errorText } from './api.js';
+import { api, errorText, ApiError } from './api.js';
 import { DecisionRecordPanel } from './decision-record.js';
 import { DigestPanel } from './digests.js';
 import { CouncilOperations } from './council-operations.js';
@@ -26,10 +25,6 @@ export function GovernancePanel({rooms,close,openRoom,approvalId=null,digestId=n
     return()=>{current=false;};
   },[roomId]);
   async function act(fn:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await fn();await refresh();}catch(e){setError(errorText(e));}finally{setBusy(false);}}
-  async function configure(event:FormEvent<HTMLFormElement>){event.preventDefault();const form=new FormData(event.currentTarget);await act(async()=>{
-    await api('/v1/governance/source','PUT',{provider:'github',repository:String(form.get('repository')),branch:String(form.get('branch')),directory:String(form.get('directory')),workspace:String(form.get('workspace')),installationId:String(form.get('installation')),approvedHumanIds:String(form.get('approvers')).split(',').map(v=>v.trim()).filter(Boolean)});
-    setNotice('Source saved. Sync to verify the protected human merge and activate its governance.');
-  });}
   const revision=overview?.revision;
   return <section className="governance-page" aria-label="Goals and governance">
     <header className="governance-header"><div><div className="eyebrow">YOUR WORKSPACE</div><h1>Goals &amp; governance</h1></div><button onClick={close}>Back to rooms</button></header>
@@ -38,22 +33,7 @@ export function GovernancePanel({rooms,close,openRoom,approvalId=null,digestId=n
     <ApprovalInbox selectedId={approvalId} openRoom={openRoom}/>
     {error&&<p role="alert" className="notice error-notice">{error}</p>}{notice&&<p role="status" className="notice">{notice}</p>}
     {!overview?<p>Loading governance…</p>:<>
-      <section className="governance-card"><h2>Governance source</h2>
-        {revision?<><p><strong>{revision.snapshot.charter.workspace}</strong> · {revision.snapshot.charter.mission}</p><p className="small-note">Active revision <code>{revision.commit.slice(0,12)}</code> · verified human merge, PR #{revision.pullRequest} · {new Date(revision.activatedAt).toLocaleString()}</p></>:<p>No governance is active. Rooms and existing agents continue to work normally.</p>}
-        {overview.lastError&&<p role="alert">Sync needs attention: {overview.lastError.replaceAll('_',' ')}. The previous active revision is preserved.</p>}
-        {overview.source&&<button disabled={busy||!overview.configured} onClick={()=>void act(async()=>{await api('/v1/governance/sync','POST');})}>Sync governance</button>}
-        {!overview.configured&&<p className="small-note">An operator must configure a GitHub App grant for this workspace before connecting its repository. No agent credentials are used.</p>}
-        <details><summary>Connect or change repository</summary><form className="governance-form" key={overview.source?.repository??'new'} onSubmit={event=>void configure(event)}>
-          <label>GitHub repository<input required name="repository" placeholder="organization/governance" defaultValue={overview.source?.repository}/></label>
-          <label>Protected default branch<input required name="branch" defaultValue={overview.source?.branch??'main'}/></label>
-          <label>Directory<input required name="directory" defaultValue={overview.source?.directory??'governance'}/></label>
-          <label>Workspace ID in charter<input required name="workspace" defaultValue={overview.source?.workspace}/></label>
-          <label>GitHub App installation ID<input required name="installation" inputMode="numeric" defaultValue={overview.source?.installationId}/></label>
-          <label>Approved human GitHub user IDs, separated by commas<input required name="approvers" defaultValue={overview.source?.approvedHumanIds.join(', ')}/></label>
-          <p className="small-note">These are numeric platform IDs, not usernames or email addresses. Source configuration does not activate a revision.</p>
-          <button className="primary" disabled={busy}>Save source configuration</button>
-        </form></details>
-      </section>
+      <RulesCard overview={overview} saved={async()=>{await refresh();setNotice('Rules saved. New Councils use this version.');}}/>
       {revision&&<><section className="governance-card"><h2>Goals</h2><div className="governance-goals">{revision.snapshot.goals.map(goal=><GoalCard key={goal.id} goal={goal} progress={progress.find(row=>row.goal===goal.id)} busy={busy} save={(status,note)=>act(async()=>{await api('/v1/governance/progress','POST',{goal:goal.id,status,note});})}/>)}</div></section>
       <section className="governance-card"><h2>Start a Council</h2><p>A Council is a planning and review task in an existing room. Selected agents discuss the agenda. Decisions do not authorize external execution.</p>
         <label>Room<select value={roomId} onChange={event=>setRoomId(event.target.value)}><option value="">Select a room</option>{rooms.filter(room=>room.status==='active'&&!room.paused).map(room=><option key={room.id} value={room.id}>{room.title}</option>)}</select></label>
@@ -83,7 +63,31 @@ function DecisionCard({decision,busy,decide,openRoom}:{decision:Decision;busy:bo
 function GoalCard({goal,progress,busy,save}:{goal:NonNullable<GovernanceState['revision']>['snapshot']['goals'][number];progress:GoalProgressEntry|undefined;busy:boolean;save:(status:GoalProgressEntry['status'],note:string)=>Promise<void>}) {
   const [status,setStatus]=useState<GoalProgressEntry['status']>('on_track'),[note,setNote]=useState('');
   return <article><h3>{goal.title}</h3><p>{goal.outcome}</p><p className="small-note">Success measure: {goal.measure}</p><p className="small-note">{goal.priority} priority · {goal.owner}{goal.due?` · Due ${goal.due}`:''}</p><code>{goal.id}</code>
-    {progress?<><p><strong>{progress.status.replaceAll('_',' ')}</strong> · {new Date(progress.recordedAt).toLocaleString()}</p><p className="preserve-lines">{progress.note}</p><p className="small-note">{progress.decisionId?`Council observation · Decision ${progress.decisionId}`:'Owner observation'}. Progress does not change the goal definition in Git.</p></>:<p>No progress recorded yet.</p>}
+    {progress?<><p><strong>{progress.status.replaceAll('_',' ')}</strong> · {new Date(progress.recordedAt).toLocaleString()}</p><p className="preserve-lines">{progress.note}</p><p className="small-note">{progress.decisionId?`Council observation · Decision ${progress.decisionId}`:'Owner observation'}. Progress does not change the goal definition.</p></>:<p>No progress recorded yet.</p>}
     <details><summary>Record progress</summary><form onSubmit={event=>{event.preventDefault();void save(status,note);}}><label>Status<select value={status} onChange={event=>setStatus(event.target.value as GoalProgressEntry['status'])}><option value="on_track">On track</option><option value="at_risk">At risk</option><option value="blocked">Blocked</option><option value="done">Done</option></select></label><label>Progress note<textarea required maxLength={4000} value={note} onChange={event=>setNote(event.target.value)}/></label><button disabled={busy||!note.trim()}>Save progress</button></form></details>
   </article>;
+}
+
+type Issue={path:string;message:string};
+function RulesCard({overview,saved}:{overview:Overview;saved:()=>Promise<void>}) {
+  const revision=overview.revision;
+  const [editing,setEditing]=useState(false),[text,setText]=useState(''),[issues,setIssues]=useState<Issue[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  function open(){setText(revision?.document??overview.template);setIssues([]);setError('');setEditing(true);}
+  async function save(){setBusy(true);setIssues([]);setError('');try{
+    await api('/v1/governance','PUT',{document:text,expectedRevisionId:revision?.id??null});setEditing(false);await saved();
+  }catch(e){
+    const body=e instanceof ApiError&&e.body&&typeof e.body==='object'&&'issues' in e.body?(e.body as {issues:Issue[]}).issues:null;
+    if(body)setIssues(body);else setError(e instanceof ApiError&&e.code==='governance_changed'?'The rules were changed elsewhere. Close the editor and open it again to see the latest version.':errorText(e));
+  }finally{setBusy(false);}}
+  return <section className="governance-card"><h2>Rules</h2>
+    {revision?<><p>{revision.snapshot.charter.mission}</p><p className="small-note">Version {revision.number} · saved {new Date(revision.activatedAt).toLocaleString()} · {revision.snapshot.goals.length} goals · {revision.snapshot.policies.rules.length} decision rules</p></>
+      :<p>No rules yet. Rooms and agents work normally without them. Add rules to set goals, decision levels and Council roles.</p>}
+    {!editing?<button className={revision?undefined:'primary'} onClick={open}>{revision?'Edit rules':'Set up rules'}</button>:<>
+      <p className="small-note">Only you can change these rules. Each save becomes a new version; Councils keep the version they started with, and stricter rules stop Councils started under looser ones.</p>
+      <label>Rules<textarea className="governance-rules" spellCheck={false} rows={28} value={text} onChange={event=>setText(event.target.value)}/></label>
+      {issues.length>0&&<div role="alert"><strong>Not saved. Fix these first:</strong><ul>{issues.map((issue,i)=><li key={i}>{issue.path?<code>{issue.path}</code>:null} {issue.message}</li>)}</ul></div>}
+      {error&&<p role="alert">{error}</p>}
+      <div className="governance-actions"><button className="primary" disabled={busy||!text.trim()} onClick={()=>void save()}>Save rules</button><button disabled={busy} onClick={()=>setEditing(false)}>Cancel</button></div>
+    </>}
+  </section>;
 }

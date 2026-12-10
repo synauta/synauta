@@ -1,9 +1,0 @@
-# SPDX-License-Identifier: AGPL-3.0-only
-schema: synauta/roles@1
-agents:
-  - id: planner
-    roles: [participate, propose]
-    goals: [next-release]
-  - id: reviewer
-    roles: [participate, review]
-    goals: [next-release]

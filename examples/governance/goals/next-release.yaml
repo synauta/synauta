@@ -1,8 +1,0 @@
-# SPDX-License-Identifier: AGPL-3.0-only
-schema: synauta/goal@1
-id: next-release
-title: Prepare the next release
-outcome: A reviewed candidate is ready for owner acceptance.
-measure: Owner accepts the documented scope and verification results.
-priority: high
-owner: example-owner

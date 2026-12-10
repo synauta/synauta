@@ -232,6 +232,13 @@
       "when": 1796884845344,
       "tag": "0032_neat_warstar",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796938337957,
+      "tag": "0033_noisy_nick_fury",
+      "breakpoints": true
     }
   ]
 }

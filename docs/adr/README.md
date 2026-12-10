@@ -1,6 +1,6 @@
 # Architecture decision register
 
-Updated: 2026-12-05.
+Updated: 2026-12-10.
 
 Each numbered ADR has one canonical identifier. A reserved number is not an
 accepted decision or an implementation commitment. Read each document's status
@@ -24,6 +24,7 @@ and superseding references; older records are not automatically current guidance
 | ADR-0012 | [Task handoff, work reports and artifacts](0012-agent-work-extensions.md) |
 | ADR-0013 | [Personal workspaces and brokered sign-in](0013-user-workspaces-and-oidc.md) |
 | ADR-0014 | [Bounded concurrency and execution-only time budgets](0014-concurrency-and-execution-limits.md) |
+| ADR-0019 | [Governance rules live in Synauta](0019-governance-rules-in-synauta.md) (supersedes ADR-0017 and the governance parts of ADR-0002) |
 
 ## Planned v0.3 numbering
 
@@ -37,7 +38,7 @@ ADR-0015 and ADR-0017 now document the development preview; ADR-0018 remains pla
 | --- | --- | --- |
 | ADR-0011: decision levels | ADR-0015: decision levels | [Development proposal](0015-decision-levels.md) |
 | ADR-0012: scheduler | Amend the existing ADR-0011 for overlapping scheduling rules | ADR-0016 held unused; only use it for a genuinely separate, explicitly approved decision |
-| ADR-0013: GovernanceSource | ADR-0017: GovernanceSource | [Development proposal](0017-governance-source.md) |
+| ADR-0013: GovernanceSource | ADR-0017: GovernanceSource | [Superseded by ADR-0019](0017-governance-source.md) before release |
 | ADR-0014: approval requests | [ADR-0018: approval requests](0018-approval-requests.md) | Imported proposal; parked-wait boundary already accepted in ADR-0014 |
 
 Do not repurpose the accepted ADR-0011 through ADR-0014 for those drafts. Preserve

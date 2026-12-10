@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { GovernanceSourceConfig, CompletePost, type RemoteWork } from '@synauta/contracts';
-import { chatCapabilities } from './fixtures.js';
+import { CompletePost, type RemoteWork } from '@synauta/contracts';
+import { chatCapabilities, governanceDocument } from './fixtures.js';
 import { RoomStore } from '../../src/store.js';
 import { GovernanceStore } from '../../src/governance-store.js';
 import { CouncilStore } from '../../src/council-store.js';
@@ -18,15 +17,13 @@ const url=process.env.TEST_DATABASE_URL;
 if(!url||!/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname))throw new Error('Dedicated TEST_DATABASE_URL required');
 const pool=new pg.Pool({connectionString:url,max:12});
 let store:RoomStore,runners:RunnerStore,governance:GovernanceStore,council:CouncilStore;
-let files:Record<string,string>,sha:string;
+let doc:string;
 beforeAll(()=>applyMigrations(pool));afterAll(()=>pool.end());
 beforeEach(async()=>{
  const owner=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Council scheduling fixture',$1) RETURNING id",[randomUUID()])).rows[0]!;
  store=new RoomStore(pool,owner.id);runners=new RunnerStore(store);council=new CouncilStore(store);
- files=Object.fromEntries(['charter.yaml','roles.yaml','policies.yaml','goals/next-release.yaml'].map(name=>[name,readFileSync(`examples/governance/${name}`,'utf8')]));sha='a'.repeat(40);
- governance=new GovernanceStore(store,()=>({read:async()=>({commit:sha,mergedBy:'17',pullRequest:8,files})}));
- files['charter.yaml']=files['charter.yaml']!.replace('0 6 * * *','0 0 * * *').replace('America/Toronto','UTC');
- await governance.configure(GovernanceSourceConfig.parse({provider:'github',repository:'example/project',branch:'main',workspace:'example-project',installationId:'12',approvedHumanIds:['17']}));await governance.reconcile();
+ doc=governanceDocument.replace('0 6 * * *','0 0 * * *').replace('America/Toronto','UTC');
+ governance=new GovernanceStore(store);await governance.save(doc,null);
 });
 async function setup(){
  const connection=await runners.create('Council scheduling connector');
@@ -62,7 +59,7 @@ it('builds counts and owner queues from persisted decisions and records catch-up
  const f=await setup();await council.start(f.input,randomUUID());const work=(await runners.claim(f.connection.runner.id,randomUUID())).work!;
  const base={goal:'next-release',statement:'Review the next iteration',rationale:'Synthetic evidence.',estimatedCostUsd:0,changesGovernance:false,dissent:[]};
  await runners.complete(f.connection.runner.id,CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'succeeded',text:'Recorded two decisions.',decisions:[{requestId:randomUUID(),decision:{...base,category:'planning'}},{requestId:randomUUID(),decision:{...base,category:'governance',changesGovernance:true}}]}));
- const digests=new DigestStore(store),first=(await digests.build())!;expect(first.pending).toBe(1);expect(first.decisions.recorded).toBe(1);expect(first.decisions.pending).toBe(1);expect(first.needsYou).toHaveLength(1);expect(first.governance.activated).toBe(1);expect(first.sessions.created).toBe(1);
+ const digests=new DigestStore(store),first=(await digests.build())!;expect(first.pending).toBe(1);expect(first.decisions.recorded).toBe(1);expect(first.decisions.pending).toBe(1);expect(first.needsYou).toHaveLength(1);expect(first.governance.revisions).toBe(1);expect(first.sessions.created).toBe(1);
  const later=(await digests.build(new Date(Date.now()+5*86400000)))!;expect(later.catchUp).toBe(true);expect(later.overdue).toBe(1);expect(later.decisions.recorded).toBe(0);expect(later.windowStart).toBe(first.cutoff);
  const other=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Other',$1) RETURNING id",[randomUUID()])).rows[0]!,foreign=new DigestStore(new RoomStore(pool,other.id));expect((await foreign.list()).items).toEqual([]);await expect(foreign.detail(first.id)).rejects.toMatchObject({code:'digest_not_found'});
  const app=createApp({store,ownerToken:'a'.repeat(64),ready:async()=>{}});expect((await app.request('/v1/governance/digests')).status).toBe(401);

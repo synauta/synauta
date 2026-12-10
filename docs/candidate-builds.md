@@ -45,7 +45,7 @@ and locations. Run `node scripts/install-candidate.mjs --help` for details.
 
 `pnpm next:deploy --env FILE` deploys the current commit to that trial server.
 To give the trial server settings the release Compose file does not set, such
-as `GOVERNANCE_APP_CONFIG_FILE`, put a Compose override in
+as `NOTIFICATION_CONFIG_FILE`, put a Compose override in
 `DIRECTORY/shared/local.override.yaml` on the trial host; every deployment
 includes it.
 

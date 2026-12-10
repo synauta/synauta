@@ -4,19 +4,16 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { boolean, check, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
-// Definitions are authoritative in Git; credentials never enter these tables.
-export const governanceSources = pgTable('governance_sources', {
+// The owner's governance rules: each save is an immutable, numbered revision.
+export const workspaceGovernance = pgTable('workspace_governance', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
-  config: jsonb('config').notNull(), generation: integer('generation').notNull().default(1), activeRevisionId: uuid('active_revision_id'),
-  checkedAt: timestamp('checked_at',{withTimezone:true}), lastError: text('last_error'), pollFence: uuid('poll_fence'),
-  pollAfter: timestamp('poll_after',{withTimezone:true}).defaultNow().notNull(), createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
-}, t => [uniqueIndex('governance_source_owner').on(t.ownerId)]);
+  activeRevisionId: uuid('active_revision_id'), createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+}, t => [uniqueIndex('workspace_governance_owner').on(t.ownerId)]);
 export const governanceRevisions = pgTable('governance_revisions', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
-  sourceId: uuid('source_id').notNull().references(() => governanceSources.id), generation: integer('generation').notNull(),
-  commitSha: text('commit_sha').notNull(), mergedBy: text('merged_by').notNull(), pullRequest: integer('pull_request').notNull(),
-  snapshot: jsonb('snapshot').notNull(), sourceConfig:jsonb('source_config'), activatedAt: timestamp('activated_at',{withTimezone:true}).defaultNow().notNull(),
-}, t => [uniqueIndex('governance_revision_commit').on(t.sourceId,t.generation,t.commitSha), check('governance_revision_sha',sql`${t.commitSha} ~ '^[a-f0-9]{40}$'`)]);
+  number: integer('number').notNull(), document: text('document').notNull(),
+  snapshot: jsonb('snapshot').notNull(), activatedAt: timestamp('activated_at',{withTimezone:true}).defaultNow().notNull(),
+}, t => [uniqueIndex('governance_revision_number').on(t.ownerId,t.number)]);
 export const governanceEvents = pgTable('governance_events', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   revisionId: uuid('revision_id').references(() => governanceRevisions.id), kind: text('kind').notNull(), detail: jsonb('detail').notNull(),
@@ -45,15 +42,10 @@ export const decisionQuestionResolutions = pgTable('decision_question_resolution
   decisionId:uuid('decision_id').primaryKey().references(()=>governanceDecisions.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
   reason:text('reason').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 });
-export const decisionProposalChecks = pgTable('decision_proposal_checks', {
-  decisionId:uuid('decision_id').primaryKey().references(()=>governanceDecisions.id), ownerId:uuid('owner_id').notNull().references(()=>owners.id),
-  evidence:jsonb('evidence'),error:text('error'),fence:uuid('fence'),checkedAt:timestamp('checked_at',{withTimezone:true}).defaultNow().notNull(),
-});
 export const decisionExports = pgTable('decision_exports', {
   decisionId:uuid('decision_id').primaryKey().references(()=>governanceDecisions.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
   markdown:text('markdown').notNull(),sha256:text('sha256').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
-  status:text('status').notNull().default('ready'),lastError:text('last_error'),destination:text('destination'),fence:uuid('fence'),reservedUntil:timestamp('reserved_until',{withTimezone:true}),
-},t=>[check('decision_export_status',sql`${t.status} IN ('ready','sending','sent','failed')`)]);
+});
 export const approvalRequests = pgTable('approval_requests', {
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
   roomId:uuid('room_id').notNull().references(()=>rooms.id),taskId:uuid('task_id').notNull().references(()=>tasks.id),rootTaskId:uuid('root_task_id').notNull().references(()=>tasks.id),

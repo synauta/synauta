@@ -318,7 +318,7 @@ export class RunnerStore {
   }
   async consumeApproval(id:string,runId:string,fence:number,approvalId:string,payloadHash:string) {
     return this.store.transaction(async client=>{
-      await client.query('SELECT owner_id FROM governance_sources WHERE owner_id=$1 FOR SHARE',[this.store.ownerId]);
+      await client.query('SELECT owner_id FROM workspace_governance WHERE owner_id=$1 FOR SHARE',[this.store.ownerId]);
       const hint=(await client.query<Row>('SELECT q.room_id FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND r.owner_id=$2',[runId,this.store.ownerId])).rows[0];
       if(!hint)throw new DomainError('stale_lease',409);
       await this.store.room(client,String(hint.room_id),true);

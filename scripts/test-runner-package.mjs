@@ -94,9 +94,6 @@ try {
   }
   assert.match(await readFile(join(installed, 'SOURCE.md'), 'utf8'), /Source revision: [a-f0-9]{40}/);
   const cli = join(prefix, 'bin', 'synauta');
-  const governance = JSON.parse(await run(cli, ['governance','validate',resolve('examples/governance')], {cwd:root,env:{...process.env,SYNAUTA_OWNER_TOKEN_FILE:join(root,'missing-token')}}));
-  assert.deepEqual(governance,{valid:true,workspace:'example-project',goals:1});
-  await assert.rejects(run(cli,['governance','validate',join(root,'missing-governance')],{cwd:root}));
   assert.equal(
     await run(cli, ['--version'], { cwd: root }),
     version + '\n',
