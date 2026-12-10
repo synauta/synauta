@@ -16,27 +16,45 @@ export const agentConfigSchema = z.strictObject({
 });
 const schema = z.strictObject({connectionFile: z.string().min(1), agents: z.array(agentConfigSchema).min(1).max(32)});
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
-export type AcpConfig = {connection: Config; agents: AgentConfig[]};
+/** A configured agent left offline because a local folder it needs is missing. */
+export type UnavailableAgent = {instanceId: string; path: string; reason: 'working_directory_missing' | 'repository_checkout_missing'};
+export type AcpConfig = {connection: Config; agents: AgentConfig[]; unavailable?: UnavailableAgent[]};
+const isDirectory = (path: string) => {try {return lstatSync(path).isDirectory();} catch {return false;}};
 export function loadAcpConfig(file: string): AcpConfig {
+  let result: AcpConfig;
   try {
     const config = schema.parse(JSON.parse(readSecret(file)));
     const connection = loadConfig(resolve(dirname(file), config.connectionFile));
     const ids = config.agents.map(item => item.instanceId);
     if (new Set(ids).size !== ids.length || ids.length !== connection.instances.length || connection.instances.some(i => !ids.includes(i.id))) throw new Error();
     for (const item of config.agents) {
-      if ([item.command, item.cwd, ...item.args].some(value => value.includes('\0')) ||
-          !isAbsolute(item.cwd) || !lstatSync(item.cwd).isDirectory() ||
+      if ([item.command, item.cwd, ...item.args].some(value => value.includes('\0')) || !isAbsolute(item.cwd) ||
+          (item.repositoryBindings ?? []).some(binding => !isAbsolute(binding.cwd) || binding.cwd.includes('\0')) ||
           item.harness && (!isAbsolute(item.harness.executable) || item.harness.executable.includes('\0'))) throw new Error();
       // Only the local operator chooses executable, arguments and working directory.
       // Room messages and server responses cannot change these or inject environment.
     }
+    // A moved or deleted folder takes only its own agent offline. The agent is
+    // neither started nor advertised, so it cannot receive work or run elsewhere.
+    const unavailable: UnavailableAgent[] = [];
+    const agents = config.agents.filter(agent => {
+      if (!isDirectory(agent.cwd)) {unavailable.push({instanceId: agent.instanceId, path: agent.cwd, reason: 'working_directory_missing'}); return false;}
+      const missing = (agent.repositoryBindings ?? []).find(binding => !isDirectory(binding.cwd));
+      if (missing) {unavailable.push({instanceId: agent.instanceId, path: missing.cwd, reason: 'repository_checkout_missing'}); return false;}
+      return true;
+    });
     const paths=new Map<string,string>();
-    for(const agent of config.agents)for(const binding of agent.repositoryBindings??[]){
-      if(!isAbsolute(binding.cwd)||!lstatSync(binding.cwd).isDirectory())throw new Error();
+    for(const agent of agents)for(const binding of agent.repositoryBindings??[]){
       const path=realpathSync(binding.cwd), prior=paths.get(path);
       if(prior&&prior!==binding.id)throw new Error();
       paths.set(path,binding.id);
     }
-    return {connection, agents: config.agents};
+    const available = new Set(agents.map(agent => agent.instanceId));
+    result = {connection: {...connection, instances: connection.instances.filter(i => available.has(i.id))}, agents, ...unavailable.length ? {unavailable} : {}};
   } catch { throw new Error('Invalid ACP connection configuration'); }
+  if (!result.agents.length) throw new Error(`No configured agent can start. ${describeUnavailable(result.unavailable ?? [])}`);
+  return result;
+}
+export function describeUnavailable(items: UnavailableAgent[]) {
+  return items.map(item => `Agent ${item.instanceId} is offline: ${item.reason === 'working_directory_missing' ? 'its working directory' : 'its repository checkout'} ${item.path} no longer exists. Move it back, or update the path in this connection's acp.json and restart.`).join(' ');
 }

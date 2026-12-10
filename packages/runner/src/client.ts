@@ -2,6 +2,7 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { readFile, writeFile, mkdir, rename, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { userPaths } from './home.js';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   ClaimResponse,
@@ -20,16 +21,28 @@ import {
 } from '@synauta/contracts';
 import type { z } from 'zod';
 import type { Config } from './config.js';
-import {hostname, homedir} from 'node:os';
+import {hostname} from 'node:os';
 import {UpdateChecker} from '@synauta/contracts/updates';
 import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
 export class ProtocolError extends Error {
-  constructor(readonly status: number, message='Runner request rejected', readonly unsupported=false) {
+  constructor(readonly status: number, message='Runner request rejected', readonly unsupported=false, readonly code?: string) {
     super(message);
   }
+}
+/** Explains to the local operator why the connector is not online. */
+export function connectionProblem(error: unknown, config: Pick<Config,'server'|'credentialFile'>) {
+  if (error instanceof ProtocolError) {
+    if (error.unsupported) return error.message;
+    if (error.status === 401) return `Synauta rejected this connector's credential (${config.credentialFile}). If the runner credential was rotated or revoked in Agents & connections, save the new credential to that file with mode 600; the connector reconnects without a restart. Otherwise pair this connection again. Retrying.`;
+    if (error.status === 403) return `Synauta did not authorize an agent in this connection${error.code ? ` (${error.code})` : ''}. Check that each agent is still enabled for this runner in Agents & connections. Retrying.`;
+    if (error.code === 'repository_mapping_busy') return 'Repository checkouts changed while this runner has active work. Registration resumes after that work finishes. Retrying.';
+    return `Synauta rejected the connection (HTTP ${error.status}${error.code ? `, ${error.code}` : ''}). Retrying.`;
+  }
+  if (error instanceof Error && (error.name === 'TypeError' || error.name === 'TimeoutError' || error.name === 'AbortError')) return `Cannot reach ${config.server} (${error.message}). Retrying.`;
+  return `Connection failed: ${error instanceof Error ? error.message : String(error)}. Retrying.`;
 }
 export type AdapterResult = {
   text: string;
@@ -64,7 +77,7 @@ export class RunnerClient {
   private runnerId = '';
   private reportsSoftware = false;
   private software = RunnerSoftware.parse({version:BUILD_INFO.version,commit:BUILD_INFO.commit,buildTime:BUILD_INFO.buildTime,host:hostname().slice(0,253),protocol:RUNNER_POLICY.protocol,installMethod:currentInstallMethod()});
-  private readonly updates = new UpdateChecker(join(process.env.SYNAUTA_UPDATE_CACHE_DIR ?? join(homedir(),'.cache','synauta'),'npm.json'),'npm');
+  private readonly updates = new UpdateChecker(join(userPaths().cache,'npm.json'),'npm');
   private nextUpdateCheck = 0;
   private async updateNotice() {
     if(Date.now()<this.nextUpdateCheck)return;
@@ -162,7 +175,7 @@ export class RunnerClient {
         const minimum=SoftwareVersion.safeParse(error.minimumVersion),protocol=ProtocolRange.safeParse(error.protocol);
         throw new ProtocolError(409,`This server requires Synauta ${minimum.success?minimum.data:'a newer version'} and runner protocol ${protocol.success?'v'+protocol.data.min+'–v'+protocol.data.max:'supported by this server'}. Upgrade: ${upgradeCommand(currentInstallMethod())}. Restart the connector afterward.`,true);
       }
-      throw new ProtocolError(response.status);
+      throw new ProtocolError(response.status,'Runner request rejected',false,typeof error?.error==='string'?error.error.slice(0,100):undefined);
     }
     return response.json() as Promise<unknown>;
   }
@@ -430,10 +443,22 @@ export class RunnerClient {
     await mkdir(this.config.stateDirectory,{recursive:true,mode:0o700});
     const file=join(this.config.stateDirectory,'activity.json');await writeFile(file+'.tmp',JSON.stringify({status,pid:process.pid,version:BUILD_INFO.version,request,at:new Date().toISOString()}),{mode:0o600});await rename(file+'.tmp',file);
   }
+  private reported='';
+  private problem(error:unknown){
+    const message=connectionProblem(error,this.config);
+    if(message!==this.reported){console.error(message);this.reported=message;}
+  }
+  private connected(){if(this.reported){console.error('Connected to Synauta.');this.reported='';}}
   async run() {
-    while(!this.stopping){
-      try{await this.register();break;}
-      catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}if(!this.stopping)await new Promise(resolve=>setTimeout(resolve,2000));}
+    for(let failures=0;!this.stopping;failures++){
+      try{await this.register();this.connected();break;}
+      catch(error){
+        if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}
+        if(this.stopping)break;
+        this.problem(error);
+        // Keep retrying: a restored credential or network recovers without a restart.
+        await new Promise(resolve=>setTimeout(resolve,Math.min(2000*2**Math.min(failures,4),30000)));
+      }
     }
     if(this.stopping)return;
     await this.recover();
@@ -447,11 +472,13 @@ export class RunnerClient {
           await activity('running');
           if(this.concurrent&&this.capacitySignature!==this.advertisedConcurrency())await this.register();
           await this.request('/v1/runners/'+this.runnerId+'/heartbeat',{runnerId:this.runnerId,leases:[],...(this.reportsSoftware?{software:this.software}:{})},this.lifecycle.signal);
+          this.connected();
           void this.updateNotice();
           if(!this.stopping)await this.once(20);
         }catch(error){
           if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}
           if(this.stopping)break;
+          this.problem(error);
           await new Promise(resolve=>setTimeout(resolve,2000));
         }
       }

@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {randomUUID, createHash} from 'node:crypto';
 import {ActionApprovalRequest, canonicalActionJson, ModelView, RoomLimits, type RemoteWork} from '@synauta/contracts';
 import {AcpExecutor} from '../dist/adapter.js';
-import {loadAcpConfig, type AcpConfig} from '../dist/config.js';
+import {describeUnavailable, loadAcpConfig, type AcpConfig} from '../dist/config.js';
 import type {PermissionHandler} from '../src/permissions.js';
 import {serializePermissions} from '../src/permissions.js';
 import {RoomTools} from '../src/room-tools.js';
@@ -112,6 +112,28 @@ it('accepts only local operator commands and rejects model, credential and envir
     await writeFile(file,JSON.stringify({...input,agents:[{...config.agents[0],...forbidden}]}));
     expect(()=>loadAcpConfig(file)).toThrow('Invalid ACP connection configuration');
   }
+});
+
+it('takes only the agent whose folder moved offline and names the missing path',async()=>{
+  const second=randomUUID(),moved=join(root,'moved-away'),checkout=join(root,'checkout');await mkdir(checkout);
+  const connection=join(root,'connection.json');
+  await writeFile(connection,JSON.stringify({...config.connection,instances:[{id:instance.id},{id:second}]}),{mode:0o600});
+  const file=join(root,'acp.json');
+  const agent=(id:string,cwd:string,extra={})=>({instanceId:id,command:process.execPath,args:[],cwd,...extra});
+  await writeFile(file,JSON.stringify({connectionFile:connection,agents:[agent(instance.id,root),agent(second,moved)]}),{mode:0o600});
+  const loaded=loadAcpConfig(file);
+  expect(loaded.agents.map(a=>a.instanceId)).toEqual([instance.id]);
+  expect(loaded.connection.instances).toEqual([{id:instance.id}]);
+  expect(loaded.unavailable).toEqual([{instanceId:second,path:moved,reason:'working_directory_missing'}]);
+  expect(describeUnavailable(loaded.unavailable!)).toContain(moved);
+  // A missing repository checkout also takes that agent offline instead of dropping only the binding.
+  await writeFile(file,JSON.stringify({connectionFile:connection,agents:[agent(instance.id,root,{repositoryBindings:[{id:randomUUID(),name:'Checkout',cwd:checkout}]}),agent(second,root,{repositoryBindings:[{id:randomUUID(),name:'Gone',cwd:moved}]})]}),{mode:0o600});
+  expect(loadAcpConfig(file).unavailable).toEqual([{instanceId:second,path:moved,reason:'repository_checkout_missing'}]);
+  await writeFile(file,JSON.stringify({connectionFile:connection,agents:[agent(instance.id,moved),agent(second,moved)]}),{mode:0o600});
+  expect(()=>loadAcpConfig(file)).toThrow(/No configured agent can start.*moved-away/);
+  // Relative paths remain invalid configuration rather than an offline agent.
+  await writeFile(file,JSON.stringify({connectionFile:connection,agents:[agent(instance.id,root),agent(second,'relative/folder')]}),{mode:0o600});
+  expect(()=>loadAcpConfig(file)).toThrow('Invalid ACP connection configuration');
 });
 
 it('identifies the queued trigger even when a later human message is already in room history',async()=>{
