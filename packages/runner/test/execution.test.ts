@@ -39,9 +39,8 @@ it.each(['run_timeout','chain_duration_limit','task_family_duration_limit','runn
 it('sends a paused partial reply without waiting for the next chunk',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'synauta-delta-')),credential=join(directory,'credential');
   await writeFile(credential,'a'.repeat(64),{mode:0o600});
-  // Yield to real I/O between fake ticks so the client's file access completes on slow machines.
-  const realImmediate=globalThis.setImmediate;
-  vi.useFakeTimers();
+  // Real timers: the paused draft must go out on the client's own short flush
+  // timer, and its journal writes are real file I/O that can be slow on CI.
   try {
     const capabilities={imageInput:false,fileInput:false,fileOutput:false,tools:false,nativeSessions:false,streaming:true,cancellation:true,usage:false,readOnlyEnforced:false};
     const id=randomUUID();
@@ -58,17 +57,10 @@ it('sends a paused partial reply without waiting for the next chunk',async()=>{
       throw new Error('Unexpected test request '+path);
     };
     const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:credential,stateDirectory:directory,instances:[]},executor,fetcher);
-    let done=false;const run=client.once().finally(()=>{done=true;});
-    const tick=async(until:()=>boolean)=>{
-      const started=performance.now();let advanced=0;
-      while(!until()&&performance.now()-started<10000){
-        await new Promise<void>(resolve=>realImmediate(()=>resolve()));
-        if(advanced<2000){await vi.advanceTimersByTimeAsync(10);advanced+=10;}
-      }
-    };
-    await tick(()=>deltas.join('')==='Half a sentence');
-    expect(deltas.join('')).toBe('Half a sentence');
-    release();await tick(()=>done);await run;
+    const run=client.once();
+    // The agent is still paused, so only the flush timer can deliver this text.
+    await vi.waitFor(()=>expect(deltas.join('')).toBe('Half a sentence'),{timeout:15000,interval:20});
+    release();await run;
     expect(deltas.join('')).toBe('Half a sentence.');
-  }finally{vi.useRealTimers();await rm(directory,{recursive:true,force:true});}
-});
+  }finally{await rm(directory,{recursive:true,force:true});}
+},30000);
