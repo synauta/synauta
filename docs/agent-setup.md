@@ -36,7 +36,7 @@ Install and sign in to your agent through its usual tools. An ACP entry point mu
 3. Select Codex, Claude Code, Hermes or a custom ACP program. The wizard suggests installed executables. Confirm the existing harness executable, ACP entry point, optional arguments, working directory and display name. You can select several agents in one connection. Commands and directories stay local.
 4. Check the local summary and continue. The wizard saves a private recovery file before sending the proposal and prints a resume command.
 5. Open the printed approval URL in your signed-in Synauta browser. Compare the fingerprint and selected agents with your terminal, then approve. A code alone cannot authorize a connection.
-6. Finish in the terminal. The wizard checks ACP initialization. You may choose a short real reply check for each agent; this uses its existing account and billing. Initialization alone does not prove login or response capability.
+6. Finish in the terminal. The wizard checks ACP initialization. Initialization alone does not prove login or response capability: mention the agent in a room to check that it replies.
 7. Choose whether the connection runs in the background (the default on macOS and Linux with the published package) or in this terminal. A background connection survives closing the terminal and restarting; keep it in the terminal if your agent asks for permission there. Return to the Room, choose a registered agent and select **Add to room**. Send a question using its mention handle. Add the other agents the same way.
 
 The wizard writes mode-0600 files inside a mode-0700 connection directory under `~/.local/share/synauta/connections/`. These include only Synauta's own connection credential and local command/configuration references, not imported agent credentials. Keep them outside public repositories. The web server stores the credential hash, connection identity and registrations. It never supplies executable paths, arguments or working directories.
@@ -84,7 +84,7 @@ In the Synauta wizard:
 3. Enter an existing profile name if you use one. Leave it blank to follow Hermes' own current profile selection. Explicit `--profile` selects that profile for this invocation without changing Hermes' sticky default. See [Hermes CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands).
 4. Accept the generated arguments: `["acp"]`, or `["--profile","marketing","acp"]`. Advanced custom arguments remain local.
 5. Choose the working directory and a display name such as `Marketing Hermes`. The display name is only a label. Select **yes** when asked to add another agent if needed.
-6. Review and approve the pairing fingerprint in the browser, then choose the optional real reply check in the terminal. Keep the connector running.
+6. Review and approve the pairing fingerprint in the browser. Keep the connector running.
 7. Add the registered Hermes participant to a room and address its handle.
 
 Shell aliases/functions are not executable paths. Select the real installed command with the appropriate existing profile arguments, or an existing executable wrapper. Synauta does not enumerate private agent configurations or infer accounts from display names.
@@ -94,7 +94,7 @@ Shell aliases/functions are not executable paths. Select the real installed comm
 The preset and synthetic tests are implementation evidence. On 2026-12-02 the owner reported successful Hermes connection and accepted the v0.1 release scope; see the [release record](verification/v0.1.0-release.md). That report does not claim every reply/collaboration check below was completed. For a fuller compatibility check with your own Hermes:
 
 - Hermes appears by its chosen name and type in browser pairing approval.
-- A real reply check succeeds, and a room message receives a reply from the intended Hermes configuration.
+- A room message receives a reply from the intended Hermes configuration.
 - Hermes can discuss the same work with an existing Codex or Claude participant, including a bounded invitation in a collaborative room.
 - Any permissions remain under the agent's normal policy; Synauta does not grant additional permissions. Stop and disconnect behave as documented.
 - Reconnect using the printed connection command and confirm the registration still works.

@@ -7,7 +7,7 @@ import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
-import { AgentKind, PairingClaim, PairingClaimed, PairingCode, PairingPolled, RoomLimits, ModelView, type PairingAgentInput, type RemoteWork } from '@synauta/contracts';
+import { AgentKind, PairingClaim, PairingClaimed, PairingCode, PairingPolled, type PairingAgentInput } from '@synauta/contracts';
 import { userPaths, computerName } from '@synauta/runner';
 import { agentConfigSchema, loadAcpConfig, type AgentConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
@@ -140,21 +140,14 @@ export async function pollSetup(directory: string, fetcher: typeof fetch = fetch
   if (loadAcpConfig(file).unavailable?.length) throw new Error('A selected working directory is missing. Choose an existing folder and resume setup.');
   return {status:result.status,file};
 }
-export async function checkSetup(file: string, replyTest: boolean) {
+export async function checkSetup(file: string) {
   const config = loadAcpConfig(file); const executor = new AcpExecutor(config,terminalPermission);
   const cancelled = new AbortController();
   const stop = () => {cancelled.abort();void executor.close();};
   process.once('SIGINT',stop);process.once('SIGTERM',stop);process.once('SIGHUP',stop);
   try {
-    await executor.start(); console.info('ACP handshake succeeded. Agent login and replies are checked separately.');
+    await executor.start(); console.info('ACP handshake succeeded. Mention your agent in a room to check its replies.');
     if(cancelled.signal.aborted)throw new Error('Connection check cancelled. Use the saved reconnect command when ready.');
-    if (replyTest) for (const agent of config.agents) {
-      const caps = executor.capabilities(agent.instanceId), messageId = randomUUID();
-      const work: RemoteWork = {lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+120000).toISOString()},instance:ModelView.parse({id:agent.instanceId,name:'Connection check',kind:'agent',adapter:'external-agent',providerRef:'external',model:'user-owned',executionTarget:'runner:'+randomUUID(),enabled:true}),capabilities:caps,roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:false,deadlineAt:new Date(Date.now()+120000).toISOString(),limits:RoomLimits.parse({}),context:{participants:['agent'],fromSeq:1,uptoSeq:1,triggerMessageId:messageId,roomTitle:'Connection check',messages:[{id:messageId,seq:1,author:'Owner',body:'Reply with "Synauta connection ready". Do not use tools or change files.',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
-      const result = await executor.execute(work,AbortSignal.any([cancelled.signal,AbortSignal.timeout(120000)]),async () => {},async () => {throw new Error('No files are part of a connection check.');});
-      if (!result.text.trim()) throw new Error('Reply check failed. Check the selected agent\'s normal login and terminal permissions.');
-      console.info('Real reply check succeeded for one selected agent.');
-    }
   } finally { await executor.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop); }
 }
 export async function setupAcp(options: {server?: string; code?: string; resume?: string}) {
@@ -179,8 +172,7 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
       } while (agents.length < 16 && (await ask('Add another existing agent? yes/no','no')).toLowerCase() === 'yes');
       const deviceName = await ask('Connection name',computerName());
       for(const agent of agents)console.info(JSON.stringify({name:agent.name,kind:agent.kind,command:agent.config.command,args:agent.config.args,cwd:agent.config.cwd,harness:agent.config.harness},null,2));
-      console.info('Selected local programs will run in the chosen directories with their normal tools, permissions, accounts and billing. Synauta stores only its own connection credential.');
-      if ((await ask('Continue with these selections? yes/no','no')).toLowerCase() !== 'yes') throw new Error('Setup cancelled before pairing.');
+      console.info('Selected local programs will run in the chosen directories with their normal tools, permissions, accounts and billing. Synauta stores only its own connection credential. Press Ctrl+C now to stop.');
       directory = await startSetup(server,code,deviceName,agents,join(userPaths().data,'connections'));
     }
     console.info('Resume if interrupted: synauta acp setup --resume '+quoteArgument(directory));
@@ -198,9 +190,8 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
     }
     if (!file) throw new Error('Approval wait expired. Resume to recover a completed approval, or create a new pairing.');
     console.info('Connection saved. Reconnect with: synauta acp connect --config '+quoteArgument(file));
-    const replyTest = (await ask('Send one short real reply check per agent? Uses their existing accounts and billing. yes/no','no')).toLowerCase() === 'yes';
     prompting=false;terminal.close();
-    await checkSetup(file,replyTest);
+    await checkSetup(file);
     if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved reconnect command when ready.');
     return file;
   } finally {prompting=false;terminal.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop);}

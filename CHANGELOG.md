@@ -15,7 +15,9 @@
 - Keep browser sign-ins for 30 days from last use (at most 90) across restarts
   and deployments. Changing the owner key still ends them.
 - Offer at the end of `synauta acp setup` to run the connection as a background
-  service, so it survives closing the terminal and restarts.
+  service, so it survives closing the terminal and restarts. Setup no longer asks
+  to confirm the selections again or to send a paid reply check; mention the
+  agent in a room instead.
 - Optionally link a Contitext account, choose a default project for new rooms and
   a project per room. Rooms show the project's latest handoff, and agents are
   told the project to use with their own Contitext connections.

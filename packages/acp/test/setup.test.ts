@@ -89,7 +89,7 @@ it.each(['SIGTERM','SIGHUP'] as const)('cleans up detached ACP children on %s du
   await writeFile(join(root,'connection.json'),JSON.stringify({server:'http://127.0.0.1',credentialFile:'credential',stateDirectory:'state',instances:[{id}]}),{mode:0o600});
   await writeFile(config,JSON.stringify({connectionFile:'connection.json',agents:[{instanceId:id,command:process.execPath,args:[fileURLToPath(new URL('./fixture.mjs',import.meta.url)),events,'--delay-initialize'],cwd:root}]}),{mode:0o600});
   const moduleUrl=new URL('../dist/setup.js',import.meta.url).href;
-  const child=spawn(process.execPath,['--input-type=module','-e',`import {checkSetup} from ${JSON.stringify(moduleUrl)}; try {await checkSetup(${JSON.stringify(config)},false);} catch {process.exitCode=1;}`],{stdio:'ignore'});
+  const child=spawn(process.execPath,['--input-type=module','-e',`import {checkSetup} from ${JSON.stringify(moduleUrl)}; try {await checkSetup(${JSON.stringify(config)});} catch {process.exitCode=1;}`],{stdio:'ignore'});
   let pid=0;
   try {
     await expect.poll(async()=>{try{const first=JSON.parse((await readFile(events,'utf8')).trim().split('\n')[0]!);pid=Number(first.pid);return first.type;}catch{return '';}}).toBe('initialize');
