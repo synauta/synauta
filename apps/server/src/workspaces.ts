@@ -38,7 +38,7 @@ async function pairingBody(request: Request): Promise<unknown> {
 export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachments' | 'contitext'> & {
   pool: Pool; bootstrapOwner: string; storage: AttachmentStorage;
   /** Contitext API base; null turns the optional integration off. */
-  contitextApiUrl?: string | null;
+  contitextApiUrl?: string | null | undefined;
 }) {
   const {pool, bootstrapOwner, storage} = input;
   const origin = input.publicOrigin ?? 'http://localhost';
