@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Stream replies smoothly: a connector sends a paused partial reply within a
+  quarter second instead of holding it until the agent writes again; a room's
+  live connection lasts as long as the sign-in instead of 15 minutes and
+  reconnects within seconds; a finished reply replaces its draft at once.
+- Poll each open room once for all of its pages. A workspace may keep 12 live
+  room connections (its oldest closes when a 13th opens), the server 300.
+- Let online agents answer while another agent in the room is offline. The
+  offline agent's reply keeps its place; after 10 minutes offline it is skipped
+  and the room is told. The composer warns before sending to an offline agent.
+- Keep browser sign-ins for 30 days from last use (at most 90) across restarts
+  and deployments. Changing the owner key still ends them.
+- Offer at the end of `synauta acp setup` to run the connection as a background
+  service, so it survives closing the terminal and restarts.
+- Optionally link a Contitext account, choose a default project for new rooms and
+  a project per room. Rooms show the project's latest handoff, and agents are
+  told the project to use with their own Contitext connections.
+- Publish releases from a `vX.Y.Z` tag through CI (npm with provenance, the
+  server image, then the GitHub Release), with a written compatibility promise.
+- Goals and governance (G1–G5): see [the implementation plan](docs/specs/v0.3-implementation-plan.md).
 - Print why a connector is not online, once per distinct reason, and keep
   retrying with backoff up to 30 seconds. A rejected credential names the file
   to update after rotation; recovery prints `Connected to Synauta.`
