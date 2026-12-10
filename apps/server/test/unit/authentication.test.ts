@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.js';
-import { BrowserAuth } from '../../src/browser-auth.js';
+import { BrowserAuth, type SessionPersistence, type StoredSession } from '../../src/browser-auth.js';
 const origin = 'https://rooms.example.invalid';
 const token = 'a'.repeat(64);
 const cookie = (r: Response, name?: string) => r.headers.getSetCookie().filter(c => !name || c.startsWith(name + '=')).map(c => c.split(';')[0]).join('; ');
@@ -47,19 +47,43 @@ describe('GitHub OAuth owner boundary', () => {
     expect((await app.request('/v1/status', {headers: {authorization: `Bearer ${token}`}})).status).toBe(200);
   });
 });
-it('renews only with CSRF, revokes on logout/restart, and never extends the eight-hour deadline', () => {
+it('renews only with CSRF, slides a 30-day sign-in up to 90 days, and revokes on logout', async () => {
   const auth = new BrowserAuth(token, origin); const login = auth.issue();
   const request = new Request(origin, {headers: {cookie: login.cookie, origin, 'x-synauta-csrf': login.session.csrf}});
-  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60000);
+  const start = Date.now(), day = 24 * 60 * 60 * 1000;
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start + 16 * 60000);
   try {
-    expect(auth.session(request)).toBeNull(); expect(auth.refresh(new Request(origin, {headers: {cookie: login.cookie}}))).toBeNull();
-    expect(auth.refresh(request)).not.toBeNull(); expect(auth.session(request)).not.toBeNull();
+    expect(auth.session(request)).toBeNull(); expect(await auth.refresh(new Request(origin, {headers: {cookie: login.cookie}}))).toBeNull();
+    expect(await auth.refresh(request)).not.toBeNull(); expect(auth.session(request)).not.toBeNull();
+    // Without persistence a new process does not know the sign-in.
     expect(new BrowserAuth(token, origin).session(request)).toBeNull();
-    clock.mockReturnValue(login.session.refreshExp + 1); expect(auth.refresh(request)).toBeNull();
+    // Used every 20 days, the sign-in stays valid until its 90-day limit.
+    for (const at of [20, 40, 60, 80]) { clock.mockReturnValue(start + at * day); expect(await auth.refresh(request)).not.toBeNull(); }
+    clock.mockReturnValue(start + 90 * day + 1); expect(await auth.refresh(request)).toBeNull();
   } finally { clock.mockRestore(); }
+  const idle = auth.issue(), idleRequest = new Request(origin, {headers: {cookie: idle.cookie, origin, 'x-synauta-csrf': idle.session.csrf}});
+  const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 24 * 60 * 60 * 1000);
+  try { expect(await auth.refresh(idleRequest)).toBeNull(); } finally { later.mockRestore(); }
   const again = auth.issue(); const req = new Request(origin, {headers: {cookie: again.cookie}}); auth.logout(req); expect(auth.session(req, true)).toBeNull();
 });
 
+it('restores saved sign-ins after a restart and ends one removed from storage', async () => {
+  const saved = new Map<string, StoredSession>();
+  const persistence: SessionPersistence = {load: async () => [...saved.values()], save: async s => { saved.set(s.id, s); }, remove: async id => { saved.delete(id); }, exists: async id => saved.has(id)};
+  const first = new BrowserAuth(token, origin); await first.attach(persistence);
+  const login = first.issue('owner-a'); await Promise.resolve();
+  expect(login.cookie).toContain('Max-Age=2592000');
+  expect([...saved.values()][0]).not.toHaveProperty('exp'); expect(JSON.stringify([...saved.values()])).not.toContain(login.cookie.split(';')[0]!.split('=')[1]);
+  const request = new Request(origin, {headers: {cookie: login.cookie, origin, 'x-synauta-csrf': login.session.csrf}});
+  const restarted = new BrowserAuth(token, origin); await restarted.attach(persistence);
+  // A restored sign-in must renew (checked against storage) before use.
+  expect(restarted.session(request)).toBeNull();
+  const renewed = await restarted.refresh(request);
+  expect(renewed?.session.ownerId).toBe('owner-a'); expect(renewed?.cookie).toContain('Max-Age='); expect(restarted.session(request)).not.toBeNull();
+  saved.clear();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16 * 60000);
+  try { expect(await restarted.refresh(request)).toBeNull(); expect(restarted.session(request, true)).toBeNull(); } finally { clock.mockRestore(); }
+});
 
 it('removes passkey endpoints and advertises only configured login methods', async () => {
   const app = createApp({ownerToken: token, publicOrigin: origin, ready: async () => {}, loginConfig: {ownerKeyLogin: true}});

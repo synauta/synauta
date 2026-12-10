@@ -77,6 +77,16 @@ export const goalProgress = pgTable('goal_progress', {
 },t=>[uniqueIndex('goal_progress_decision').on(t.decisionId),index('goal_progress_owner').on(t.ownerId,t.createdAt),check('goal_progress_status',sql`${t.status} IN ('on_track','at_risk','blocked','done')`)]);
 
 // Authentication identity is a non-secret subject reference, never a bearer token.
+/** Browser sign-ins; `id` is the SHA-256 of the cookie value. */
+export const browserSessions = pgTable('browser_sessions', {
+  id: text('id').primaryKey(),
+  ownerId: uuid('owner_id').references(() => owners.id, {onDelete: 'cascade'}),
+  csrf: text('csrf').notNull(),
+  /** Changes when the owner key changes, which ends every saved sign-in. */
+  keyTag: text('key_tag').notNull(),
+  authenticatedAt: timestamp('authenticated_at', {withTimezone: true}).notNull(),
+  expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(),
+}, t => [index('browser_sessions_expiry').on(t.expiresAt)]);
 export const owners = pgTable('owners', {
   id: uuid('id').defaultRandom().primaryKey(),
   displayName: text('display_name').notNull(),

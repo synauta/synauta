@@ -97,6 +97,18 @@ export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachme
     }
   });
   return {app, auth,
+    /** Restore browser sign-ins saved before a restart. */
+    async restoreSessions() {
+      await pool.query('DELETE FROM browser_sessions WHERE expires_at<=now() OR key_tag<>$1', [auth.keyTag]);
+      await auth.attach({
+        load: async () => (await pool.query<{id: string; owner_id: string | null; csrf: string; authenticated_at: Date; expires_at: Date}>('SELECT * FROM browser_sessions WHERE expires_at>now() ORDER BY expires_at DESC LIMIT 5000')).rows
+          .map(row => ({id: row.id, csrf: row.csrf, authenticatedAt: row.authenticated_at.getTime(), refreshExp: row.expires_at.getTime(), ...(row.owner_id ? {ownerId: row.owner_id} : {})})),
+        save: async session => { await pool.query(`INSERT INTO browser_sessions(id,owner_id,csrf,authenticated_at,expires_at,key_tag) VALUES ($1,$2,$3,$4,$5,$6)
+          ON CONFLICT (id) DO UPDATE SET expires_at=EXCLUDED.expires_at`, [session.id, session.ownerId ?? null, session.csrf, new Date(session.authenticatedAt), new Date(session.refreshExp), auth.keyTag]); },
+        remove: async id => { await pool.query('DELETE FROM browser_sessions WHERE id=$1', [id]); },
+        exists: async id => Boolean((await pool.query('SELECT 1 FROM browser_sessions WHERE id=$1 AND expires_at>now()', [id])).rowCount),
+      });
+    },
     async recover() {
       for (const row of (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows) {
         await new AttachmentService(pool, row.id, storage).recover();

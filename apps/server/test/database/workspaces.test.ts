@@ -108,3 +108,20 @@ it('maintains every durable owner after restart without requiring an open browse
   await workspaces.maintain();
   for (const {store, id} of rooms) expect((await store.tasks.list(id, 'tasks', {limit: 10})).items).toHaveLength(1);
 });
+
+it('keeps browser sign-ins across a restart and ends them when the owner key changes', async () => {
+  await workspaces.restoreSessions();
+  const login = workspaces.auth.issue(second);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const stored = (await pool.query('SELECT * FROM browser_sessions WHERE owner_id=$1', [second])).rows;
+  expect(stored).toHaveLength(1); expect(JSON.stringify(stored)).not.toContain(login.cookie.split(';')[0]!.split('=')[1]);
+  const request = () => new Request(`${origin}/auth/refresh`, {method: 'POST', headers: {cookie: login.cookie.split(';')[0]!, origin, 'x-synauta-csrf': login.session.csrf}});
+  const restarted = createWorkspaces({pool, bootstrapOwner: first, storage, ownerToken, publicOrigin: origin, ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
+  await restarted.restoreSessions();
+  const renewed = await restarted.app.request(request());
+  expect(renewed.status).toBe(200); expect(renewed.headers.get('set-cookie')).toContain('Max-Age=');
+  const rotated = createWorkspaces({pool, bootstrapOwner: first, storage, ownerToken: 'b'.repeat(64), publicOrigin: origin, ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
+  await rotated.restoreSessions();
+  expect((await rotated.app.request(request())).status).toBe(401);
+  expect((await pool.query('SELECT 1 FROM browser_sessions WHERE owner_id=$1', [second])).rowCount).toBe(0);
+});

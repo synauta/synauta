@@ -29,7 +29,7 @@ The helper creates ignored local secret files and preserves existing credentials
 
 `docker compose down` stops services and retains the database volume. Starting again reapplies migrations safely. `docker compose down --volumes` **deletes the local database**; use it only for a disposable test deployment. Changing a generated database password does not rotate the password in an existing volume.
 
-Open **http://127.0.0.1:18790** and sign in with the owner access key from `.local/secrets/owner-token`. Browser sessions use an eight-hour HttpOnly cookie; API clients can still use bearer authentication. See the [Web quickstart](docs/web-rooms.md) for login, controls and custom ports. Remote browser access requires HTTPS and the matching `PUBLIC_ORIGIN`.
+Open **http://127.0.0.1:18790** and sign in with the owner access key from `.local/secrets/owner-token`. Browser sign-ins use an HttpOnly cookie that lasts 30 days from last use (at most 90 days) and survive server restarts; API clients can still use bearer authentication. See the [Web quickstart](docs/web-rooms.md) for login, controls and custom ports. Remote browser access requires HTTPS and the matching `PUBLIC_ORIGIN`.
 
 ## Try a conversation
 
