@@ -7,6 +7,11 @@ import {allTargetsOnlineSql,allTargetsAcceptingSql} from './task-store.js';
 type Row=Record<string,unknown>;
 type Candidate={roomId:string;id:string;kind:'run'|'task';runnerId:string;instanceId:string;age:string;blocked:string|null};
 type Member=Pick<Candidate,'roomId'|'id'|'kind'>;
+/** True when the queued run's agent is connected to an active, recently seen connector. */
+export const targetOnlineSql=`EXISTS (SELECT 1 FROM room_participants tp JOIN participant_templates tt ON tt.id=tp.template_id
+  JOIN runners tr ON 'runner:'||tr.id::text=tt.execution_target AND tr.owner_id=$1
+  WHERE tp.id=q.participant_id AND tr.status='active' AND tr.last_heartbeat>clock_timestamp()-interval '45 seconds'
+    AND tr.instances @> jsonb_build_array(jsonb_build_object('id',tt.id)))`;
 const same=(a:Member,b:Member)=>a.roomId===b.roomId&&a.id===b.id&&a.kind===b.kind;
 
 /** Called under the owner admission lock. Room mutations retain their own locks. */
@@ -22,6 +27,9 @@ export class FairAdmissionStore {
       LEFT JOIN task_attempts a ON a.chain_id=q.chain_id LEFT JOIN tasks task ON task.id=a.task_id
       WHERE r.owner_id=$1 AND ($2::uuid IS NULL OR r.id=$2) AND q.status='queued'
         AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped'))
+        -- G6: a reply for an offline agent keeps its place for that agent but
+        -- no longer holds back online agents in the same room.
+        AND ${targetOnlineSql}
     ), heads AS (
       SELECT q.*,row_number() OVER (PARTITION BY q.room_id ORDER BY coalesce(q.due_at,q.created_at),q.id) AS head FROM queued q WHERE lane=1
     ), requests AS (

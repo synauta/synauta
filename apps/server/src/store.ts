@@ -15,7 +15,10 @@ import { ChainState } from './chains.js';
 import { chainExecutionSeconds, deadlineReason, terminalExplanation, runTiming, expiredReason } from './execution.js';
 import { TaskStore } from './task-store.js';
 import {AdmissionStore, admissionLock} from './admission.js';
-import {FairAdmissionStore} from './fair-admission.js';
+import {FairAdmissionStore,targetOnlineSql} from './fair-admission.js';
+
+/** G6: how long a queued reply waits for an offline agent before it is skipped. */
+export const OFFLINE_SKIP_MINUTES = 10;
 import type { ChainStateData } from './chains.js';
 import type { z } from '@hono/zod-openapi';
 
@@ -326,7 +329,41 @@ export class RoomStore {
       return {room, participants, messages: await hydrateAttachments(client, messages), runs};
     });
   }
-  async listRuns(roomId: string): Promise<Run[]> { await this.room(this.pool, roomId); return (await this.pool.query<Row>('SELECT * FROM runs WHERE room_id=$1 ORDER BY queue_seq DESC LIMIT 100', [roomId])).rows.map(runView); }
+  async listRuns(roomId: string): Promise<Run[]> {
+    await this.room(this.pool, roomId);
+    // The waiting reason for an offline agent is derived here, so it shows even
+    // when that agent's connector never polls again.
+    return (await this.pool.query<Row>(`SELECT q.*, CASE WHEN q.status='queued' AND NOT ${targetOnlineSql.replaceAll('$1','$2')} THEN 'agent_offline' ELSE q.error_code END AS error_code
+      FROM runs q WHERE q.room_id=$1 ORDER BY q.queue_seq DESC LIMIT 100`, [roomId, this.ownerId])).rows.map(runView);
+  }
+  /**
+   * Skip queued replies whose agent has been offline for longer than the window.
+   * The room is told who was skipped; nothing retries automatically on reconnect.
+   */
+  async skipOffline(windowMinutes = OFFLINE_SKIP_MINUTES): Promise<number> {
+    return this.transaction(async client => {
+      await admissionLock(client, this.ownerId);
+      const stale = (await client.query<Row>(`SELECT q.id, q.room_id, q.chain_id, p.handle FROM runs q JOIN rooms r ON r.id=q.room_id JOIN room_participants p ON p.id=q.participant_id
+        WHERE r.owner_id=$1 AND q.status='queued' AND q.created_at<clock_timestamp()-make_interval(mins=>$2)
+          AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.chain_id=q.chain_id)
+          AND NOT EXISTS (SELECT 1 FROM room_participants tp JOIN participant_templates tt ON tt.id=tp.template_id
+            JOIN runners tr ON 'runner:'||tr.id::text=tt.execution_target AND tr.owner_id=$1
+            WHERE tp.id=q.participant_id AND tr.status='active' AND tr.last_heartbeat>clock_timestamp()-make_interval(mins=>$2))
+        ORDER BY q.queue_seq LIMIT 100`, [this.ownerId, windowMinutes])).rows;
+      for (const run of stale) {
+        const room = await this.room(client, String(run.room_id), true);
+        const changed = await client.query("UPDATE runs SET status='cancelled',error_code='agent_offline',finished_at=now() WHERE id=$1 AND status='queued'", [run.id]);
+        if (!changed.rowCount) continue;
+        await this.event(client, String(run.id), 'cancelled', {code: 'agent_offline'});
+        await this.append(client, String(run.room_id), 'system', 'System', `@${String(run.handle)} has been offline for more than ${windowMinutes} minutes, so its queued reply was skipped. Ask again when it is back.`, {runId: String(run.id)});
+        const root = await this.chain(client, String(run.chain_id), room);
+        if (root.state.status === 'active' && !root.state.pending.length && !(await client.query("SELECT 1 FROM runs WHERE chain_id=$1 AND status IN ('queued','running') LIMIT 1", [run.chain_id])).rowCount) {
+          root.state.status = 'completed'; await this.saveChain(client, root.id, root.state);
+        }
+      }
+      return stale.length;
+    });
+  }
   async getRun(id: string): Promise<Run> {
     const result = await this.pool.query<Row>('SELECT runs.* FROM runs JOIN rooms ON rooms.id=runs.room_id WHERE runs.id=$1 AND rooms.owner_id=$2', [id, this.ownerId]);
     if (!result.rows[0]) throw new DomainError('run_not_found', 404); return runView(result.rows[0]);

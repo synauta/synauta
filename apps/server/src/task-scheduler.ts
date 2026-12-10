@@ -7,7 +7,7 @@ export function startTaskScheduler(store: RoomStore | (() => Promise<void>)) {
   let healthy=true,stopped=false;
   const run=()=>{
     if(stopped || inFlight) return;
-    inFlight=(async()=>{if (typeof store === 'function') await store(); else {await store.recoverExpired();await store.tasks.tick();} healthy=true;})()
+    inFlight=(async()=>{if (typeof store === 'function') await store(); else {await store.recoverExpired();await store.skipOffline();await store.tasks.tick();} healthy=true;})()
       .catch(()=>{healthy=false;console.error('Room task maintenance unavailable');})
       .finally(()=>{inFlight=undefined;});
   };

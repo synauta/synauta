@@ -155,3 +155,29 @@ it('skips a pending room that becomes offline and retains its age when it return
   const next=(await a.claim())!;expect(next.roomId).toBe(r.id);await a.complete(next);
   await pool.query('UPDATE runners SET last_heartbeat=now() WHERE id=$1',[b.id]);expect((await b.claim())?.roomId).toBe(s.id);
 });
+it('lets an online agent answer while an earlier agent in the room is offline (G6)',async()=>{
+  const a=await connection(),b=await connection(),r=await a.room();
+  await store.addParticipant(r.id,{modelId:b.model.id,handle:'beta',displayName:'Beta',position:1});
+  await pool.query("UPDATE runners SET last_heartbeat=now()-interval '1 hour' WHERE id=$1",[a.id]);
+  const offline=await ordinary(r.id,1);
+  const online=await store.postMessage(r.id,'@beta Online request',randomUUID());
+  expect((await store.listRuns(r.id)).find(run=>run.triggerMessageId===offline)?.errorCode).toBe('agent_offline');
+  const work=(await b.claim())!;expect(work.context.triggerMessageId).toBe(online.message.id);await b.complete(work);
+  // Back online before the window: the waiting reply keeps its place and runs.
+  await pool.query('UPDATE runners SET last_heartbeat=now() WHERE id=$1',[a.id]);
+  expect(await store.skipOffline()).toBe(0);
+  expect((await a.claim())?.context.triggerMessageId).toBe(offline);
+});
+it('skips a reply whose agent stays offline past the window and tells the room (G6)',async()=>{
+  const a=await connection(),b=await connection(),r=await a.room();
+  await store.addParticipant(r.id,{modelId:b.model.id,handle:'beta',displayName:'Beta',position:1});
+  await pool.query("UPDATE runners SET last_heartbeat=now()-interval '1 hour' WHERE id=$1",[a.id]);
+  const offline=await ordinary(r.id,1);
+  expect(await store.skipOffline()).toBe(1);
+  const run=(await store.listRuns(r.id)).find(v=>v.triggerMessageId===offline)!;
+  expect(run).toMatchObject({status:'cancelled',errorCode:'agent_offline'});
+  expect((await store.history(r.id)).messages.at(-1)?.body).toContain('@agent has been offline');
+  expect((await store.listChains(r.id))[0]?.status).toBe('completed');
+  await pool.query('UPDATE runners SET last_heartbeat=now() WHERE id=$1',[a.id]);
+  expect(await a.claim()).toBeNull();
+});

@@ -118,7 +118,7 @@ export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachme
       const rows = (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows;
       let failed = false;
       for (const row of rows) {
-        try { const store = new RoomStore(pool, row.id); await store.recoverExpired(); await store.approvals.expireDue(); await store.approvals.resumeResolved(); await store.tasks.tick(); }
+        try { const store = new RoomStore(pool, row.id); await store.recoverExpired(); await store.skipOffline(); await store.approvals.expireDue(); await store.approvals.resumeResolved(); await store.tasks.tick(); }
         catch { failed = true; }
       }
       if (failed) throw new Error('Workspace maintenance unavailable');
