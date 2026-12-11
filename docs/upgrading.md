@@ -9,7 +9,7 @@ models, credentials, permissions or billing.
 
 - Open **Settings · About** for web and server versions, source commit and build
   time. **What's new** opens the release notes for the running server.
-- Open **Agents & connections → Connections** for each computer's last reported
+- Open **Agents & connections** for each computer's last reported
   running connector version, host and compatibility status. Online/offline is a
   separate status. Offline versions are explicitly last-reported information.
 - Run `synauta --version` for only the installed CLI's version number, preserving

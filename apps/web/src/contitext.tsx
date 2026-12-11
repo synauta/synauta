@@ -38,8 +38,8 @@ export function ContitextAccount() {
   });
   if (!status) return null;
   const run = async (fn: () => Promise<void>) => { setBusy(true); setError(''); try { await fn(); await reload(); } catch (e) { setError(message(e)); } finally { setBusy(false); } };
-  return <section className="settings-form"><h3>Contitext</h3>
-    <p>Optional. Link your Contitext account to choose a project for a room and see its latest handoff there. Your agents keep using their own Contitext connections; Synauta never passes this link to them.</p>
+  return <section className="settings-form"><h3>Optional integration: Contitext</h3>
+    <p>Contitext is a separate service for shared project context. Link your Contitext account to choose a project for a room and see its latest handoff there. Your agents keep using their own Contitext connections; Synauta never passes this link to them.</p>
     {notice === 'linked' && status.linked && <p role="status">Contitext is linked.</p>}
     {notice === 'failed' && <p role="alert">Linking Contitext did not finish. Try again.</p>}
     {status.relinkRequired && <p role="alert">The link to {status.account} can no longer be read because this server's owner key changed. Connect Contitext again; rooms keep their projects.</p>}
@@ -63,7 +63,7 @@ export function ContitextRoomSettings({room, changed}: {room: Room; changed: () 
   if (!status?.linked) return null;
   const current = room.contitextProject ?? '';
   const known = projects.some(p => p.ref === current);
-  return <section className="settings-form"><h3>Contitext project</h3>
+  return <section className="settings-form"><h3>Contitext project (optional integration)</h3>
     <p>Agents in this room are told which project to use with their own Contitext connections. The room shows its latest handoff.</p>
     <label>Project<select value={current} onChange={e => { setError(''); void api(`/v1/rooms/${room.id}`, 'PATCH', {contitextProject: e.target.value || null}).then(changed).catch(x => setError(message(x))); }}>
       <option value="">None</option>{current && !known && <option value={current}>{current}</option>}

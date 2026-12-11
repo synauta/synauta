@@ -42,7 +42,7 @@ v0.2.2 is released; installing the current stable package does not enable D2.
 
 A connection defaults to six total slots and each registered agent to three
 configured slots (range one to five). A room still has only one active run.
-**Agents & connections → Connections → Concurrent work** shows configured and
+**Agents & connections → Concurrent work** shows configured and
 effective limits, occupied slots and the reason for a lower effective limit. Edit
 limits there; reducing a limit lets current work finish and delays new admission.
 The connection maximum can be set from one to 32. Local limits may be lower.
@@ -94,7 +94,7 @@ Restart the connector after changing private configuration.
 
 ### Protect a shared checkout
 
-1. Open **Agents & connections → Connections → Repository bindings** and create a
+1. Open **Agents & connections → Repository bindings** and create a
    name for the checkout. Reuse the existing binding if that checkout is already
    registered. Copy the returned ID. A remote URL is not checkout identity.
 2. In each relevant agent's private ACP configuration, add the same binding ID and

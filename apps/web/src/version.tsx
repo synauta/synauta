@@ -66,6 +66,6 @@ export function About({info}:{info:ReturnType<typeof useVersions>}) {
     {info.error && <p role="status">{info.error}</p>}
     <a href={info.version?.releaseUrl ?? releaseNotes(BUILD_INFO.version)} target="_blank" rel="noreferrer">What’s new in this version</a>
     <a href={UPGRADE_GUIDE} target="_blank" rel="noreferrer">Upgrade instructions</a>
-    <p>For a connection’s running version and upgrade status, open <strong>Agents &amp; connections → Connections</strong>. Installing a package does not update a running connector; restart it when its current work has finished.</p>
+    <p>For a connection’s running version and upgrade status, open <strong>Agents &amp; connections</strong> and the computer's <strong>Manage</strong> section. Installing a package does not update a running connector; restart it when its current work has finished.</p>
   </section>;
 }

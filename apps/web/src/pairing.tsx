@@ -15,7 +15,7 @@ export function pendingPairing() {
   try { const id=sessionStorage.getItem(storageKey); return id && /^[a-f0-9-]{36}$/.test(id) ? id : null; } catch { return null; }
 }
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-export function AgentPairingFlow({id, roomId, replaces = null, identify, done}: {id:string|null;roomId:string|null;replaces?:{id:string;name:string}|null;identify:(id:string)=>void;done:(roomId:string|null)=>Promise<void>}) {
+export function AgentPairingFlow({id, roomId, replaces = null, identify, done}: {id:string|null;roomId:string|null;replaces?:{id:string;name:string}|null;identify:(id:string|null)=>void;done:(roomId:string|null)=>Promise<void>}) {
   const [connector,setConnector] = useState('synauta');
   useEffect(() => { void api<{command:string}>('/v1/connector').then(value => setConnector(value.command), () => {}); }, []);
   const [pairing,setPairing] = useState<AgentPairing|null>(null);
@@ -40,6 +40,10 @@ export function AgentPairingFlow({id, roomId, replaces = null, identify, done}: 
   async function create() {
     const value=await api<{id:string;code:string;expiresAt:string}>('/v1/agent-pairings','POST',{roomId,replacesRunnerId:replaces?.id ?? null});
     setCode(value.code);setPairing(null);setConfirmed(false);identify(value.id);
+  }
+  async function back() {
+    if(id && (!pairing || ['waiting','review'].includes(pairing.status))) await api<AgentPairing>(`/v1/agent-pairings/${id}/reject`,'POST',{});
+    setCode('');setPairing(null);setConfirmed(false);identify(null);
   }
   const command=code ? `${connector} acp setup --server ${quote(window.location.origin)} --code ${code}` : '';
   const waiting=!pairing || pairing.status==='waiting';
@@ -68,7 +72,7 @@ export function AgentPairingFlow({id, roomId, replaces = null, identify, done}: 
       <button className="primary" disabled={busy} onClick={()=>void action(()=>done(pairing.roomId ?? roomId))}>{(pairing.roomId ?? roomId)?'Choose an agent for this room':'Open agents & connections'}</button>
     </>}
     {pairing && ['rejected','expired','disconnected'].includes(pairing.status) && <><p role="status">This pairing is {pairing.status}. {pairing.status==='disconnected'?'The connection was revoked or its token changed.':'It cannot authorize a new connection.'}</p><button disabled={busy} onClick={()=>void action(create)}>Create a new pairing code</button></>}
-    {id && (!pairing || ['waiting','review'].includes(pairing.status)) && <button className="text-button" disabled={busy} onClick={()=>void action(async()=>setPairing(await api<AgentPairing>(`/v1/agent-pairings/${id}/reject`,'POST',{})))}>Cancel pairing</button>}
+    {id && pairing?.status!=='approved' && <button className="text-button" disabled={busy} onClick={()=>void action(back)}>← Back to the start{(!pairing || ['waiting','review'].includes(pairing.status)) && ' (cancels this code)'}</button>}
     {error && <p className="error" role="alert">{error}</p>}
   </div>;
 }

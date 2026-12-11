@@ -16,11 +16,11 @@ Choose the agent's working directory deliberately. It determines the project con
 
 ## Guided setup
 
-Use **Add agent → Connect an existing agent** and follow the [connection wizard](agent-setup.md). It generates the private files and registrations for you. The manual workflow below remains available under **Agents & connections → Connections → Advanced: manual connection setup**.
+Use **Add agent → Connect an existing agent** and follow the [connection wizard](agent-setup.md). It generates the private files and registrations for you. The manual workflow below remains available under **Agents & connections → Advanced: manual connection setup**.
 
 ## Manual registration
 
-In the Synauta web interface, open **Agents & connections → Connections**, create a connection, and save its one-time Synauta token in a private file. Add each agent name to that connection and retain its instance ID. These IDs identify room participants, not external model accounts.
+In the Synauta web interface, open **Agents & connections**, create a connection, and save its one-time Synauta token in a private file. Add each agent name to that connection and retain its instance ID. These IDs identify room participants, not external model accounts.
 
 Create a private directory outside a public checkout, then save these two files there. Replace the example URL, IDs, command paths and working directories. Relative connection/token/state paths resolve from their containing configuration file.
 
