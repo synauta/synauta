@@ -9,7 +9,7 @@ import { roomFeed } from './room-feed.js';
 import { TaskDiscussion } from './task-discussion.js';
 import { roomEntries } from './room-entries.js';
 import { DEFAULT_ROOM_LIMITS } from '@synauta/contracts/defaults';
-import type { Attachment, Chain, Limits, Message, Model, Room, RoomParticipant, Run, Task, WorkStatus } from '@synauta/contracts';
+import type { Attachment, Chain, Limits, Message, Model, Room, RoomParticipant, Run, RunnerInfo, Task, WorkStatus } from '@synauta/contracts';
 import { api, ApiError, errorText, request, setCsrf } from './api.js';
 import {About, VersionNotices, useVersions} from './version.js';
 import {BUILD_INFO, releaseNotes} from '@synauta/contracts';
@@ -48,6 +48,7 @@ function App() {
   const versions = useVersions(Boolean(session));
   const [rooms, setRooms] = useState<Room[]>([]);
   const [models, setModels] = useState<Model[]>([]);
+  const [connections, setConnections] = useState<RunnerInfo[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [state, setState] = useState<RoomState | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -96,8 +97,8 @@ function App() {
     return () => window.removeEventListener('hashchange', open);
   }, []);
   async function refresh() {
-    const [newRooms, newModels] = await Promise.all([api<Room[]>('/v1/rooms'), api<Model[]>('/v1/models')]);
-    setRooms(newRooms); setModels(newModels);
+    const [newRooms, newModels, newConnections] = await Promise.all([api<Room[]>('/v1/rooms'), api<Model[]>('/v1/models'), api<RunnerInfo[]>('/v1/runners')]);
+    setRooms(newRooms); setModels(newModels); setConnections(newConnections);
     const target = notificationRoom(window.location.hash);
     setSelected(current => target && newRooms.some(room => room.id === target) ? target : current ?? newRooms.find(room => room.status === 'active')?.id ?? newRooms[0]?.id ?? null);
   }
@@ -242,7 +243,7 @@ function App() {
     {panel === 'tasks' && room && <Modal title="Tasks & schedules" wide close={()=>closeTasks()}><RoomTasks key={room.id} initialTaskId={taskId} showMessage={closeTasks} room={room} participants={state?.participants ?? []} messages={messages}/></Modal>}
     {panel === 'settings' && room && <Modal title="Room settings" close={() => setPanel(null)}><ContitextRoomSettings key={'ct-'+room.id} room={room} changed={refresh}/><RepositorySettings key={room.id} room={room} changed={refresh}/><RoomForm room={room} save={async value => { await api(`/v1/rooms/${room.id}`, 'PATCH', value); await refresh(); setPanel(null); }}/></Modal>}
     {panel === 'models' && <Modal title="Agents & connections" close={() => setPanel(null)}><AgentDirectory changed={refresh} connect={replaces => connectAgent(null, replaces ?? null)} openRun={id=>void action(async()=>{setRunDetails(await api<Run>(`/v1/runs/${id}`));setPanel(null);})}/></Modal>}
-    {panel === 'participant' && selected && <Modal title="Add an agent" close={() => setPanel(null)}><ParticipantForm handles={state?.participants.map(p => p.handle) ?? []} models={models.filter(item => item.enabled && item.adapter === 'external-agent')} nextPosition={(state?.participants.at(-1)?.position ?? -10) + 10} save={async value => { await api(`/v1/rooms/${selected}/participants`, 'POST', value); setPanel(null); }} openModels={() => connectAgent(selected)}/></Modal>}
+    {panel === 'participant' && selected && <Modal title="Add an agent" close={() => setPanel(null)}><ParticipantForm handles={state?.participants.map(p => p.handle) ?? []} models={models.filter(item => item.enabled && item.adapter === 'external-agent' && connections.some(c => c.status === 'active' && item.executionTarget === 'runner:'+c.id))} nextPosition={(state?.participants.at(-1)?.position ?? -10) + 10} save={async value => { await api(`/v1/rooms/${selected}/participants`, 'POST', value); setPanel(null); }} openModels={() => connectAgent(selected)}/></Modal>}
     {panel === 'pairing' && <Modal title={pairingReplaces ? 'Reconnect '+pairingReplaces.name : 'Add agents'} close={closePairing}><AgentPairingFlow id={pairingId} roomId={pairingRoom} replaces={pairingReplaces} identify={id => {setPairingId(id);rememberPairing(id);}} done={async returnRoom => {await refresh();rememberPairing(null);if(window.location.hash.startsWith('#pairing=')) history.replaceState(null,'',window.location.pathname);setPanel(returnRoom ? 'participant' : 'models');if(returnRoom)setSelected(returnRoom);}}/></Modal>}
     {runDetails && <Modal title="Run details" close={() => setRunDetails(null)}><RunHolds key={runDetails.id} runId={runDetails.id} changed={refresh}/><dl className="run-details"><div><dt>Status</dt><dd>{label(runDetails.status)}</dd></div><div><dt>Started</dt><dd>{runDetails.startedAt ? new Date(runDetails.startedAt).toLocaleString() : 'Waiting'}</dd></div><div><dt>Waiting time</dt><dd>{runDetails.waitingSeconds != null ? `${runDetails.waitingSeconds.toFixed(1)}s` : '—'}</dd></div><div><dt>Execution time</dt><dd>{runDetails.executionSeconds != null ? `${runDetails.executionSeconds.toFixed(1)}s` : '—'}</dd></div>{runDetails.status==='running' && <div><dt>Execution time remaining</dt><dd>{runDetails.executionRemainingSeconds != null ? `${runDetails.executionRemainingSeconds.toFixed(1)}s` : '—'}</dd></div>}<div><dt>Input / output tokens</dt><dd>{runDetails.usage?.inputTokens ?? 'unknown'} / {runDetails.usage?.outputTokens ?? 'unknown'}</dd></div><div><dt>Reported cost</dt><dd>{runDetails.usage?.costUsd != null ? `$${runDetails.usage.costUsd.toFixed(6)}` : 'Unmetered'}</dd></div><div><dt>Reserved estimate</dt><dd>{runDetails.reservedCostUsd != null ? `$${runDetails.reservedCostUsd}` : 'Not configured'}</dd></div><div><dt>Context through message</dt><dd>{runDetails.contextUptoSeq ?? 'Not dispatched'}</dd></div><div><dt>Run ID</dt><dd className="mono">{runDetails.id}</dd></div>{runDetails.errorCode && <div><dt>Result</dt><dd>{label(runDetails.errorCode)}</dd></div>}</dl>{['failed','cancelled','interrupted'].includes(runDetails.status) && <div className="modal-actions"><p className="small-note">Retry requests another reply from the connected agent. Its own runtime and billing policies apply.</p><button className="primary" disabled={busy} onClick={() => void action(async () => { await api(`/v1/runs/${runDetails.id}/retry`, 'POST', undefined, crypto.randomUUID()); setRunDetails(null); })}>Retry this participant</button></div>}</Modal>}
   </div>;
