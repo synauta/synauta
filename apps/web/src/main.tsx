@@ -61,7 +61,7 @@ function App() {
   const [panel, setPanel] = useState<Panel>(() => pendingPairing() ? 'pairing' : null);
   const [pairingReplaces, setPairingReplaces] = useState<{id: string; name: string} | null>(null);
   function connectAgent(roomId: string | null = null, replaces: {id: string; name: string} | null = null) { rememberPairing(null); setPairingId(null); setPairingRoom(roomId); setPairingReplaces(replaces); setPanel('pairing'); }
-  function closePairing() { setPanel(null); if(window.location.hash.startsWith('#pairing=')) history.replaceState(null,'',window.location.pathname); }
+  function closePairing() { rememberPairing(null); setPairingId(null); setPanel(null); if(window.location.hash.startsWith('#pairing=')) history.replaceState(null,'',window.location.pathname); }
   const [taskId,setTaskId] = useState<string|null>(null);
   const [runDetails, setRunDetails] = useState<Run | null>(null);
   const [error, setError] = useState('');
