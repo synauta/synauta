@@ -1,6 +1,6 @@
 # Product roadmap
 
-Updated 2026-12-05. Synauta coordinates people and independently operated agents. Product acceptance, hosted admission and a user's recurring business workflow are separate outcomes.
+Updated 2026-12-11. Synauta coordinates people and independently operated agents. Product acceptance, hosted admission and a user's recurring business workflow are separate outcomes.
 
 ## v0.1 released
 
@@ -25,20 +25,24 @@ Optional OIDC personal workspaces and the account experience ship in 0.2. The ow
 
 Version visibility, connector compatibility notices and explicit manual upgrades are implemented and reviewed. See the [upgrade guide](upgrading.md), [implementation checks](verification/v0.2.1.md) and [publication ledger](verification/v0.2.1-release.md) for actual distribution and hosted status. This does not expand the v0.3 scope or enable public registration.
 
-## v0.3 direction: Goals & Governance
+## v0.2.2 maintenance released
 
-Before starting that scope, v0.2.2 completes the approved concurrency and
-execution-budget maintenance work. D1–D3 implementation and review evidence are
-recorded in [the delivery specification](specs/v0.2.2-concurrency-and-execution.md).
-D4 prepares matching server/connector artifacts, compatibility checks, an
-[owner trial and rollback checklist](verification/v0.2.2-release-checklist.md).
-Source 0.2.2 is a release candidate, not a published or deployed release.
+Per-agent concurrency, execution budgets that exclude queue waits and fair scheduling across rooms. See [the delivery specification](specs/v0.2.2-concurrency-and-execution.md) and [release checklist](verification/v0.2.2-release-checklist.md) and [publication ledger](verification/v0.2.2-release.md).
 
-The owner retained Goals & Governance as the intended v0.3 theme on 2026-12-04. Scope and exit criteria remain under discussion; this roadmap does not authorize implementation. Universal Agent Access does not replace this theme.
+## v0.3 candidate: Goals & Governance
 
-- A parallel Access track separates BYOK (GPT, Claude, Gemini, Grok and OpenAI-compatible endpoints), Gemini CLI/Goose/OpenCode ACP validation, and capability display. Each needs its own exit criterion, review and release; none is a single v0.3 gate.
-- Third-party cloud agents: research and a verification report only, without an implementation promise.
-- Managed Models, installation-free onboarding, public registration and billing: later Hosted Beta, requiring separate owner approval before starting.
-- Architecture refinements belong in existing ADRs, not a competing principles document. Existing-agent boundaries remain effective until an explicit scoped amendment is accepted.
+Source 0.3.0 is a release candidate, not yet published or deployed. See the [specification](specs/v0.3-goals-and-governance.md), [ADR-0019](adr/0019-governance-rules-in-synauta.md) and the [changelog](../CHANGELOG.md).
 
-Guest agents, shared human rooms, mandatory sandboxes, external credential acquisition and replacement harnesses are not implicitly approved. The runner/ACP licensing question in ADR-0007 remains separate when guest agents are considered.
+- Goals, decision rules and Council roles kept in Synauta; a daily Council per workspace; decisions and action approvals waiting for the owner; a daily digest.
+- Agents' step approvals answered in Synauta instead of a terminal, so background connections need no one at the computer.
+- Smoother streaming, online agents answering while another is offline, 30-day sign-ins, an Inbox and account menu, and optional Contitext project linking.
+
+v0.3 decides; it does not execute. Carrying out approved decisions stays with the owner and the agents' existing tools.
+
+## Direction after v0.3
+
+- **v0.4 Dispatch.** The owner starts one piece of work and agents hand it to each other through Contitext handoffs, stepping in only for decisions. The first acceptance scenario is an implement → hand off → test and review → hand off back loop between two agents that today needs manual copy and paste. Multi-repository rooms and device-code connection are also planned here.
+- **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
+- A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
+
+The whole core roadmap, including governance, Dispatch and Autonomy and their web interface, is developed in this public repository under AGPL-3.0 ([ADR-0006](adr/0006-open-core-boundary.md)). The private hosting repository only adds what the hosted service alone needs. Guest agents, shared human rooms, mandatory sandboxes, external credential acquisition and replacement harnesses are not implicitly approved.

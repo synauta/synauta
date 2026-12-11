@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /** Shared project configuration, with no network or process side effects. */
-export const version = '0.2.2';
+export const version = '0.3.0';
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const identifier = v => typeof v === 'string' && v.length >= 1 && v.length <= 64 && /^[a-z0-9]/.test(v) && !/[^a-z0-9_-]/.test(v);
 

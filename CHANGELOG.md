@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-11
 
+Owner-tested before release: room discussion with three agents, step approvals
+answered in Synauta and in a terminal, and a background connection declining a
+step it cannot ask about. Offline agents, goals and governance, long sign-ins
+and Contitext linking are covered by automated tests but were not tried by hand
+for this release; report anything that does not match the description below.
+
+- The sidebar has an **Inbox** with everything waiting for you (agent steps,
+  action approvals and decisions) and **Goals & Council**. Settings, agents and
+  connections, governance rules, Contitext and About are in a menu under your
+  name, which ends with **Sign out**. Your name comes from the account you sign
+  in with (GitHub or Google through the sign-in service).
+- **Contitext** has its own page explaining what it does in rooms and with
+  agents outside Synauta, with the commands to use it.
 - Stream replies smoothly: a connector sends a paused partial reply within a
   quarter second instead of holding it until the agent writes again; a room's
   live connection lasts as long as the sign-in instead of 15 minutes and
