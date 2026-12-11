@@ -104,7 +104,7 @@ export class AcpExecutor implements Executor {
         // pointing to a terminal that does not exist. Tool details stay private.
         const background = !process.stdin.isTTY || !process.stderr.isTTY;
         if (background) {
-          await active.report({state:'blocked',summary:`The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To approve steps, stop the background connection and run it in a terminal with ${commandName()} acp connect --config <its acp.json>.`});
+          await active.report({state:'blocked',summary:`The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To answer steps like this in Synauta, run ${commandName()} acp approvals synauta --config <its acp.json> and restart the connection.`});
         } else await active.report({state:'awaiting_permission',summary:'Approval needed. Answer in the terminal running synauta acp connect on your agent computer.'});
         const response = await this.permission(params, active.signal,active.identity);
         if (active.signal.aborted || state?.active !== active) return {outcome: {outcome: 'cancelled'}};
