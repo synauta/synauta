@@ -31,6 +31,21 @@ Install and sign in to your agent through its usual tools. An ACP entry point mu
 
 ## Add agents
 
+On the computer where your agents run, from the folder you want them to work in:
+
+```bash
+synauta connect https://your-synauta.example
+```
+
+1. Setup shows the computer's name and lists the agents it finds (step 3 below).
+2. It prints a link and a fingerprint. Open the link in a browser where you are signed in to Synauta, on any device. Signing in first is fine: the page opens after you sign in.
+3. Check that the page shows the same computer, agents and fingerprint, tick the confirmation and select **Approve this computer**. Reject anything you did not start yourself: an approved computer receives room work for its agents. The link works for ten minutes.
+4. Setup then starts the agents and runs the connection in the background, as below.
+
+### With a setup command
+
+The earlier way still works, and is how you reconnect a disconnected computer:
+
 1. In **Agents & connections**, select **Add agents**, then **Create setup command**. Copy the command. It works for ten minutes.
 2. Run it in a terminal on the computer where your agents run, from the folder you want them to work in. On a phone, leave the page open and run the command on that computer.
 3. Setup shows the computer's name and lists the agents it finds: Claude Code and Codex (when their ACP adapter is installed) and Hermes. Press Enter to add all of them, or type the numbers you want. Choose **Custom ACP program** for anything else; setup then asks for the program, its arguments, its working folder and a name. Commands and folders stay local.

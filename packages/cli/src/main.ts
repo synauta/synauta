@@ -8,6 +8,7 @@ import { BUILD_INFO, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@
 
 const help = `Synauta room and runner commands
 
+  connect [URL] [--approvals synauta|terminal] [--foreground]
   acp connect --config FILE
   acp check --config FILE
   acp setup --server URL --code CODE [--approvals synauta|terminal] [--foreground]
@@ -61,12 +62,18 @@ async function main() {
   if(['upgrade','runner upgrade'].includes(positionals.join(' '))){if(Object.keys(values).some(key=>key!=='yes'))throw new Error('Use synauta upgrade [--yes]');const {upgradeRunner}=await import('./upgrade.js');await upgradeRunner(Boolean(values.yes));return;}
   if(positionals.join(' ')==='runner service install'){if(Object.keys(values).some(key=>!['yes','config'].includes(key)))throw new Error('Use runner service install --config FILE [--yes]');const {installService}=await import('./upgrade.js');await installService(required('config'),Boolean(values.yes));return;}
   if(values.yes)throw new Error('--yes is only accepted for an explicit upgrade or service installation');
-  if (positionals.join(' ') === 'acp setup') {
-    if (Object.keys(values).some(key => !['server','code','resume','foreground','approvals'].includes(key)) || values.resume && (values.server || values.code || values.approvals)) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
+  // `connect URL`: this computer asks to connect, and you approve it in your signed-in browser.
+  const device = positionals[0] === 'connect' && positionals.length <= 2;
+  if (device) {
+    if (Object.keys(values).some(key => !['server','foreground','approvals'].includes(key)) || positionals[1] && values.server) throw new Error('Use connect URL [--approvals synauta|terminal] [--foreground]');
+    if (positionals[1]) values.server = positionals[1];
+  }
+  if (device || positionals.join(' ') === 'acp setup') {
+    if (!device && (Object.keys(values).some(key => !['server','code','resume','foreground','approvals'].includes(key)) || values.resume && (values.server || values.code || values.approvals))) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
     if (values.approvals !== undefined && !['synauta','terminal'].includes(values.approvals)) throw new Error('--approvals must be synauta or terminal');
     const {setupAcp, runAcp} = await import('@synauta/acp');
     const {commandName} = await import('@synauta/runner');
-    const file = await setupAcp({...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
+    const file = await setupAcp({...device ? {device:true} : {},...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
     // A background service survives closing the terminal and restarting the
     // computer. Steps an agent asks to approve in a terminal need the foreground.
     const {serviceSupported,installService,retireReplacedServices} = await import('./upgrade.js');

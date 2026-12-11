@@ -160,3 +160,5 @@
 .sidebar-bottom .check{padding:.15rem .4rem;font-size:.75rem}
 .sidebar-tool{margin-top:.1rem;padding:.4rem .45rem;font-size:.875rem}
 .sidebar .owner{margin-top:.4rem;padding:.6rem .25rem}
+/* The checkbox sits beside its sentence, not above it (settings-form labels stack by default). */
+.settings-form label.pairing-confirm{flex-direction:row;font-weight:500}

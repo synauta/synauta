@@ -206,6 +206,18 @@ export const agentPairings = pgTable('agent_pairings', {
   check('agent_pairings_agents', sql`jsonb_typeof(${t.agents}) = 'array' AND jsonb_array_length(${t.agents}) <= 16`)
 ]);
 
+// A computer's request to connect, before any workspace owns it. Approval in a
+// signed-in browser turns it into an approved pairing with the same id.
+export const deviceRequests = pgTable('device_requests', {
+  id: uuid('id').defaultRandom().primaryKey(), credentialHash: text('credential_hash').notNull().unique(), deviceName: text('device_name').notNull(),
+  agents: jsonb('agents').notNull(), status: text('status').default('waiting').notNull(), ownerId: uuid('owner_id').references(() => owners.id),
+  expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
+}, t => [index('device_requests_expiry').on(t.expiresAt),
+  check('device_requests_status', sql`${t.status} IN ('waiting','approved','rejected')`),
+  check('device_requests_credential_hash', sql`${t.credentialHash} ~ '^[a-f0-9]{64}$'`),
+  check('device_requests_agents', sql`jsonb_typeof(${t.agents}) = 'array' AND jsonb_array_length(${t.agents}) BETWEEN 1 AND 16`)
+]);
+
 // Push endpoints and subscription keys are private capability data, never public API output.
 export const pushSubscriptions = pgTable('push_subscriptions', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),

@@ -18,6 +18,7 @@ import { NetworkStatus } from './network.js';
 import { retireBrowserFeatures } from './retire-browser-features.js';
 import { AttachmentList, saveBlob } from './attachments.js';
 import { AgentPairingFlow, pendingPairing, rememberPairing } from './pairing.js';
+import { DeviceApproval, pendingDevice, rememberDevice } from './device.js';
 import {RunHolds,RepositorySettings} from './concurrency.js';
 import { AgentDirectory } from './agent-directory.js';
 import { Login } from './auth.js';
@@ -30,7 +31,7 @@ import type { Session } from './auth.js';
 import './style.css';
 
 type RoomState = {stepApprovals?:StepApproval[];workStatus?:WorkStatus[];room: Room; participants: RoomParticipant[]; runs: Run[]; chains: Chain[]; tasks?: Pick<Task,'id'|'title'|'participantId'|'triggerMessageId'|'state'|'reason'|'dueAt'|'startBy'|'scheduleId'>[]};
-type Panel = 'about' | 'contitext' | 'tasks' | 'room' | 'settings' | 'models' | 'participant' | 'pairing' | null;
+type Panel = 'about' | 'contitext' | 'tasks' | 'room' | 'settings' | 'models' | 'participant' | 'pairing' | 'device' | null;
 const time = (date: string) => new Date(date).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
 const label = (value: string) => ({agent_offline:'Agent is offline; others in the room can reply first',council_connector_upgrade_required:'Council needs a connector with governance support',governance_tightened:'Stopped because governance became more restrictive',connector_draining:'Connector is finishing current work before an upgrade',waiting_for_fair_turn:'Waiting for this room’s turn',waiting_for_repository:'Waiting for repository',waiting_for_agent:'Waiting for agent capacity',waiting_for_connector:'Waiting for connection capacity',waiting_for_room:'Waiting for an unresolved run in this room',repository_mapping_required:'Waiting for a local repository mapping',repository_binding_required:'Repository binding needs owner configuration',runner_restarted:'Connector restarted — previous execution was not replayed',run_timeout:'Execution time limit reached',chain_duration_limit:'Workflow execution budget exhausted',task_family_duration_limit:'Workflow execution budget exhausted',runner_upgrade_required:'Connector upgrade required — run synauta runner upgrade on the agent computer',owner_stopped:'Stopped by owner',runner_stopped:'Connector stopped',connection_lost:'Connection lost — check the agent before retrying',runner_cancelled:'Connector cancelled without a specific reason',lease_expired:'Connection lease expired — outcome uncertain'}[value] ?? value.replaceAll('_', ' '));
 // Small inline icons keep each room on one line.
@@ -72,7 +73,9 @@ function App() {
   const [connection, setConnection] = useState<'connecting' | 'live' | 'reconnecting'>('connecting');
   const [pairingId, setPairingId] = useState<string | null>(pendingPairing);
   const [pairingRoom, setPairingRoom] = useState<string | null>(null);
-  const [panel, setPanel] = useState<Panel>(() => pendingPairing() ? 'pairing' : null);
+  const [deviceId, setDeviceId] = useState<string | null>(pendingDevice);
+  const [panel, setPanel] = useState<Panel>(() => pendingDevice() ? 'device' : pendingPairing() ? 'pairing' : null);
+  function closeDevice() { rememberDevice(null); setDeviceId(null); setPanel(null); if(window.location.hash.startsWith('#device=')) history.replaceState(null,'',window.location.pathname); }
   const [pairingReplaces, setPairingReplaces] = useState<{id: string; name: string} | null>(null);
   function connectAgent(roomId: string | null = null, replaces: {id: string; name: string} | null = null) { rememberPairing(null); setPairingId(null); setPairingRoom(roomId); setPairingReplaces(replaces); setPanel('pairing'); }
   function closePairing() { rememberPairing(null); setPairingId(null); setPanel(null); if(window.location.hash.startsWith('#pairing=')) history.replaceState(null,'',window.location.pathname); }
@@ -106,7 +109,7 @@ function App() {
     window.addEventListener('hashchange',openApproval);return()=>window.removeEventListener('hashchange',openApproval);
   },[]);
   useEffect(() => {
-    const open = () => { if(window.location.hash.startsWith('#pairing=')) { const pending=pendingPairing(); if(pending) {setPairingId(pending);setPairingRoom(null);setPanel('pairing');} } const id = notificationRoom(window.location.hash); if (id) { setSelected(id); setMobileRooms(false); } };
+    const open = () => { if(window.location.hash.startsWith('#device=')) { const pending=pendingDevice(); if(pending) {setDeviceId(pending);setPanel('device');} } if(window.location.hash.startsWith('#pairing=')) { const pending=pendingPairing(); if(pending) {setPairingId(pending);setPairingRoom(null);setPanel('pairing');} } const id = notificationRoom(window.location.hash); if (id) { setSelected(id); setMobileRooms(false); } };
     window.addEventListener('hashchange', open);
     return () => window.removeEventListener('hashchange', open);
   }, []);
@@ -291,6 +294,7 @@ function App() {
     {panel === 'settings' && room && <Modal title="Room settings" close={() => setPanel(null)}><RoomForm room={room} save={async value => { await api(`/v1/rooms/${room.id}`, 'PATCH', value); await refresh(); setPanel(null); }}/><RepositorySettings key={room.id} room={room} changed={refresh}/><ContitextRoomSettings key={'ct-'+room.id} room={room} changed={refresh}/></Modal>}
     {panel === 'models' && <Modal title="Agents & connections" close={() => setPanel(null)}><AgentDirectory changed={refresh} connect={replaces => connectAgent(null, replaces ?? null)} openRun={id=>void action(async()=>{setRunDetails(await api<Run>(`/v1/runs/${id}`));setPanel(null);})}/></Modal>}
     {panel === 'participant' && selected && <Modal title="Add an agent" close={() => setPanel(null)}><ParticipantForm handles={state?.participants.map(p => p.handle) ?? []} models={models.filter(item => item.enabled && !item.retired && connections.some(c => c.status === 'active' && item.executionTarget === 'runner:'+c.id))} nextPosition={(state?.participants.at(-1)?.position ?? -10) + 10} save={async value => { await api(`/v1/rooms/${selected}/participants`, 'POST', value); setPanel(null); }} openModels={() => connectAgent(selected)}/></Modal>}
+    {panel === 'device' && deviceId && <Modal title="Connect a computer" close={closeDevice}><DeviceApproval id={deviceId} done={async () => {await refresh();closeDevice();setPanel('models');}}/></Modal>}
     {panel === 'pairing' && <Modal title={pairingReplaces ? 'Reconnect '+pairingReplaces.name : 'Add agents'} close={closePairing}><AgentPairingFlow id={pairingId} roomId={pairingRoom} replaces={pairingReplaces} identify={id => {setPairingId(id);rememberPairing(id);}} done={async returnRoom => {await refresh();rememberPairing(null);if(window.location.hash.startsWith('#pairing=')) history.replaceState(null,'',window.location.pathname);setPanel(returnRoom ? 'participant' : 'models');if(returnRoom)setSelected(returnRoom);}}/></Modal>}
     {runDetails && <Modal title="Run details" close={() => setRunDetails(null)}><RunHolds key={runDetails.id} runId={runDetails.id} changed={refresh}/><dl className="run-details"><div><dt>Status</dt><dd>{label(runDetails.status)}</dd></div><div><dt>Started</dt><dd>{runDetails.startedAt ? new Date(runDetails.startedAt).toLocaleString() : 'Waiting'}</dd></div><div><dt>Waiting time</dt><dd>{runDetails.waitingSeconds != null ? `${runDetails.waitingSeconds.toFixed(1)}s` : '—'}</dd></div><div><dt>Execution time</dt><dd>{runDetails.executionSeconds != null ? `${runDetails.executionSeconds.toFixed(1)}s` : '—'}</dd></div>{runDetails.status==='running' && <div><dt>Execution time remaining</dt><dd>{runDetails.executionRemainingSeconds != null ? `${runDetails.executionRemainingSeconds.toFixed(1)}s` : '—'}</dd></div>}<div><dt>Input / output tokens</dt><dd>{runDetails.usage?.inputTokens ?? 'unknown'} / {runDetails.usage?.outputTokens ?? 'unknown'}</dd></div><div><dt>Reported cost</dt><dd>{runDetails.usage?.costUsd != null ? `$${runDetails.usage.costUsd.toFixed(6)}` : 'Unmetered'}</dd></div><div><dt>Reserved estimate</dt><dd>{runDetails.reservedCostUsd != null ? `$${runDetails.reservedCostUsd}` : 'Not configured'}</dd></div><div><dt>Context through message</dt><dd>{runDetails.contextUptoSeq ?? 'Not dispatched'}</dd></div><div><dt>Run ID</dt><dd className="mono">{runDetails.id}</dd></div>{runDetails.errorCode && <div><dt>Result</dt><dd>{label(runDetails.errorCode)}</dd></div>}</dl>{['failed','cancelled','interrupted'].includes(runDetails.status) && <div className="modal-actions"><p className="small-note">Retry requests another reply from the connected agent. Its own runtime and billing policies apply.</p><button className="primary" disabled={busy} onClick={() => void action(async () => { await api(`/v1/runs/${runDetails.id}/retry`, 'POST', undefined, crypto.randomUUID()); setRunDetails(null); })}>Retry this participant</button></div>}</Modal>}
   </div>;

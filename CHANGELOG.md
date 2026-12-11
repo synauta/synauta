@@ -12,6 +12,9 @@
 - A more compact sidebar: one line per room, with a small icon for its
   conversation mode, and **New room** and refresh beside the Rooms heading.
   Rooms can be pinned to the top; the rest are ordered by latest message.
+- `synauta connect URL` connects a new computer without a setup code: it prints a
+  link, and you approve the computer in a browser where you are signed in, after
+  checking its agents and fingerprint. The setup code remains for reconnecting.
 - A reply can be retried once: a second **Retry this participant** no longer asks
   the agent again (retry the newer reply if that one fails too).
 - The participants panel shows what each agent is doing now (Replying, Queued,
