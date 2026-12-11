@@ -68,7 +68,7 @@ export async function installService(file:string,yes:boolean,quiet=false) {
   const service:Service={id,config,state:loaded.connection.stateDirectory,unit,platform:process.platform,cli,method,unitHash:'',...process.env.SYNAUTA_UPDATE_CHECK?{updateCheck:process.env.SYNAUTA_UPDATE_CHECK}:{},...process.env.SYNAUTA_UPDATE_CACHE_DIR?{updateCache:process.env.SYNAUTA_UPDATE_CACHE_DIR}:{},...userPaths().home?{home:userPaths().home!}:{},...process.env.SYNAUTA_CANDIDATE?{candidate:process.env.SYNAUTA_CANDIDATE}:{},...process.env.SYNAUTA_COMMAND?{command:process.env.SYNAUTA_COMMAND}:{}};
   const contents=serviceContents(service,node,process.env.PATH ?? '/usr/bin:/bin');
   service.unitHash=createHash('sha256').update(contents).digest('hex');
-  if(!quiet)console.info(`Install a user connector service for ${config}. Agent permissions remain unchanged; permission requests needing a terminal will be cancelled. Use foreground acp connect if your agent needs interactive approval.`);
+  if(!quiet)console.info(`Install a user connector service for ${config}. Agent permissions remain unchanged. Steps an agent asks to approve are answered in Synauta if this connection allows it (acp approvals synauta); otherwise they are declined in the background.`);
   if(!yes){console.info('Run again with --yes to install and start this service.');return;}
   const record=join(root(),id+'.json');
   const previous=await lstat(record).then(()=>true,()=>false);
