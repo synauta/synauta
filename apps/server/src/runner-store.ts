@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { isSupportedAdapter } from './integrations.js';
 import { deadlineReason } from './execution.js';
 import {admissionLock} from './admission.js';
 import { RUNNER_POLICY, RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary } from '@synauta/contracts';
@@ -149,7 +150,7 @@ export class RunnerStore {
       const template = instances.find((i) => i.id === advertised.id);
       if (!template) throw new DomainError('instance_not_authorized', 403);
       const caps = Capabilities.parse(advertised.capabilities);
-      if (!template.enabled || template.adapter !== 'external-agent')
+      if (!template.enabled || !isSupportedAdapter(template.adapter))
         throw new DomainError('instance_not_authorized', 403);
       // Capabilities describe the external agent. They do not grant repository
       // access or authorize tools; those policies remain in the agent's harness.

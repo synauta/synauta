@@ -737,6 +737,11 @@ it('prevents retired seats from being re-enabled, retried or admitted by @all', 
   await expect(store.postMessage(room.id,'@remote No retired dispatch','retired-direct')).rejects.toMatchObject({code:'unknown_participant_handle'});
   await expect(store.updateParticipant(room.id,seat.id,{enabled:true})).rejects.toMatchObject({code:'integration_retired'});
   await expect(store.retry(message.runs[0]!.id,'retired-retry')).rejects.toMatchObject({code:'participant_unavailable'});
+  // Clients are told plainly, so they hide the seat instead of offering Enable.
+  expect((await store.participants(room.id)).find(p=>p.id===seat.id)).toMatchObject({retired:true,enabled:false});
+  expect((await store.listModels()).find(m=>m.id===instance.id)).toMatchObject({retired:true});
+  await pool.query('UPDATE participant_templates SET enabled=true WHERE id=$1',[instance.id]);
+  await expect(store.addParticipant(room.id,{modelId:instance.id,handle:'again',displayName:'Again',position:1})).rejects.toMatchObject({code:'integration_retired'});
 });
 
 it('connects two ACP harnesses through room routing with a real scoped invitation and attachment download', async () => {

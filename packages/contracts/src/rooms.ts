@@ -10,7 +10,8 @@ const HistoricModelFields = z.strictObject({name: z.string().trim().min(1).max(1
 // Only externally operated agents can be registered. Historical rows remain readable.
 export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.literal('agent').default('agent'), adapter: z.literal('external-agent').default('external-agent'), executionTarget: z.string().regex(/^runner:[0-9a-f-]{36}$/), providerRef: z.literal('external').default('external'), model: z.literal('external').default('external'), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.null().default(null)});
 export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional(), name: z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u).optional(), enabled: z.boolean().optional()});
-export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true)}).openapi('Model');
+/** `retired`: the integration this was made with is no longer supported (for example the server-run models before 0.0.5). It cannot be enabled, added or used; its past messages keep their author. */
+export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('Model');
 export const RoomLimits = z.strictObject({
   maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
   maxRunSeconds: z.number().int().min(1).max(86400).default(defaults.maxRunSeconds),
@@ -28,7 +29,7 @@ export const ContitextProjectRef = z.string().trim().min(1).max(200).regex(/^[A-
 export const RoomPatch = z.strictObject({contitextProject: ContitextProjectRef.nullable().optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
 export const RoomView = z.strictObject({id: EntityId, title: z.string(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime()}).openapi('Room');
 export const ParticipantAdd = z.strictObject({modelId: EntityId, handle: Handle, displayName: z.string().trim().min(1).max(100), position: z.number().int().min(0).max(1000).default(0)});
-export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean(), available: z.boolean().default(true)}).openapi('RoomParticipant');
+export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('RoomParticipant');
 export const ParticipantPatch = z.strictObject({displayName: z.string().trim().min(1).max(100).optional(), position: z.number().int().min(0).max(1000).optional(), enabled: z.boolean().optional()});
 export const AttachmentView = z.strictObject({
   id: EntityId, roomId: EntityId, messageId: EntityId.nullable(), direction: z.enum(['in', 'out']), filename: z.string().min(1).max(255),

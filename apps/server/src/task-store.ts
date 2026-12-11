@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { supportedSql } from './integrations.js';
 import { councilAgendaPages } from '@synauta/contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -21,7 +22,7 @@ const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 const taskView = (r: Row) => TaskView.parse({...r.request as TaskInput,parentTaskId:r.parent_task_id ?? null,rootTaskId:r.root_task_id ?? r.id,depth:r.depth ?? 0,id:r.id,roomId:r.room_id,scheduleId:r.schedule_id,revision:r.revision,state:r.state,reason:r.reason,active:r.active,dueAt:iso(r.due_at),startBy:iso(r.start_by),triggerMessageId:r.trigger_message_id,createdAt:iso(r.created_at),updatedAt:iso(r.updated_at)});
 const scheduleView = (r: Row) => ScheduleView.parse({id:r.id,roomId:r.room_id,revision:r.revision,definition:r.definition,council:r.council??null,status:r.status,reason:r.reason,nextDueAt:r.next_due_at ? iso(r.next_due_at) : null,createdAt:iso(r.created_at)});
 const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND (q.status='running' OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;
-const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND t.adapter='external-agent' AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
+const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND ${supportedSql('t')} AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
 
 // A fan-out starts only when every saved recipient is available. It then uses the
 // same ordered, bounded run chain as an owner-authored @all message.
@@ -30,7 +31,7 @@ export const allTargetsOnlineSql = `NOT EXISTS (
   LEFT JOIN room_participants seat ON seat.id::text=selected.id AND seat.room_id=task.room_id
   LEFT JOIN participant_templates template ON template.id=seat.template_id
   LEFT JOIN runners connection ON 'runner:'||connection.id::text=template.execution_target
-  WHERE seat.enabled IS NOT TRUE OR template.enabled IS NOT TRUE OR template.adapter IS DISTINCT FROM 'external-agent'
+  WHERE seat.enabled IS NOT TRUE OR template.enabled IS NOT TRUE OR NOT coalesce(${supportedSql('template')},false)
     OR connection.status IS DISTINCT FROM 'active' OR connection.last_heartbeat IS NULL
     OR connection.last_heartbeat<=clock_timestamp()-interval '45 seconds'
     OR NOT (connection.instances @> jsonb_build_array(jsonb_build_object('id',template.id))))`;
