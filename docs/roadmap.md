@@ -41,7 +41,7 @@ v0.3 decides; it does not execute. Carrying out approved decisions stays with th
 
 ## Direction after v0.3
 
-- **v0.4 Dispatch.** The owner starts one piece of work and agents hand it to each other through Contitext handoffs, stepping in only for decisions. The first acceptance scenario is an implement → hand off → test and review → hand off back loop between two agents that today needs manual copy and paste. Multi-repository rooms and device-code connection are also planned here.
+- **v0.4 Dispatch.** The owner starts one piece of work and agents hand it to each other through Contitext handoffs, stepping in only for decisions. See the draft [specification](specs/v0.4-dispatch.md). The first acceptance scenario is an implement → hand off → test and review → hand off back loop between two agents that today needs manual copy and paste. Multi-repository rooms and device-code connection are also planned here.
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 
