@@ -73,11 +73,13 @@ export const RunnerRegister = z.strictObject({
     .max(32),
   repositoryBindings: z.array(RepositoryBinding).max(32),
 });
+/** The agent as a connector sees it. Fixed shape: released connectors reject unknown keys, so web-only fields such as `retired` stay out. */
+export const RunnerInstance = ModelView.omit({retired: true});
 export const RunnerRegistered = z.strictObject({
   compatibility:z.strictObject({status:z.enum(['unknown','unsupported','update_available','current']),message:z.string().max(1000)}).optional(),
   features: WorkFeatures.optional(),
   runner: RunnerView,
-  instances: z.array(ModelView).max(32),
+  instances: z.array(RunnerInstance).max(32),
 });
 export const Heartbeat = z.strictObject({
   runnerId: EntityId,
@@ -120,7 +122,7 @@ export const RunnerWork = z.strictObject({
   features: WorkFeatures.optional(),
   task: WorkTask.nullable().optional(),
   lease: Lease,
-  instance: ModelView,
+  instance: RunnerInstance,
   capabilities: Capabilities,
   roomId: EntityId,
   participantId: EntityId,

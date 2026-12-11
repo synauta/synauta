@@ -716,6 +716,9 @@ it('does not start an adapter when shutdown races a successful claim response', 
 it('allows chat without repository or tool access and rejects owned-agent registration', async () => {
   const {runner,room,instance} = await setup();
   const work=(await runners.claim(runner.runner.id,randomUUID())).work!;
+  // Released 0.3.0 connectors parse the agent with a strict schema: a new key breaks every claim.
+  const released=['id','name','kind','adapter','executionTarget','available','providerRef','model','enabled','imageInput','fileInput','estimatedRunCostUsd'];
+  expect(Object.keys(work.instance).every(key=>released.includes(key))).toBe(true);
   expect(work.repositoryBindingId).toBeNull();
   expect(work.capabilities).toMatchObject({tools:false,nativeSessions:false,readOnlyEnforced:false});
   expect(work.context.messages[0]?.body).toBe('@remote Read the shared message');

@@ -6,18 +6,18 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID, createHash} from 'node:crypto';
-import {ActionApprovalRequest, canonicalActionJson, ModelView, RoomLimits, type RemoteWork} from '@synauta/contracts';
+import {ActionApprovalRequest, canonicalActionJson, RunnerInstance, RoomLimits, type RemoteWork} from '@synauta/contracts';
 import {AcpExecutor} from '../dist/adapter.js';
 import {describeUnavailable, loadAcpConfig, type AcpConfig} from '../dist/config.js';
 import type {PermissionHandler} from '../src/permissions.js';
 import {serializePermissions} from '../src/permissions.js';
 import {RoomTools} from '../src/room-tools.js';
 
-let root: string; let executor: AcpExecutor; let config: AcpConfig; let instance: ReturnType<typeof ModelView.parse>;
+let root: string; let executor: AcpExecutor; let config: AcpConfig; let instance: ReturnType<typeof RunnerInstance.parse>;
 const deny: PermissionHandler = async () => ({outcome:{outcome:'cancelled'}});
 beforeEach(async () => {
   root=await mkdtemp(join(tmpdir(),'synauta-acp-'));
-  instance=ModelView.parse({id:randomUUID(),name:'Synthetic external agent',kind:'agent',adapter:'external-agent',providerRef:'external',model:'user-owned',executionTarget:'runner:'+randomUUID(),enabled:true});
+  instance=RunnerInstance.parse({id:randomUUID(),name:'Synthetic external agent',kind:'agent',adapter:'external-agent',providerRef:'external',model:'user-owned',executionTarget:'runner:'+randomUUID(),enabled:true});
   config={connection:{server:'http://127.0.0.1:18790',credentialFile:join(root,'credential'),stateDirectory:join(root,'state'),instances:[{id:instance.id}]},
     agents:[{instanceId:instance.id,command:process.execPath,args:[fileURLToPath(new URL('./fixture.mjs',import.meta.url)),join(root,'events.jsonl')],cwd:root}]};
   executor=new AcpExecutor(config,deny);await executor.start();
