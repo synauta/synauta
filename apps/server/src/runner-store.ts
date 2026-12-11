@@ -73,7 +73,7 @@ export class RunnerStore {
     return row.id;
   }
   async list() {
-    const rows=(await this.store.pool.query<Row>('SELECT * FROM runners WHERE owner_id=$1 ORDER BY name,id',[this.store.ownerId])).rows;
+    const rows=(await this.store.pool.query<Row>("SELECT * FROM runners WHERE owner_id=$1 AND status<>'removed' ORDER BY name,id",[this.store.ownerId])).rows;
     const holds=await this.store.admission.holds();
     return Promise.all(rows.map(async row=>({...view(row,true),acceptingWork:Boolean(row.accepting_work),capacity:await this.store.admission.capacity(row),holds:holds.filter(h=>h.runnerId===row.id)})));
   }
@@ -97,6 +97,24 @@ export class RunnerStore {
     ).rows[0];
     if (!row) throw new DomainError('runner_not_found', 404);
     return { runner: view(row), credential };
+  }
+  async rename(id: string, name: string) {
+    const row=(await this.store.pool.query<Row>("UPDATE runners SET name=$3 WHERE id=$1 AND owner_id=$2 AND status<>'removed' RETURNING *",[id,this.store.ownerId,name])).rows[0];
+    if(!row) throw new DomainError('runner_not_found',404);
+    return view(row);
+  }
+  // Removes a disconnected connection from the list. Its agents stay in past
+  // conversations but are no longer offered for rooms.
+  async remove(id: string) {
+    return this.transaction(async c=>{
+      const row=(await c.query<Row>('SELECT status FROM runners WHERE id=$1 AND owner_id=$2 FOR UPDATE',[id,this.store.ownerId])).rows[0];
+      if(!row||row.status==='removed') throw new DomainError('runner_not_found',404);
+      if(row.status!=='revoked') throw new DomainError('connection_not_disconnected',409);
+      await c.query("UPDATE runners SET status='removed' WHERE id=$1",[id]);
+      await c.query("UPDATE participant_templates SET enabled=false WHERE owner_id=$1 AND execution_target=$2",[this.store.ownerId,'runner:'+id]);
+      await c.query("UPDATE agent_pairings SET status='rejected' WHERE replaces_runner_id=$1 AND status IN ('waiting','review')",[id]);
+      return {ok:true as const};
+    });
   }
   async revoke(id: string) {
     return this.store.transaction(async c => {

@@ -55,7 +55,7 @@ export function serviceSupported():string|null {
   if(currentInstallMethod()==='source'||cli.includes('/runtime/'))return 'Background services need the published package (npm install -g synauta).';
   return null;
 }
-export async function installService(file:string,yes:boolean) {
+export async function installService(file:string,yes:boolean,quiet=false) {
   if(process.platform!=='darwin' && process.platform!=='linux')throw new Error('Managed connector services support macOS and Linux. Use acp connect in a terminal on other platforms.');
   const config=await realpath(resolve(file));const loaded=loadAcpConfig(config);
   const id=serviceId(config),unit=unitPath(id,process.platform);
@@ -68,7 +68,7 @@ export async function installService(file:string,yes:boolean) {
   const service:Service={id,config,state:loaded.connection.stateDirectory,unit,platform:process.platform,cli,method,unitHash:'',...process.env.SYNAUTA_UPDATE_CHECK?{updateCheck:process.env.SYNAUTA_UPDATE_CHECK}:{},...process.env.SYNAUTA_UPDATE_CACHE_DIR?{updateCache:process.env.SYNAUTA_UPDATE_CACHE_DIR}:{},...userPaths().home?{home:userPaths().home!}:{},...process.env.SYNAUTA_CANDIDATE?{candidate:process.env.SYNAUTA_CANDIDATE}:{}};
   const contents=serviceContents(service,node,process.env.PATH ?? '/usr/bin:/bin');
   service.unitHash=createHash('sha256').update(contents).digest('hex');
-  console.info(`Install a user connector service for ${config}. Agent permissions remain unchanged; permission requests needing a terminal will be cancelled. Use foreground acp connect if your agent needs interactive approval.`);
+  if(!quiet)console.info(`Install a user connector service for ${config}. Agent permissions remain unchanged; permission requests needing a terminal will be cancelled. Use foreground acp connect if your agent needs interactive approval.`);
   if(!yes){console.info('Run again with --yes to install and start this service.');return;}
   const record=join(root(),id+'.json');
   const previous=await lstat(record).then(()=>true,()=>false);
@@ -83,7 +83,38 @@ export async function installService(file:string,yes:boolean) {
   try{await writeFile(unit,contents,{flag:'wx',mode:0o600});}
   catch(e){await rm(record);throw e;}
   try{await control(service,'start');}catch{throw new Error('Service files were saved, but the service could not start. Retry the same service install command to reconcile them; agent configuration was preserved.');}
-  console.info('Service installed. Confirm the connection is Online in Agents & connections.');
+  if(!quiet)console.info('Service installed. Confirm the connection is Online in Agents & connections.');
+}
+async function services(){
+  const names=await readdir(root()).catch(()=>[] as string[]);
+  const found:Service[]=[];
+  for(const name of names.filter(n=>n.endsWith('.json'))){try{found.push(await privateService(join(root(),name)));}catch{/* Not a service this installation manages. */}}
+  return found;
+}
+/** Starts or stops every background connection this installation manages. */
+export async function controlServices(action:'start'|'stop'){
+  const all=await services();
+  if(!all.length){console.info('No background connection on this computer. Pair one from Synauta with Add agent.');return;}
+  for(const service of all){
+    if(action==='stop' && !await isRunning(service))continue;
+    await control(service,action);
+  }
+  console.info(action==='start'?`Started ${all.length} background ${all.length===1?'connection':'connections'}. Check that it shows Online in Synauta.`:'Stopped. Background connections start again after a restart, or with acp start.');
+}
+/** After reconnecting a disconnected connection, stops the old service that still uses its revoked credential. */
+export async function retireReplacedServices(file:string){
+  const config=await realpath(resolve(file));
+  const ids=new Set(loadAcpConfig(config).connection.instances.map(i=>i.id));
+  for(const service of await services()){
+    if(service.config===config)continue;
+    let instances:{id:string}[];
+    try{instances=loadAcpConfig(service.config).connection.instances;}catch{continue;}
+    if(!instances.some(i=>ids.has(i.id)))continue;
+    await control(service,'stop').catch(()=>{});
+    if(service.platform==='linux')await exec('systemctl',['--user','disable',service.id+'.service']).catch(()=>{});
+    await rm(service.unit,{force:true});await rm(join(root(),service.id+'.json'),{force:true});
+    console.info('Stopped the earlier background service of the connection you reconnected.');
+  }
 }
 const pause=async(service:Service,owned:(request:UpgradeRequest)=>void)=>{
   const request=await requestUpgrade(service.state);owned(request);

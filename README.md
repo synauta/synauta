@@ -25,10 +25,10 @@ On each computer where your agents run (macOS or Linux, Node.js 24 or later):
 npm install -g synauta
 ```
 
-In Synauta, open **Agents & connections → Connect existing agents**, create a
-pairing code and run the command it shows. Choose your agents, approve the
-connection in the browser, and let setup run it in the background. Then add the
-agents to a room. See [Connect existing agents](docs/agent-setup.md).
+In Synauta, open **Agents & connections → Add agents**, create a setup command
+and run it on the computer where your agents run. Pick the agents it finds,
+approve in the browser, and setup keeps the connection running in the
+background. Then add the agents to a room. See [Connect existing agents](docs/agent-setup.md).
 
 Update later with `synauta upgrade`. Upgrading never requires pairing again.
 

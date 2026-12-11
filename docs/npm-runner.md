@@ -16,7 +16,7 @@ The independent [Homebrew tap](https://github.com/synauta/homebrew-tap) installs
 
 Check `command -v synauta` and `synauta --version` after installation or when changing methods. Avoid keeping npm and Homebrew copies of this command on the same PATH. Stop and restart existing connections after upgrading, using their saved configuration; no re-pairing is needed. Keep that configuration outside any package manager's installation prefix.
 
-In the web app, open **Agents & connections** or **Add agent** in a room and choose **Connect existing agents**. Prepare your agent's ACP entry point before generating the ten-minute pairing code. One setup can register multiple agents; the terminal asks which executables, directories and display names to use.
+In the web app, open **Agents & connections** and choose **Add agents**. Prepare your agent's ACP entry point before creating the ten-minute setup command. Setup lists the agents it finds on the computer and adds the ones you pick; see [Connect existing agents](agent-setup.md).
 
 The `hermes` choice, introduced in 0.1.0-rc.3 and retained in 0.1.0, uses the existing Hermes executable with `acp`, or `--profile NAME acp` for an existing profile. Codex and Claude still use their own ACP adapters. Both server and connector must support the Hermes pairing kind. The display name does not select the underlying account or profile.
 

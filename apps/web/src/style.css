@@ -108,3 +108,4 @@
 
 .contitext-banner { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
 .contitext-banner p { margin: 4px 0 0; }
+.directory-intro{display:grid;gap:.75rem}.directory-intro p{margin:0}.rename-field{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;min-width:0}.rename-field strong{overflow-wrap:anywhere}.rename-field .text-button{font-size:.8125rem;padding:0}.rename-field input{min-width:0;flex:1 1 12rem}.connection-actions{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center}.connection-actions p{flex-basis:100%}.connection-manage>summary{cursor:pointer;font-size:.875rem;color:var(--muted)}.connection-manage[open]{display:grid;gap:.75rem}.connection-agent-list li.retired{opacity:.6}

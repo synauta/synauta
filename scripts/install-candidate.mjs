@@ -58,6 +58,7 @@ try {
 # Candidate Synauta connector ${commit}. Installed by scripts/install-candidate.mjs.
 export SYNAUTA_HOME="${home}"
 export SYNAUTA_CANDIDATE="${commit}"
+export SYNAUTA_COMMAND="${name}"
 export SYNAUTA_UPDATE_CHECK=0
 exec "${join(prefix, 'bin', 'synauta')}" "$@"
 `);

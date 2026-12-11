@@ -34,3 +34,7 @@ export function userPaths(env: NodeJS.ProcessEnv = process.env): UserPaths {
     home,
   };
 }
+/** The command this connector was started as, for instructions it prints. A candidate build sets SYNAUTA_COMMAND. */
+export function commandName(env: NodeJS.ProcessEnv = process.env) {
+  return /^synauta(-[a-z0-9-]+)?$/.test(env.SYNAUTA_COMMAND ?? '') ? env.SYNAUTA_COMMAND! : 'synauta';
+}

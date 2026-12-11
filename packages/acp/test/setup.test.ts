@@ -7,49 +7,56 @@ import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {startSetup,loadSetup,claimSetup,pollSetup,setupOrigin,quoteArgument,selectAgent,findExecutable} from '../dist/setup.js';
+import {startSetup,loadSetup,claimSetup,pollSetup,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
 let root:string;
 beforeEach(async()=>{root=await mkdtemp(join(tmpdir(),'synauta-setup-'));});
 afterEach(async()=>{await rm(root,{recursive:true,force:true});});
 const agents=()=>[{name:'Existing Codex',kind:'codex' as const,config:{instanceId:randomUUID(),command:process.execPath,args:[],cwd:root,harness:{kind:'codex' as const,executable:process.execPath}}}];
-function answers(kind:string, profile='', name='') {
+function answers(map:Record<string,string>) {
   return async(question:string,fallback='')=>{
-    if(question.startsWith('Agent type:'))return kind;
-    if(question.startsWith('Existing Hermes profile'))return profile;
-    if(question.startsWith('Working directory'))return root;
-    if(question.startsWith('Name shown') && name)return name;
+    for(const [prefix,value] of Object.entries(map))if(question.startsWith(prefix))return value;
     return fallback;
   };
 }
-it('selects native Hermes ACP without a replacement harness and keeps profiles local',async()=>{
-  const program=join(root,'existing hermes');await writeFile(program,'#!/bin/sh\nexit 99\n',{mode:0o700});
-  const lookedUp:string[]=[];
-  const find=async(name:string)=>{lookedUp.push(name);return findExecutable(name==='hermes'?program:name);};
-  const selected=await selectAgent(answers('hermes','marketing','Marketing agent'),find);
-  expect(selected).toMatchObject({kind:'hermes',name:'Marketing agent',config:{command:program,args:['--profile','marketing','acp'],cwd:root}});
-  expect(selected.config.harness).toBeUndefined();expect(lookedUp).toEqual(['hermes',program]);
-  const directory=await startSetup('https://example.invalid','ABCD-1234-EF56','Test computer',[selected],root);
-  const {pending}=await loadSetup(directory);
-  expect(pending.claim.agents[0]).toEqual({localId:selected.config.instanceId,name:'Marketing agent',kind:'hermes'});
-  expect(JSON.stringify(pending.claim)).not.toContain(program);
-  expect(JSON.stringify(pending.claim)).not.toContain('--profile');
-  expect(pending.agents[0]!.args).toEqual(['--profile','marketing','acp']);
+const detected=(cwd:string):DetectedAgent[]=>[
+  {kind:'claude',label:'Claude Code',config:{command:process.execPath,args:[],cwd,harness:{kind:'claude',executable:process.execPath}},missing:null},
+  {kind:'codex',label:'Codex',config:null,missing:'its ACP adapter codex-acp is not installed'},
+  {kind:'hermes',label:'Hermes',config:{command:process.execPath,args:['acp'],cwd},missing:null},
+];
+it('names agents after the computer and adds every ready agent by default',async()=>{
+  const selected=await chooseAgents(answers({}),'Jessy’s MacBook Pro',root,detected(root));
+  expect(selected.map(a=>[a.name,a.kind])).toEqual([['jessy-s-macbook-pro-claude','claude'],['jessy-s-macbook-pro-hermes','hermes']]);
+  expect(selected[0]!.config).toMatchObject({command:process.execPath,cwd:root,harness:{kind:'claude',executable:process.execPath}});
+  expect(selected[1]!.config.args).toEqual(['acp']);expect(selected[0]!.config.instanceId).not.toBe(selected[1]!.config.instanceId);
 });
-it('keeps Hermes default selection and gives repeated selections separate identities',async()=>{
-  const find=async()=>process.execPath;
-  const first=await selectAgent(answers('hermes'),find);
-  const second=await selectAgent(answers('hermes','','A different label'),find);
-  expect(first.config.args).toEqual(['acp']);expect(first.name).toBe('Hermes');
-  expect(second.config.args).toEqual(first.config.args);
-  expect(second.config.instanceId).not.toBe(first.config.instanceId);
+it('picks by number, adds custom programs, and keeps names unique',async()=>{
+  const program=join(root,'my agent');await writeFile(program,'#!/bin/sh\nexit 99\n',{mode:0o700});
+  let more=0;
+  const ask=async(question:string,fallback='')=>{
+    if(question.startsWith('Connect which'))return '2, 3';
+    if(question.startsWith('ACP program'))return program;
+    if(question.startsWith('Arguments'))return '["--acp"]';
+    if(question.startsWith('Add another custom'))return more++ ? 'no' : 'yes';
+    return fallback;
+  };
+  const selected=await chooseAgents(ask,'jsw-mbp16',root,detected(root),findExecutable);
+  expect(selected.map(a=>a.name)).toEqual(['jsw-mbp16-hermes','jsw-mbp16-my-agent','jsw-mbp16-my-agent-2']);
+  expect(selected[1]).toMatchObject({kind:'custom',config:{command:program,args:['--acp'],cwd:root}});
 });
-it('requires an installed executable for the Hermes preset',async()=>{
-  await expect(selectAgent(answers('hermes'),async()=>null)).rejects.toThrow('absolute path');
+it('rejects numbers outside the list and requires an installed custom program',async()=>{
+  await expect(chooseAgents(answers({'Connect which':'4'}),'m',root,detected(root))).rejects.toThrow('1 to 3');
+  await expect(chooseAgents(answers({'Connect which':'3','ACP program':'relative'}),'m',root,detected(root))).rejects.toThrow('absolute path');
 });
-it.each(['codex','claude'] as const)('preserves the existing %s harness selector',async kind=>{
-  const selected=await selectAgent(answers(kind),async()=>process.execPath);
-  expect(selected.config.harness).toEqual({kind,executable:process.execPath});
-  expect(selected.config.args).toEqual([]);
+it('offers only the custom program when nothing is detected, and labels machines safely',async()=>{
+  expect(machineSlug('  ')).toBe('computer');expect(agentName('A/B','claude',['a-b-claude'])).toBe('a-b-claude-2');
+  const ask=answers({'ACP program':process.execPath,'Add another':'no'});
+  expect((await chooseAgents(ask,'m',root,[]))[0]).toMatchObject({kind:'custom',name:'m-node'});
+});
+it('detects installed agents without running them',async()=>{
+  const seen:string[]=[];
+  const found=await detectAgents(root,async name=>{seen.push(name);return name==='claude'||name==='hermes'?'/bin/'+name:null;});
+  expect(found.map(a=>[a.kind,!!a.config])).toEqual([['claude',false],['hermes',true]]);
+  expect(found[0]!.missing).toContain('claude-agent-acp');
 });
 it('restricts pairing origins and quotes local paths without shell interpolation',()=>{
   expect(setupOrigin('https://example.invalid/')).toBe('https://example.invalid');
@@ -102,7 +109,7 @@ it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on
   const child=spawn(process.execPath,['--input-type=module','-e',`import {setupAcp} from ${JSON.stringify(moduleUrl)}; process.stdin.isTTY=true;process.stdout.isTTY=true;try{await setupAcp({server:'https://example.invalid',code:'ABCD-1234-EF56'});}catch{process.exitCode=1;}`],{stdio:['pipe','pipe','pipe']});
   let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
   try{
-    await expect.poll(()=>output.includes('Agent type:')).toBe(true);
+    await expect.poll(()=>output.includes('Connect which?'),{timeout:5000}).toBe(true);
     const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));child.kill(signal);await exited;
     expect(child.exitCode).toBe(1);
   }finally{child.kill('SIGKILL');}

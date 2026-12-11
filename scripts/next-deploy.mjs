@@ -95,6 +95,7 @@ SYNAUTA_PORT=$PORT
 PUBLIC_ORIGIN=$PUBLIC
 AUTH_CONFIG_FILE=$AUTH
 SYNAUTA_UPDATE_CHECK=0
+CONNECTOR_COMMAND=synauta-next
 ENV
 compose build server
 compose up -d --wait --wait-timeout 180

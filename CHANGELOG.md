@@ -14,10 +14,16 @@
   and the room is told. The composer warns before sending to an offline agent.
 - Keep browser sign-ins for 30 days from last use (at most 90) across restarts
   and deployments. Changing the owner key still ends them.
-- Offer at the end of `synauta acp setup` to run the connection as a background
-  service, so it survives closing the terminal and restarts. Setup no longer asks
-  to confirm the selections again or to send a paid reply check; mention the
-  agent in a room instead.
+- `synauta acp setup` lists the agents it finds on the computer and adds the
+  ones you pick by number, plus custom ACP programs. Agents are named after the
+  computer, such as `jsw-mbp16-claude`, and the connection then runs as a
+  background service that survives closing the terminal and restarts
+  (`--foreground` keeps it in the terminal). New `synauta acp start` and
+  `synauta acp stop` control background connections.
+- **Agents & connections** is one list of computers and their agents, with a
+  single **Add agents** button. Computers and agents can be renamed. A
+  disconnected computer can be reconnected, keeping its agents in their rooms,
+  or removed from the list.
 - Optionally link a Contitext account, choose a default project for new rooms and
   a project per room. Rooms show the project's latest handoff, and agents are
   told the project to use with their own Contitext connections.

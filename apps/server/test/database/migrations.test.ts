@@ -17,7 +17,7 @@ describe('real PostgreSQL migrations', () => {
     await Promise.all([applyMigrations(pool), applyMigrations(pool)]);
     await expect(databaseReady(pool)).resolves.toBeUndefined();
     const migrations = await pool.query<{count: string}>('SELECT count(*)::text AS count FROM drizzle.__drizzle_migrations');
-    expect(migrations.rows[0]?.count).toBe('34');
+    expect(migrations.rows[0]?.count).toBe('35');
   });
   it('enforces owner identity and rolls back invalid changes in PostgreSQL', async () => {
     const client = await pool.connect();

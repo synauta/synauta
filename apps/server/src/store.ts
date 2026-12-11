@@ -80,10 +80,15 @@ export class RoomStore {
     const result = await this.pool.query<Row>('INSERT INTO participant_templates(owner_id,name,provider_ref,model,estimated_run_cost_usd,image_input,file_input,kind,adapter,execution_target) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *', [this.ownerId, input.name, input.providerRef, input.model, input.estimatedRunCostUsd ?? null, input.imageInput ?? false, input.fileInput ?? false, kind, adapter, target]);
     return modelView(result.rows[0]!);
   }
-  async updateModel(id: string, patch: {imageInput?: boolean | undefined; fileInput?: boolean | undefined}): Promise<Model> {
-    const result = await this.pool.query<Row>('UPDATE participant_templates SET image_input=COALESCE($3,image_input),file_input=COALESCE($4,file_input) WHERE id=$1 AND owner_id=$2 RETURNING *', [id, this.ownerId, patch.imageInput ?? null, patch.fileInput ?? null]);
-    if (!result.rows[0]) throw new DomainError('model_not_found', 404);
-    return modelView(result.rows[0]);
+  async updateModel(id: string, patch: {imageInput?: boolean | undefined; fileInput?: boolean | undefined; name?: string | undefined; enabled?: boolean | undefined}): Promise<Model> {
+    return this.transaction(async client => {
+      const before = (await client.query<{name: string}>('SELECT name FROM participant_templates WHERE id=$1 AND owner_id=$2 FOR UPDATE', [id, this.ownerId])).rows[0];
+      if (!before) throw new DomainError('model_not_found', 404);
+      const result = await client.query<Row>('UPDATE participant_templates SET image_input=COALESCE($3,image_input),file_input=COALESCE($4,file_input),name=COALESCE($5,name),enabled=COALESCE($6,enabled) WHERE id=$1 AND owner_id=$2 RETURNING *', [id, this.ownerId, patch.imageInput ?? null, patch.fileInput ?? null, patch.name ?? null, patch.enabled ?? null]);
+      // Rooms show the agent under the library name unless the room chose its own.
+      if (patch.name) await client.query('UPDATE room_participants SET display_name=$3 WHERE template_id=$1 AND display_name=$2', [id, before.name, patch.name]);
+      return modelView(result.rows[0]!);
+    });
   }
   async listModels(): Promise<Model[]> { return (await this.pool.query<Row>(`SELECT t.*, (t.enabled AND t.adapter='external-agent' AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM participant_templates t WHERE owner_id=$1 ORDER BY name,id`, [this.ownerId])).rows.map(modelView); }
   async createRoom(input: {repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode; contitextProject?: string | null | undefined}): Promise<Room> {

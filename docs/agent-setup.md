@@ -29,36 +29,32 @@ For source development, the reproducible build toolchain remains Node 24.22.1 an
 
 Install and sign in to your agent through its usual tools. An ACP entry point must also be installed: see the upstream [Codex ACP](https://github.com/agentclientprotocol/codex-acp) or [Claude Code ACP](https://github.com/agentclientprotocol/claude-agent-acp) instructions for versions compatible with your existing agent. Hermes provides its own [native ACP entry point](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp). Custom ACP v1 stdio programs must support the per-session MCP tools used by Synauta; initialization alone is not a compatibility guarantee. Synauta does not install an agent or adapter automatically.
 
-## Pair once
+## Add agents
 
-1. In **Connect existing agents**, finish the installation checks first, then select **Create pairing code**. Copy the command. The code expires after ten minutes.
-2. Run it in a terminal on the agent computer. On a phone, leave the page open and run the command on the computer that will operate the agents.
-3. Select Codex, Claude Code, Hermes or a custom ACP program. The wizard suggests installed executables. Confirm the existing harness executable, ACP entry point, optional arguments, working directory and display name. You can select several agents in one connection. Commands and directories stay local.
-4. Check the local summary and continue. The wizard saves a private recovery file before sending the proposal and prints a resume command.
-5. Open the printed approval URL in your signed-in Synauta browser. Compare the fingerprint and selected agents with your terminal, then approve. A code alone cannot authorize a connection.
-6. Finish in the terminal. The wizard checks ACP initialization. Initialization alone does not prove login or response capability: mention the agent in a room to check that it replies.
-7. Choose whether the connection runs in the background (the default on macOS and Linux with the published package) or in this terminal. A background connection survives closing the terminal and restarting; keep it in the terminal if your agent asks for permission there. Return to the Room, choose a registered agent and select **Add to room**. Send a question using its mention handle. Add the other agents the same way.
+1. In **Agents & connections**, select **Add agents**, then **Create setup command**. Copy the command. It works for ten minutes.
+2. Run it in a terminal on the computer where your agents run, from the folder you want them to work in. On a phone, leave the page open and run the command on that computer.
+3. Setup shows the computer's name and lists the agents it finds: Claude Code and Codex (when their ACP adapter is installed) and Hermes. Press Enter to add all of them, or type the numbers you want. Choose **Custom ACP program** for anything else; setup then asks for the program, its arguments, its working folder and a name. Commands and folders stay local.
+4. Agents are named after the computer and the agent, for example `jsw-mbp16-claude`. A second agent of the same kind gets a number. Rename the computer or any agent later on the **Agents & connections** page.
+5. Open the printed approval URL in your signed-in Synauta browser. Check the fingerprint and agents, then approve. A code alone cannot authorize a connection.
+6. Setup starts the agents once, then runs the connection in the background (on macOS and Linux with the published package). It keeps running after you close the terminal or restart. Starting does not prove an agent is signed in: add it to a room and mention it to check that it replies.
+
+In the background, steps your agents ask you to approve in a terminal are declined. To approve them yourself, run `synauta acp stop`, then the printed `synauta acp connect --config …` command, which keeps the connection in that terminal. `synauta acp setup … --foreground` does the same from the start.
 
 The wizard writes mode-0600 files inside a mode-0700 connection directory under `~/.local/share/synauta/connections/`. These include only Synauta's own connection credential and local command/configuration references, not imported agent credentials. Keep them outside public repositories. The web server stores the credential hash, connection identity and registrations. It never supplies executable paths, arguments or working directories.
 
-## Reconnect and recover
+## Offline, disconnected and removed
 
-The terminal prints the exact commands for this connection:
+- **Offline**: the connection is valid but not running, for example after the computer was off. Run `synauta acp start` on that computer. No new pairing is needed.
+- **Disconnected**: **Manage → Disconnect** on the computer's card revokes its Synauta access and cancels its pending room replies. It cannot be undone. **Reconnect** on a disconnected computer creates a setup command that pairs it again under the same name, keeping its agents in the rooms they are in. Agents not selected again are retired. Setup stops the old background service of the connection it replaces.
+- **Removed**: **Remove** takes a disconnected computer off the list. Its agents stay in past conversations but can no longer be added to rooms. Only disconnected computers can be removed.
 
-```bash
-synauta acp setup --resume /absolute/path/to/connection-directory
-synauta acp connect --config /absolute/path/to/connection-directory/acp.json
-```
+If setup stops before approval, continue with the printed `synauta acp setup --resume …` command. Resume retries the same proposal and recovers the same registrations for 24 hours after the code expires. An unapproved, expired or rejected request requires a new command. Do not run two connectors against the same state directory.
 
-Resume retries the same proposal and recovers the same registrations. Approval can be recovered for 24 hours after the pairing deadline, including a lost initial claim response. An unapproved, expired or rejected request requires a new code. After successful setup, use the saved `acp connect` command on later days. Do not run two connectors against the same state directory. If a reply check fails after approval, fix the agent's normal login or configuration, then reconnect; approval has already registered the agents.
-
-Closing the terminal or pressing Ctrl+C disconnects its agents. Their normal permission choices remain available in the terminal. Synauta does not silently grant permission or impose a read-only mode. The web page shows whether the connection has a recent heartbeat; authentication errors and permission prompts are currently diagnosed in the terminal. An online handshake is not a guarantee that every future prompt will succeed.
-
-**Agents & connections → Connections → Disconnect** revokes that machine's Synauta access and cancels its pending room replies. Disabling a participant in one Room does not revoke the shared connection or affect its other Rooms. A disconnected or token-rotated pairing cannot reactivate an old credential.
+Disabling a participant in one Room does not revoke the shared connection or affect its other Rooms.
 
 ## Advanced configuration
 
-Manual token creation and agent registration remain under **Agents & connections → Connections → Advanced: manual connection setup**. See [ACP configuration](acp.md) and the [external connection protocol](runners.md).
+Manual token creation and agent registration remain under **Agents & connections → Advanced: manual connection setup**. See [ACP configuration](acp.md) and the [external connection protocol](runners.md).
 
 A local `harness` selector may specify `{"kind":"codex","executable":"/absolute/path/to/codex"}` or the corresponding `claude` executable. It sets only the adapter's documented harness-path variable. Arbitrary environment, model, credential and permission overrides are not accepted. Server data and Room messages cannot change this local selection.
 
@@ -77,15 +73,7 @@ hermes acp --check
 
 For an existing named profile, use `hermes --profile marketing acp --check` instead. If ACP support is missing, follow the [official Hermes ACP installation instructions](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp) for your existing installation. Synauta does not update Hermes, create profiles, select a provider or copy its credentials. Hermes' ACP toolset is controlled by Hermes and may differ from its ordinary chat toolset.
 
-In the Synauta wizard:
-
-1. Select `hermes` at **Agent type**.
-2. Confirm the absolute path of your existing `hermes` executable. The suggestion is the first executable found on the terminal's PATH; you can select another installed copy.
-3. Enter an existing profile name if you use one. Leave it blank to follow Hermes' own current profile selection. Explicit `--profile` selects that profile for this invocation without changing Hermes' sticky default. See [Hermes CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands).
-4. Accept the generated arguments: `["acp"]`, or `["--profile","marketing","acp"]`. Advanced custom arguments remain local.
-5. Choose the working directory and a display name such as `Marketing Hermes`. The display name is only a label. Select **yes** when asked to add another agent if needed.
-6. Review and approve the pairing fingerprint in the browser. Keep the connector running.
-7. Add the registered Hermes participant to a room and address its handle.
+Setup lists Hermes when the `hermes` command is on the terminal's PATH and runs it as `hermes acp`, which follows Hermes' own current profile selection. To use a named profile, choose **Custom ACP program** instead, select the `hermes` executable and enter `["--profile","marketing","acp"]` as its arguments. Explicit `--profile` selects that profile for this invocation without changing Hermes' sticky default. See [Hermes CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands). Then approve in the browser and add the Hermes agent to a room.
 
 Shell aliases/functions are not executable paths. Select the real installed command with the appropriate existing profile arguments, or an existing executable wrapper. Synauta does not enumerate private agent configurations or infer accounts from display names.
 

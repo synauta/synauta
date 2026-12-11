@@ -3,12 +3,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
-import { AgentKind, PairingClaim, PairingClaimed, PairingCode, PairingPolled, type PairingAgentInput } from '@synauta/contracts';
-import { userPaths, computerName } from '@synauta/runner';
+import { PairingClaim, PairingClaimed, PairingCode, PairingPolled, type PairingAgentInput } from '@synauta/contracts';
+import { userPaths, computerName, commandName } from '@synauta/runner';
 import { agentConfigSchema, loadAcpConfig, type AgentConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
@@ -49,40 +49,65 @@ async function savePrivate(path: string, value: string) {
 type SelectedAgent = {name: string; kind: PairingAgentInput['kind']; config: AgentConfig};
 type Ask = (question: string, fallback?: string) => Promise<string>;
 
-// Selection is local. Finding a program does not run it or inspect its account.
-export async function selectAgent(ask: Ask, find = findExecutable): Promise<SelectedAgent> {
-  const kind = AgentKind.parse(await ask('Agent type: codex, claude, hermes, or custom','codex'));
-  let harness: AgentConfig['harness'];
-  let suggested = '';
-  let defaultArgs: string[] = [];
-  if (kind === 'codex' || kind === 'claude') {
-    const found = await find(process.env[kind === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'] ?? kind);
-    const selected = await ask('Existing '+kind+' executable (absolute path)',found ?? '');
-    const binary = isAbsolute(selected) ? await find(selected) : null;
-    if (!binary) throw new Error('Select an existing executable by its absolute path. Sign in to that agent normally before connecting.');
-    harness = {kind,executable:binary};
-    const adapter = kind === 'codex' ? 'codex-acp' : 'claude-agent-acp';
-    suggested = await find(adapter) ?? await find(join(userPaths().data,'acp-adapters/node_modules/.bin',adapter)) ?? await find(join(homedir(),'.local/share/synauta/acp-adapters/node_modules/.bin',adapter)) ?? '';
-    if (!suggested) console.info(`ACP adapter not found: ${adapter}. Install the adapter for your existing agent using its official instructions, then run setup again. Synauta does not install or replace the agent.`);
-  } else if (kind === 'hermes') {
-    suggested = await find('hermes') ?? '';
-    console.info('Hermes provides its own ACP entry point. Use an existing Hermes installation with ACP support. No separate Synauta adapter is needed.');
-    console.info('An explicit profile selects an existing Hermes configuration. Leave it blank to keep Hermes\' own profile selection; Synauta does not create profiles.');
+const LABEL = {codex:'Codex',claude:'Claude Code',hermes:'Hermes',custom:'Custom ACP program'} as const;
+/** A short lowercase label for this computer, used to name its agents. */
+export function machineSlug(name: string) {
+  return name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60) || 'computer';
+}
+export type DetectedAgent = {kind: Exclude<PairingAgentInput['kind'],'custom'>; label: string; config: Omit<AgentConfig,'instanceId'> | null; missing: string | null};
+async function adapter(name: string, find: typeof findExecutable) {
+  return await find(name) ?? await find(join(userPaths().data,'acp-adapters/node_modules/.bin',name)) ?? await find(join(homedir(),'.local/share/synauta/acp-adapters/node_modules/.bin',name));
+}
+// Detection is local. Finding a program does not run it or inspect its account.
+export async function detectAgents(cwd: string, find = findExecutable): Promise<DetectedAgent[]> {
+  const found: DetectedAgent[] = [];
+  for (const kind of ['claude','codex'] as const) {
+    const binary = await find(process.env[kind === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'] ?? kind);
+    if (!binary) continue;
+    const name = kind === 'codex' ? 'codex-acp' : 'claude-agent-acp';
+    const command = await adapter(name, find);
+    found.push({kind, label: LABEL[kind], config: command ? {command, args: [], cwd, harness: {kind, executable: binary}} : null, missing: command ? null : `its ACP adapter ${name} is not installed`});
   }
-  const commandInput = await ask(kind === 'hermes' ? 'Existing Hermes executable (absolute path)' : 'ACP executable (absolute path)',suggested);
+  const hermes = await find('hermes');
+  if (hermes) found.push({kind:'hermes', label: LABEL.hermes, config: {command: hermes, args: ['acp'], cwd}, missing: null});
+  return found;
+}
+/** Default names: machine-agent, with a number when one computer has two of a kind. */
+export function agentName(machine: string, base: string, taken: string[]) {
+  const name = machineSlug(machine)+'-'+base.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,30);
+  let candidate = name; for (let n = 2; taken.includes(candidate); n++) candidate = name+'-'+n;
+  return candidate;
+}
+async function customAgent(ask: Ask, machine: string, cwd: string, taken: string[], find: typeof findExecutable): Promise<SelectedAgent> {
+  const commandInput = await ask('ACP program (absolute path)');
   const command = isAbsolute(commandInput) ? await find(commandInput) : null;
-  if (!command) throw new Error('Select an installed ACP executable by its absolute path.');
-  if (kind === 'hermes') {
-    const profile = z.string().max(100).regex(/^[^\p{Cc}]*$/u).parse(await ask('Existing Hermes profile (optional; Enter keeps Hermes selection)'));
-    defaultArgs = profile ? ['--profile',profile,'acp'] : ['acp'];
-    console.info('If ACP is unavailable, follow https://hermes-agent.nousresearch.com/docs/user-guide/features/acp using your existing installation.');
+  if (!command) throw new Error('Select an installed ACP program by its absolute path.');
+  const args = z.array(z.string().max(4096)).max(64).parse(JSON.parse(await ask('Arguments as a JSON array','[]')));
+  const directory = resolve(await ask('Working folder',cwd));
+  if (!(await lstat(directory)).isDirectory() || args.some(a => a.includes('\0'))) throw new Error('Invalid local agent configuration.');
+  const name = z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u).parse(await ask('Name',agentName(machine,basename(command),taken)));
+  return {name,kind:'custom',config:{instanceId:randomUUID(),command,args,cwd:directory}};
+}
+/** Lists the agents found on this computer and lets the person pick by number. */
+export async function chooseAgents(ask: Ask, machine: string, cwd: string, detected: DetectedAgent[], find = findExecutable): Promise<SelectedAgent[]> {
+  const ready = detected.filter(agent => agent.config);
+  console.info('Agents on this computer:');
+  ready.forEach((agent, index) => console.info(`  ${index+1}. ${agent.label}`));
+  console.info(`  ${ready.length+1}. Custom ACP program`);
+  for (const agent of detected.filter(agent => !agent.config)) console.info(`  (${agent.label} was found, but ${agent.missing}. Install it, then run setup again to include it.)`);
+  const fallback = ready.length ? ready.map((_, index) => index+1).join(',') : String(ready.length+1);
+  const answer = await ask('Connect which? Numbers separated by commas',fallback);
+  const picks = [...new Set(answer.split(/[\s,]+/).filter(Boolean).map(Number))];
+  if (!picks.length || picks.some(n => !Number.isInteger(n) || n < 1 || n > ready.length+1)) throw new Error(`Choose numbers from 1 to ${ready.length+1}.`);
+  const selected: SelectedAgent[] = [];
+  const taken = () => selected.map(agent => agent.name);
+  for (const pick of picks.filter(n => n <= ready.length).sort((a,b) => a-b)) {
+    const agent = ready[pick-1]!;
+    selected.push({name:agentName(machine,agent.kind,taken()),kind:agent.kind,config:{...agent.config!,instanceId:randomUUID()}});
   }
-  const args = z.array(z.string().max(4096)).max(64).parse(JSON.parse(await ask('ACP arguments as a JSON array',JSON.stringify(defaultArgs))));
-  const cwd = resolve(await ask('Working directory for this agent',process.cwd()));
-  if (!(await lstat(cwd)).isDirectory() || args.some(a => a.includes('\0'))) throw new Error('Invalid local agent configuration.');
-  console.info('The display name is a label in Synauta. It does not select an account or profile.');
-  const name = await ask('Name shown in Synauta',{codex:'Codex',claude:'Claude Code',hermes:'Hermes',custom:'My agent'}[kind]);
-  return {name,kind,config:{instanceId:randomUUID(),command,args,cwd,...(harness ? {harness} : {})}};
+  if (picks.includes(ready.length+1)) do selected.push(await customAgent(ask,machine,cwd,taken(),find));
+  while (selected.length < 16 && (await ask('Add another custom program? yes/no','no')).toLowerCase() === 'yes');
+  return selected;
 }
 
 export async function startSetup(server: string, code: string, deviceName: string, agents: SelectedAgent[], root: string) {
@@ -146,7 +171,7 @@ export async function checkSetup(file: string) {
   const stop = () => {cancelled.abort();void executor.close();};
   process.once('SIGINT',stop);process.once('SIGTERM',stop);process.once('SIGHUP',stop);
   try {
-    await executor.start(); console.info('ACP handshake succeeded. Mention your agent in a room to check its replies.');
+    await executor.start(); console.info('Agents started.');
     if(cancelled.signal.aborted)throw new Error('Connection check cancelled. Use the saved reconnect command when ready.');
   } finally { await executor.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop); }
 }
@@ -165,19 +190,17 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
     if (!directory) {
       const server = setupOrigin(options.server ?? await ask('Synauta server URL'));
       const code = PairingCode.parse((options.code ?? await ask('Pairing code from Add agent in Synauta')).toUpperCase());
-      const agents: SelectedAgent[] = [];
-      console.info('Select an agent type, then confirm its local program and working directory. You can add multiple agents, including more than one of the same type.');
-      do {
-        agents.push(await selectAgent(ask));
-      } while (agents.length < 16 && (await ask('Add another existing agent? yes/no','no')).toLowerCase() === 'yes');
-      const deviceName = await ask('Connection name',computerName());
-      for(const agent of agents)console.info(JSON.stringify({name:agent.name,kind:agent.kind,command:agent.config.command,args:agent.config.args,cwd:agent.config.cwd,harness:agent.config.harness},null,2));
-      console.info('Selected local programs will run in the chosen directories with their normal tools, permissions, accounts and billing. Synauta stores only its own connection credential. Press Ctrl+C now to stop.');
+      const deviceName = computerName();
+      console.info(`This computer: ${deviceName} (rename it later in Synauta)`);
+      const agents = await chooseAgents(ask,deviceName,process.cwd(),await detectAgents(process.cwd()));
+      console.info('Connecting:');
+      for (const agent of agents) console.info(`  ${agent.name}  ${LABEL[agent.kind]} · ${agent.config.command} · working in ${agent.config.cwd}`);
+      console.info('They run with their own tools, permissions, accounts and billing. Synauta stores only its own connection credential. Rename agents later in Synauta.');
       directory = await startSetup(server,code,deviceName,agents,join(userPaths().data,'connections'));
     }
-    console.info('Resume if interrupted: synauta acp setup --resume '+quoteArgument(directory));
+    console.info(`If this stops, continue with: ${commandName()} acp setup --resume ${quoteArgument(directory)}`);
     const claim = await claimSetup(directory,fetcher);
-    console.info(`Open ${claim.url}\nCompare fingerprint ${claim.fingerprint} in your browser, then approve the connection.`);
+    console.info(`Approve in your browser: ${claim.url}\nCheck that it shows fingerprint ${claim.fingerprint}.`);
     // The normal browser may be on another computer; no browser or shell is launched here.
     let file: string | null = null;
     const deadline = Date.now()+10*60*1000;
@@ -189,7 +212,6 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
       await new Promise(resolve => setTimeout(resolve,2000));
     }
     if (!file) throw new Error('Approval wait expired. Resume to recover a completed approval, or create a new pairing.');
-    console.info('Connection saved. Reconnect with: synauta acp connect --config '+quoteArgument(file));
     prompting=false;terminal.close();
     await checkSetup(file);
     if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved reconnect command when ready.');

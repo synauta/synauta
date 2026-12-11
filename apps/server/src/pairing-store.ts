@@ -15,7 +15,8 @@ function view(row: Row) {
   const disconnected = row.status === 'approved' && (row.runner_status !== 'active' || row.runner_hash !== row.credential_hash);
   return PairingView.parse({id: row.id, roomId: row.room_id, status: disconnected ? 'disconnected' : expired && row.status !== 'approved' && row.status !== 'rejected' ? 'expired' : row.status,
     expiresAt: (row.expires_at as Date).toISOString(), deviceName: row.device_name, agents: row.agents,
-    fingerprint: row.credential_hash ? fingerprint(String(row.credential_hash)) : null, runnerId: row.runner_id, registrations: row.registrations});
+    fingerprint: row.credential_hash ? fingerprint(String(row.credential_hash)) : null, runnerId: row.runner_id, registrations: row.registrations,
+    replaces: row.replaces_runner_id ? {id: row.replaces_runner_id, name: row.replaces_name} : null});
 }
 export class PairingStore {
   constructor(readonly runners: RunnerStore) {}
@@ -24,18 +25,19 @@ export class PairingStore {
     await client.query('SELECT id FROM owners WHERE id=$1 FOR UPDATE', [this.store.ownerId]);
   }
   private async row(client: PoolClient, id: string) {
-    const row = (await client.query<Row>('SELECT p.*,r.status AS runner_status,r.credential_hash AS runner_hash FROM agent_pairings p LEFT JOIN runners r ON r.id=p.runner_id WHERE p.id=$1 AND p.owner_id=$2 FOR UPDATE OF p', [id, this.store.ownerId])).rows[0];
+    const row = (await client.query<Row>('SELECT p.*,r.status AS runner_status,r.credential_hash AS runner_hash,o.name AS replaces_name,o.status AS replaces_status FROM agent_pairings p LEFT JOIN runners r ON r.id=p.runner_id LEFT JOIN runners o ON o.id=p.replaces_runner_id WHERE p.id=$1 AND p.owner_id=$2 FOR UPDATE OF p', [id, this.store.ownerId])).rows[0];
     if (!row) throw new DomainError('pairing_not_found', 404);
     return row;
   }
-  async create(roomId: string | null) {
+  async create(roomId: string | null, replacesRunnerId: string | null = null) {
     return this.runners.transaction(async client => {
       await this.lock(client);
+      if (replacesRunnerId && (await client.query<{status: string}>('SELECT status FROM runners WHERE id=$1 AND owner_id=$2', [replacesRunnerId, this.store.ownerId])).rows[0]?.status !== 'revoked') throw new DomainError('connection_not_disconnected', 409);
       if (roomId && !(await client.query("SELECT id FROM rooms WHERE id=$1 AND owner_id=$2 AND status='active'", [roomId, this.store.ownerId])).rowCount) throw new DomainError('room_not_found', 404);
       await client.query("DELETE FROM agent_pairings WHERE owner_id=$1 AND expires_at < now()-interval '24 hours'", [this.store.ownerId]);
       if (Number((await client.query("SELECT count(*) FROM agent_pairings WHERE owner_id=$1 AND status IN ('waiting','review') AND expires_at>now()", [this.store.ownerId])).rows[0].count) >= 20) throw new DomainError('pairing_limit', 429);
       const code = randomBytes(6).toString('hex').toUpperCase().match(/.{4}/g)!.join('-');
-      const row = (await client.query<Row>("INSERT INTO agent_pairings(owner_id,room_id,code_hash,expires_at) VALUES($1,$2,$3,now()+interval '10 minutes') RETURNING *", [this.store.ownerId, roomId, digest(code)])).rows[0]!;
+      const row = (await client.query<Row>("INSERT INTO agent_pairings(owner_id,room_id,code_hash,expires_at,replaces_runner_id) VALUES($1,$2,$3,now()+interval '10 minutes',$4) RETURNING *", [this.store.ownerId, roomId, digest(code), replacesRunnerId])).rows[0]!;
       return {id: String(row.id), code, expiresAt: (row.expires_at as Date).toISOString()};
     });
   }
@@ -68,15 +70,36 @@ export class PairingStore {
       if (current.fingerprint !== expected) throw new DomainError('fingerprint_mismatch', 409);
       if (current.status === 'approved') return current;
       if (current.status !== 'review') throw new DomainError('pairing_not_pending', 409);
-      const runner = (await client.query<{id: string}>('INSERT INTO runners(owner_id,name,credential_hash) VALUES($1,$2,$3) RETURNING id', [this.store.ownerId, row.device_name, row.credential_hash])).rows[0]!;
+      const takeover = row.replaces_runner_id ? String(row.replaces_runner_id) : null;
+      if (takeover && row.replaces_status !== 'revoked') throw new DomainError('connection_not_disconnected', 409);
+      // Reconnecting a disconnected connection keeps its identity, name and
+      // agents, so rooms that include those agents keep working.
+      const runner = takeover
+        ? (await client.query<{id: string}>("UPDATE runners SET status='active',credential_hash=$3,previous_hash=NULL,previous_until=NULL,rotated_at=now(),last_heartbeat=NULL,software=NULL,instances='[]',accepting_work=true WHERE id=$1 AND owner_id=$2 RETURNING id", [takeover, this.store.ownerId, row.credential_hash])).rows[0]!
+        : (await client.query<{id: string}>('INSERT INTO runners(owner_id,name,credential_hash) VALUES($1,$2,$3) RETURNING id', [this.store.ownerId, row.device_name, row.credential_hash])).rows[0]!;
+      const existing = takeover ? await this.previousAgents(client, takeover) : [];
       const registrations = [];
       for (const agent of current.agents) {
+        // Match by kind, preferring the same name. Registrations echo the
+        // claimed names, which older connectors verify; the agent keeps its own.
+        const match = existing.find(old => !old.used && old.kind === agent.kind && old.name === agent.name) ?? existing.find(old => !old.used && old.kind === agent.kind);
+        if (match) { match.used = true; await client.query('UPDATE participant_templates SET enabled=true WHERE id=$1', [match.id]); registrations.push({...agent, id: match.id}); continue; }
         const instance = (await client.query<{id: string}>("INSERT INTO participant_templates(owner_id,name,kind,adapter,execution_target,provider_ref,model) VALUES($1,$2,'agent','external-agent',$3,'external','user-owned') RETURNING id", [this.store.ownerId, agent.name, 'runner:' + runner.id])).rows[0]!;
         registrations.push({...agent, id: instance.id});
       }
+      const retired = existing.filter(old => !old.used).map(old => old.id);
+      if (retired.length) await client.query('UPDATE participant_templates SET enabled=false WHERE id=ANY($1::uuid[])', [retired]);
       await client.query("UPDATE agent_pairings SET status='approved',runner_id=$2,registrations=$3 WHERE id=$1", [id, runner.id, JSON.stringify(registrations)]);
       return view(await this.row(client, id));
     });
+  }
+  // Agents of a connection with the kind each was paired as.
+  private async previousAgents(client: PoolClient, runnerId: string) {
+    const kinds = new Map<string, string>();
+    for (const {registrations} of (await client.query<{registrations: {id: string; kind: string}[]}>("SELECT registrations FROM agent_pairings WHERE runner_id=$1 AND owner_id=$2 AND status='approved' ORDER BY created_at", [runnerId, this.store.ownerId])).rows)
+      for (const registration of registrations) kinds.set(registration.id, registration.kind);
+    const templates = (await client.query<{id: string; name: string}>("SELECT id,name FROM participant_templates WHERE owner_id=$1 AND execution_target=$2 AND adapter='external-agent' ORDER BY name,id", [this.store.ownerId, 'runner:' + runnerId])).rows;
+    return templates.map(template => ({...template, kind: kinds.get(template.id) ?? 'custom', used: false}));
   }
   async reject(id: string) {
     return this.runners.transaction(async client => {
