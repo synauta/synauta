@@ -395,6 +395,8 @@ export class RoomStore {
       if ((await client.query('SELECT 1 FROM task_attempts WHERE chain_id=$1',[original.chainId])).rowCount) throw new DomainError('use_task_retry',409);
       const current = (await client.query<Row>('SELECT * FROM runs WHERE id=$1 FOR UPDATE', [id])).rows[0]!;
       if (!['failed', 'interrupted', 'cancelled'].includes(String(current.status))) throw new DomainError('run_not_retryable', 409);
+      // One retry per run: a second click must not ask the agent again. Retry the newer run if that one also fails.
+      if ((await client.query('SELECT 1 FROM runs WHERE parent_run_id=$1 AND idempotency_key LIKE $2', [id, 'retry:%'])).rowCount) throw new DomainError('already_retried', 409);
       if (room.status !== 'active') throw new DomainError('room_not_active', 409);
       if (!(await client.query(`SELECT p.id FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE p.id=$1 AND p.enabled AND t.enabled AND ${supportedSql('t')}`,[original.participantId])).rowCount) throw new DomainError('participant_unavailable',409);
       // An explicit retry is a new human-authorized chain; it never replays sibling runs.

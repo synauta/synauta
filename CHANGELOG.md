@@ -12,6 +12,11 @@
 - A more compact sidebar: one line per room, with a small icon for its
   conversation mode, and **New room** and refresh beside the Rooms heading.
   Rooms can be pinned to the top; the rest are ordered by latest message.
+- A reply can be retried once: a second **Retry this participant** no longer asks
+  the agent again (retry the newer reply if that one fails too).
+- The participants panel shows what each agent is doing now (Replying, Queued,
+  Ready) instead of the outcome of its last reply, and progress reports only
+  while it is replying. Failed or stopped replies stay visible in the room.
 
 ## 0.3.0 — 2026-12-11
 
