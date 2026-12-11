@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A connector running as a background service no longer asks you to keep a
+  terminal open. It says where agents' approval requests go: answered in
+  Synauta, or declined, with the command to answer them in Synauta instead.
+
 ## 0.3.0 — 2026-12-11
 
 Owner-tested before release: room discussion with three agents, step approvals
