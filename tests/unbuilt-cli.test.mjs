@@ -16,5 +16,7 @@ test('legacy configuration commands work in an unbuilt checkout',()=>{
     const valid=run(['validate',join(root,'project','synauta.json'),'--json']);assert.equal(valid.status,0,valid.stderr);assert.equal(JSON.parse(valid.stdout).valid,true);
     const plain=run(['--version']);assert.equal(plain.status,0);assert.equal(plain.stdout,version+'\n');assert.equal(plain.stderr,'');
     const details=run(['version']);assert.equal(details.status,2);assert.match(details.stderr,/Build this checkout with pnpm build/);assert.equal(details.stdout,'');
+    // connect reaches the room and runner commands, not the general help.
+    const connect=run(['connect','https://synauta.example']);assert.equal(connect.status,2);assert.match(connect.stderr,/Build this checkout with pnpm build/);
   } finally {rmSync(root,{recursive:true,force:true});}
 });
