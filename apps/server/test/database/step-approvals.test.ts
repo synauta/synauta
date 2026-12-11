@@ -48,8 +48,8 @@ describe('agent step approvals answered in Synauta', () => {
     expect(await approvals.state(runnerId, runId, first.id, fence)).toEqual({id: first.id, status: 'selected', optionId: 'yes'});
     await expect(approvals.decide(first.id, 'no')).rejects.toMatchObject({code: 'step_approval_closed'});
     expect(await approvals.pending(room.id)).toEqual([]);
-    const notes = (await store.history(room.id)).messages.filter(m => m.authorKind === 'system' && m.body.includes('Answered in Synauta'));
-    expect(notes.map(m => m.body)).toEqual(['Remote: Approve edit: /tmp/file.txt\nAnswered in Synauta: Allow once']);
+    const notes = (await store.history(room.id)).messages.filter(m => m.authorKind === 'system' && m.body.includes('You answered'));
+    expect(notes.map(m => m.body)).toEqual(['Remote asked: Approve edit: /tmp/file.txt. You answered: Allow once.']);
     expect(notes[0]!.body).not.toContain('{"path"');
   });
   it('refuses connections that did not choose Synauta approvals, and stale leases', async () => {

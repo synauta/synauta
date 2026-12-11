@@ -65,7 +65,7 @@ export class StepApprovals {
       const updated = (await c.query<Row>("UPDATE step_approvals SET status='selected',option_id=$2,decided_at=clock_timestamp() WHERE id=$1 RETURNING decided_at", [id, optionId])).rows[0]!;
       const option = (row.options as {optionId: string; name: string}[]).find(item => item.optionId === optionId)!;
       // The room keeps a plain record of who decided what; the step's details stay private.
-      await this.runners.store.append(c, String(row.room_id), 'system', 'Approval', `${String(row.agent_name)}: ${String(row.title).slice(0, 200)}\nAnswered in Synauta: ${option.name}`, {runId: String(row.run_id)});
+      await this.runners.store.append(c, String(row.room_id), 'system', 'Approval', `${String(row.agent_name)} asked: ${String(row.title).slice(0, 200)}. You answered: ${option.name}.`, {runId: String(row.run_id)});
       return view({...row, status: 'selected', option_id: optionId, decided_at: updated.decided_at});
     });
   }
