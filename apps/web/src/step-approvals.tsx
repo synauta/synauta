@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useState } from 'react';
 import type { StepApproval } from '@synauta/contracts';
-import { api, errorText } from './api.js';
+import { api, ApiError, errorText } from './api.js';
 
 /** One agent step waiting for the owner. The buttons are the agent's own options. */
 export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item: StepApproval; showRoom?: boolean; openRoom?: (id: string) => void; done: () => void | Promise<void>}) {
@@ -9,7 +9,11 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
   async function choose(optionId: string) {
     setBusy(true); setError('');
     try { await api(`/v1/step-approvals/${item.id}/decide`, 'POST', {optionId}); await done(); }
-    catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    catch (e) {
+      // The run ended, the time ran out or the agent moved on: nothing left to answer.
+      if (e instanceof ApiError && e.code === 'step_approval_closed') { window.alert('This request already ended, so the agent did not use your answer.'); await done(); }
+      else setError(errorText(e));
+    } finally { setBusy(false); }
   }
   return <section className="step-approval" aria-label={`Approval for ${item.agentName}`}>
     <strong>{item.agentName} asks for approval</strong>

@@ -34,8 +34,10 @@ export class StepApprovals {
       if (run.cancel_requested) throw new DomainError('stale_lease', 409);
       const prior = (await c.query<Row>('SELECT id FROM step_approvals WHERE run_id=$1 AND request_key=$2', [runId, input.requestKey])).rows[0];
       if (prior) return prior;
-      // One open request per run: an agent asks one step at a time.
-      if ((await c.query("SELECT 1 FROM step_approvals WHERE run_id=$1 AND status='pending'", [runId])).rowCount) throw new DomainError('step_approval_pending', 409);
+      // One open request per run. A new question means the connector stopped waiting
+      // on the earlier one (it declined that step), so the earlier one is closed
+      // instead of blocking every later step in this run.
+      await c.query("UPDATE step_approvals SET status='cancelled',decided_at=clock_timestamp() WHERE run_id=$1 AND status='pending'", [runId]);
       return (await c.query<Row>(`INSERT INTO step_approvals(owner_id,room_id,run_id,participant_id,runner_id,fencing_token,request_key,title,detail,options,expires_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [this.ownerId, run.room_id, runId, run.participant_id, runnerId, input.fencingToken, input.requestKey,
         input.title, input.detail, JSON.stringify(input.options), run.deadline_at])).rows[0]!;

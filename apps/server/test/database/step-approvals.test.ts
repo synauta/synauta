@@ -39,14 +39,19 @@ describe('agent step approvals answered in Synauta', () => {
     const first = await approvals.request(runnerId, runId, input);
     expect(first.status).toBe('pending');
     expect((await approvals.request(runnerId, runId, input)).id).toBe(first.id);
-    await expect(approvals.request(runnerId, runId, ask(fence, 'Another step'))).rejects.toMatchObject({code: 'step_approval_pending'});
+    // A newer question replaces an unanswered older one: the connector gave up on it.
+    const replaced = await approvals.request(runnerId, runId, ask(fence, 'Abandoned step'));
+    expect(await approvals.state(runnerId, runId, first.id, fence)).toEqual({id: first.id, status: 'cancelled', optionId: null});
+    await expect(approvals.decide(first.id, 'yes')).rejects.toMatchObject({code: 'step_approval_closed'});
+    const again = await approvals.request(runnerId, runId, ask(fence));
+    expect(await approvals.state(runnerId, runId, replaced.id, fence)).toMatchObject({status: 'cancelled'});
     const pending = await approvals.pending(room.id);
-    expect(pending).toEqual([expect.objectContaining({id: first.id, agentName: 'Remote', roomTitle: 'Approval room', title: input.title, detail: input.detail, options})]);
+    expect(pending).toEqual([expect.objectContaining({id: again.id, agentName: 'Remote', roomTitle: 'Approval room', title: ask(fence).title, detail: input.detail, options})]);
     expect(await approvals.pending()).toHaveLength(1);
-    await expect(approvals.decide(first.id, 'always')).rejects.toMatchObject({code: 'step_approval_option_unknown'});
-    expect((await approvals.decide(first.id, 'yes')).status).toBe('selected');
-    expect(await approvals.state(runnerId, runId, first.id, fence)).toEqual({id: first.id, status: 'selected', optionId: 'yes'});
-    await expect(approvals.decide(first.id, 'no')).rejects.toMatchObject({code: 'step_approval_closed'});
+    await expect(approvals.decide(again.id, 'always')).rejects.toMatchObject({code: 'step_approval_option_unknown'});
+    expect((await approvals.decide(again.id, 'yes')).status).toBe('selected');
+    expect(await approvals.state(runnerId, runId, again.id, fence)).toEqual({id: again.id, status: 'selected', optionId: 'yes'});
+    await expect(approvals.decide(again.id, 'no')).rejects.toMatchObject({code: 'step_approval_closed'});
     expect(await approvals.pending(room.id)).toEqual([]);
     const notes = (await store.history(room.id)).messages.filter(m => m.authorKind === 'system' && m.body.includes('You answered'));
     expect(notes.map(m => m.body)).toEqual(['Remote asked: Approve edit: /tmp/file.txt. You answered: Allow once.']);
