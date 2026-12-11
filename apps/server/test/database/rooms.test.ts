@@ -124,6 +124,8 @@ describe('persistent external-agent rooms on PostgreSQL', () => {
     expect((await restarted.getRun(claim.run.id)).status).toBe('interrupted');
     const retry = await restarted.retry(claim.run.id, 'retry-once');
     expect((await restarted.retry(claim.run.id, 'retry-once')).id).toBe(retry.id);
+    // A second retry of the same run, with a new key, does not ask the agent again.
+    await expect(restarted.retry(claim.run.id, 'retry-twice')).rejects.toMatchObject({code: 'already_retried'});
     expect(retry.parentRunId).toBe(claim.run.id);
     expect(retry.chainId).not.toBe(claim.run.chainId);
   });
