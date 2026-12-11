@@ -90,6 +90,22 @@ it('rejects server-supplied command fields and mismatched registrations before w
   await expect(pollSetup(directory,mismatch)).rejects.toThrow('Unexpected');
 });
 
+it('asks to connect without a code, sends no credential, and polls the request',async()=>{
+  const directory=await startSetup('https://example.invalid',null,'My computer',agents(),root);
+  const {pending,token}=await loadSetup(directory);expect(pending.claim.code).toBeUndefined();
+  const id=randomUUID(),calls:{url:string;auth:string|null;body:string}[]=[];
+  const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+  const server:typeof fetch=async(input,init)=>{
+    const headers=new Headers(init?.headers);calls.push({url:String(input),auth:headers.get('authorization'),body:String(init?.body)});
+    return String(input).endsWith('/v1/device-requests')?Response.json({id,expiresAt:new Date().toISOString(),fingerprint}):Response.json({status:'waiting',runnerId:null,registrations:[]});
+  };
+  const claim=await claimSetup(directory,server);
+  expect(claim).toMatchObject({device:true,url:`https://example.invalid/#device=${id}`,fingerprint});
+  expect(calls[0]).toMatchObject({url:'https://example.invalid/v1/device-requests',auth:null});expect(calls[0]!.body).not.toContain(token);expect(JSON.parse(calls[0]!.body)).not.toHaveProperty('code');
+  expect(await pollSetup(directory,server)).toEqual({status:'waiting',file:null});
+  expect(calls[1]).toMatchObject({url:'https://example.invalid/v1/device-requests/poll',auth:'Bearer '+token});
+});
+
 it.each(['SIGTERM','SIGHUP'] as const)('cleans up detached ACP children on %s during a setup check',async signal=>{
   const events=join(root,'events.jsonl'), config=join(root,'acp.json'), id=randomUUID();
   await writeFile(join(root,'credential'),'a'.repeat(64),{mode:0o600});

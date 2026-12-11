@@ -22,5 +22,10 @@ export const PairingApprove=z.strictObject({fingerprint:z.string().regex(/^[A-F0
 export const PairingPoll=z.strictObject({id:EntityId});
 export const PairingClaimed=z.strictObject({id:EntityId,expiresAt:z.iso.datetime(),fingerprint:z.string()});
 export const PairingPolled=z.strictObject({status:PairingState,runnerId:EntityId.nullable(),registrations:z.array(PairingRegistration)});
+// A computer asks to connect without a code; the owner approves it in a signed-in browser.
+export const DeviceRequestCreate=PairingClaim.omit({code:true});
+export const DeviceRequestCreated=z.strictObject({id:EntityId,expiresAt:z.iso.datetime(),fingerprint:z.string()});
+export const DeviceRequestView=z.strictObject({id:EntityId,status:z.enum(['waiting','approved','rejected','expired']),expiresAt:z.iso.datetime(),deviceName:Name,agents:z.array(PairingAgent),fingerprint:z.string(),pairingId:EntityId.nullable()});
+export type DeviceRequest=z.infer<typeof DeviceRequestView>;
 export type PairingAgentInput=z.infer<typeof PairingAgent>;
 export type AgentPairing=z.infer<typeof PairingView>;

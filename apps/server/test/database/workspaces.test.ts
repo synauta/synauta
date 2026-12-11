@@ -93,6 +93,38 @@ it('routes pairing and runner credentials to their owner without granting browse
   expect((await app.request('/v1/runs/claim', post({runnerId: registered.runnerId, requestId: randomUUID()}, machine))).status).toBe(200);
 });
 
+it('connects a computer that asks without a code once a signed-in owner approves it', async () => {
+  const a = headers(first), b = headers(second), app = workspaces.app, json = {'content-type': 'application/json'};
+  const token = randomBytes(32).toString('hex'), credentialHash = createHash('sha256').update(token).digest('hex');
+  const ask = {credentialHash, deviceName: 'New computer', agents: [{localId: randomUUID(), name: 'new-computer-hermes', kind: 'hermes'}]};
+  const created = await app.request('/v1/device-requests', post(ask, json));
+  expect(created.status).toBe(200);
+  const request = await created.json() as {id: string; fingerprint: string};
+  expect((await app.request('/v1/device-requests', post(ask, json))).status).toBe(409);
+  const machine = {authorization: 'Bearer ' + token, ...json};
+  expect(await (await app.request('/v1/device-requests/poll', post({id: request.id}, machine))).json()).toEqual({status: 'waiting', runnerId: null, registrations: []});
+  expect((await app.request('/v1/device-requests/poll', post({id: request.id}, {...machine, authorization: 'Bearer ' + 'c'.repeat(64)}))).status).toBe(401);
+  const seen = await (await app.request(`/v1/device-requests/${request.id}`, {headers: b})).json() as {deviceName: string; fingerprint: string; status: string};
+  expect(seen).toMatchObject({deviceName: 'New computer', fingerprint: request.fingerprint, status: 'waiting'});
+  expect((await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: '0000-0000-0000-0000'}, b))).status).toBe(409);
+  expect((await app.request(`/v1/device-requests/${request.id}/approve`, {method: 'POST', headers: {cookie: b.cookie, origin, 'content-type': 'application/json'}, body: JSON.stringify({fingerprint: request.fingerprint})})).status).toBe(403);
+  const approved = await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: request.fingerprint}, b));
+  expect(approved.status).toBe(200); expect(await approved.json()).toMatchObject({status: 'approved', pairingId: request.id});
+  expect((await app.request(`/v1/device-requests/${request.id}`, {headers: a})).status).toBe(404);
+  expect((await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: request.fingerprint}, a))).status).toBe(404);
+  const polled = await (await app.request('/v1/device-requests/poll', post({id: request.id}, machine))).json() as {status: string; runnerId: string; registrations: {name: string}[]};
+  expect(polled.status).toBe('approved'); expect(polled.registrations.map(r => r.name)).toEqual(['new-computer-hermes']);
+  expect((await (await app.request('/v1/runners', {headers: b})).json() as {name: string}[]).map(r => r.name)).toEqual(['New computer']);
+  expect(await (await app.request('/v1/runners', {headers: a})).json()).toEqual([]);
+  expect((await app.request('/v1/runs/claim', post({runnerId: polled.runnerId, requestId: randomUUID()}, machine))).status).toBe(200);
+  // A rejected request never connects.
+  const other = randomBytes(32).toString('hex');
+  const rejected = await (await app.request('/v1/device-requests', post({...ask, credentialHash: createHash('sha256').update(other).digest('hex')}, json))).json() as {id: string; fingerprint: string};
+  expect((await app.request(`/v1/device-requests/${rejected.id}/reject`, post({}, a))).status).toBe(200);
+  expect(await (await app.request('/v1/device-requests/poll', post({id: rejected.id}, {...machine, authorization: 'Bearer ' + other}))).json()).toMatchObject({status: 'rejected'});
+  expect((await app.request(`/v1/device-requests/${rejected.id}/approve`, post({fingerprint: rejected.fingerprint}, a))).status).toBe(409);
+});
+
 it('maintains every durable owner after restart without requiring an open browser', async () => {
   const rooms: {store: RoomStore; id: string}[] = [];
   for (const ownerId of [first, second]) {

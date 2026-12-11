@@ -2,7 +2,7 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { PairingClaim, PairingView, PairingPolled } from '@synauta/contracts';
+import { PairingClaim, PairingView, PairingPolled, DeviceRequestView } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import type { RunnerStore } from './runner-store.js';
 import { DomainError } from './errors.js';
@@ -55,7 +55,7 @@ export class PairingStore {
         const agents = PairingClaim.shape.agents.parse(row.agents);
         if (row.credential_hash !== input.credentialHash || row.device_name !== input.deviceName || JSON.stringify(agents) !== JSON.stringify(input.agents)) throw new DomainError('pairing_already_claimed', 409);
       } else {
-        const reused = await client.query('SELECT id FROM runners WHERE credential_hash=$1 OR previous_hash=$1 UNION ALL SELECT id FROM agent_pairings WHERE credential_hash=$1', [input.credentialHash]);
+        const reused = await client.query('SELECT id FROM runners WHERE credential_hash=$1 OR previous_hash=$1 UNION ALL SELECT id FROM agent_pairings WHERE credential_hash=$1 UNION ALL SELECT id FROM device_requests WHERE credential_hash=$1', [input.credentialHash]);
         if (reused.rowCount) throw new DomainError('credential_already_used', 409);
         await client.query("UPDATE agent_pairings SET credential_hash=$2,device_name=$3,agents=$4,status='review' WHERE id=$1", [row.id, input.credentialHash, input.deviceName, JSON.stringify(input.agents)]);
       }
@@ -63,8 +63,46 @@ export class PairingStore {
     });
   }
   async approve(id: string, expected: string) {
+    return this.runners.transaction(async client => { await this.lock(client); return this.approveIn(client, id, expected); });
+  }
+  // A computer that asked to connect without a code. Any signed-in owner may
+  // see a waiting request by its id; once approved it belongs to that owner.
+  private async device(client: PoolClient, id: string) {
+    const row = (await client.query<Row>('SELECT * FROM device_requests WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    if (!row || row.owner_id && row.owner_id !== this.store.ownerId) throw new DomainError('device_request_not_found', 404);
+    return row;
+  }
+  private deviceView(row: Row) {
+    const expired = row.status === 'waiting' && (row.expires_at as Date).getTime() <= Date.now();
+    return DeviceRequestView.parse({id: row.id, status: expired ? 'expired' : row.status, expiresAt: (row.expires_at as Date).toISOString(), deviceName: row.device_name,
+      agents: row.agents, fingerprint: fingerprint(String(row.credential_hash)), pairingId: row.status === 'approved' ? row.id : null});
+  }
+  async getDevice(id: string) { return this.runners.transaction(async client => this.deviceView(await this.device(client, id))); }
+  async approveDevice(id: string, expected: string) {
     return this.runners.transaction(async client => {
       await this.lock(client);
+      const row = await this.device(client, id), current = this.deviceView(row);
+      if (current.fingerprint !== expected) throw new DomainError('fingerprint_mismatch', 409);
+      if (current.status === 'approved') return current;
+      if (current.status !== 'waiting') throw new DomainError('device_request_not_pending', 409);
+      // The pairing takes the request's id, so the computer's poll finds its registrations.
+      await client.query("INSERT INTO agent_pairings(id,owner_id,code_hash,credential_hash,device_name,agents,status,expires_at) VALUES($1,$2,$3,$4,$5,$6,'review',$7)",
+        [id, this.store.ownerId, digest(randomBytes(32).toString('hex')), row.credential_hash, row.device_name, JSON.stringify(row.agents), row.expires_at]);
+      await client.query("UPDATE device_requests SET status='approved',owner_id=$2 WHERE id=$1", [id, this.store.ownerId]);
+      await this.approveIn(client, id, expected);
+      return this.deviceView({...row, status: 'approved', owner_id: this.store.ownerId});
+    });
+  }
+  async rejectDevice(id: string) {
+    return this.runners.transaction(async client => {
+      const row = await this.device(client, id);
+      if (row.status === 'approved') throw new DomainError('pairing_already_approved', 409);
+      await client.query("UPDATE device_requests SET status='rejected' WHERE id=$1", [id]);
+      return this.deviceView({...row, status: 'rejected'});
+    });
+  }
+  private async approveIn(client: PoolClient, id: string, expected: string) {
+    {
       const row = await this.row(client, id);
       const current = view(row);
       if (current.fingerprint !== expected) throw new DomainError('fingerprint_mismatch', 409);
@@ -91,7 +129,7 @@ export class PairingStore {
       if (retired.length) await client.query('UPDATE participant_templates SET enabled=false WHERE id=ANY($1::uuid[])', [retired]);
       await client.query("UPDATE agent_pairings SET status='approved',runner_id=$2,registrations=$3 WHERE id=$1", [id, runner.id, JSON.stringify(registrations)]);
       return view(await this.row(client, id));
-    });
+    }
   }
   // Agents of a connection with the kind each was paired as.
   private async previousAgents(client: PoolClient, runnerId: string) {

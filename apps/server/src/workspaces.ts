@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { OpenAPIHono } from '@hono/zod-openapi';
-import { PairingClaim, PairingPoll } from '@synauta/contracts';
+import { PairingClaim, PairingPoll, DeviceRequestCreate } from '@synauta/contracts';
+import { createDeviceRequest, pollDeviceRequest } from './device-requests.js';
 import { ContitextIntegration, CONTITEXT_DEFAULT_API } from './contitext.js';
 import { createApp, type AppDependencies } from './app.js';
 import { BrowserAuth, RateLimit } from './browser-auth.js';
@@ -71,6 +72,22 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
     c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
     try {
       let ownerId: string | undefined;
+      if (c.req.method === 'POST' && (c.req.path === '/v1/device-requests' || c.req.path === '/v1/device-requests/poll')) {
+        // A computer asking to connect belongs to no workspace until an owner approves it.
+        if (!pairingRate.allow()) throw new DomainError('rate_limited', 429);
+        if (c.req.header('origin') && c.req.header('origin') !== origin) throw new DomainError('forbidden', 403);
+        const body = await pairingBody(c.req.raw);
+        if (c.req.path === '/v1/device-requests') {
+          const input = DeviceRequestCreate.safeParse(body); if (!input.success) throw new DomainError('invalid_request');
+          return c.json(await createDeviceRequest(pool, input.data), 200);
+        }
+        const input = PairingPoll.safeParse(body), token = credential(c.req.raw);
+        if (!input.success || !token) throw new DomainError('unauthorized', 401);
+        const result = await pollDeviceRequest(pool, input.data.id, token);
+        if (!('ownerId' in result)) return c.json(result, 200);
+        // Approved: the request is now a pairing in that owner's workspace, with the same id.
+        return context(result.ownerId).app.fetch(new Request(new URL('/v1/agent-pairings/poll', c.req.url), {method: 'POST', headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json'}, body: JSON.stringify({id: input.data.id})}), c.env);
+      }
       if (isPairingMachineRoute(c.req.method, c.req.path)) {
         if (!pairingRate.allow()) throw new DomainError('rate_limited', 429);
         if (c.req.header('origin') && c.req.header('origin') !== origin) throw new DomainError('forbidden', 403);
