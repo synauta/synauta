@@ -117,3 +117,4 @@
 .step-approval-detail { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; font-size: 12px; background: rgba(0, 0, 0, 0.04); padding: 6px 8px; border-radius: 6px; }
 .step-approval-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
 .step-approval-banner { margin: 8px 16px; }
+.governance-tabs{margin:20px 0 0;border-bottom:1px solid #d3e1e3;padding-bottom:12px}

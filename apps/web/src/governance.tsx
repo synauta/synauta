@@ -6,7 +6,7 @@ import { DecisionRecordPanel } from './decision-record.js';
 import { DigestPanel } from './digests.js';
 import { CouncilOperations } from './council-operations.js';
 import { ApprovalInbox } from './approval-inbox.js';
-import { StepApprovalList } from './step-approvals.js';
+import { StepApprovalList, usePendingSteps } from './step-approvals.js';
 type Overview=GovernanceState;
 type Decision=GovernanceDecision;
 
@@ -27,29 +27,42 @@ export function GovernancePanel({rooms,close,openRoom,approvalId=null,digestId=n
   },[roomId]);
   async function act(fn:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await fn();await refresh();}catch(e){setError(errorText(e));}finally{setBusy(false);}}
   const revision=overview?.revision;
+  const [tab,setTab]=useState<'inbox'|'goals'|'council'|'digest'>(digestId&&!approvalId?'digest':'inbox');
+  const [steps]=usePendingSteps(10000),[actions,setActions]=useState(0);
+  useEffect(()=>{let alive=true;const read=()=>void api<{items:unknown[]}>('/v1/governance/approvals?history=false').then(page=>{if(alive)setActions(page.items.length);},()=>{});read();const timer=setInterval(read,10000);return()=>{alive=false;clearInterval(timer);};},[]);
+  const waiting=steps.length+actions+decisions.filter(decision=>decision.status==='pending').length;
   return <section className="governance-page" aria-label="Goals and governance">
     <header className="governance-header"><div><div className="eyebrow">YOUR WORKSPACE</div><h1>Goals &amp; governance</h1></div><button onClick={close}>Back to rooms</button></header>
     <p>Define shared goals, deliberate with your existing agents, and review decisions in one place.</p>
-    <DigestPanel selectedId={digestId}/>
-    <StepApprovalList openRoom={openRoom}/>
-    <ApprovalInbox selectedId={approvalId} openRoom={openRoom}/>
+    <div className="task-tabs governance-tabs" role="tablist" aria-label="Goals and governance">
+      {([["inbox",`Needs you${waiting?` (${waiting})`:""}`],["goals","Goals & rules"],["council","Council"],["digest","Daily digest"]] as const).map(([id,label])=><button key={id} role="tab" aria-selected={tab===id} onClick={()=>setTab(id)}>{label}</button>)}
+    </div>
     {error&&<p role="alert" className="notice error-notice">{error}</p>}{notice&&<p role="status" className="notice">{notice}</p>}
-    {!overview?<p>Loading governance…</p>:<>
+    {tab==="inbox"&&<>
+      <StepApprovalList openRoom={openRoom}/>
+      <ApprovalInbox selectedId={approvalId} openRoom={openRoom}/>
+      {!overview?<p>Loading governance…</p>:<>
+        <section className="governance-card"><div className="governance-header"><h2>Decision Inbox</h2><button disabled={busy} onClick={()=>void act(refresh)}>Refresh</button></div><p className="small-note">Approve a planning decision, reject it, or ask for more information. This queue does not approve agent terminal permissions or execute proposed actions.</p>
+          {!decisions.length&&<p>No decisions yet. A Council agent can propose one during its room task.</p>}
+          {decisions.map(decision=><DecisionCard key={decision.id} decision={decision} busy={busy} openRoom={openRoom} decide={(action,reason)=>act(async()=>{if(action==='resolve')await api(`/v1/governance/decisions/${decision.id}/resolve-question`,'POST',{reason});else await api(`/v1/governance/decisions/${decision.id}/actions`,'POST',{action,reason});})}/>)}
+          {cursor&&<button disabled={busy} onClick={()=>{setBusy(true);void api<GovernanceDecisionPage>(`/v1/governance/decisions?cursor=${cursor}`).then(page=>{setDecisions(previous=>[...previous,...page.items]);setCursor(page.nextCursor);}).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}>Load older decisions</button>}
+        </section>
+      </>}
+    </>}
+    {tab==="goals"&&(!overview?<p>Loading governance…</p>:<>
       <RulesCard overview={overview} saved={async()=>{await refresh();setNotice('Rules saved. New Councils use this version.');}}/>
-      {revision&&<><section className="governance-card"><h2>Goals</h2><div className="governance-goals">{revision.snapshot.goals.map(goal=><GoalCard key={goal.id} goal={goal} progress={progress.find(row=>row.goal===goal.id)} busy={busy} save={(status,note)=>act(async()=>{await api('/v1/governance/progress','POST',{goal:goal.id,status,note});})}/>)}</div></section>
+      {revision&&<><section className="governance-card"><h2>Goals</h2><div className="governance-goals">{revision.snapshot.goals.map(goal=><GoalCard key={goal.id} goal={goal} progress={progress.find(row=>row.goal===goal.id)} busy={busy} save={(status,note)=>act(async()=>{await api('/v1/governance/progress','POST',{goal:goal.id,status,note});})}/>)}</div></section></>}
+    </>)}
+    {tab==="council"&&(!overview?<p>Loading governance…</p>:!revision?<p className="governance-card">Set up rules under <strong>Goals &amp; rules</strong> before starting a Council.</p>:<>
       <section className="governance-card"><h2>Start a Council</h2><p>A Council is a planning and review task in an existing room. Selected agents discuss the agenda. Decisions do not authorize external execution.</p>
         <label>Room<select value={roomId} onChange={event=>setRoomId(event.target.value)}><option value="">Select a room</option>{rooms.filter(room=>room.status==='active'&&!room.paused).map(room=><option key={room.id} value={room.id}>{room.title}</option>)}</select></label>
         <div className="governance-form">{revision.snapshot.roles.agents.map(role=><label key={role.id}>{role.id} · {role.roles.join(', ')}<select value={mapping[role.id]??''} onChange={event=>setMapping({...mapping,[role.id]:event.target.value})}><option value="">Not selected</option>{participants.filter(p=>p.enabled).map(p=><option key={p.id} value={p.id}>{p.displayName}{p.available?'':' (offline)'}</option>)}</select></label>)}</div>
         <p className="small-note">Choose at least two distinct agents, including a proposer and a reviewer. Connectors need governance support. Offline agents use the existing 24-hour wait. Maximum {revision.snapshot.charter.council.max_session_minutes} minutes of execution; unreported agent costs remain unknown.</p>
         <button className="primary" disabled={busy||!roomId||Object.values(mapping).filter(Boolean).length<2} onClick={()=>void act(async()=>{const started=await api<CouncilSession>('/v1/council/sessions','POST',{roomId,agents:Object.entries(mapping).filter(([,id])=>id).map(([role,participantId])=>({role,participantId}))},crypto.randomUUID());setNotice('Council task queued. Open its room to follow the discussion.');openRoom(started.roomId);})}>Start Council task</button>
         <CouncilOperations revision={revision} roomId={roomId} mapping={mapping} openRoom={openRoom}/>
-      </section></>}
-      <section className="governance-card"><div className="governance-header"><h2>Decision Inbox</h2><button disabled={busy} onClick={()=>void act(refresh)}>Refresh</button></div><p className="small-note">Approve a planning decision, reject it, or ask for more information. This queue does not approve agent terminal permissions or execute proposed actions.</p>
-        {!decisions.length&&<p>No decisions yet. A Council agent can propose one during its room task.</p>}
-        {decisions.map(decision=><DecisionCard key={decision.id} decision={decision} busy={busy} openRoom={openRoom} decide={(action,reason)=>act(async()=>{if(action==='resolve')await api(`/v1/governance/decisions/${decision.id}/resolve-question`,'POST',{reason});else await api(`/v1/governance/decisions/${decision.id}/actions`,'POST',{action,reason});})}/>)}
-        {cursor&&<button disabled={busy} onClick={()=>{setBusy(true);void api<GovernanceDecisionPage>(`/v1/governance/decisions?cursor=${cursor}`).then(page=>{setDecisions(previous=>[...previous,...page.items]);setCursor(page.nextCursor);}).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}>Load older decisions</button>}
       </section>
-    </>}
+    </>)}
+    {tab==="digest"&&<DigestPanel selectedId={digestId}/>}
   </section>;
 }
 function DecisionCard({decision,busy,decide,openRoom}:{decision:Decision;busy:boolean;decide:(action:'approve'|'reject'|'ask'|'resolve',reason:string)=>Promise<void>;openRoom:(id:string)=>void}) {
