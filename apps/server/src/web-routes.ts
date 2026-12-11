@@ -28,6 +28,12 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
     const row=(await store.pool.query<{display_name:string}>('SELECT display_name FROM owners WHERE id=$1',[store.ownerId])).rows[0];
     return c.json({name:row?.display_name??'Workspace owner'},200);
   });
+  const MyName=z.strictObject({name:z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u)});
+  app.openapi(createRoute({method:'patch',path:'/v1/me',security,request:{body:{required:true,content:{'application/json':{schema:MyName}}}},responses:{...errors,200:json(z.strictObject({name:z.string()}))}}),async c=>{
+    const {name}=MyName.parse(await c.req.json());
+    await store.pool.query('UPDATE owners SET display_name=$1 WHERE id=$2',[name,store.ownerId]);
+    return c.json({name},200);
+  });
   app.openapi(createRoute({method:'get',path:'/v1/rooms/{id}/work-status',security,request:{params:IdParam},responses:{...errors,200:json(z.array(WorkStatusView))}}),async c=>c.json(await workStatus(store,c.req.valid('param').id),200));
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}', security, request: {params: IdParam, body: {required: true, content: {'application/json': {schema: RoomPatch}}}}, responses: {...errors, 200: json(RoomView)}}), async c => c.json(await store.updateRoom(c.req.valid('param').id, c.req.valid('json')), 200));
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}/participants/{participant}', security, request: {params: z.object({id: EntityId, participant: EntityId}), body: {required: true, content: {'application/json': {schema: ParticipantPatch}}}}, responses: {...errors, 200: json(ParticipantView)}}), async c => {

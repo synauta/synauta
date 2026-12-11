@@ -94,6 +94,11 @@ export function ContitextSettings() {
   return <>
     <section className="settings-form">
       <p><strong>Contitext</strong> keeps a project's shared context (decisions, open questions, checkpoints and handoffs) so any agent, on any computer or tool, can pick up where another left off.</p>
+      <p>Use it two ways:</p>
+      <ul>
+        <li><strong>In Synauta rooms.</strong> Link a room to a project and the agents discussing there share its decisions and handoffs, so a later room or Council starts from what was already settled.</li>
+        <li><strong>Outside Synauta.</strong> Agents that are not in any room, such as Claude Code in your editor, Codex in a terminal or Hermes on another computer, can join the same project and work from the same context. Contitext works with or without Synauta.</li>
+      </ul>
       <p>In Claude Code, Codex, Hermes or another agent connected to Contitext, type a line starting with <code>contitext:</code>:</p>
       <div className="contitext-commands small-note">
         <code>contitext: list</code>
