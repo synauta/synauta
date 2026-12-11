@@ -9,6 +9,9 @@
   they leave the participants list, mentions, tasks and **Add agent**, and can no
   longer be enabled or added, while their past messages keep their name. See
   [retired integrations](docs/upgrading.md#retired-integrations).
+- A more compact sidebar: one line per room, with a small icon for its
+  conversation mode, and **New room** and refresh beside the Rooms heading.
+  Rooms can be pinned to the top; the rest are ordered by latest message.
 
 ## 0.3.0 — 2026-12-11
 

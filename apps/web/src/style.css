@@ -132,3 +132,31 @@
 .contitext-commands code{display:block;margin:4px 0}
 .contitext-intro{padding:20px 24px 0;line-height:1.5}.contitext-intro p,.contitext-intro ul{margin:0 0 .6em}.contitext-intro ul{padding-left:1.2em}.contitext-intro li{margin:.2em 0}
 .contitext-intro .contitext-commands{margin:0 0 .6em}.contitext-commands code{display:block;margin:0;line-height:1.5}
+/* Compact sidebar: one line per room, actions beside the heading. */
+.sidebar{padding:1rem .75rem 0}.sidebar .brand{padding:0 .35rem 1rem}
+.sidebar-heading{margin:0 .2rem .45rem .35rem;font-size:.75rem;text-transform:uppercase;letter-spacing:.08em}
+.sidebar-actions{display:flex;gap:.15rem}
+.sidebar-heading .icon-button{color:#b6cbd4;font-size:1.05rem;line-height:1;width:26px;height:26px;padding:0;border-radius:6px}
+.sidebar-heading .icon-button:hover{background:#213541;color:#fff}
+.sidebar-heading .new-room{background:#25443f;color:#b6f2d9;font-size:1.2rem}
+.sidebar-heading .new-room:hover{background:#30554e}
+.sidebar .search{margin:0 0 .5rem}.sidebar .search input{padding:.4rem .6rem;font-size:.8125rem}
+.room-row{display:flex;align-items:center;border-radius:6px;margin-bottom:1px}
+.room-row:hover{background:#213541}.room-row.selected{background:#2a414b}
+.room-row .room-link{flex:1;min-width:0;display:flex;align-items:center;gap:.45rem;margin:0;padding:.38rem .45rem;background:transparent;border-radius:6px;font-size:.875rem}
+.room-row .room-link:hover,.room-row.selected .room-link{background:transparent;color:#fff}
+.room-row .room-symbol{font-size:.95rem;line-height:1;flex:0 0 auto}
+.room-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.room-row.inactive .room-title{opacity:.6}
+.room-mode{width:14px;height:14px;flex:0 0 14px;fill:none;stroke:#7f98a4;stroke-width:1.3}
+.room-state{font-size:.7rem;color:#e0b46a;flex:0 0 auto}
+.room-pin{flex:0 0 24px;width:24px;height:24px;margin-right:2px;padding:4px;border:0;border-radius:5px;background:transparent;opacity:0;cursor:pointer}
+.room-pin svg{width:16px;height:16px;fill:none;stroke:#9bb2bc;stroke-width:1.3}
+.room-row:hover .room-pin,.room-pin:focus-visible,.room-pin.pinned{opacity:1}
+.room-pin.pinned svg{fill:#7faeab;stroke:#7faeab}
+.room-pin:hover{background:#2f4855}
+@media(hover:none){.room-pin{opacity:.6}}
+.sidebar-bottom{margin-top:.5rem;padding-top:.4rem}
+.sidebar-bottom .check{padding:.15rem .4rem;font-size:.75rem}
+.sidebar-tool{margin-top:.1rem;padding:.4rem .45rem;font-size:.875rem}
+.sidebar .owner{margin-top:.4rem;padding:.6rem .25rem}
