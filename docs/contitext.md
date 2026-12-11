@@ -6,7 +6,7 @@ optional; nothing about Contitext appears until you link an account.
 
 ## Link your account
 
-Open **Settings · About → Contitext → Connect Contitext**. Your browser goes to
+Open the menu under your name at the foot of the sidebar, then **Contitext → Connect Contitext**. Your browser goes to
 Contitext: sign in and select **Allow**. Synauta receives a token with the
 `context` scope only, stores it encrypted, and uses it to list your projects and
 read a project's latest handoff. **Disconnect Contitext** removes the link from

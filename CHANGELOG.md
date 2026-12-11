@@ -21,7 +21,7 @@
   (`--foreground` keeps it in the terminal). New `synauta acp start` and
   `synauta acp stop` control background connections.
 - Answer agents' approval requests in Synauta. When an agent asks to approve a
-  step, the room's participant panel, **Goals & governance → Agent steps** and
+  step, the room's participant panel, the sidebar **Inbox** and
   a page notice show it with the agent's own choices; only that step waits.
   Unanswered steps are declined at the turn's time limit. New connections answer
   here by default; `--approvals terminal` or `synauta acp approvals` keeps

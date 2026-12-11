@@ -7,7 +7,7 @@ The currently published product version remains unchanged. Read the
 
 ## Your rules
 
-Rules live in Synauta. Open **Goals & governance** from the workspace sidebar and
+Rules live in Synauta. Open **Governance rules** from the menu under your name and
 choose **Set up rules**. The editor starts with a working example; change it and
 choose **Save rules**. No repository, GitHub App or other account is needed.
 
@@ -40,7 +40,7 @@ reaches your Decision Inbox, and you apply it by editing the rules yourself.
 3. Open the room to follow the ordinary task discussion. The connector must support
    the `governance-decisions` capability; old connectors can still do ordinary
    room work. Offline waiting uses existing admission rules.
-4. Review **Decision Inbox**. It shows classification inputs and traceability.
+4. Review **Decisions** in the sidebar **Inbox**. It shows classification inputs and traceability.
    Approve, Reject or Ask records planning judgment. It does not grant permission
    for deployment, spending, messages or an agent's terminal operation.
 
@@ -86,7 +86,7 @@ keeps the existing hold and resolution procedure. An ordinary **Continue** canno
 bypass the Approval Inbox. Room repository rebinding and connector repository
 remapping remain blocked while the task is parked.
 
-Open the compact room link or **Goals & governance → Approval Inbox**. Review the
+Open the compact room link or the sidebar **Inbox**. Review the
 requester, category, cost (including unknown), dissent, expiry and exact parameters.
 Confirm that review before **Approve this action once**, or reject with a reason.
 Only the first valid owner decision takes effect. The page refreshes outcomes and
@@ -159,7 +159,7 @@ not an invoice or an enforceable ceiling on independently billed agents.
 
 ## Daily digest and notifications (development preview)
 
-The workspace's **Goals & governance → Daily digest** shows a persisted daily
+The workspace's **Goals & Council → Daily digest** shows a persisted daily
 summary: pending decisions and action approvals, new decisions, goal observations,
 rule changes, Council health and monthly allocation. Its window and cutoff
 are explicit. Later changes belong to the next digest; it is not a live dashboard.

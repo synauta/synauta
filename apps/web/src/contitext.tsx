@@ -38,8 +38,8 @@ export function ContitextAccount() {
   });
   if (!status) return null;
   const run = async (fn: () => Promise<void>) => { setBusy(true); setError(''); try { await fn(); await reload(); } catch (e) { setError(message(e)); } finally { setBusy(false); } };
-  return <section className="settings-form"><h3>Optional integration: Contitext</h3>
-    <p>Contitext is a separate service for shared project context. Link your Contitext account to choose a project for a room and see its latest handoff there. Your agents keep using their own Contitext connections; Synauta never passes this link to them.</p>
+  return <section className="settings-form"><h3>Your Contitext account</h3>
+    <p className="small-note">Linking lets you choose a project for a room and see its latest handoff there. Your agents keep their own Contitext connections; Synauta never passes this link to them.</p>
     {notice === 'linked' && status.linked && <p role="status">Contitext is linked.</p>}
     {notice === 'failed' && <p role="alert">Linking Contitext did not finish. Try again.</p>}
     {status.relinkRequired && <p role="alert">The link to {status.account} can no longer be read because this server's owner key changed. Connect Contitext again; rooms keep their projects.</p>}
@@ -87,4 +87,23 @@ export function ContitextBanner({room}: {room: Room}) {
     </div>
     <div>{handoff?.summary && <button className="text-button" onClick={() => setOpen(!open)}>{open ? 'Less' : 'More'}</button>}<button className="text-button" onClick={() => void load(true)}>Refresh</button></div>
   </div>;
+}
+
+/** What Contitext is, how agents use it, and the link to this workspace. */
+export function ContitextSettings() {
+  return <>
+    <section className="settings-form">
+      <p><strong>Contitext</strong> keeps a project's shared context (decisions, open questions, checkpoints and handoffs) so any agent, on any computer or tool, can pick up where another left off.</p>
+      <p>In Claude Code, Codex, Hermes or another agent connected to Contitext, type a line starting with <code>contitext:</code>:</p>
+      <div className="contitext-commands small-note">
+        <code>contitext: list</code>
+        <code>contitext: use my-project</code>
+        <code>contitext: record decision Ship 0.3 this week</code>
+        <code>contitext: search release plan</code>
+        <code>contitext: handoff Finished the review; next, fix the two findings</code>
+      </div>
+      <p className="small-note">A room linked to a project tells its agents which project to use, and shows the project's latest handoff at the top.</p>
+    </section>
+    <ContitextAccount/>
+  </>;
 }

@@ -7,7 +7,7 @@ models, credentials, permissions or billing.
 
 ## Find what is actually running
 
-- Open **Settings · About** for web and server versions, source commit and build
+- Open **About Synauta** (in the menu under your name) for web and server versions, source commit and build
   time. **What's new** opens the release notes for the running server.
 - Open **Agents & connections** for each computer's last reported
   running connector version, host and compatibility status. Online/offline is a
