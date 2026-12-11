@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import { StrictMode, useEffect, useRef, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Markdown } from './markdown.js';
@@ -155,9 +155,18 @@ function App() {
     const element = transcript.current;
     if (!stickToBottom.current || !element) return;
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    element.scrollTo({top: element.scrollHeight, behavior: distance > element.clientHeight ? 'instant' : 'smooth'});
+    if (distance <= element.clientHeight) { element.scrollTo({top: element.scrollHeight, behavior: 'smooth'}); return; }
+    element.style.scrollBehavior = 'auto'; element.scrollTop = element.scrollHeight; element.style.scrollBehavior = '';
   }
   useEffect(toLatest, [messages, drafts]);
+  // Coming back from the Inbox, Goals or a panel recreates the transcript with
+  // the same messages: show the latest one again, unless a message link is open.
+  const attachTranscript = useCallback((element: HTMLDivElement | null) => {
+    transcript.current = element;
+    if (!element || jumpToMessage.current !== null) return;
+    stickToBottom.current = true;
+    element.style.scrollBehavior = 'auto'; element.scrollTop = element.scrollHeight; element.style.scrollBehavior = '';
+  }, []);
 
   async function action(fn: () => Promise<unknown>) {
     setError(''); setBusy(true);
@@ -249,7 +258,7 @@ function App() {
         {room && <ContitextBanner room={room}/>}
         {room?.paused && <div className="notice pause-notice">Room paused. The current reply can finish; queued replies will wait.</div>}
         {pausedChains.map(chain => <div className="notice pause-notice" key={chain.id}><div><strong>Conversation limit reached</strong><span>{label(chain.reason ?? 'limit reached')} · {chain.invocations} calls · {chain.followups} follow-ups</span></div><button disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/chains/${chain.id}/continue`, 'POST', undefined, crypto.randomUUID()); })}>Continue with new allowance</button><button className="text-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/chains/${chain.id}/stop`, 'POST'); })}>Stop chain</button></div>)}
-        <NetworkStatus/><StepApprovalBanner openRoom={id=>{setSelected(id);setMobileRooms(false);setShowSeats(true);}}/><div className="transcript" ref={transcript} onLoadCapture={toLatest} onScroll={() => { const element = transcript.current; if (element) stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120; }} aria-label="Conversation transcript">
+        <NetworkStatus/><StepApprovalBanner openRoom={id=>{setSelected(id);setMobileRooms(false);setShowSeats(true);}}/><div className="transcript" ref={attachTranscript} onLoadCapture={toLatest} onScroll={() => { const element = transcript.current; if (element) stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120; }} aria-label="Conversation transcript">
           <div className="transcript-inner"><div className="room-intro"><span className="intro-hash">#</span><h2>{room?.title ?? 'Your conversation'}</h2><p>Everyone here shares the same conversation. Start a reply with a mention.</p></div>
           {roomEntries(messages).map(entry => entry.kind==='task' ? <TaskDiscussion key={`task-${entry.taskId}`} entry={entry} task={state?.tasks?.find(t=>t.id===entry.taskId)} openTask={()=>{setTaskId(entry.taskId);setPanel('tasks');}}/> : ((message: Message) => <article key={message.id} className={`message ${message.authorKind}`} id={`message-${message.seq}`}><div className={`avatar ${message.authorKind === 'human' ? 'owner-avatar' : message.authorKind === 'system' ? 'system-avatar' : 'model-avatar'}`}>{message.authorKind === 'human' ? 'Y' : message.authorKind === 'system' ? '·' : message.author.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{message.authorKind === 'human' ? 'You' : state?.participants.find(p => p.handle === message.author)?.displayName ?? message.author}</strong>{message.authorKind === 'participant' && <span className="kind-label">{models.find(m=>m.id===state?.participants.find(p=>p.handle===message.author)?.modelId)?.kind === 'agent' ? 'AGENT' : 'MODEL'}</span>}<time dateTime={message.createdAt}>{time(message.createdAt)}</time><a href={`#message-${message.seq}`} className="message-number" title={message.id}>#{message.seq}</a>{message.late && <span className="late-badge">Late reply</span>}{message.runId && <button className="text-button run-link" onClick={() => void action(async () => setRunDetails(await api<Run>(`/v1/runs/${message.runId}`)))}>Run details</button>}</div><div className="markdown"><Markdown text={message.body}/></div>{message.authorKind==='system' && message.author==='Task' && <div className="task-transcript-card"><strong>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.state ?? 'task')}</strong><span>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.reason ?? '')}</span><button className="text-button" onClick={()=>{setTaskId(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.id ?? null);setPanel('tasks');}}>View task</button></div>}<AttachmentList files={message.attachments ?? []}/></div></article>)(entry.message))}
           {active.filter(run => run.status === 'running').map(run => <article className="message participant streaming" key={run.id}><div className="avatar model-avatar">{state?.participants.find(p => p.id === run.participantId)?.handle.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{state?.participants.find(p => p.id === run.participantId)?.displayName}</strong><span className="thinking">{run.cancelRequested ? 'Stopping…' : 'Replying…'}</span><button className="text-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/runs/${run.id}/stop`, 'POST'); })}>Stop</button></div><div className="markdown">{drafts[run.id] ? <Markdown text={drafts[run.id]!}/> : <span className="typing" aria-label="Waiting for reply"><i/><i/><i/></span>}</div></div></article>)}
