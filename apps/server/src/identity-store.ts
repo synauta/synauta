@@ -30,8 +30,8 @@ export class IdentityStore {
           [identity.name, 'oidc:' + createHash('sha256').update(JSON.stringify([identity.issuer, identity.subject])).digest('hex')])).rows[0]!.id;
         await client.query('INSERT INTO login_identities(issuer,subject,owner_id) VALUES($1,$2,$3)', [identity.issuer, identity.subject, ownerId]);
       }
-      // Take the identity provider's name until the owner picks their own.
-      if (identity.name !== 'Workspace owner') await client.query("UPDATE owners SET display_name=$1 WHERE id=$2 AND display_name IN ('Owner','Workspace owner')", [identity.name, ownerId]);
+      // The name always follows the sign-in account; change it in the account settings.
+      if (identity.name !== 'Workspace owner') await client.query('UPDATE owners SET display_name=$1 WHERE id=$2 AND display_name<>$1', [identity.name, ownerId]);
       await client.query('COMMIT');
       return ownerId;
     } catch (error) { await client.query('ROLLBACK'); throw error; }

@@ -44,6 +44,8 @@ export class OidcLogin {
     const client = access && typeof access === 'object' ? (access as Record<string, unknown>)[this.config.clientId] : undefined;
     const roles = client && typeof client === 'object' ? (client as Record<string, unknown>).roles : undefined;
     if (!Array.isArray(roles) || !roles.includes(this.config.accessRole)) throw new DomainError('access_not_granted', 403);
-    return {issuer: this.config.issuer, subject: claims.sub, name: typeof claims.name === 'string' && claims.name.trim() ? claims.name.trim().slice(0, 100) : 'Workspace owner'};
+    // The account's own name; failing that, its username or email. Never a made-up label.
+    const named = [claims.name, claims.preferred_username, claims.email].find(value => typeof value === 'string' && value.trim()) as string | undefined;
+    return {issuer: this.config.issuer, subject: claims.sub, name: named ? named.trim().slice(0, 100) : 'Workspace owner'};
   }
 }
