@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { isSupportedAdapter, supportedSql } from './integrations.js';
 import { CouncilStore } from './council-store.js';
 import { ApprovalStore } from './approval-store.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -25,9 +26,9 @@ import type { z } from '@hono/zod-openapi';
 
 type Row = Record<string, unknown>;
 const iso = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
-export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
+export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, retired: r.adapter == null ? false : !isSupportedAdapter(r.adapter), providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
 const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, status: r.status, paused: r.paused, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at)});
-const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true});
+const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true, retired: r.retired ?? false});
 export const messageView = (r: Row): Message => MessageView.parse({...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
 export const runView = (r: Row): Run => RunView.parse({...runTiming(r),id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd)});
 export interface ClaimedRun { run: Run; fence: number; limits: Limits; model: Model; handle: string; context: PreparedContext; collaborative: boolean }
@@ -90,7 +91,7 @@ export class RoomStore {
       return modelView(result.rows[0]!);
     });
   }
-  async listModels(): Promise<Model[]> { return (await this.pool.query<Row>(`SELECT t.*, (t.enabled AND t.adapter='external-agent' AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM participant_templates t WHERE owner_id=$1 ORDER BY name,id`, [this.ownerId])).rows.map(modelView); }
+  async listModels(): Promise<Model[]> { return (await this.pool.query<Row>(`SELECT t.*, (t.enabled AND ${supportedSql('t')} AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM participant_templates t WHERE owner_id=$1 ORDER BY name,id`, [this.ownerId])).rows.map(modelView); }
   async createRoom(input: {repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode; contitextProject?: string | null | undefined}): Promise<Room> {
     await this.admission.validateBinding(this.pool,input.repositoryBindingId);
     // Without an explicit choice a new room uses the workspace's default Contitext project, if any.
@@ -104,8 +105,9 @@ export class RoomStore {
     return this.transaction(async client => {
       const room = await this.room(client, roomId, true);
       if (room.status !== 'active') throw new DomainError('room_not_active', 409);
-      const model = await client.query('SELECT id FROM participant_templates WHERE id=$1 AND owner_id=$2 AND enabled', [input.modelId, this.ownerId]);
+      const model = await client.query<Row>('SELECT adapter FROM participant_templates WHERE id=$1 AND owner_id=$2 AND enabled', [input.modelId, this.ownerId]);
       if (!model.rowCount) throw new DomainError('model_not_found', 404);
+      if (!isSupportedAdapter(model.rows[0]!.adapter)) throw new DomainError('integration_retired', 409);
       const existing = await client.query<Row>('SELECT * FROM room_participants WHERE room_id=$1', [roomId]);
       if (existing.rows.some(p => p.handle === input.handle)) throw new DomainError('handle_exists', 409);
       if (existing.rows.length >= 16) throw new DomainError('participant_limit', 409);
@@ -115,7 +117,7 @@ export class RoomStore {
   }
   async participants(roomId: string): Promise<RoomParticipant[]> {
     await this.room(this.pool, roomId);
-    return (await this.pool.query<Row>(`SELECT p.*, (p.enabled AND t.enabled AND t.adapter='external-agent') AS enabled, (t.enabled AND t.adapter='external-agent' AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE room_id=$1 ORDER BY position,handle`, [roomId])).rows.map(participantView);
+    return (await this.pool.query<Row>(`SELECT p.*, (p.enabled AND t.enabled AND ${supportedSql('t')}) AS enabled, NOT ${supportedSql('t')} AS retired, (t.enabled AND ${supportedSql('t')} AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE room_id=$1 ORDER BY position,handle`, [roomId])).rows.map(participantView);
   }
   async updateRoom(id: string, patch: RoomUpdate): Promise<Room> {
     return this.transaction(async client => {
@@ -162,7 +164,7 @@ export class RoomStore {
       await this.room(client, roomId, true);
       const seat = (await client.query<Row>('SELECT * FROM room_participants WHERE id=$1 AND room_id=$2', [id, roomId])).rows[0];
       if (!seat) throw new DomainError('participant_not_found', 404);
-      if (patch.enabled && !(await client.query("SELECT id FROM participant_templates WHERE id=$1 AND enabled AND adapter='external-agent'",[seat.template_id])).rowCount) throw new DomainError('integration_retired',409);
+      if (patch.enabled && !(await client.query(`SELECT id FROM participant_templates t WHERE id=$1 AND enabled AND ${supportedSql('t')}`,[seat.template_id])).rowCount) throw new DomainError('integration_retired',409);
       return participantView((await client.query<Row>('UPDATE room_participants SET display_name=$3,position=$4,enabled=$5 WHERE id=$1 AND room_id=$2 RETURNING *',
         [id, roomId, patch.displayName ?? seat.display_name, patch.position ?? seat.position, patch.enabled ?? seat.enabled])).rows[0]!);
     });
@@ -253,7 +255,7 @@ export class RoomStore {
       }
       const pending = root.state.pending.shift()!;
       const seat = (await client.query<{id: string}>(`SELECT p.id FROM room_participants p JOIN participant_templates t ON t.id=p.template_id
-        WHERE p.room_id=$1 AND p.handle=$2 AND p.enabled AND t.enabled AND t.adapter='external-agent' AND t.owner_id=$3`, [room.id, pending.request.target, this.ownerId])).rows[0];
+        WHERE p.room_id=$1 AND p.handle=$2 AND p.enabled AND t.enabled AND ${supportedSql('t')} AND t.owner_id=$3`, [room.id, pending.request.target, this.ownerId])).rows[0];
       if (!seat) { await this.event(client, pending.parentId, 'reply_request_rejected', {target: pending.request.target, code: 'participant_unavailable'}); continue; }
       const council=(await client.query<{agents:{participantId:string}[]}>('SELECT s.agents FROM council_sessions s JOIN tasks t ON coalesce(t.root_task_id,t.id)=s.task_id JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND s.owner_id=$2',[chainId,this.ownerId])).rows[0];
       if(council && !council.agents.some(agent=>agent.participantId===seat.id)){await this.event(client,pending.parentId,'reply_request_rejected',{target:pending.request.target,code:'council_target_not_assigned'});continue;}
@@ -298,7 +300,7 @@ export class RoomStore {
         return {message: (await hydrateAttachments(client, [messageView(prior)]))[0]!, runs: priorRuns, replayed: true};
       }
       if (room.status !== 'active') throw new DomainError('room_not_active', 409);
-      const seats = (await client.query<Row>(`SELECT p.*, (p.enabled AND t.enabled AND t.adapter='external-agent') AS enabled, (t.enabled AND t.adapter='external-agent' AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE room_id=$1 ORDER BY position,handle`, [roomId])).rows.map(participantView);
+      const seats = (await client.query<Row>(`SELECT p.*, (p.enabled AND t.enabled AND ${supportedSql('t')}) AS enabled, NOT ${supportedSql('t')} AS retired, (t.enabled AND ${supportedSql('t')} AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE room_id=$1 ORDER BY position,handle`, [roomId])).rows.map(participantView);
       const targets = routeHuman(body, seats);
       if (attachmentIds.length > 8 || new Set(attachmentIds).size !== attachmentIds.length) throw new DomainError('invalid_attachments');
       const files = attachmentIds.length ? (await client.query<Row>("SELECT * FROM attachments WHERE id=ANY($1::uuid[]) AND owner_id=$2 AND room_id=$3 AND message_id IS NULL AND state='ready' AND direction='in' AND run_id IS NULL FOR UPDATE", [attachmentIds, this.ownerId, roomId])).rows : [];
@@ -334,7 +336,7 @@ export class RoomStore {
     return this.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const room = roomView(await this.room(client, roomId));
-      const participants = (await client.query<Row>(`SELECT p.*, (p.enabled AND t.enabled AND t.adapter='external-agent') AS enabled, (t.enabled AND t.adapter='external-agent' AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE room_id=$1 ORDER BY position,handle`, [roomId])).rows.map(participantView);
+      const participants = (await client.query<Row>(`SELECT p.*, (p.enabled AND t.enabled AND ${supportedSql('t')}) AS enabled, NOT ${supportedSql('t')} AS retired, (t.enabled AND ${supportedSql('t')} AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE room_id=$1 ORDER BY position,handle`, [roomId])).rows.map(participantView);
       const messages = (await client.query<Row>('SELECT * FROM messages WHERE room_id=$1 ORDER BY seq', [roomId])).rows.map(messageView);
       const runs = (await client.query<Row>('SELECT * FROM runs WHERE room_id=$1 ORDER BY queue_seq', [roomId])).rows.map(runView);
       return {room, participants, messages: await hydrateAttachments(client, messages), runs};
@@ -392,7 +394,7 @@ export class RoomStore {
       const current = (await client.query<Row>('SELECT * FROM runs WHERE id=$1 FOR UPDATE', [id])).rows[0]!;
       if (!['failed', 'interrupted', 'cancelled'].includes(String(current.status))) throw new DomainError('run_not_retryable', 409);
       if (room.status !== 'active') throw new DomainError('room_not_active', 409);
-      if (!(await client.query("SELECT p.id FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE p.id=$1 AND p.enabled AND t.enabled AND t.adapter='external-agent'",[original.participantId])).rowCount) throw new DomainError('participant_unavailable',409);
+      if (!(await client.query(`SELECT p.id FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE p.id=$1 AND p.enabled AND t.enabled AND ${supportedSql('t')}`,[original.participantId])).rowCount) throw new DomainError('participant_unavailable',409);
       // An explicit retry is a new human-authorized chain; it never replays sibling runs.
       const run = await this.enqueue(client, original.roomId, original.participantId, original.triggerMessageId, randomUUID(), `retry:${this.ownerId}:${key}`, id);
       await this.chain(client, run.chainId, room);
@@ -427,7 +429,7 @@ export class RoomStore {
       if(!queued)continue;
       const participant = (await client.query<Row>('SELECT * FROM room_participants WHERE id=$1', [queued.participant_id])).rows[0]!;
       const model = (await client.query<Row>('SELECT * FROM participant_templates WHERE id=$1', [participant.template_id])).rows[0]!;
-      if (model.adapter !== 'external-agent' || model.execution_target !== `runner:${remote.runnerId}`) {if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');return null;}
+      if (!isSupportedAdapter(model.adapter) || model.execution_target !== `runner:${remote.runnerId}`) {if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');return null;}
       if (!participant.enabled || !model.enabled) {
         const root=await this.chain(client,String(queued.chain_id),room);
         await client.query("UPDATE runs SET status='cancelled',error_code='participant_unavailable',finished_at=now() WHERE id=$1", [queued.id]);

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Agents made with an integration Synauta no longer supports are marked retired:
+  they leave the participants list, mentions, tasks and **Add agent**, and can no
+  longer be enabled or added, while their past messages keep their name. See
+  [retired integrations](docs/upgrading.md#retired-integrations).
+
 ## 0.3.0 — 2026-12-11
 
 Owner-tested before release: room discussion with three agents, step approvals
