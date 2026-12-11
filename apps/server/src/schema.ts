@@ -131,7 +131,7 @@ export const participantTemplates = pgTable('participant_templates', {
 }, t => [check('template_adapter_kind', sql`(${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible') OR (${t.kind} = 'agent' AND ${t.adapter} IN ('claude-agent','codex','external-agent') AND ${t.executionTarget} <> 'server')`)]);
 export const rooms = pgTable('rooms', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
-  status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
+  status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), pinned: boolean('pinned').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
   repositoryBindingId: uuid('repository_binding_id'), contitextProject: text('contitext_project'), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);

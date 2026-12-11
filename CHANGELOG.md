@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A more compact sidebar: one line per room, with a small icon for its
+  conversation mode, and **New room** and refresh beside the Rooms heading.
+  Rooms can be pinned to the top; the rest are ordered by latest message.
+
 ## 0.3.0 — 2026-12-11
 
 Owner-tested before release: room discussion with three agents, step approvals

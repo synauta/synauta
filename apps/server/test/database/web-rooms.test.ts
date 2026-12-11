@@ -38,6 +38,19 @@ async function reply(requests: z.infer<typeof ReplyRequest>[] = [], costUsd: num
 }
 
 describe('Web room controls and bounded collaboration', () => {
+  it('lists pinned rooms first, then by latest message', async () => {
+    const quiet = await store.createRoom({title: 'Quiet', mode: 'human_only', limits: {}});
+    const busy = await store.createRoom({title: 'Busy', mode: 'human_only', limits: {}});
+    const newest = await store.createRoom({title: 'Newest', mode: 'human_only', limits: {}});
+    await store.postMessage(busy.id, 'Recent activity', 'pin-order');
+    expect((await store.listRooms()).map(r => r.title)).toEqual(['Busy', 'Newest', 'Quiet']);
+    expect((await store.updateRoom(quiet.id, {pinned: true})).pinned).toBe(true);
+    expect((await store.listRooms()).map(r => [r.title, r.pinned])).toEqual([['Quiet', true], ['Busy', false], ['Newest', false]]);
+    expect((await store.listRooms())[1]!.lastActivityAt).toBeDefined();
+    await store.updateRoom(quiet.id, {pinned: false});
+    expect((await store.listRooms())[0]!.title).toBe('Busy');
+    expect(newest.pinned).toBe(false);
+  });
   it('delivers the structured invitation reason as the follow-up trigger exactly once', async () => {
     const {room} = await setup();
     await store.postMessage(room.id, '@alpha Review the proposal', 'invitation');
