@@ -4,12 +4,12 @@ import {mkdtemp,writeFile,readFile,readdir,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {it,expect,vi} from 'vitest';
-import {ModelView,RoomLimits,type RemoteWork,type Completion} from '@synauta/contracts';
+import {RunnerInstance,RoomLimits,type RemoteWork,type Completion} from '@synauta/contracts';
 import {RunnerClient,type Executor} from '../src/client.js';
 import {requestUpgrade,clearUpgrade} from '../src/upgrade-state.js';
 const caps={imageInput:false,fileInput:false,fileOutput:false,tools:false,nativeSessions:false,streaming:true,cancellation:true,usage:false,readOnlyEnforced:false};
 function work():RemoteWork {
-  const message=randomUUID();return {features:['concurrent-execution'],lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance:ModelView.parse({id:randomUUID(),name:'Fixture',kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:`runner:${randomUUID()}`,enabled:true}),capabilities:caps,roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:false,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({}),context:{fromSeq:1,uptoSeq:1,triggerMessageId:message,roomTitle:'Fixture',messages:[{id:message,seq:1,author:'Owner',body:'Synthetic work',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
+  const message=randomUUID();return {features:['concurrent-execution'],lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance:RunnerInstance.parse({id:randomUUID(),name:'Fixture',kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:`runner:${randomUUID()}`,enabled:true}),capabilities:caps,roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:false,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({}),context:{fromSeq:1,uptoSeq:1,triggerMessageId:message,roomTitle:'Fixture',messages:[{id:message,seq:1,author:'Owner',body:'Synthetic work',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
 }
 async function fixture(fn:(root:string,config:ConstructorParameters<typeof RunnerClient>[0])=>Promise<void>) {
   const root=await mkdtemp(join(tmpdir(),'synauta-journals-')),credentialFile=join(root,'credential');await writeFile(credentialFile,'a'.repeat(64),{mode:0o600});

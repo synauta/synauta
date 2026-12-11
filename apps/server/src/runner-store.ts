@@ -11,6 +11,7 @@ import type {
   CompletePost,
   EventPost,
   Heartbeat,
+  Model,
 } from '@synauta/contracts';
 import { RunnerView, RunnerWork, Capabilities, WorkFeatures } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
@@ -18,6 +19,9 @@ import type { RoomStore } from './store.js';
 import { DomainError } from './errors.js';
 import type { RunStreams } from './live.js';
 import type { AttachmentService } from './attachments.js';
+// Released connectors parse the agent strictly; send only the fields they know.
+const runnerInstance = ({retired: _retired, ...instance}: Model) => instance;
+
 
 type Row = Record<string, unknown>;
 const digest = (text: string) =>
@@ -208,7 +212,7 @@ export class RunnerStore {
       runner: {...view(row, Boolean(input.software)),...(input.capacity?{capacity:await this.store.admission.capacity(row)}:{})},
       instances: instances.filter((i) =>
         input.instances.some((a) => a.id === i.id),
-      ),
+      ).map(runnerInstance),
     };
     });
   }
@@ -315,7 +319,7 @@ export class RunnerStore {
           fencingToken: claim.fence,
           expiresAt: iso(row.lease_expires_at),
         },
-        instance: claim.model,
+        instance: runnerInstance(claim.model),
         capabilities: row.runner_capabilities,
         roomId: claim.run.roomId,
         participantId: claim.run.participantId,

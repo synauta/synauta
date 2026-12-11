@@ -4,7 +4,7 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {expect,it,vi} from 'vitest';
-import {ModelView,RoomLimits,CompletePost,type Completion,type RemoteWork} from '@synauta/contracts';
+import {RunnerInstance,RoomLimits,CompletePost,type Completion,type RemoteWork} from '@synauta/contracts';
 import {RunnerClient,type Executor} from '../src/client.js';
 
 it.each(['run_timeout','chain_duration_limit','task_family_duration_limit','runner_stopped','server_cancelled','connection_lost'] as const)('persists %s without automatically re-executing the agent',async(reason)=>{
@@ -14,7 +14,7 @@ it.each(['run_timeout','chain_duration_limit','task_family_duration_limit','runn
   try {
     const capabilities={imageInput:false,fileInput:false,fileOutput:false,tools:false,nativeSessions:false,streaming:true,cancellation:true,usage:false,readOnlyEnforced:false};
     const message=randomUUID(),id=randomUUID();
-    const work:RemoteWork={features:['execution-timing'],lease:{runId:id,fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance:ModelView.parse({id:randomUUID(),name:'Synthetic agent',kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:`runner:${randomUUID()}`,enabled:true}),capabilities,roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:false,deadlineAt:new Date(Date.now()+60000).toISOString(),deadlineReason:reason==='chain_duration_limit'||reason==='task_family_duration_limit'?reason:'run_timeout',limits:RoomLimits.parse({}),context:{fromSeq:1,uptoSeq:1,triggerMessageId:message,roomTitle:'Fixture',messages:[{id:message,seq:1,author:'Owner',body:'Test',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
+    const work:RemoteWork={features:['execution-timing'],lease:{runId:id,fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance:RunnerInstance.parse({id:randomUUID(),name:'Synthetic agent',kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:`runner:${randomUUID()}`,enabled:true}),capabilities,roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:false,deadlineAt:new Date(Date.now()+60000).toISOString(),deadlineReason:reason==='chain_duration_limit'||reason==='task_family_duration_limit'?reason:'run_timeout',limits:RoomLimits.parse({}),context:{fromSeq:1,uptoSeq:1,triggerMessageId:message,roomTitle:'Fixture',messages:[{id:message,seq:1,author:'Owner',body:'Test',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
     let entered!:()=>void;const started=new Promise<void>(resolve=>{entered=resolve;});let calls=0;let completion:Completion|undefined;
     const executor:Executor={capabilities:()=>capabilities,execute:async(_work,signal)=>{calls++;entered();return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(new Error('Synthetic cancellation')),{once:true}));}};
     const fetcher:typeof fetch=async(url,init)=>{
@@ -45,7 +45,7 @@ it('sends a paused partial reply without waiting for the next chunk',async()=>{
     const capabilities={imageInput:false,fileInput:false,fileOutput:false,tools:false,nativeSessions:false,streaming:true,cancellation:true,usage:false,readOnlyEnforced:false};
     const id=randomUUID();
     const message=randomUUID();
-    const work:RemoteWork={features:[],lease:{runId:id,fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance:ModelView.parse({id:randomUUID(),name:'Synthetic agent',kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:`runner:${randomUUID()}`,enabled:true}),capabilities,roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:false,deadlineAt:new Date(Date.now()+600000).toISOString(),deadlineReason:'run_timeout',limits:RoomLimits.parse({}),context:{fromSeq:1,uptoSeq:1,triggerMessageId:message,roomTitle:'Fixture',messages:[{id:message,seq:1,author:'Owner',body:'Test',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
+    const work:RemoteWork={features:[],lease:{runId:id,fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance:RunnerInstance.parse({id:randomUUID(),name:'Synthetic agent',kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:`runner:${randomUUID()}`,enabled:true}),capabilities,roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:false,deadlineAt:new Date(Date.now()+600000).toISOString(),deadlineReason:'run_timeout',limits:RoomLimits.parse({}),context:{fromSeq:1,uptoSeq:1,triggerMessageId:message,roomTitle:'Fixture',messages:[{id:message,seq:1,author:'Owner',body:'Test',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
     const deltas:string[]=[];let release!:()=>void;const paused=new Promise<void>(resolve=>{release=resolve;});
     const executor:Executor={capabilities:()=>capabilities,execute:async(_work,_signal,delta)=>{await delta('Half a ');await delta('sentence');await paused;await delta('.');return {text:'Half a sentence.',files:[],nativeSession:null,resumed:false,usage:null} as never;}};
     const fetcher:typeof fetch=async(url,init)=>{
