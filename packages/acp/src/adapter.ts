@@ -9,7 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
 import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork } from '@synauta/contracts';
-import type { Executor, AdapterResult } from '@synauta/runner';
+import { commandName, type Executor, type AdapterResult } from '@synauta/runner';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { RoomTools } from './room-tools.js';
 import type { PermissionHandler } from './permissions.js';
@@ -81,7 +81,7 @@ export class AcpExecutor implements Executor {
         // pointing to a terminal that does not exist. Tool details stay private.
         const background = !process.stdin.isTTY || !process.stderr.isTTY;
         if (background) {
-          await active.report({state:'blocked',summary:'The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To approve steps, run this connection in a terminal (synauta acp connect).'});
+          await active.report({state:'blocked',summary:`The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To approve steps, stop the background connection and run it in a terminal with ${commandName()} acp connect --config <its acp.json>.`});
         } else await active.report({state:'awaiting_permission',summary:'Approval needed. Answer in the terminal running synauta acp connect on your agent computer.'});
         const response = await this.permission(params, active.signal,active.identity);
         if (active.signal.aborted || state?.active !== active) return {outcome: {outcome: 'cancelled'}};
