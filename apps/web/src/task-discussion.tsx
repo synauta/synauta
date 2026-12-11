@@ -11,7 +11,7 @@ export function TaskDiscussion({entry, task, openTask}: {entry:TaskEntry;task:Pi
     <summary><strong>{entry.title}</strong>{' · '}<span>{task?.state.replaceAll('_',' ') ?? 'Task'} · {replies.length} {replies.length===1?'reply':'replies'}{latest ? ` · Last reply from ${latest.author}` : ''}</span></summary>
     <div className="task-discussion-content"><button onClick={openTask}>Open task details</button>{task?.reason&&<p>{task.reason.replaceAll('_',' ')}</p>}
       {entry.messages.map(message=><article className="task-result" key={message.id} id={`message-${message.seq}`}><header><strong>{message.author}</strong><time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time><span>#{message.seq}</span>{message.late&&<span className="late-badge">Late reply</span>}</header>
-        {message.authorKind==='system'?<details><summary>{message.author==='Task'?'Request':'Execution details'}</summary><div className="markdown"><Markdown text={message.body}/></div></details>:<div className="markdown"><Markdown text={message.body}/></div>}
+        {message.authorKind==='system'&&message.author!=='Approval'?<details><summary>{message.author==='Task'?'Request':'Execution details'}</summary><div className="markdown"><Markdown text={message.body}/></div></details>:<div className="markdown"><Markdown text={message.body}/></div>}
         <AttachmentList files={message.attachments ?? []}/>
       </article>)}
     </div>

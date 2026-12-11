@@ -10,6 +10,8 @@ import {
   Usage,
 } from './adapter.js';
 import { HandoffRequest, WorkFeatures, WorkTask } from './work.js';
+import { CouncilDecisionRequest } from './governance-api.js';
+import { ActionApprovalRequest } from './approvals.js';
 import { AttachmentView, EntityId, ModelView, RoomLimits } from './rooms.js';
 
 export const RepositoryBinding = z.strictObject({
@@ -53,6 +55,8 @@ export const RunnerView = z.strictObject({
   capacity: CapacityView.optional(),
   holds: z.array(ExecutionHold).optional(),
   software: RunnerSoftware.nullable().optional(),
+  /** Where this connection's agents ask for step approval: in Synauta, or only on the computer. */
+  approvals: z.enum(['synauta', 'computer']).optional(),
   versionStatus:z.strictObject({status:z.enum(['unknown','unsupported','update_available','current']),message:z.string().max(1000)}).optional(),
 });
 export const RunnerSecret = z.strictObject({
@@ -92,6 +96,8 @@ export const Claim = z.strictObject({
 });
 export const TranscriptContext = z.strictObject({
   participants: z.array(z.string()).optional(),
+  /** The room's Contitext project, sent only to connectors with the contitext-project feature. */
+  contitext: z.strictObject({project: z.string().max(200), handoff: z.string().max(4000).nullable()}).optional(),
   fromSeq: z.number().int().nonnegative(),
   uptoSeq: z.number().int().nonnegative(),
   triggerMessageId: EntityId,
@@ -141,6 +147,8 @@ export const EventPost = Fence.extend({
   event: RunEvent,
 });
 export const CompletePost = Fence.extend({
+  approval:ActionApprovalRequest.optional(),
+  decisions: z.array(CouncilDecisionRequest).max(8).refine(v=>new Set(v.map(x=>x.requestId)).size===v.length,'Duplicate decision').optional(),
   quiescent: z.boolean().optional(),
   handoffs: z.array(HandoffRequest).max(4).refine(v => new Set(v.map(x => x.requestId)).size === v.length, 'Duplicate handoff').optional(),
   status: z.enum(['succeeded', 'failed', 'cancelled']),
@@ -154,7 +162,7 @@ export const CompletePost = Fence.extend({
   usage: Usage.nullable().default(null),
   replyRequests: z.array(ReplyRequest).max(16).default([]),
   attachmentIds: z.array(EntityId).max(8).default([]),
-});
+}).refine(value=>!value.approval||!(value.handoffs?.length||value.decisions?.length||value.replyRequests.length),'An approval request must finish this turn without delegating more work');
 export const RunnerFileHeaders = z.object({
   'x-synauta-fence': z.coerce.number().int().positive(),
   'x-synauta-file-key': EntityId,

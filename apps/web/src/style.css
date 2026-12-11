@@ -87,3 +87,48 @@
 .execution-hold {border:1px solid var(--line);border-radius:.6rem;padding:1rem;margin:.75rem 0;background:#f7f9fb;}
 .execution-hold p {margin:.4rem 0;}
 .execution-hold .mono {overflow-wrap:anywhere;}
+
+/* Governance uses a full page so long decisions remain readable. */
+.governance-shell{height:100dvh;overflow:auto;min-width:0;background:var(--surface,#f5f9f8)}
+.governance-page{max-width:1040px;margin:auto;padding:32px 24px 80px}
+.governance-header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.governance-card{background:white;border:1px solid #d3e1e3;border-radius:14px;padding:24px;margin:24px 0}
+.governance-card h2{margin-top:0}.governance-card label{display:grid;gap:8px;margin:16px 0;font-weight:600}
+.governance-form{display:grid;gap:4px;max-width:640px}.governance-rules{width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;line-height:1.45;tab-size:2}.governance-goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:20px}
+.governance-goals article{padding:16px;border:1px solid #d3e1e3;border-radius:10px}
+.governance-decision{border-top:1px solid #d3e1e3;padding:24px 0;overflow-wrap:anywhere}
+.governance-actions{display:flex;flex-wrap:wrap;gap:12px}.preserve-lines{white-space:pre-wrap}
+.governance-card label.check{display:flex;align-items:flex-start;gap:10px;font-weight:400;color:var(--ink)}.governance-card label.check input{width:18px;height:18px;flex:0 0 18px;margin:2px 0 0}
+.approval-payload{white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f7f7;border:1px solid #d3e1e3;border-radius:8px;padding:16px;max-height:420px;overflow:auto;font-size:.88rem}.approval-card details p{overflow-wrap:anywhere}
+.governance-card details{margin-top:18px}.governance-card summary{cursor:pointer;font-weight:600}
+@media(max-width:600px){.governance-page{padding:20px 14px 50px}.governance-card{padding:18px}.governance-header h1{font-size:1.6rem}}
+
+.council-budget { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem 1rem; }
+.council-budget dd { margin: 0; font-weight: 600; }
+
+.contitext-banner { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.contitext-banner p { margin: 4px 0 0; }
+.directory-intro{display:grid;gap:.75rem}.directory-intro p{margin:0}.rename-field{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;min-width:0}.rename-field strong{overflow-wrap:anywhere}.rename-field .text-button{font-size:.8125rem;padding:0}.rename-field input{min-width:0;flex:1 1 12rem}.connection-actions{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center}.connection-actions p{flex-basis:100%}.connection-manage>summary{cursor:pointer;font-size:.875rem;color:var(--muted)}.connection-manage[open]{display:grid;gap:.75rem}.connection-agent-list li.retired{opacity:.6}
+
+/* Agent steps waiting for the owner's approval */
+.step-approval { border: 1px solid var(--accent, #0b7f6f); border-radius: 10px; padding: 10px 12px; margin: 8px 0; background: rgba(11, 127, 111, 0.06); }
+.step-approval > strong { display: block; margin-bottom: 4px; }
+.step-approval-title { font-weight: 600; overflow-wrap: anywhere; margin: 4px 0; }
+.step-approval-detail { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; font-size: 12px; background: rgba(0, 0, 0, 0.04); padding: 6px 8px; border-radius: 6px; }
+.step-approval-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+.step-approval-banner { margin: 8px 16px; }
+.governance-tabs{margin:20px 0 0;border-bottom:1px solid #d3e1e3;padding-bottom:12px}
+
+/* Account menu at the foot of the sidebar */
+.account-menu{position:relative;margin-top:8px}
+.account-button{display:flex;align-items:center;gap:10px;width:100%;background:transparent;border:0;color:inherit;padding:8px;border-radius:10px;cursor:pointer;text-align:left}
+.account-button:hover,.account-button[aria-expanded=true]{background:rgba(255,255,255,.08)}
+.account-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.account-menu-list{position:absolute;bottom:calc(100% + 6px);left:0;right:0;background:white;color:var(--ink);border:1px solid #d3e1e3;border-radius:12px;box-shadow:0 12px 40px #132b3c33;padding:6px;z-index:30}
+.account-menu-list button,.account-menu-list a{display:block;width:100%;text-align:left;background:transparent;border:0;padding:9px 10px;border-radius:8px;color:inherit;text-decoration:none;font:inherit;cursor:pointer}
+.account-menu-list button:hover,.account-menu-list a:hover{background:#eef4f4}
+.account-menu-list hr{border:0;border-top:1px solid #e3ecec;margin:4px 0}
+.sidebar-tool .count{display:inline-block;min-width:20px;margin-left:8px;padding:0 6px;border-radius:10px;background:var(--teal,#087f76);color:white;font-size:12px;text-align:center}
+.contitext-commands code{display:block;margin:4px 0}
+.contitext-intro{padding:20px 24px 0;line-height:1.5}.contitext-intro p,.contitext-intro ul{margin:0 0 .6em}.contitext-intro ul{padding-left:1.2em}.contitext-intro li{margin:.2em 0}
+.contitext-intro .contitext-commands{margin:0 0 .6em}.contitext-commands code{display:block;margin:0;line-height:1.5}

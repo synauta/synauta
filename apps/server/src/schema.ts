@@ -4,7 +4,109 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { boolean, check, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
+// The owner's governance rules: each save is an immutable, numbered revision.
+export const workspaceGovernance = pgTable('workspace_governance', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  activeRevisionId: uuid('active_revision_id'), createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+}, t => [uniqueIndex('workspace_governance_owner').on(t.ownerId)]);
+export const governanceRevisions = pgTable('governance_revisions', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  number: integer('number').notNull(), document: text('document').notNull(),
+  snapshot: jsonb('snapshot').notNull(), activatedAt: timestamp('activated_at',{withTimezone:true}).defaultNow().notNull(),
+}, t => [uniqueIndex('governance_revision_number').on(t.ownerId,t.number)]);
+export const governanceEvents = pgTable('governance_events', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  revisionId: uuid('revision_id').references(() => governanceRevisions.id), kind: text('kind').notNull(), detail: jsonb('detail').notNull(),
+  createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+}, t => [index('governance_events_owner').on(t.ownerId,t.createdAt)]);
+export const councilSessions = pgTable('council_sessions', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),roomId:uuid('room_id').notNull().references(()=>rooms.id),
+  revisionId:uuid('revision_id').notNull().references(()=>governanceRevisions.id),taskId:uuid('task_id').notNull().references(()=>tasks.id),
+  reservedBudgetUsd:numeric('reserved_budget_usd',{precision:18,scale:8}),
+  requestKey:text('request_key').notNull(),requestHash:text('request_hash').notNull(),agenda:jsonb('agenda').notNull(),agents:jsonb('agents').notNull(),
+  createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('council_request_key').on(t.ownerId,t.requestKey),uniqueIndex('council_task').on(t.taskId)]);
+export const governanceDecisions = pgTable('governance_decisions', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),sessionId:uuid('session_id').notNull().references(()=>councilSessions.id),
+  revisionId:uuid('revision_id').notNull().references(()=>governanceRevisions.id),roomId:uuid('room_id').notNull().references(()=>rooms.id),runId:uuid('run_id').references(()=>runs.id),
+  classificationInput:jsonb('classification_input').notNull().default({}),
+  requestKey:text('request_key').notNull(),goal:text('goal').notNull(),statement:text('statement').notNull(),rationale:text('rationale').notNull(),dissent:jsonb('dissent').notNull(),
+  level:text('level').notNull(),rule:text('rule').notNull(),status:text('status').notNull(),malformed:boolean('malformed').notNull().default(false),
+  createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('governance_decision_key').on(t.sessionId,t.requestKey),index('governance_decision_owner').on(t.ownerId,t.createdAt),check('governance_decision_level',sql`${t.level} IN ('L0','L1','L2','L3')`),check('governance_decision_status',sql`${t.status} IN ('recorded','pending','approved','rejected','asked')`)]);
+export const decisionActions = pgTable('decision_actions', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),decisionId:uuid('decision_id').notNull().references(()=>governanceDecisions.id),
+  action:text('action').notNull(),reason:text('reason').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('decision_first_action').on(t.decisionId)]);
+export const decisionQuestionResolutions = pgTable('decision_question_resolutions', {
+  decisionId:uuid('decision_id').primaryKey().references(()=>governanceDecisions.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  reason:text('reason').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+});
+export const decisionExports = pgTable('decision_exports', {
+  decisionId:uuid('decision_id').primaryKey().references(()=>governanceDecisions.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  markdown:text('markdown').notNull(),sha256:text('sha256').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+});
+export const approvalRequests = pgTable('approval_requests', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  roomId:uuid('room_id').notNull().references(()=>rooms.id),taskId:uuid('task_id').notNull().references(()=>tasks.id),rootTaskId:uuid('root_task_id').notNull().references(()=>tasks.id),
+  requesterId:uuid('requester_id').notNull().references(()=>participantTemplates.id),participantId:uuid('participant_id').notNull().references(()=>roomParticipants.id),
+  sourceRunId:uuid('source_run_id').notNull().references(()=>runs.id),revisionId:uuid('revision_id').notNull().references(()=>governanceRevisions.id),
+  requesterName:text('requester_name').notNull(),requestKey:text('request_key').notNull(),requestHash:text('request_hash').notNull(),request:jsonb('request').notNull(),payloadHash:text('payload_hash').notNull(),rule:text('rule').notNull(),
+  urgency:text('urgency').notNull(),status:text('status').notNull().default('pending'),expiresAt:timestamp('expires_at',{withTimezone:true}).notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+  decidedAt:timestamp('decided_at',{withTimezone:true}),reason:text('reason'),consumedAt:timestamp('consumed_at',{withTimezone:true}),consumedRunId:uuid('consumed_run_id').references(()=>runs.id),consumedFence:integer('consumed_fence'),
+  resumedAt:timestamp('resumed_at',{withTimezone:true}),continuationRunId:uuid('continuation_run_id').references(()=>runs.id),
+},t=>[uniqueIndex('approval_request_key').on(t.sourceRunId,t.requestKey),index('approval_owner_inbox').on(t.ownerId,t.status,t.expiresAt),
+  uniqueIndex('approval_task_parked').on(t.taskId).where(sql`${t.resumedAt} IS NULL AND ${t.status} <> 'withdrawn'`),
+  check('approval_status',sql`${t.status} IN ('pending','approved','rejected','expired','withdrawn')`),check('approval_urgency',sql`${t.urgency} IN ('normal','urgent')`),check('approval_payload_hash',sql`${t.payloadHash} ~ '^[a-f0-9]{64}$'`)]);
+// One agent step waiting for the owner's answer. Details are visible only to the owner.
+export const stepApprovals = pgTable('step_approvals', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  roomId:uuid('room_id').notNull().references(()=>rooms.id),runId:uuid('run_id').notNull().references(()=>runs.id),
+  participantId:uuid('participant_id').notNull().references(()=>roomParticipants.id),runnerId:uuid('runner_id').notNull().references(()=>runners.id),
+  fencingToken:integer('fencing_token').notNull(),requestKey:uuid('request_key').notNull(),
+  title:text('title').notNull(),detail:text('detail').notNull(),options:jsonb('options').notNull(),
+  status:text('status').notNull().default('pending'),optionId:text('option_id'),
+  createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),expiresAt:timestamp('expires_at',{withTimezone:true}).notNull(),
+  decidedAt:timestamp('decided_at',{withTimezone:true}),
+},t=>[uniqueIndex('step_approval_key').on(t.runId,t.requestKey),index('step_approval_pending').on(t.ownerId,t.status),
+  check('step_approval_status',sql`${t.status} IN ('pending','selected','expired','cancelled')`)]);
+export const approvalEvents = pgTable('approval_events', {
+  id:uuid('id').defaultRandom().primaryKey(),approvalId:uuid('approval_id').notNull().references(()=>approvalRequests.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  action:text('action').notNull(),actorKind:text('actor_kind').notNull(),actorId:text('actor_id').notNull(),channel:text('channel').notNull(),detail:jsonb('detail').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('approval_event_once').on(t.approvalId,t.action)]);
+export const goalProgress = pgTable('goal_progress', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),revisionId:uuid('revision_id').notNull().references(()=>governanceRevisions.id),
+  decisionId:uuid('decision_id').references(()=>governanceDecisions.id),
+  goal:text('goal').notNull(),status:text('status').notNull(),note:text('note').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('goal_progress_decision').on(t.decisionId),index('goal_progress_owner').on(t.ownerId,t.createdAt),check('goal_progress_status',sql`${t.status} IN ('on_track','at_risk','blocked','done')`)]);
+
 // Authentication identity is a non-secret subject reference, never a bearer token.
+/** A workspace's optional link to a Contitext account; the token is encrypted at rest. */
+export const contitextLinks = pgTable('contitext_links', {
+  ownerId: uuid('owner_id').primaryKey().references(() => owners.id, {onDelete: 'cascade'}),
+  apiUrl: text('api_url').notNull(),
+  account: text('account').notNull(),
+  token: text('token').notNull(),
+  defaultProject: text('default_project'),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+});
+/** OAuth clients this server registered with an authorization server (RFC 7591). */
+export const oauthClients = pgTable('oauth_clients', {
+  issuer: text('issuer').notNull(),
+  redirectUri: text('redirect_uri').notNull(),
+  clientId: text('client_id').notNull(),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [uniqueIndex('oauth_clients_issuer_redirect').on(t.issuer, t.redirectUri)]);
+/** Browser sign-ins; `id` is the SHA-256 of the cookie value. */
+export const browserSessions = pgTable('browser_sessions', {
+  id: text('id').primaryKey(),
+  ownerId: uuid('owner_id').references(() => owners.id, {onDelete: 'cascade'}),
+  csrf: text('csrf').notNull(),
+  /** Changes when the owner key changes, which ends every saved sign-in. */
+  keyTag: text('key_tag').notNull(),
+  authenticatedAt: timestamp('authenticated_at', {withTimezone: true}).notNull(),
+  expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(),
+}, t => [index('browser_sessions_expiry').on(t.expiresAt)]);
 export const owners = pgTable('owners', {
   id: uuid('id').defaultRandom().primaryKey(),
   displayName: text('display_name').notNull(),
@@ -31,7 +133,7 @@ export const rooms = pgTable('rooms', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
   status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
-  repositoryBindingId: uuid('repository_binding_id'), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
+  repositoryBindingId: uuid('repository_binding_id'), contitextProject: text('contitext_project'), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
 export const roomParticipants = pgTable('room_participants', {
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id),
@@ -84,7 +186,7 @@ export const runners = pgTable('runners', {
   rotatedAt: timestamp('rotated_at', {withTimezone: true}).defaultNow().notNull(), lastHeartbeat: timestamp('last_heartbeat', {withTimezone: true}),
   features: jsonb('features').default([]).notNull(),
   status: text('status').default('active').notNull(), instances: jsonb('instances').default([]).notNull(), repositoryBindings: jsonb('repository_bindings').default([]).notNull()
-}, t => [check('runner_status', sql`${t.status} IN ('active','revoked')`)]);
+}, t => [check('runner_status', sql`${t.status} IN ('active','revoked','removed')`)]);
 export const nativeSessions = pgTable('native_sessions', {
   participantId: uuid('participant_id').primaryKey().references(() => roomParticipants.id), roomId: uuid('room_id').notNull().references(() => rooms.id),
   ownerId: uuid('owner_id').notNull().references(() => owners.id), runnerId: uuid('runner_id').notNull().references(() => runners.id),
@@ -95,7 +197,7 @@ export const agentPairings = pgTable('agent_pairings', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').references(() => rooms.id), codeHash: text('code_hash').notNull().unique(),
   credentialHash: text('credential_hash').unique(), deviceName: text('device_name'), agents: jsonb('agents').default([]).notNull(),
-  status: text('status').default('waiting').notNull(), runnerId: uuid('runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
+  status: text('status').default('waiting').notNull(), runnerId: uuid('runner_id').references(() => runners.id), replacesRunnerId: uuid('replaces_runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
   expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [index('agent_pairings_owner').on(t.ownerId),
   check('agent_pairings_status', sql`${t.status} IN ('waiting','review','approved','rejected')`),
@@ -127,15 +229,16 @@ export const pushDeliveries = pgTable('push_deliveries', {
 export const taskSchedules = pgTable('task_schedules', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(()=>owners.id),
   roomId: uuid('room_id').notNull().references(()=>rooms.id), participantId: uuid('participant_id').notNull().references(()=>roomParticipants.id),
-  revision: integer('revision').default(1).notNull(), definition: jsonb('definition').notNull(),
+  revision: integer('revision').default(1).notNull(), definition: jsonb('definition').notNull(), council:jsonb('council'),
   status: text('status').default('active').notNull(), reason: text('reason'), nextDueAt: timestamp('next_due_at',{withTimezone:true}),
   createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
-},t=>[index('task_schedules_due').on(t.status,t.nextDueAt),check('task_schedule_status',sql`${t.status} IN ('active','paused','archived','finished')`),check('task_schedule_revision',sql`${t.revision}>0`)]);
+},t=>[uniqueIndex('council_schedule_owner').on(t.ownerId).where(sql`${t.council} IS NOT NULL AND ${t.status}<>'archived'`),index('task_schedules_due').on(t.status,t.nextDueAt),check('task_schedule_status',sql`${t.status} IN ('active','paused','archived','finished')`),check('task_schedule_revision',sql`${t.revision}>0`)]);
 export const scheduleRevisions = pgTable('schedule_revisions', {
   id: uuid('id').defaultRandom().primaryKey(),scheduleId:uuid('schedule_id').notNull().references(()=>taskSchedules.id),revision:integer('revision').notNull(),definition:jsonb('definition').notNull(),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[uniqueIndex('schedule_revision_unique').on(t.scheduleId,t.revision)]);
 export const tasks = pgTable('tasks', {
+  approvalId:uuid('approval_id').references(():AnyPgColumn=>approvalRequests.id),
   parentTaskId:uuid('parent_task_id').references(():AnyPgColumn=>tasks.id),rootTaskId:uuid('root_task_id').references(():AnyPgColumn=>tasks.id),
   sourceRunId:uuid('source_run_id').references(()=>runs.id),handoffKey:uuid('handoff_key'),depth:integer('depth').default(0).notNull(),
   workLimits:jsonb('work_limits'),handoffFailed:boolean('handoff_failed').default(false).notNull(),
@@ -144,7 +247,7 @@ export const tasks = pgTable('tasks', {
   state:text('state').default('waiting').notNull(),reason:text('reason'),active:boolean('active').default(true).notNull(),
   dueAt:timestamp('due_at',{withTimezone:true}).notNull(),startBy:timestamp('start_by',{withTimezone:true}).notNull(),triggerMessageId:uuid('trigger_message_id').notNull().references(()=>messages.id),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),updatedAt:timestamp('updated_at',{withTimezone:true}).defaultNow().notNull(),
-},t=>[index('tasks_family').on(t.rootTaskId),uniqueIndex('task_handoff_once').on(t.sourceRunId,t.handoffKey),check('task_depth',sql`${t.depth} BETWEEN 0 AND 4`),index('tasks_room_page').on(t.roomId,t.createdAt,t.id),index('tasks_waiting').on(t.state,t.startBy),uniqueIndex('one_active_schedule_task').on(t.scheduleId).where(sql`${t.active}`),check('tasks_state',sql`${t.state} IN ('waiting','running','reply_received','needs_attention','completed','cancelled','missed','skipped')`)]);
+},t=>[index('tasks_family').on(t.rootTaskId),uniqueIndex('task_handoff_once').on(t.sourceRunId,t.handoffKey),check('task_depth',sql`${t.depth} BETWEEN 0 AND 4`),index('tasks_room_page').on(t.roomId,t.createdAt,t.id),index('tasks_waiting').on(t.state,t.startBy),uniqueIndex('one_active_schedule_task').on(t.scheduleId).where(sql`${t.active}`),check('tasks_state',sql`${t.state} IN ('waiting','running','awaiting_approval','reply_received','needs_attention','completed','cancelled','missed','skipped')`)]);
 export const taskAttempts = pgTable('task_attempts', {
   dueAt:timestamp('due_at',{withTimezone:true}),
   id:uuid('id').defaultRandom().primaryKey(),taskId:uuid('task_id').notNull().references(()=>tasks.id),chainId:uuid('chain_id').notNull().unique(),rootRunId:uuid('root_run_id').notNull().references(()=>runs.id),
@@ -181,3 +284,20 @@ export const admissionRounds = pgTable('admission_rounds', {
   ownerId:uuid('owner_id').primaryKey().references(()=>owners.id),
   round:integer('round').notNull().default(0),pending:jsonb('pending').notNull().default([]),
 });
+
+// Notification authority stays in the authenticated app. Outbound content is a
+// committed, immutable summary with a read-only link, never an approval token.
+export const dailyDigests = pgTable('daily_digests', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),date:text('date').notNull(),
+  cutoff:timestamp('cutoff',{withTimezone:true}).notNull(),content:jsonb('content').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('digest_owner_day').on(t.ownerId,t.date),index('digest_owner_cutoff').on(t.ownerId,t.cutoff)]);
+export const notificationPreferences = pgTable('notification_preferences', {
+  ownerId:uuid('owner_id').primaryKey().references(()=>owners.id),emailTarget:text('email_target'),webhookTarget:text('webhook_target'),emailSince:timestamp('email_since',{withTimezone:true}),webhookSince:timestamp('webhook_since',{withTimezone:true}),
+});
+export const notificationDeliveries = pgTable('notification_deliveries', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),eventKey:text('event_key').notNull(),kind:text('kind').notNull(),channel:text('channel').notNull(),
+  targetKey:text('target_key').notNull(),payload:jsonb('payload').notNull(),status:text('status').default('pending').notNull(),attempts:integer('attempts').default(0).notNull(),
+  fence:uuid('fence'),leaseUntil:timestamp('lease_until',{withTimezone:true}),nextAttemptAt:timestamp('next_attempt_at',{withTimezone:true}).defaultNow().notNull(),
+  firstAttemptAt:timestamp('first_attempt_at',{withTimezone:true}),lastError:text('last_error'),sentAt:timestamp('sent_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex('notification_event_channel').on(t.ownerId,t.eventKey,t.channel),index('notification_due').on(t.status,t.nextAttemptAt),
+  check('notification_status',sql`${t.status} IN ('pending','sending','sent','failed','cancelled')`),check('notification_channel',sql`${t.channel} IN ('email','webhook')`),check('notification_attempts',sql`${t.attempts} BETWEEN 0 AND 6`)]);

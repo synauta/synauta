@@ -120,3 +120,37 @@ it.each(['custom','hermes'] as const)('recovers lost responses and connects a pa
     await store.postMessage(room.id,'@agent Hello','setup-test');const work=await runners.claim(id,randomUUID());expect(work.work?.instance.id).toBe(config.agents[0]!.instanceId);
   } finally {await rm(root,{recursive:true,force:true});}
 });
+it('reconnects a disconnected connection, keeping its identity and the agents rooms use',async()=>{
+  const created=await pairings.create(null),token=randomBytes(32).toString('hex');
+  const agents=[{localId:randomUUID(),name:'m-claude',kind:'claude' as const},{localId:randomUUID(),name:'m-hermes',kind:'hermes' as const}];
+  const first=await pairings.claim({code:created.code,credentialHash:digest(token),deviceName:'Studio',agents});
+  const approved=await pairings.approve(created.id,first.fingerprint);
+  const runnerId=approved.runnerId!;const [claude,hermes]=approved.registrations;
+  await store.updateModel(claude!.id,{name:'Reviewer'});await runners.rename(runnerId,'Studio Mac');
+  await expect(pairings.create(null,runnerId)).rejects.toMatchObject({code:'connection_not_disconnected'});
+  await runners.revoke(runnerId);
+  const again=await pairings.create(null,runnerId),next=randomBytes(32).toString('hex');
+  const claimed=await pairings.claim({code:again.code,credentialHash:digest(next),deviceName:'Studio',agents:[{localId:randomUUID(),name:'m-claude',kind:'claude'},{localId:randomUUID(),name:'m-codex',kind:'codex'}]});
+  expect((await pairings.get(again.id)).replaces).toEqual({id:runnerId,name:'Studio Mac'});
+  const result=await pairings.approve(again.id,claimed.fingerprint);
+  expect(result.runnerId).toBe(runnerId);expect(result.registrations[0]!.id).toBe(claude!.id);expect(result.registrations[1]!.id).not.toBe(hermes!.id);
+  expect(await runners.authenticate(auth(next))).toBe(runnerId);
+  await expect(runners.authenticate(auth(token))).rejects.toMatchObject({code:'unauthorized'});
+  const listed=await runners.list();expect(listed).toHaveLength(1);expect(listed[0]).toMatchObject({name:'Studio Mac',status:'active'});
+  const models=await store.listModels();
+  expect(models.find(m=>m.id===claude!.id)).toMatchObject({name:'Reviewer',enabled:true});
+  expect(models.find(m=>m.id===hermes!.id)?.enabled).toBe(false);
+});
+it('renames agents in rooms that use the library name and removes only disconnected connections',async()=>{
+  const {created,input}=await proposal();const c=await pairings.claim(input);const approved=await pairings.approve(created.id,c.fingerprint);
+  const agent=approved.registrations[0]!;const room=await store.createRoom({title:'Room'});
+  await store.addParticipant(room.id,{modelId:agent.id,handle:'agent',displayName:'Existing agent',position:0});
+  await store.updateModel(agent.id,{name:'Builder'});
+  expect((await pool.query('SELECT display_name FROM room_participants WHERE room_id=$1',[room.id])).rows[0]?.display_name).toBe('Builder');
+  await expect(runners.remove(approved.runnerId!)).rejects.toMatchObject({code:'connection_not_disconnected'});
+  await runners.revoke(approved.runnerId!);await runners.remove(approved.runnerId!);
+  expect(await runners.list()).toHaveLength(0);
+  expect((await store.listModels()).find(m=>m.id===agent.id)?.enabled).toBe(false);
+  await expect(runners.rename(approved.runnerId!,'x')).rejects.toMatchObject({code:'runner_not_found'});
+  await expect(pairings.create(null,approved.runnerId!)).rejects.toMatchObject({code:'connection_not_disconnected'});
+});

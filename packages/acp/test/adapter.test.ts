@@ -6,9 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID, createHash} from 'node:crypto';
-import {ModelView, RoomLimits, type RemoteWork} from '@synauta/contracts';
+import {ActionApprovalRequest, canonicalActionJson, ModelView, RoomLimits, type RemoteWork} from '@synauta/contracts';
 import {AcpExecutor} from '../dist/adapter.js';
-import {loadAcpConfig, type AcpConfig} from '../dist/config.js';
+import {describeUnavailable, loadAcpConfig, type AcpConfig} from '../dist/config.js';
 import type {PermissionHandler} from '../src/permissions.js';
 import {serializePermissions} from '../src/permissions.js';
 import {RoomTools} from '../src/room-tools.js';
@@ -28,6 +28,25 @@ function work(body='Hello'): RemoteWork {
   const messageId=randomUUID();
   return {lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance,capabilities:executor.capabilities(instance.id),roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:true,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({}),context:{participants:['agent','peer'],fromSeq:1,uptoSeq:1,triggerMessageId:messageId,roomTitle:'Synthetic room',messages:[{id:messageId,seq:1,author:'Owner',body,late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
 }
+it('queues exact approval requests, excludes other actions, and consumes only a matching fresh single-use continuation',async()=>{
+  const tools=new RoomTools();await tools.start();
+  const request=ActionApprovalRequest.parse({requestId:randomUUID(),decision:{statement:'Publish a note',rationale:'Review exact content.',goal:'release',category:'external_communication',estimatedCostUsd:0,changesGovernance:false,dissent:[]},action:{operation:'publish.note',parameters:{title:'Review',recipients:['example']}},continuation:'Report the outcome.'});
+  const w={...work(),features:['action-approvals' as const,'governance-decisions' as const],task:{id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Review',depth:0,governance:{sessionId:randomUUID(),revisionId:randomUUID()}}};
+  const send=(body:object)=>fetch(tools.url,{method:'POST',headers:{authorization:'Bearer '+tools.token,'content-type':'application/json'},body:JSON.stringify({turnId:w.lease.runId,...body})});
+  try {
+    tools.begin(w);expect((await send({type:'request_approval',...request})).status).toBe(200);expect((await send({type:'request_approval',...request})).status).toBe(200);
+    expect((await send({type:'request_reply',target:'peer',reason:'Review'})).status).toBe(400);expect(tools.finish().approval).toEqual(request);
+    const approvalId=randomUUID(),payloadHash=createHash('sha256').update(canonicalActionJson(request.action)).digest('hex');let calls=0;
+    const continuation={...w,task:{...w.task,approval:{approvalId,payloadHash,status:'approved' as const,action:request.action,expiresAt:new Date(Date.now()+60000).toISOString(),reason:null,instructions:'Continue.'}}};
+    tools.begin(continuation,async()=>{},async(id,hash)=>{calls++;expect(id).toBe(approvalId);expect(hash).toBe(payloadHash);return true;});
+    expect((await send({type:'consume_approval',approvalId,action:{...request.action,parameters:{title:'Changed'}}})).status).toBe(400);expect(calls).toBe(0);
+    const outcomes=await Promise.all([send({type:'consume_approval',approvalId,action:request.action}),send({type:'consume_approval',approvalId,action:request.action})]);expect(outcomes.map(r=>r.status).sort()).toEqual([200,400]);expect(calls).toBe(1);
+    tools.begin({...continuation,task:{...continuation.task,approval:{...continuation.task.approval,expiresAt:new Date(Date.now()-1000).toISOString()}}},async()=>{},async()=>{calls++;return true;});
+    expect((await send({type:'consume_approval',approvalId,action:request.action})).status).toBe(400);expect(calls).toBe(1);
+    tools.begin(continuation,async()=>{},async()=>{calls++;throw new Error('Uncertain transport');});
+    expect((await send({type:'consume_approval',approvalId,action:request.action})).status).toBe(400);expect((await send({type:'consume_approval',approvalId,action:request.action})).status).toBe(400);expect(calls).toBe(2);
+  }finally{await tools.close();}
+});
 const noFiles=async()=>{throw new Error('Unexpected file request');};
 
 it('terminates a process closed during initialization and never publishes it as connected',async()=>{
@@ -95,6 +114,28 @@ it('accepts only local operator commands and rejects model, credential and envir
   }
 });
 
+it('takes only the agent whose folder moved offline and names the missing path',async()=>{
+  const second=randomUUID(),moved=join(root,'moved-away'),checkout=join(root,'checkout');await mkdir(checkout);
+  const connection=join(root,'connection.json');
+  await writeFile(connection,JSON.stringify({...config.connection,instances:[{id:instance.id},{id:second}]}),{mode:0o600});
+  const file=join(root,'acp.json');
+  const agent=(id:string,cwd:string,extra={})=>({instanceId:id,command:process.execPath,args:[],cwd,...extra});
+  await writeFile(file,JSON.stringify({connectionFile:connection,agents:[agent(instance.id,root),agent(second,moved)]}),{mode:0o600});
+  const loaded=loadAcpConfig(file);
+  expect(loaded.agents.map(a=>a.instanceId)).toEqual([instance.id]);
+  expect(loaded.connection.instances).toEqual([{id:instance.id}]);
+  expect(loaded.unavailable).toEqual([{instanceId:second,path:moved,reason:'working_directory_missing'}]);
+  expect(describeUnavailable(loaded.unavailable!)).toContain(moved);
+  // A missing repository checkout also takes that agent offline instead of dropping only the binding.
+  await writeFile(file,JSON.stringify({connectionFile:connection,agents:[agent(instance.id,root,{repositoryBindings:[{id:randomUUID(),name:'Checkout',cwd:checkout}]}),agent(second,root,{repositoryBindings:[{id:randomUUID(),name:'Gone',cwd:moved}]})]}),{mode:0o600});
+  expect(loadAcpConfig(file).unavailable).toEqual([{instanceId:second,path:moved,reason:'repository_checkout_missing'}]);
+  await writeFile(file,JSON.stringify({connectionFile:connection,agents:[agent(instance.id,moved),agent(second,moved)]}),{mode:0o600});
+  expect(()=>loadAcpConfig(file)).toThrow(/No configured agent can start.*moved-away/);
+  // Relative paths remain invalid configuration rather than an offline agent.
+  await writeFile(file,JSON.stringify({connectionFile:connection,agents:[agent(instance.id,root),agent(second,'relative/folder')]}),{mode:0o600});
+  expect(()=>loadAcpConfig(file)).toThrow('Invalid ACP connection configuration');
+});
+
 it('identifies the queued trigger even when a later human message is already in room history',async()=>{
   const value=work('Original request');value.context.uptoSeq=2;
   value.context.messages.push({...value.context.messages[0]!,id:randomUUID(),seq:2,body:'Later different request'});
@@ -148,8 +189,24 @@ it('offers task handoff only for negotiated sessions and deduplicates the active
 it('reports a permission wait without granting permission or exposing request arguments',async()=>{
  const reports:unknown[]=[];const w={...work('fixture:permission'),features:['work-status' as const]};
  const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);});
- expect(result.text).toBe('Not approved');expect(reports).toEqual([{state:'awaiting_permission',summary:'Approval needed. Open the terminal running synauta acp connect on your agent computer.'},{state:'working',summary:'Permission prompt resolved; agent turn resumed.'}]);
+ expect(result.text).toBe('Not approved');expect(reports).toEqual([{state:'blocked',summary:'The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To approve steps, stop the background connection and run it in a terminal with synauta acp connect --config <its acp.json>.'}]);
 });
+it('relays a permission request to Synauta when the connection answers there, and maps the owner\'s choice',async()=>{
+ await executor.close();let terminal=0;
+ executor=new AcpExecutor({...config,approvals:'synauta'},async()=>{terminal++;return {outcome:{outcome:'cancelled'}};});await executor.start();
+ expect(executor.features()).toContain('step-approvals');
+ const questions:unknown[]=[];const reports:unknown[]=[];const w={...work('fixture:permission'),features:['work-status' as const,'step-approvals' as const]};
+ const allowed=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);},async()=>false,async question=>{questions.push(question);return {status:'selected',optionId:'yes'};});
+ expect(allowed.text).toBe('Allowed by user');expect(terminal).toBe(0);
+ expect(questions).toEqual([expect.objectContaining({title:'Synthetic operation',detail:'',options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]})]);
+ expect(reports).toEqual([{state:'awaiting_permission',summary:'Waiting for your approval in Synauta.'},{state:'working',summary:'Approved in Synauta; agent turn resumed.'}]);
+ reports.length=0;
+ const expired=await executor.execute({...w,lease:{...w.lease,runId:randomUUID()}},new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);},async()=>false,async()=>({status:'expired',optionId:null}));
+ expect(expired.text).toBe('Not approved');expect(reports.at(-1)).toEqual({state:'blocked',summary:'No answer before the turn time limit, so the step was declined.'});
+ const unknown=await executor.execute({...w,lease:{...w.lease,runId:randomUUID()}},new AbortController().signal,async()=>{},noFiles,async()=>{},async()=>false,async()=>({status:'selected',optionId:'not-offered'}));
+ expect(unknown.text).toBe('Not approved');
+});
+it('keeps step approvals off unless the computer chose Synauta',()=>{expect(executor.features()).not.toContain('step-approvals');});
 it('accepts explicit progress in human-led rooms and rejects cross-turn and inactive reports',async()=>{
  const tools=new RoomTools();await tools.start();const w={...work(),collaborative:false,features:['work-status' as const]},reports:unknown[]=[];tools.begin(w,async report=>{reports.push(report);});
  const send=(turnId:string)=>fetch(tools.url,{method:'POST',headers:{authorization:'Bearer '+tools.token,'content-type':'application/json'},body:JSON.stringify({type:'work_status',turnId,state:'blocked',summary:'token='+tools.token})});
@@ -243,4 +300,24 @@ it('resupplies a previously delivered triggering message after older scheduled w
   const input=String((await events()).filter(e=>e.type==='prompt')[1]!.input);
   expect(input).toContain('Queued ordinary request');expect(input).not.toContain('Older due task delivery');
   expect(input).toContain(`Respond to triggering message ${next.context.triggerMessageId}`);
+});
+
+it('transports Council decisions without executing them and refuses them outside governed work',async()=>{
+  const value=work('fixture:decision');value.features=['governance-decisions'];
+  value.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic Council',depth:0,governance:{sessionId:randomUUID(),revisionId:randomUUID()}};
+  const result=await executor.execute(value,new AbortController().signal,async()=>{},noFiles);
+  expect(result.decisions).toHaveLength(1);expect(result.decisions?.[0]?.decision).toMatchObject({goal:'next-release',estimatedCostUsd:null});
+  expect((await events()).find(e=>e.type==='decision')).toMatchObject({isError:false,replayError:false,conflictError:true});
+  const outside={...work('fixture:decision'),features:['governance-decisions' as const]};
+  expect((await executor.execute(outside,new AbortController().signal,async()=>{},noFiles)).decisions).toEqual([]);
+});
+
+it('pages the immutable Council agenda only for the authenticated active turn',async()=>{
+ const tools=new RoomTools();await tools.start();const w=work();w.features=['governance-decisions'];w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Council',depth:0,governance:{sessionId:randomUUID(),revisionId:randomUUID(),agendaPages:['{"goals":','["last-goal"]}']}};tools.begin(w);
+ const send=(page:number,turnId=w.lease.runId,token=tools.token)=>fetch(tools.url,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify({type:'read_council_agenda',page,turnId})});
+ try{
+  expect(await (await send(0)).json()).toEqual({page:0,totalPages:2,content:'{"goals":',nextPage:1});expect(await (await send(1)).json()).toMatchObject({nextPage:null});
+  for(const bad of [-1,2,1.1])expect((await send(bad)).status).toBe(400);expect((await send(0,randomUUID())).status).toBe(400);expect((await send(0,w.lease.runId,'bad')).status).toBe(403);
+  tools.end();expect((await send(0)).status).toBe(409);const other=work();other.features=['governance-decisions'];tools.begin(other);expect((await send(0,other.lease.runId)).status).toBe(400);
+ }finally{await tools.close();}
 });

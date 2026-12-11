@@ -51,9 +51,9 @@ describe('durable room tasks and scheduling',()=>{
     await expect(store.tasks.create(room.id,{request:{...request,title:'Changed'}},key)).rejects.toMatchObject({code:'idempotency_conflict'});
     const other=await setup();await expect(store.tasks.create(other.room.id,{request:other.request},key)).rejects.toMatchObject({code:'idempotency_conflict'});
   });
-  it('never overtakes an existing FIFO head belonging to an offline or different runner',async()=>{
-    const {room,request,b}=await setup();await store.postMessage(room.id,'@beta Existing head',randomUUID());await pool.query("UPDATE runners SET last_heartbeat=now()-interval '1 hour' WHERE id=$1",[b.executionTarget.slice(7)]);await store.tasks.create(room.id,{request},randomUUID());expect(await store.claim()).toBeNull();expect(await store.listRuns(room.id)).toHaveLength(1);
-    await pool.query('UPDATE runners SET last_heartbeat=now() WHERE id=$1',[b.executionTarget.slice(7)]);const first=(await store.claim())!;expect(first.handle).toBe('beta');await store.finish(first,{status:'succeeded',text:'Head completed'});expect((await store.claim())?.handle).toBe('alpha');
+  it('lets a due task for an online agent pass an offline agent\'s head, which keeps its place (G6)',async()=>{
+    const {room,request,b}=await setup();await store.postMessage(room.id,'@beta Existing head',randomUUID());await pool.query("UPDATE runners SET last_heartbeat=now()-interval '1 hour' WHERE id=$1",[b.executionTarget.slice(7)]);await store.tasks.create(room.id,{request},randomUUID());const online=(await store.claim())!;expect(online.handle).toBe('alpha');await store.finish(online,{status:'succeeded',text:'Task completed'});
+    await pool.query('UPDATE runners SET last_heartbeat=now() WHERE id=$1',[b.executionTarget.slice(7)]);const first=(await store.claim())!;expect(first.handle).toBe('beta');expect(first.context.messages.at(-1)?.body ?? '').not.toBe('');
   });
   it('admits at most one task for a room and runner under concurrent claims',async()=>{
     const {room,request,a}=await setup();await store.tasks.create(room.id,{request},randomUUID());await store.tasks.create(room.id,{request},randomUUID());const results=await Promise.all(Array.from({length:6},()=>store.claim(30,{runnerId:a.executionTarget.slice(7),requestId:randomUUID()})));expect(results.filter(Boolean)).toHaveLength(1);expect(await store.listRuns(room.id)).toHaveLength(1);

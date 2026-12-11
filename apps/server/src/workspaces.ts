@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { PairingClaim, PairingPoll } from '@synauta/contracts';
+import { ContitextIntegration, CONTITEXT_DEFAULT_API } from './contitext.js';
 import { createApp, type AppDependencies } from './app.js';
 import { BrowserAuth, RateLimit } from './browser-auth.js';
 import { RoomStore } from './store.js';
@@ -12,6 +13,8 @@ import { RunStreams } from './live.js';
 import { IdentityStore } from './identity-store.js';
 import { isPairingMachineRoute } from './pairing-routes.js';
 import { isRunnerRoute } from './runner-routes.js';
+import { DigestStore } from './digest-store.js';
+import { NotificationStore } from './notification-store.js';
 import { DomainError } from './errors.js';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -32,11 +35,17 @@ async function pairingBody(request: Request): Promise<unknown> {
 }
 
 /** A credential selects one owner before entering the existing scoped routes. */
-export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachments'> & {
+export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachments' | 'contitext'> & {
   pool: Pool; bootstrapOwner: string; storage: AttachmentStorage;
+  /** Contitext API base; null turns the optional integration off. */
+  contitextApiUrl?: string | null | undefined;
 }) {
-  const {pool, bootstrapOwner, storage} = deps;
-  const origin = deps.publicOrigin ?? 'http://localhost';
+  const {pool, bootstrapOwner, storage} = input;
+  const origin = input.publicOrigin ?? 'http://localhost';
+  // Only a remote (HTTPS) deployment can receive Contitext's sign-in redirect.
+  const contitext = input.contitextApiUrl === null || !origin.startsWith('https://') ? undefined
+    : new ContitextIntegration(pool, origin, input.ownerToken, input.contitextApiUrl ?? CONTITEXT_DEFAULT_API);
+  const deps = {...input, ...(contitext ? {contitext} : {})};
   const auth = deps.browserAuth ?? new BrowserAuth(deps.ownerToken, origin, bootstrapOwner);
   const identities = deps.loginConfig?.oidc ? new IdentityStore(pool, deps.loginConfig.oidc, bootstrapOwner) : undefined;
   const publicApp = createApp({...deps, browserAuth: auth, ...(identities ? {resolveIdentity: identity => identities.resolve(identity)} : {})});
@@ -45,6 +54,7 @@ export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachme
     let found = contexts.get(ownerId);
     if (!found) {
       const store = new RoomStore(pool, ownerId), attachments = new AttachmentService(pool, ownerId, storage);
+      store.contitextDefaults = Boolean(contitext);
       // Active spaces remain resident so upload locks, SSE limits and transient
       // drafts cannot be reset by cache eviction. Enrollment is operator-bounded.
       if (contexts.size >= 1000) throw new DomainError('workspace_capacity', 503);
@@ -95,10 +105,32 @@ export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachme
     }
   });
   return {app, auth,
+    /** Restore browser sign-ins saved before a restart. */
+    async restoreSessions() {
+      await pool.query('DELETE FROM browser_sessions WHERE expires_at<=now() OR key_tag<>$1', [auth.keyTag]);
+      await auth.attach({
+        load: async () => (await pool.query<{id: string; owner_id: string | null; csrf: string; authenticated_at: Date; expires_at: Date}>('SELECT * FROM browser_sessions WHERE expires_at>now() ORDER BY expires_at DESC LIMIT 5000')).rows
+          .map(row => ({id: row.id, csrf: row.csrf, authenticatedAt: row.authenticated_at.getTime(), refreshExp: row.expires_at.getTime(), ...(row.owner_id ? {ownerId: row.owner_id} : {})})),
+        save: async session => { await pool.query(`INSERT INTO browser_sessions(id,owner_id,csrf,authenticated_at,expires_at,key_tag) VALUES ($1,$2,$3,$4,$5,$6)
+          ON CONFLICT (id) DO UPDATE SET expires_at=EXCLUDED.expires_at`, [session.id, session.ownerId ?? null, session.csrf, new Date(session.authenticatedAt), new Date(session.refreshExp), auth.keyTag]); },
+        remove: async id => { await pool.query('DELETE FROM browser_sessions WHERE id=$1', [id]); },
+        exists: async id => Boolean((await pool.query('SELECT 1 FROM browser_sessions WHERE id=$1 AND expires_at>now()', [id])).rowCount),
+      });
+    },
     async recover() {
       for (const row of (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows) {
         await new AttachmentService(pool, row.id, storage).recover();
       }
+    },
+    async deliverNotifications() {
+      for(const owner of (await pool.query<{id:string}>('SELECT id FROM owners ORDER BY id')).rows) {
+        try {const store=new RoomStore(pool,owner.id),notifications=new NotificationStore(store,deps.notificationFactory);await new DigestStore(store,notifications).build();await notifications.approvals();}
+        catch {console.error('Governance reporting unavailable; room scheduling remains independent');}
+      }
+      const rows=(await pool.query<{owner_id:string}>("SELECT DISTINCT owner_id FROM notification_deliveries WHERE (status='pending' AND next_attempt_at<=clock_timestamp()) OR (status='sending' AND lease_until<=clock_timestamp()) ORDER BY owner_id LIMIT 20")).rows;
+      // External delivery is separate from task admission and bounded to four
+      // concurrent requests, so an email timeout cannot delay another room.
+      for(let i=0;i<rows.length;i+=4)await Promise.all(rows.slice(i,i+4).map(row=>new NotificationStore(new RoomStore(pool,row.owner_id),deps.notificationFactory).deliverOne()));
     },
     async maintain() {
       // Query durable owners, not signed-in contexts: schedules survive logout
@@ -106,7 +138,7 @@ export function createWorkspaces(deps: Omit<AppDependencies, 'store' | 'attachme
       const rows = (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows;
       let failed = false;
       for (const row of rows) {
-        try { const store = new RoomStore(pool, row.id); await store.recoverExpired(); await store.tasks.tick(); }
+        try { const store = new RoomStore(pool, row.id); await store.recoverExpired(); await store.skipOffline(); await store.approvals.expireDue(); await store.approvals.resumeResolved(); await store.tasks.tick(); }
         catch { failed = true; }
       }
       if (failed) throw new Error('Workspace maintenance unavailable');

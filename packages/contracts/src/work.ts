@@ -2,11 +2,16 @@
 import { z } from '@hono/zod-openapi';
 import { EntityId, Handle } from './rooms.js';
 import { TaskRequest } from './tasks.js';
+import { ApprovalContinuation } from './approvals.js';
 
-export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness']);
-export const WorkFeatures = z.array(WorkFeature).max(6).refine(v => new Set(v).size === v.length, 'Duplicate feature');
+export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals']);
+export const WorkFeatures = z.array(WorkFeature).max(16).refine(v => new Set(v).size === v.length, 'Duplicate feature');
 export const HandoffRequest = TaskRequest.omit({participantId: true}).extend({requestId: EntityId, target: Handle});
-export const WorkTask = z.strictObject({id: EntityId, rootId: EntityId, parentId: EntityId.nullable(), title: z.string(), depth: z.number().int().min(0).max(4)});
+export const COUNCIL_AGENDA_PAGE_CHARS=16000;
+export const COUNCIL_AGENDA_MAX_PAGES=1024;
+export const CouncilAgendaPages=z.array(z.string().max(COUNCIL_AGENDA_PAGE_CHARS)).max(COUNCIL_AGENDA_MAX_PAGES);
+export function councilAgendaPages(agenda:unknown){return CouncilAgendaPages.parse(JSON.stringify(agenda).match(/[\s\S]{1,16000}/g)??[]);}
+export const WorkTask = z.strictObject({id: EntityId, rootId: EntityId, parentId: EntityId.nullable(), title: z.string(), depth: z.number().int().min(0).max(4), governance:z.strictObject({sessionId:EntityId,revisionId:EntityId,agendaPages:CouncilAgendaPages.optional()}).optional(),approval:ApprovalContinuation.optional()});
 export type Handoff = z.infer<typeof HandoffRequest>;
 export type Feature = z.infer<typeof WorkFeature>;
 

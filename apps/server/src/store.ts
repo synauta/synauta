@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { CouncilStore } from './council-store.js';
+import { ApprovalStore } from './approval-store.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView } from '@synauta/contracts';
@@ -13,14 +15,18 @@ import { ChainState } from './chains.js';
 import { chainExecutionSeconds, deadlineReason, terminalExplanation, runTiming, expiredReason } from './execution.js';
 import { TaskStore } from './task-store.js';
 import {AdmissionStore, admissionLock} from './admission.js';
-import {FairAdmissionStore} from './fair-admission.js';
+import {FairAdmissionStore,targetOnlineSql} from './fair-admission.js';
+import {cachedHandoff} from './contitext.js';
+
+/** G6: how long a queued reply waits for an offline agent before it is skipped. */
+export const OFFLINE_SKIP_MINUTES = 10;
 import type { ChainStateData } from './chains.js';
 import type { z } from '@hono/zod-openapi';
 
 type Row = Record<string, unknown>;
 const iso = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
 export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
-const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, status: r.status, paused: r.paused, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at)});
+const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, status: r.status, paused: r.paused, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at)});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true});
 export const messageView = (r: Row): Message => MessageView.parse({...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
 export const runView = (r: Row): Run => RunView.parse({...runTiming(r),id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd)});
@@ -32,10 +38,13 @@ export async function ensureOwner(pool: Pool): Promise<string> {
   return result.rows[0]!.id;
 }
 export class RoomStore {
+  readonly approvals = new ApprovalStore(this);
   readonly tasks = new TaskStore(this);
   readonly admission = new AdmissionStore(this);
   readonly fairAdmission = new FairAdmissionStore(this);
   private readonly lockedRooms = new WeakMap<PoolClient, Set<string>>();
+  /** False when this deployment has no Contitext integration: new rooms then get no default project. */
+  contitextDefaults = true;
   constructor(readonly pool: Pool, readonly ownerId: string) {}
   async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
@@ -71,15 +80,22 @@ export class RoomStore {
     const result = await this.pool.query<Row>('INSERT INTO participant_templates(owner_id,name,provider_ref,model,estimated_run_cost_usd,image_input,file_input,kind,adapter,execution_target) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *', [this.ownerId, input.name, input.providerRef, input.model, input.estimatedRunCostUsd ?? null, input.imageInput ?? false, input.fileInput ?? false, kind, adapter, target]);
     return modelView(result.rows[0]!);
   }
-  async updateModel(id: string, patch: {imageInput?: boolean | undefined; fileInput?: boolean | undefined}): Promise<Model> {
-    const result = await this.pool.query<Row>('UPDATE participant_templates SET image_input=COALESCE($3,image_input),file_input=COALESCE($4,file_input) WHERE id=$1 AND owner_id=$2 RETURNING *', [id, this.ownerId, patch.imageInput ?? null, patch.fileInput ?? null]);
-    if (!result.rows[0]) throw new DomainError('model_not_found', 404);
-    return modelView(result.rows[0]);
+  async updateModel(id: string, patch: {imageInput?: boolean | undefined; fileInput?: boolean | undefined; name?: string | undefined; enabled?: boolean | undefined}): Promise<Model> {
+    return this.transaction(async client => {
+      const before = (await client.query<{name: string}>('SELECT name FROM participant_templates WHERE id=$1 AND owner_id=$2 FOR UPDATE', [id, this.ownerId])).rows[0];
+      if (!before) throw new DomainError('model_not_found', 404);
+      const result = await client.query<Row>('UPDATE participant_templates SET image_input=COALESCE($3,image_input),file_input=COALESCE($4,file_input),name=COALESCE($5,name),enabled=COALESCE($6,enabled) WHERE id=$1 AND owner_id=$2 RETURNING *', [id, this.ownerId, patch.imageInput ?? null, patch.fileInput ?? null, patch.name ?? null, patch.enabled ?? null]);
+      // Rooms show the agent under the library name unless the room chose its own.
+      if (patch.name) await client.query('UPDATE room_participants SET display_name=$3 WHERE template_id=$1 AND display_name=$2', [id, before.name, patch.name]);
+      return modelView(result.rows[0]!);
+    });
   }
   async listModels(): Promise<Model[]> { return (await this.pool.query<Row>(`SELECT t.*, (t.enabled AND t.adapter='external-agent' AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM participant_templates t WHERE owner_id=$1 ORDER BY name,id`, [this.ownerId])).rows.map(modelView); }
-  async createRoom(input: {repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode}): Promise<Room> {
+  async createRoom(input: {repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode; contitextProject?: string | null | undefined}): Promise<Room> {
     await this.admission.validateBinding(this.pool,input.repositoryBindingId);
-    const result = await this.pool.query<Row>('INSERT INTO rooms(owner_id,title,limits,mode,repository_binding_id) VALUES ($1,$2,$3,$4,$5) RETURNING *', [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only', input.repositoryBindingId ?? null]);
+    // Without an explicit choice a new room uses the workspace's default Contitext project, if any.
+    const result = await this.pool.query<Row>(`INSERT INTO rooms(owner_id,title,limits,mode,repository_binding_id,contitext_project) VALUES ($1,$2,$3,$4,$5,
+      CASE WHEN $6::boolean THEN $7 WHEN $8::boolean THEN (SELECT default_project FROM contitext_links WHERE owner_id=$1) END) RETURNING *`, [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only', input.repositoryBindingId ?? null, input.contitextProject !== undefined, input.contitextProject ?? null, this.contitextDefaults]);
     return roomView(result.rows[0]!);
   }
   async listRooms(): Promise<Room[]> { return (await this.pool.query<Row>('SELECT * FROM rooms WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 100', [this.ownerId])).rows.map(roomView); }
@@ -106,11 +122,12 @@ export class RoomStore {
       await admissionLock(client,this.ownerId);
       const current = await this.room(client, id, true);
       await this.admission.validateBinding(client,patch.repositoryBindingId);
+      if (patch.contitextProject !== undefined) await client.query('UPDATE rooms SET contitext_project=$2 WHERE id=$1', [id, patch.contitextProject]);
       const result = await client.query<Row>('UPDATE rooms SET title=$2,mode=$3,limits=$4,paused=$5,status=$6,repository_binding_id=$7 WHERE id=$1 RETURNING *',
         [id, patch.title ?? current.title, patch.mode ?? current.mode, JSON.stringify(patch.limits ?? current.limits), patch.paused ?? current.paused, patch.status ?? current.status, patch.repositoryBindingId === undefined ? current.repository_binding_id : patch.repositoryBindingId]);
       if (patch.repositoryBindingId !== undefined && patch.repositoryBindingId !== current.repository_binding_id) {
         const active = await client.query("SELECT id FROM runs WHERE room_id=$1 AND status IN ('running','queued')", [id]);
-        if (active.rowCount || (await client.query('SELECT 1 FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL',[id])).rowCount || (await client.query("SELECT 1 FROM tasks WHERE room_id=$1 AND active AND state IN ('waiting','running')",[id])).rowCount) throw new DomainError('room_busy', 409);
+        if (active.rowCount || (await client.query('SELECT 1 FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL',[id])).rowCount || (await client.query("SELECT 1 FROM tasks WHERE room_id=$1 AND active AND state IN ('waiting','running','awaiting_approval')",[id])).rowCount) throw new DomainError('room_busy', 409);
         await client.query('DELETE FROM native_sessions WHERE room_id=$1', [id]);
       }
       if (patch.limits) {
@@ -202,6 +219,8 @@ export class RoomStore {
   async stopLocked(client: PoolClient, id: string, room: Row, reason: string) {
     const root = await this.chain(client, id, room);
     if (root.state.status === 'stopped') return;
+    const approvalTask=(await client.query<{task_id:string}>('SELECT task_id FROM task_attempts WHERE chain_id=$1',[id])).rows[0];
+    if(approvalTask)await this.approvals.withdrawTask(client,approvalTask.task_id,reason);
     const running=(await client.query<Row>("SELECT * FROM runs WHERE chain_id=$1 AND status='running' FOR UPDATE",[id])).rows[0];
     // The first established cause wins, even if no heartbeat has observed an
     // elapsed deadline yet. Stop must not turn a timeout into an owner action.
@@ -236,6 +255,8 @@ export class RoomStore {
       const seat = (await client.query<{id: string}>(`SELECT p.id FROM room_participants p JOIN participant_templates t ON t.id=p.template_id
         WHERE p.room_id=$1 AND p.handle=$2 AND p.enabled AND t.enabled AND t.adapter='external-agent' AND t.owner_id=$3`, [room.id, pending.request.target, this.ownerId])).rows[0];
       if (!seat) { await this.event(client, pending.parentId, 'reply_request_rejected', {target: pending.request.target, code: 'participant_unavailable'}); continue; }
+      const council=(await client.query<{agents:{participantId:string}[]}>('SELECT s.agents FROM council_sessions s JOIN tasks t ON coalesce(t.root_task_id,t.id)=s.task_id JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND s.owner_id=$2',[chainId,this.ownerId])).rows[0];
+      if(council && !council.agents.some(agent=>agent.participantId===seat.id)){await this.event(client,pending.parentId,'reply_request_rejected',{target:pending.request.target,code:'council_target_not_assigned'});continue;}
       const count = root.state.followups++;
       const source = (await client.query<{handle: string}>(`SELECT p.handle FROM runs r JOIN room_participants p ON p.id=r.participant_id
         WHERE r.id=$1 AND r.room_id=$2`, [pending.parentId, room.id])).rows[0]!;
@@ -256,6 +277,7 @@ export class RoomStore {
       const prior = await client.query('SELECT id FROM run_events WHERE run_id=$1 AND type=$2 AND payload->>\'requestKey\'=$3', [root.id, 'chain_continued', key]);
       if (prior.rowCount) return;
       if (room.status !== 'active' || root.state.status !== 'paused') throw new DomainError('chain_not_paused', 409);
+      if(root.state.reason==='approval_pending')throw new DomainError('use_approval_inbox',409);
       const costs = await this.costs(client, id);
       root.state = {...root.state, status: 'active', reason: null, followups: 0, invocations: 0, costBase: costs.spent + costs.reserved, executionBase: await chainExecutionSeconds(client, id), limits: RoomLimits.parse(room.limits), startedAt: new Date().toISOString()};
       await this.admitPending(client, room, id, root);
@@ -294,6 +316,10 @@ export class RoomStore {
       return {message, runs: queued, replayed: false};
     });
   }
+  /** The sequence of the newest message; a cheap change check for live streams. */
+  async latestSeq(roomId: string) {
+    return Number((await this.pool.query<{next_seq: number}>('SELECT next_seq FROM rooms WHERE id=$1 AND owner_id=$2', [roomId, this.ownerId])).rows[0]?.next_seq ?? 0);
+  }
   async history(roomId: string, after = 0, limit = 100) {
     await this.room(this.pool, roomId);
     const result = (await this.pool.query<Row>(`SELECT m.*, task.id AS task_id,task.request->>'title' AS task_title FROM
@@ -314,7 +340,42 @@ export class RoomStore {
       return {room, participants, messages: await hydrateAttachments(client, messages), runs};
     });
   }
-  async listRuns(roomId: string): Promise<Run[]> { await this.room(this.pool, roomId); return (await this.pool.query<Row>('SELECT * FROM runs WHERE room_id=$1 ORDER BY queue_seq DESC LIMIT 100', [roomId])).rows.map(runView); }
+  async listRuns(roomId: string): Promise<Run[]> {
+    await this.room(this.pool, roomId);
+    // The waiting reason for an offline agent is derived here, so it shows even
+    // when that agent's connector never polls again.
+    return (await this.pool.query<Row>(`SELECT q.*, CASE WHEN q.status='queued' AND NOT ${targetOnlineSql.replaceAll('$1','$2')} THEN 'agent_offline' ELSE q.error_code END AS error_code
+      FROM runs q WHERE q.room_id=$1 ORDER BY q.queue_seq DESC LIMIT 100`, [roomId, this.ownerId])).rows.map(runView);
+  }
+  /**
+   * Skip queued replies whose agent has been offline for longer than the window.
+   * The room is told who was skipped; nothing retries automatically on reconnect.
+   */
+  async skipOffline(windowMinutes = OFFLINE_SKIP_MINUTES): Promise<number> {
+    return this.transaction(async client => {
+      await admissionLock(client, this.ownerId);
+      const stale = (await client.query<Row>(`SELECT q.id, q.room_id, q.chain_id, p.handle FROM runs q JOIN rooms r ON r.id=q.room_id JOIN room_participants p ON p.id=q.participant_id
+        WHERE r.owner_id=$1 AND q.status='queued' AND q.created_at<clock_timestamp()-make_interval(mins=>$2)
+          AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.chain_id=q.chain_id)
+          AND NOT EXISTS (SELECT 1 FROM room_participants tp JOIN participant_templates tt ON tt.id=tp.template_id
+            JOIN runners tr ON 'runner:'||tr.id::text=tt.execution_target AND tr.owner_id=$1
+            WHERE tp.id=q.participant_id AND tr.status='active' AND tr.last_heartbeat>clock_timestamp()-make_interval(mins=>$2)
+              AND tr.instances @> jsonb_build_array(jsonb_build_object('id',tt.id)))
+        ORDER BY q.queue_seq LIMIT 100`, [this.ownerId, windowMinutes])).rows;
+      for (const run of stale) {
+        const room = await this.room(client, String(run.room_id), true);
+        const changed = await client.query("UPDATE runs SET status='cancelled',error_code='agent_offline',finished_at=now() WHERE id=$1 AND status='queued'", [run.id]);
+        if (!changed.rowCount) continue;
+        await this.event(client, String(run.id), 'cancelled', {code: 'agent_offline'});
+        await this.append(client, String(run.room_id), 'system', 'System', `@${String(run.handle)} has been offline for more than ${windowMinutes} minutes, so its queued reply was skipped. Ask again when it is back.`, {runId: String(run.id)});
+        const root = await this.chain(client, String(run.chain_id), room);
+        if (root.state.status === 'active' && !root.state.pending.length && !(await client.query("SELECT 1 FROM runs WHERE chain_id=$1 AND status IN ('queued','running') LIMIT 1", [run.chain_id])).rowCount) {
+          root.state.status = 'completed'; await this.saveChain(client, root.id, root.state);
+        }
+      }
+      return stale.length;
+    });
+  }
   async getRun(id: string): Promise<Run> {
     const result = await this.pool.query<Row>('SELECT runs.* FROM runs JOIN rooms ON rooms.id=runs.room_id WHERE runs.id=$1 AND rooms.owner_id=$2', [id, this.ownerId]);
     if (!result.rows[0]) throw new DomainError('run_not_found', 404); return runView(result.rows[0]);
@@ -383,6 +444,15 @@ export class RoomStore {
         continue;
       }
       const root = await this.chain(client, String(queued.chain_id), room);
+      if(!(runner.features as string[]).includes('action-approvals') && (await client.query('SELECT 1 FROM approval_requests WHERE continuation_run_id=$1',[queued.id])).rowCount){
+        await client.query("UPDATE runs SET error_code='approval_connector_upgrade_required' WHERE id=$1",[queued.id]);continue;
+      }
+      const governed=Boolean((await client.query('SELECT 1 FROM council_sessions s JOIN tasks t ON coalesce(t.root_task_id,t.id)=s.task_id JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND s.owner_id=$2',[queued.chain_id,this.ownerId])).rowCount);
+      if(governed && !(runner.features as string[]).includes('governance-decisions')){
+        if(admittedTask)await this.tasks.deferUnsupportedAdmission(client,String(queued.chain_id),'council_connector_upgrade_required');
+        else if(queued.error_code!=='council_connector_upgrade_required'){await client.query("UPDATE runs SET error_code='council_connector_upgrade_required' WHERE id=$1",[queued.id]);await this.event(client,String(queued.id),'waiting',{code:'council_connector_upgrade_required'});}
+        continue;
+      }
       const supported = (await client.query<{features:string[]}>('SELECT features FROM runners WHERE id=$1',[remote.runnerId])).rows[0]!.features.includes('execution-timing');
       if (!supported && (root.state.limits.maxRunSeconds > 600 || root.state.limits.maxChainSeconds > 3600)) {
         if(admittedTask) await this.tasks.deferUnsupportedAdmission(client,String(queued.chain_id));
@@ -407,6 +477,10 @@ export class RoomStore {
       try {
         context = buildContext(String(room.title), Number(room.next_seq), await hydrateAttachments(client, history), await this.tasks.attachReferences(client,(await hydrateAttachments(client, [trigger]))[0]!), limits);
         context.participants = (await client.query<{handle: string}>('SELECT handle FROM room_participants WHERE room_id=$1 AND enabled ORDER BY position,handle', [room.id])).rows.map(seat => seat.handle);
+        if (room.contitext_project && (runner.features as string[]).includes('contitext-project')) {
+          const handoff = cachedHandoff(this.ownerId, String(room.contitext_project));
+          context.contitext = {project: String(room.contitext_project), handoff: handoff ? [handoff.summary, handoff.nextAction ? `Next: ${handoff.nextAction}` : null].filter(Boolean).join('\n').slice(0, 4000) || null : null};
+        }
         if (Buffer.byteLength(JSON.stringify(context)) > Math.min(64000, limits.maxInputTokens - 2048)) throw new DomainError('context_budget_exceeded');
       }
       catch (error) {
@@ -490,7 +564,7 @@ export class RoomStore {
         if (current.status !== 'running' || current.lease_valid !== true) throw new DomainError('stale_lease',409);
         if (outcome.status === 'succeeded' && (!outcome.text || outcome.text.length > 65536)) throw new DomainError('invalid_result');
         await client.query('UPDATE runs SET completion_hash=$2 WHERE id=$1', [claim.run.id, remote.hash]);
-        if(!(current.runner_features as string[]).includes('concurrent-execution') || remote.completion.quiescent===true)
+        if(!(current.runner_features as string[]).some(feature=>feature==='concurrent-execution'||feature==='action-approvals') || remote.completion.quiescent===true)
           await client.query("UPDATE execution_allocations SET released_at=now(),resolution='connector_terminal_acknowledgement' WHERE run_id=$1 AND released_at IS NULL",[claim.run.id]);
         const ids = remote.completion.attachmentIds;
         if (ids.length !== new Set(ids).size || (ids.length && (await client.query("SELECT id FROM attachments WHERE id=ANY($1::uuid[]) AND run_id=$2 AND state='ready' AND direction='out' AND message_id IS NULL AND owner_id=$3", [ids, claim.run.id, this.ownerId])).rowCount !== ids.length)) throw new DomainError('invalid_run_files');
@@ -542,6 +616,24 @@ export class RoomStore {
         await client.query("INSERT INTO task_events(task_id,type,detail) SELECT a.task_id,'artifacts_published',$2::jsonb FROM task_attempts a WHERE a.chain_id=$1",[claim.run.chainId,JSON.stringify({runId:claim.run.id,messageId:message.id,attachmentIds:remote.completion.attachmentIds})]);
       }
       await this.event(client, claim.run.id, outcome.status, outcome.errorCode ? {code: outcome.errorCode} : {});
+      if(remote?.completion.approval && outcome.status==='succeeded' && root.state.status==='active') {
+        await client.query('SAVEPOINT action_approval');
+        try {
+          if(remote.completion.quiescent!==true || (await client.query('SELECT 1 FROM execution_allocations WHERE run_id=$1 AND released_at IS NULL',[claim.run.id])).rowCount)throw new DomainError('approval_requires_quiescence',409);
+          await this.approvals.requestFromRun(client,current,remote.completion.approval);
+          await client.query('RELEASE SAVEPOINT action_approval');
+          root.state.status='paused';root.state.reason='approval_pending';
+          await this.saveChain(client,root.id,root.state);
+        } catch(error) {
+          if(!(error instanceof DomainError))throw error;
+          await client.query('ROLLBACK TO SAVEPOINT action_approval');await client.query('RELEASE SAVEPOINT action_approval');
+          await this.event(client,claim.run.id,'approval_request_rejected',{reason:error.code});
+          await this.append(client,claim.run.roomId,'system','Approval',`Approval request rejected: ${error.code}. No action was authorized.`,{runId:claim.run.id});
+          // Invalid or uncertain parking must not silently continue the workflow.
+          await this.stopLocked(client,claim.run.chainId,room,'approval_request_rejected');
+          root.state.status='stopped';root.state.reason='approval_request_rejected';root.state.pending=[];
+        }
+      }
       if (outcome.status !== 'succeeded') { await this.cancelSiblings(client, claim.run.chainId); root.state.pending = []; }
       if (outcome.status === 'succeeded' && root.state.status === 'active' && claim.collaborative && room.mode === 'collaborative') {
         for (const request of (outcome.replyRequests ?? []).slice(0, 16)) {
@@ -551,6 +643,11 @@ export class RoomStore {
         await this.admitPending(client, room, claim.run.chainId, root);
       }
       if(remote?.completion.handoffs?.length && outcome.status==='succeeded' && root.state.status!=='stopped') await this.tasks.handoffs(client,{...current,chain_accepting:root.state.status==='active'&&claim.collaborative},remote.completion.handoffs,message.id,remote.completion.attachmentIds);
+      if(remote?.completion.decisions?.length && outcome.status==='succeeded' && root.state.status!=='stopped') {
+        await client.query('SAVEPOINT council_decisions');
+        try {await new CouncilStore(this).recordFromRun(client,current,remote.completion.decisions);await client.query('RELEASE SAVEPOINT council_decisions');}
+        catch(error){if(!(error instanceof DomainError))throw error;await client.query('ROLLBACK TO SAVEPOINT council_decisions');await client.query('RELEASE SAVEPOINT council_decisions');await this.event(client,claim.run.id,'governance_decision_rejected',{reason:error.code});}
+      }
       const costs = await this.costs(client, claim.run.chainId);
       if (root.state.status === 'active' && costs.spent + costs.reserved - root.state.costBase > root.state.limits.maxChainCostUsd + 1e-9) await this.pauseChain(client, root, claim.run.roomId, 'cost_overrun');
       if (root.state.status === 'active' && ['run_timeout','chain_duration_limit','task_family_duration_limit','output_limit_exceeded','input_limit_exceeded'].includes(outcome.errorCode ?? '')) await this.pauseChain(client, root, claim.run.roomId, outcome.errorCode!);

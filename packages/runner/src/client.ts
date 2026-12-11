@@ -2,6 +2,7 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { readFile, writeFile, mkdir, rename, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { userPaths } from './home.js';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   ClaimResponse,
@@ -20,16 +21,28 @@ import {
 } from '@synauta/contracts';
 import type { z } from 'zod';
 import type { Config } from './config.js';
-import {hostname, homedir} from 'node:os';
+import {computerName} from './computer-name.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
 export class ProtocolError extends Error {
-  constructor(readonly status: number, message='Runner request rejected', readonly unsupported=false) {
+  constructor(readonly status: number, message='Runner request rejected', readonly unsupported=false, readonly code?: string) {
     super(message);
   }
+}
+/** Explains to the local operator why the connector is not online. */
+export function connectionProblem(error: unknown, config: Pick<Config,'server'|'credentialFile'>) {
+  if (error instanceof ProtocolError) {
+    if (error.unsupported) return error.message;
+    if (error.status === 401) return `Synauta rejected this connector's credential (${config.credentialFile}). If the runner credential was rotated or revoked in Agents & connections, save the new credential to that file with mode 600; the connector reconnects without a restart. Otherwise pair this connection again. Retrying.`;
+    if (error.status === 403) return `Synauta did not authorize an agent in this connection${error.code ? ` (${error.code})` : ''}. Check that each agent is still enabled for this runner in Agents & connections. Retrying.`;
+    if (error.code === 'repository_mapping_busy') return 'Repository checkouts changed while this runner has active work. Registration resumes after that work finishes. Retrying.';
+    return `Synauta rejected the connection (HTTP ${error.status}${error.code ? `, ${error.code}` : ''}). Retrying.`;
+  }
+  if (error instanceof Error && (error.name === 'TypeError' || error.name === 'TimeoutError' || error.name === 'AbortError')) return `Cannot reach ${config.server} (${error.message}). Retrying.`;
+  return `Connection failed: ${error instanceof Error ? error.message : String(error)}. Retrying.`;
 }
 export type AdapterResult = {
   text: string;
@@ -38,8 +51,13 @@ export type AdapterResult = {
   usage: Completion['usage'];
   replyRequests: Completion['replyRequests'];
   handoffs?: Completion['handoffs'];
+  decisions?: Completion['decisions'];
+  approval?: Completion['approval'];
   files: { filename: string; bytes: Uint8Array; uploadKey?:string }[];
 };
+/** One agent step the owner answers in Synauta, with the agent's own options. */
+export type StepQuestion = {requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
+export type StepAnswer = {status:'selected'|'expired'|'cancelled';optionId:string|null};
 export interface Executor {
   concurrency?(instanceId:string):number;
   repositoryMappingRevision?():string;
@@ -55,13 +73,15 @@ export interface Executor {
     emit: (text: string) => Promise<void>,
     download: (attachmentId: string) => Promise<Uint8Array>,
     report?: (report:WorkReportInput)=>Promise<void>,
+    consumeApproval?: (approvalId:string,payloadHash:string)=>Promise<boolean>,
+    askOwner?: (request:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
   private runnerId = '';
   private reportsSoftware = false;
-  private software = RunnerSoftware.parse({version:BUILD_INFO.version,commit:BUILD_INFO.commit,buildTime:BUILD_INFO.buildTime,host:hostname().slice(0,253),protocol:RUNNER_POLICY.protocol,installMethod:currentInstallMethod()});
-  private readonly updates = new UpdateChecker(join(process.env.SYNAUTA_UPDATE_CACHE_DIR ?? join(homedir(),'.cache','synauta'),'npm.json'),'npm');
+  private software = RunnerSoftware.parse({version:BUILD_INFO.version,commit:BUILD_INFO.commit,buildTime:BUILD_INFO.buildTime,host:computerName().slice(0,253),protocol:RUNNER_POLICY.protocol,installMethod:currentInstallMethod()});
+  private readonly updates = new UpdateChecker(join(userPaths().cache,'npm.json'),'npm');
   private nextUpdateCheck = 0;
   private async updateNotice() {
     if(Date.now()<this.nextUpdateCheck)return;
@@ -159,7 +179,7 @@ export class RunnerClient {
         const minimum=SoftwareVersion.safeParse(error.minimumVersion),protocol=ProtocolRange.safeParse(error.protocol);
         throw new ProtocolError(409,`This server requires Synauta ${minimum.success?minimum.data:'a newer version'} and runner protocol ${protocol.success?'v'+protocol.data.min+'–v'+protocol.data.max:'supported by this server'}. Upgrade: ${upgradeCommand(currentInstallMethod())}. Restart the connector afterward.`,true);
       }
-      throw new ProtocolError(response.status);
+      throw new ProtocolError(response.status,'Runner request rejected',false,typeof error?.error==='string'?error.error.slice(0,100):undefined);
     }
     return response.json() as Promise<unknown>;
   }
@@ -203,7 +223,13 @@ export class RunnerClient {
     const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
     const concurrent={...modern,features:[...new Set([...modern.features,'concurrent-execution'])],capacity:{...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),connector:this.config.maximum??6,agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]}))}};
     // Negotiate only schema incompatibility. Never hide authentication or policy errors.
-    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration];
+    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('step-approvals')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='step-approvals')}]:[variant]).flatMap(variant=>{
+      if(!('features' in variant)||!Array.isArray(variant.features))return [variant];
+      const withoutApproval={...variant,features:variant.features.filter(feature=>feature!=='action-approvals')};
+      // A server older than this connector rejects features it does not know; retry without the newest ones.
+      if(variant.features.includes('contitext-project'))return [variant,...[{...variant,features:variant.features.filter(feature=>feature!=='contitext-project')}].flatMap(older=>{const without={...older,features:older.features.filter(feature=>feature!=='action-approvals')};return [older,...(older.features.includes('action-approvals')?[without]:[]),...(older.features.includes('governance-decisions')?[{...without,features:without.features.filter(feature=>feature!=='governance-decisions')}]:[])];})];
+      return [variant,...(variant.features.includes('action-approvals')?[withoutApproval]:[]),...(variant.features.includes('governance-decisions')?[{...withoutApproval,features:withoutApproval.features.filter(feature=>feature!=='governance-decisions')}]:[])];
+    });
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}
       catch(error) {if(!(error instanceof ProtocolError) || error.status!==400 || i===variants.length-1)throw error;}
@@ -262,12 +288,15 @@ export class RunnerClient {
           // A lost claim acknowledgement is resolved with exactly the original key.
           const work=record.work ? RunnerWork.parse(record.work) : ClaimResponse.parse(await this.retry('/v1/runs/claim',{runnerId:this.runnerId,requestId:record.requestId,waitSeconds:0})).work;
           if(!work){await rm(path,{force:true});continue;}
-          completion=CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'failed',errorCode:'runner_restarted',...(work.features?.includes('concurrent-execution')?{quiescent:record.phase==='claiming'}:{})});
+          completion=CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'failed',errorCode:'runner_restarted',...(work.features?.some(feature=>feature==='concurrent-execution'||feature==='action-approvals')?{quiescent:record.phase==='claiming'}:{})});
           await this.persist(path,{phase:'complete',requestId:record.requestId,completion});
         }
         await this.deliver(completion);await rm(path,{force:true});
         } catch(error) {
           if(error instanceof ProtocolError&&error.unsupported)throw error;
+          // A rejected credential is reported once by the connection loop; keep the
+          // journals for when the credential is restored instead of blaming each run.
+          if(error instanceof ProtocolError&&(error.status===401||error.status===403))break;
           console.error('A saved run is awaiting reconciliation; its journal and server hold are retained.');
         }
       }
@@ -336,12 +365,16 @@ export class RunnerClient {
     };
     let pendingDelta = '';
     let lastDelta = 0;
+    // Batch deltas, but never hold a tail: an agent may pause mid-sentence to think or use tools.
+    let trailing: ReturnType<typeof setTimeout> | undefined;
     const flush = async (force = false) => {
-      if (
-        !pendingDelta ||
-        (!force && Date.now() - lastDelta < 250 && pendingDelta.length < 4096)
-      )
+      if (!pendingDelta) return;
+      const wait = 250 - (Date.now() - lastDelta);
+      if (!force && wait > 0 && pendingDelta.length < 4096) {
+        trailing ??= setTimeout(() => { trailing = undefined; void flush(true).catch(() => {}); }, wait);
         return;
+      }
+      if (trailing) { clearTimeout(trailing); trailing = undefined; }
       const text = pendingDelta;
       pendingDelta = '';
       lastDelta = Date.now();
@@ -359,10 +392,31 @@ export class RunnerClient {
         },
         (id) => this.download(work, id, controller.signal),
         async report=>{if(work.features?.includes('work-status')&&reportCount++<120)await event({type:'work_status',...report,summary:publicWorkSummary(report.summary.replaceAll(readSecret(this.config.credentialFile),'[redacted]'))});},
+        async (approvalId,payloadHash)=>{
+          if(!work.features?.includes('action-approvals')||controller.signal.aborted)return false;
+          // Never retry an uncertain consumption response. No confirmed grant means no execution.
+          try {const response=await this.request('/v1/runs/'+work.lease.runId+'/consume-approval',{approvalId,payloadHash,fencingToken:work.lease.fencingToken},controller.signal);return (response as {ok?:unknown})?.ok===true&&!controller.signal.aborted;}catch{return false;}
+        },
+        async (question,signal)=>{
+          const cancelled:StepAnswer={status:'cancelled',optionId:null};
+          if(!work.features?.includes('step-approvals')||controller.signal.aborted)return cancelled;
+          const both=AbortSignal.any([signal,controller.signal]),fencingToken=work.lease.fencingToken;
+          // Any failure reads as "not approved": the step never runs on an uncertain answer.
+          try {
+            const secret=readSecret(this.config.credentialFile),hide=(text:string)=>text.replaceAll(secret,'[redacted]');
+            let state=StepApprovalState.parse(await this.retry('/v1/runs/'+work.lease.runId+'/step-approvals',{fencingToken,...question,title:hide(question.title),detail:hide(question.detail)},both));
+            while(state.status==='pending'){
+              await new Promise<void>((resolve,reject)=>{const timer=setTimeout(resolve,2000);both.addEventListener('abort',()=>{clearTimeout(timer);reject(new Error('aborted'));},{once:true});});
+              state=StepApprovalState.parse(await this.retry('/v1/runs/'+work.lease.runId+'/step-approvals/'+state.id,{fencingToken},both));
+            }
+            return both.aborted?cancelled:{status:state.status,optionId:state.optionId};
+          } catch {return cancelled;}
+        },
       );
       finished=true;
       if(!result.text)throw new Error('Agent returned no public reply');
       await flush(true);
+      if (trailing) { clearTimeout(trailing); trailing = undefined; }
       await eventQueue;
       if (controller.signal.aborted) throw new Error('Cancelled');
       const attachmentIds: string[] = [];
@@ -395,6 +449,8 @@ export class RunnerClient {
         usage: result.usage,
         replyRequests: result.replyRequests,
         ...(work.features?.includes('task-handoff') && result.handoffs?.length ? {handoffs:result.handoffs} : {}),
+        ...(work.features?.includes('governance-decisions') && result.decisions?.length ? {decisions:result.decisions} : {}),
+        ...(work.features?.includes('action-approvals') && result.approval ? {approval:result.approval} : {}),
         attachmentIds,
       });
     } catch {
@@ -406,20 +462,33 @@ export class RunnerClient {
     } finally {
       clearInterval(heartbeat);
       clearTimeout(timeout);
+      if (trailing) clearTimeout(trailing);
       this.active.delete(work.lease.runId);
     }
     const stopped=this.executor.quiescent?.(work)===true;
-    if(work.features?.includes('concurrent-execution'))completion.quiescent=!entered||finished||stopped;
+    if(work.features?.includes('concurrent-execution')||work.features?.includes('action-approvals'))completion.quiescent=!entered||finished||stopped;
     return completion;
   }
   async activity(status:string,request?:string) {
     await mkdir(this.config.stateDirectory,{recursive:true,mode:0o700});
     const file=join(this.config.stateDirectory,'activity.json');await writeFile(file+'.tmp',JSON.stringify({status,pid:process.pid,version:BUILD_INFO.version,request,at:new Date().toISOString()}),{mode:0o600});await rename(file+'.tmp',file);
   }
+  private reported='';
+  private problem(error:unknown){
+    const message=connectionProblem(error,this.config);
+    if(message!==this.reported){console.error(message);this.reported=message;}
+  }
+  private connected(){if(this.reported){console.error('Connected to Synauta.');this.reported='';}}
   async run() {
-    while(!this.stopping){
-      try{await this.register();break;}
-      catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}if(!this.stopping)await new Promise(resolve=>setTimeout(resolve,2000));}
+    for(let failures=0;!this.stopping;failures++){
+      try{await this.register();this.connected();break;}
+      catch(error){
+        if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}
+        if(this.stopping)break;
+        this.problem(error);
+        // Keep retrying: a restored credential or network recovers without a restart.
+        await new Promise(resolve=>setTimeout(resolve,Math.min(2000*2**Math.min(failures,4),30000)));
+      }
     }
     if(this.stopping)return;
     await this.recover();
@@ -433,11 +502,13 @@ export class RunnerClient {
           await activity('running');
           if(this.concurrent&&this.capacitySignature!==this.advertisedConcurrency())await this.register();
           await this.request('/v1/runners/'+this.runnerId+'/heartbeat',{runnerId:this.runnerId,leases:[],...(this.reportsSoftware?{software:this.software}:{})},this.lifecycle.signal);
+          this.connected();
           void this.updateNotice();
           if(!this.stopping)await this.once(20);
         }catch(error){
           if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}
           if(this.stopping)break;
+          this.problem(error);
           await new Promise(resolve=>setTimeout(resolve,2000));
         }
       }

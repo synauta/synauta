@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import type { NotificationFactory } from './notification-adapters.js';
+import { GovernanceStore } from './governance-store.js';
+import { registerGovernance } from './governance-routes.js';
 import {versionServices} from './version.js';
 import {VersionInfo} from '@synauta/contracts';
+import { StepApprovals, registerStepApprovals } from './step-approvals.js';
 import { RunnerStore } from './runner-store.js';
 import { PairingStore } from './pairing-store.js';
 import { isPairingMachineRoute, registerPairings } from './pairing-routes.js';
@@ -19,16 +23,19 @@ import type { AttachmentService } from './attachments.js';
 import { registerAuth } from './auth-routes.js';
 import type { LoginConfig } from './auth-config.js';
 import { registerWeb } from './web-routes.js';
+import type { ContitextIntegration } from './contitext.js';
+import { registerContitext, registerContitextCallback } from './contitext-routes.js';
 import type { RunStreams } from './live.js';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { HTTPException } from 'hono/http-exception';
 import type { IdentityResolver } from './oidc.js';
 
-export interface AppDependencies { ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; browserAuth?: BrowserAuth; resolveIdentity?: IdentityResolver; registerLogin?: boolean }
-export function createApp({ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments, browserAuth, resolveIdentity, registerLogin = true}: AppDependencies) {
+export interface AppDependencies { contitext?: ContitextIntegration; notificationFactory?:NotificationFactory; ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; browserAuth?: BrowserAuth; resolveIdentity?: IdentityResolver; registerLogin?: boolean }
+export function createApp({contitext, notificationFactory, ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments, browserAuth, resolveIdentity, registerLogin = true}: AppDependencies) {
   const versions = versionServices(publicOrigin);
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
   const runners = store ? new RunnerStore(store, streams, attachments) : undefined;
+  const stepApprovals = runners ? new StepApprovals(runners) : undefined;
   const auth = browserAuth ?? new BrowserAuth(ownerToken, publicOrigin, store?.ownerId);
   const apiLimit = new RateLimit(600);
   const machineEvents = new RateLimit(1800);
@@ -79,11 +86,14 @@ export function createApp({ownerToken, ready, store, publicOrigin = 'http://loca
   app.get('/v1/updates',async c=>c.json(await versions.updates()));
   app.openAPIRegistry.registerComponent('securitySchemes', 'ownerBearer', {type: 'http', scheme: 'bearer'});
   if (registerLogin) registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, authFetch, resolveIdentity);
-  registerWeb(app, auth, {store, ownerToken, streams});
+  registerWeb(app, auth, {store, ownerToken, streams, stepApprovals});
   if (attachments) registerAttachments(app, attachments);
   if (runners) registerRunners(app, runners);
+  if (stepApprovals) registerStepApprovals(app, stepApprovals);
   if (runners) registerPairings(app, new PairingStore(runners));
-  if (store) { registerRooms(app, store); registerTasks(app, store); }
+  if (store && contitext) registerContitext(app, store, contitext);
+  if (!store && contitext) registerContitextCallback(app, contitext);
+  if (store) { registerGovernance(app, new GovernanceStore(store),notificationFactory); registerRooms(app, store); registerTasks(app, store); }
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {
     app.use('/assets/*', serveStatic({root: webRoot}));

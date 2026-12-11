@@ -14,7 +14,7 @@ Start the immutable artifact with `docker compose --env-file .env -p PROJECT -f 
 
 ## Publish an artifact
 
-The manual **Versioned container** workflow accepts an existing `server-vX.Y.Z` or `server-vX.Y.Z-rc.N` tag. It checks that the tag's exact commit belongs to `main`, then builds `linux/amd64` and `linux/arm64`, publishes a versioned GHCR image and reports its digest. Existing version tags are refused. Configure the `container-release` environment with the desired owner review policy. Merging, tagging and dispatching publication are separate owner actions; no PR build publishes an image.
+Published server images are `ghcr.io/synauta/synauta:X.Y.Z` for `linux/amd64` and `linux/arm64` (and `latest` for the newest stable release); see [Releasing](releasing.md). Images up to 0.2.2 are tagged `server-vX.Y.Z`. Pin an exact version in production and upgrade deliberately.
 
 The workflow uses GitHub's ephemeral package token, not a personal token. Set public package visibility deliberately when releasing the public artifact. Verify its anonymous pull before documenting a public installation command. A failed registry lookup must be investigated before rerunning a publication; do not assume a version is unused from a network error alone.
 

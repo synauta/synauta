@@ -43,13 +43,13 @@ The table below describes **this source checkout**, publication is recorded sepa
 <!-- source-packages:start -->
 | Directory | Package | Source version | License | Distribution |
 | --- | --- | --- | --- | --- |
-| `.` | `synauta` | `0.2.2` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
-| `apps/server` | `@synauta/server` | `0.2.2` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `apps/web` | `@synauta/web` | `0.2.2` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
-| `packages/runner` | `@synauta/runner` | `0.2.2` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/acp` | `@synauta/acp` | `0.2.2` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/cli` | `@synauta/rooms-cli` | `0.2.2` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
-| `packages/contracts` | `@synauta/contracts` | `0.2.2` | `Apache-2.0` | Included in npm connector; not published separately to npm |
+| `.` | `synauta` | `0.3.0` | `AGPL-3.0-only` | Builds the combined npm connector; workspace stays private |
+| `apps/server` | `@synauta/server` | `0.3.0` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `apps/web` | `@synauta/web` | `0.3.0` | `AGPL-3.0-only` | Included in server image; not published separately to npm |
+| `packages/runner` | `@synauta/runner` | `0.3.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/acp` | `@synauta/acp` | `0.3.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/cli` | `@synauta/rooms-cli` | `0.3.0` | `AGPL-3.0-only` | Included in npm connector; not published separately to npm |
+| `packages/contracts` | `@synauta/contracts` | `0.3.0` | `Apache-2.0` | Included in npm connector; not published separately to npm |
 | `src/synauta` | `synauta (Python)` | `0.1.0a1` | `Apache-2.0` | Separate legacy PyPI utility; no Rooms or ACP |
 <!-- source-packages:end -->
 

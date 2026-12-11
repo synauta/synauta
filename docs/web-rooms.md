@@ -15,7 +15,7 @@ Open [the local workspace](http://127.0.0.1:18790). Enter the owner access key s
 pbcopy < .local/secrets/owner-token
 ```
 
-The key is not placed in a URL or browser storage. Successful login creates an opaque, server-held session referenced by an HttpOnly, SameSite=Strict cookie, with an eight-hour absolute lifetime. Mutating requests also require a matching Origin and session CSRF value. Remote origins must use HTTPS, which also enables Secure cookies. Sign out revokes the current session; restarting the server revokes all local sessions. The local owner key accesses only the bootstrap workspace.
+The key is not placed in a URL or browser storage. Successful login creates an opaque, server-held session referenced by an HttpOnly, SameSite=Strict cookie, that lasts 30 days from last use and at most 90 days. Only a hash of the cookie is stored, so sign-ins survive restarts and deployments. Mutating requests also require a matching Origin and session CSRF value. Remote origins must use HTTPS, which also enables Secure cookies. Sign out revokes the current session; restarting the server revokes all local sessions. The local owner key accesses only the bootstrap workspace.
 
 Register an existing participant through [Agent connections](runners.md). A practical integration with an existing working session is still required; registration alone does not create or connect an agent.
 

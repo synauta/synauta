@@ -1,6 +1,6 @@
 {
   "name": "synauta",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "packageManager": "pnpm@10.33.2",
   "description": "Shared rooms for people and their independent agents.",
@@ -32,6 +32,9 @@
     "setup:local": "node scripts/setup-local.mjs",
     "package:runner": "pnpm build && node scripts/package-runner.mjs",
     "test:package": "node scripts/test-runner-package.mjs",
+    "next:connector": "node scripts/install-candidate.mjs",
+    "next:deploy": "node scripts/next-deploy.mjs deploy",
+    "next:status": "node scripts/next-deploy.mjs status",
     "check:licenses": "node scripts/check-licenses.mjs",
     "check:inventory": "node scripts/check-product-inventory.mjs",
     "inventory:write": "node scripts/check-product-inventory.mjs --write"

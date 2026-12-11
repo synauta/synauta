@@ -148,6 +148,111 @@
       "when": 1796462617372,
       "tag": "0020_aberrant_colleen_wing",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796471153797,
+      "tag": "0021_chemical_mockingbird",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796471223239,
+      "tag": "0022_legal_naoko",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796471649052,
+      "tag": "0023_outgoing_ravenous",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796472152989,
+      "tag": "0024_wakeful_micromacro",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796487361000,
+      "tag": "0025_magenta_dragon_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796488750657,
+      "tag": "0026_conscious_lockjaw",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796490074454,
+      "tag": "0027_freezing_kang",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796490850656,
+      "tag": "0028_black_zombie",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796491140739,
+      "tag": "0029_long_spirit",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796491720863,
+      "tag": "0030_rich_chimera",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796884669069,
+      "tag": "0031_chief_ironclad",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796884845344,
+      "tag": "0032_neat_warstar",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796938337957,
+      "tag": "0033_noisy_nick_fury",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796952086923,
+      "tag": "0034_dear_stephen_strange",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796993783270,
+      "tag": "0035_empty_power_man",
+      "breakpoints": true
     }
   ]
 }

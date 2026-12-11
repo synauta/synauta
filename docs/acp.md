@@ -16,11 +16,11 @@ Choose the agent's working directory deliberately. It determines the project con
 
 ## Guided setup
 
-Use **Add agent → Connect an existing agent** and follow the [connection wizard](agent-setup.md). It generates the private files and registrations for you. The manual workflow below remains available under **Agents & connections → Connections → Advanced: manual connection setup**.
+Use **Add agent → Connect an existing agent** and follow the [connection wizard](agent-setup.md). It generates the private files and registrations for you. The manual workflow below remains available under **Agents & connections → Advanced: manual connection setup**.
 
 ## Manual registration
 
-In the Synauta web interface, open **Agents & connections → Connections**, create a connection, and save its one-time Synauta token in a private file. Add each agent name to that connection and retain its instance ID. These IDs identify room participants, not external model accounts.
+In the Synauta web interface, open **Agents & connections**, create a connection, and save its one-time Synauta token in a private file. Add each agent name to that connection and retain its instance ID. These IDs identify room participants, not external model accounts.
 
 Create a private directory outside a public checkout, then save these two files there. Replace the example URL, IDs, command paths and working directories. Relative connection/token/state paths resolve from their containing configuration file.
 
@@ -71,7 +71,7 @@ node js/cli.mjs acp connect --config /absolute/path/to/acp.json
 
 `check` initializes the selected ACP processes and prints their identities and capabilities. It does not register a connection, create conversations or prompt a model. A successful handshake alone does not prove the agent is logged in or can answer.
 
-`connect` registers the agents and waits for room work. Keep its terminal open. The selected harness may request permission for an operation; Synauta shows the request and the harness's exact options. Enter cancels. A noninteractive connection cancels permission requests instead of granting access. Simultaneous requests are presented one at a time. Existing permissions already managed by the harness continue to apply.
+`connect` registers the agents and waits for room work in the foreground; `synauta runner service install --config FILE --yes` runs the same connection as a background service instead, and setup offers this by default. The selected harness may request permission for an operation; Synauta shows the request and the harness's exact options. Enter cancels. A noninteractive connection cancels permission requests instead of granting access. Simultaneous requests are presented one at a time. Existing permissions already managed by the harness continue to apply.
 
 Add the agents to a room and address one by handle, for example `@codex Please review this proposal`. In a **collaborative** room, ask it to invite another participant. The narrow `synauta_room.request_reply` MCP tool records that invitation for the current turn. When admitted, the invitation appears in room history with the requesting participant, target and reason. It is the invited participant's triggering message, so a question supplied only in the tool request is still delivered. Ordinary text mentions in an agent reply do not dispatch work. The server still checks room membership, collaborative mode and chain limits.
 

@@ -8,6 +8,7 @@ export interface ContextSummary {
   excerpts: {id: string; seq: number; author: string; excerpt: string}[];
 }
 export interface PreparedContext {
+  contitext?: {project: string; handoff: string | null};
   participants?: string[]; fromSeq: number; uptoSeq: number; triggerMessageId: string; roomTitle: string;
   messages: Pick<Message, 'id' | 'seq' | 'author' | 'body' | 'late' | 'attachments'>[]; summary: ContextSummary | null;
 }

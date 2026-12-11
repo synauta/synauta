@@ -64,7 +64,7 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
     const group = [...flows].filter(([, value]) => value.protected === protectedFlow);
     if (group.length >= capacity) flows.delete(group[0]![0]);
     const id = randomBytes(32).toString('base64url');
-    flows.set(id, {...flow, ...(previousSession ? {sessionNonce: previousSession.nonce} : {}), protected: protectedFlow, expires: Date.now() + TTL}); return flowCookie(id);
+    flows.set(id, {...flow, ...(previousSession ? {sessionNonce: previousSession.id} : {}), protected: protectedFlow, expires: Date.now() + TTL}); return flowCookie(id);
   }
   function consume(request: Request, kind: Flow['kind']) {
     const id = readCookie(request, COOKIE); const flow = id ? flows.get(id) : undefined;
@@ -98,12 +98,13 @@ export function registerAuth(app: OpenAPIHono, auth: BrowserAuth, config: LoginC
     if (!session || (origin && origin !== auth.origin)) return c.json({error: 'unauthorized'}, 401);
     return c.json(sessionView(session), 200);
   });
-  app.openapi(createRoute({method: 'post', path: '/auth/refresh', responses: {...errors, 200: jsonResponse(SessionView)}}), c => {
-    const session = auth.refresh(c.req.raw);
-    return session ? c.json(sessionView(session), 200) : c.json({error: 'unauthorized'}, 401);
+  app.openapi(createRoute({method: 'post', path: '/auth/refresh', responses: {...errors, 200: jsonResponse(SessionView)}}), async c => {
+    const renewed = await auth.refresh(c.req.raw);
+    if (!renewed) return c.json({error: 'unauthorized'}, 401);
+    c.header('Set-Cookie', renewed.cookie); return c.json(sessionView(renewed.session), 200);
   });
-  app.openapi(createRoute({method: 'post', path: '/auth/logout', responses: {...errors, 200: jsonResponse(z.object({ok: z.literal(true)}))}}), c => {
-    if (!auth.refresh(c.req.raw)) return c.json({error: 'forbidden'}, 403);
+  app.openapi(createRoute({method: 'post', path: '/auth/logout', responses: {...errors, 200: jsonResponse(z.object({ok: z.literal(true)}))}}), async c => {
+    if (!(await auth.refresh(c.req.raw))) return c.json({error: 'forbidden'}, 403);
     auth.logout(c.req.raw); c.header('Set-Cookie', auth.clearCookie()); return c.json({ok: true as const}, 200);
   });
   for (const provider of ['github', 'google'] as const) app.post(`/auth/${provider}/start`, async (c, next) => {

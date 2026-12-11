@@ -30,7 +30,7 @@ The numeric ID above is illustrative and must be replaced. Set `AUTH_CONFIG_FILE
 
 Before upgrading, verify GitHub login or explicitly enable owner-key login. A remote deployment with neither method fails startup; removing passkeys must not silently lock out the owner. Historical public-key rows are inert and no longer accepted by any endpoint.
 
-For recovery, the operator may temporarily set `ownerKeyLogin` to `true`, restart, and use the existing owner key while maintaining edge access restrictions. Disable it after recovery. Changing the owner key or restarting the server invalidates browser sessions. Never paste either secret into a chat, shell argument, issue, screenshot or committed file.
+For recovery, the operator may temporarily set `ownerKeyLogin` to `true`, restart, and use the existing owner key while maintaining edge access restrictions. Disable it after recovery. Changing the owner key ends every browser sign-in; restarting the server does not. Never paste either secret into a chat, shell argument, issue, screenshot or committed file.
 
 ## Cloudflare boundary
 
@@ -50,7 +50,7 @@ A Cloudflare 403 alone does not prove an Access policy exists. Verify an unautho
 
 ## Session and API behavior
 
-Sessions use HttpOnly, SameSite=Strict cookies with Secure on HTTPS. They have fifteen-minute access lifetime, CSRF-protected renewal and an eight-hour absolute lifetime. The browser renews active sessions and retries one unauthorized API request after renewal. Restart requires a fresh sign-in; PostgreSQL history survives. No login/provider secret is stored in browser local storage.
+Sessions use HttpOnly, SameSite=Strict cookies with Secure on HTTPS. They have a fifteen-minute access lifetime and CSRF-protected renewal. A sign-in lasts 30 days from its last use, never more than 90 days, and survives server restarts: PostgreSQL stores only a SHA-256 hash of the cookie. Logout, or deleting its `browser_sessions` row, ends it at the next renewal. The browser renews active sessions and retries one unauthorized API request after renewal. PostgreSQL history survives restarts. No login/provider secret is stored in browser local storage.
 
 The single-process limits separate validated owner sessions (120 authentication operations per minute) from public traffic. Public metadata, flow creation and verification have separate per-connection-peer budgets (120, 60 and 120 per minute). Owner-key attempts have an additional ten-per-minute limit. API limits are 600 authenticated and sixty unauthenticated requests per minute. Client-supplied forwarding headers cannot change these keys. A native tunnel or reverse proxy shares one network peer, so configure rate limits at that trusted edge before public use. OAuth flows are bounded. Eight simultaneous SSE streams remain the separate stream cap. Add edge abuse controls before public operation.
 

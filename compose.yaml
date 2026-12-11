@@ -47,6 +47,7 @@ services:
     environment:
       <<: *app-env
       OWNER_TOKEN_FILE: /run/secrets/owner-token
+      CONNECTOR_COMMAND: "${CONNECTOR_COMMAND:-}"
       SYNAUTA_UPDATE_CHECK: "${SYNAUTA_UPDATE_CHECK:-1}"
       SYNAUTA_UPDATE_CACHE_DIR: /var/lib/synauta/updates
       ATTACHMENTS_DIR: /var/lib/synauta/attachments

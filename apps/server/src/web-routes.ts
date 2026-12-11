@@ -8,8 +8,10 @@ import type { BrowserAuth } from './browser-auth.js';
 import type { RoomStore } from './store.js';
 import type { RunStreams, Draft } from './live.js';
 import { workStatus } from './work-status.js';
+import type { StepApprovals } from './step-approvals.js';
 import { WorkStatusView } from '@synauta/contracts';
 import { markdownExport } from './export.js';
+import { RoomWatch, type RoomSnapshot } from './room-watch.js';
 
 const error = {description: 'Request rejected', content: {'application/json': {schema: ErrorResponse}}};
 const errors = {400: error, 401: error, 403: error, 404: error, 409: error, 429: error};
@@ -18,10 +20,14 @@ const ChainParam = z.object({id: EntityId, chain: EntityId});
 const OK = z.strictObject({ok: z.literal(true)});
 const json = (schema: z.ZodType) => ({description: 'Success', content: {'application/json': {schema}}});
 
-export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: RoomStore | undefined; ownerToken: string; streams: RunStreams | undefined}) {
+export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: RoomStore | undefined; ownerToken: string; streams: RunStreams | undefined; stepApprovals?: StepApprovals | undefined}) {
   app.openAPIRegistry.registerComponent('securitySchemes', 'browserSession', {type: 'apiKey', in: 'cookie', name: 'synauta_session'});
   const {store, streams} = deps;
   if (!store) return;
+  app.openapi(createRoute({method:'get',path:'/v1/me',security,responses:{...errors,200:json(z.strictObject({name:z.string()}))}}),async c=>{
+    const row=(await store.pool.query<{display_name:string}>('SELECT display_name FROM owners WHERE id=$1',[store.ownerId])).rows[0];
+    return c.json({name:row?.display_name??'Workspace owner'},200);
+  });
   app.openapi(createRoute({method:'get',path:'/v1/rooms/{id}/work-status',security,request:{params:IdParam},responses:{...errors,200:json(z.array(WorkStatusView))}}),async c=>c.json(await workStatus(store,c.req.valid('param').id),200));
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}', security, request: {params: IdParam, body: {required: true, content: {'application/json': {schema: RoomPatch}}}}, responses: {...errors, 200: json(RoomView)}}), async c => c.json(await store.updateRoom(c.req.valid('param').id, c.req.valid('json')), 200));
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}/participants/{participant}', security, request: {params: z.object({id: EntityId, participant: EntityId}), body: {required: true, content: {'application/json': {schema: ParticipantPatch}}}}, responses: {...errors, 200: json(ParticipantView)}}), async c => {
@@ -42,37 +48,46 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
     c.header('Content-Disposition', `attachment; filename="${result.filename}"`);
     return c.body(result.markdown, 200, {'Content-Type': 'text/markdown; charset=utf-8'});
   });
-  let activeStreams = 0;
+  const watch = new RoomWatch(async roomId => {
+    const [room, participants, runs, chains, tasks, status, latestSeq, stepApprovals] = await Promise.all([store.getRoom(roomId), store.participants(roomId), store.listRuns(roomId), store.listChains(roomId), store.tasks.cards(roomId), workStatus(store, roomId), store.latestSeq(roomId), deps.stepApprovals?.pending(roomId) ?? []]);
+    return {state: JSON.stringify({room, participants, runs, chains, tasks, workStatus: status, stepApprovals}), latestSeq};
+  });
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/events', security, request: {params: IdParam, query: z.object({after: z.coerce.number().int().min(0).max(2147483647).default(0)})}, responses: {...errors, 200: {description: 'Durable messages, room state and transient drafts over SSE', content: {'text/event-stream': {schema: z.string()}}}}}), async c => {
     const id = c.req.valid('param').id;
     await store.getRoom(id);
-    if (activeStreams >= 8) return c.json({error: 'stream_limit'}, 429);
+    const release = watch.admit();
+    if (!release) { c.header('Retry-After', '5'); return c.json({error: 'stream_limit'}, 429); }
     const cursor = c.req.header('last-event-id');
     let after = cursor && /^\d{1,10}$/.test(cursor) && Number(cursor) <= 2147483647 ? Number(cursor) : c.req.valid('query').after;
-    const expiresAt = auth.bearer(c.req.raw) ? Date.now() + 2 * 60 * 60 * 1000 : auth.session(c.req.raw)!.exp;
-    activeStreams++;
+    const bearer = auth.bearer(c.req.raw);
+    const bearerExpiresAt = Date.now() + 2 * 60 * 60 * 1000;
+    // A browser stream lives as long as its sign-in, not its short access window; logout ends it.
+    const alive = () => bearer ? Date.now() < bearerExpiresAt : auth.session(c.req.raw, true) !== null;
     const response = streamSSE(c, async stream => {
       const pending = new Map<string, Draft>((streams?.current(id) ?? []).map(d => [d.runId, d]));
       const unsubscribe = streams?.subscribe(id, draft => pending.set(draft.runId, draft));
-      let previous = ''; let nextPoll = 0; let heartbeat = 0;
+      let snapshot: RoomSnapshot | undefined;
+      const unwatch = watch.subscribe(id, value => { snapshot = value; });
+      let sentState = ''; let heartbeat = 0;
       try {
         await stream.writeSSE({event: 'connected', data: '{}', retry: 1500});
-        while (!stream.aborted && Date.now() < expiresAt && (auth.bearer(c.req.raw) || auth.session(c.req.raw))) {
-          if (Date.now() >= nextPoll) {
-            const history = await store.history(id, after, 200);
-            if (history.messages.length) { after = history.nextAfterSeq; await stream.writeSSE({event: 'messages', id: String(after), data: JSON.stringify(history.messages)}); }
-            const [room, participants, runs, chains, tasks] = await Promise.all([store.getRoom(id), store.participants(id), store.listRuns(id), store.listChains(id), store.tasks.cards(id)]);
-            const state = JSON.stringify({room, participants, runs, chains, tasks,workStatus:await workStatus(store,id)});
-            if (state !== previous) { await stream.writeSSE({event: 'state', data: state}); previous = state; }
-            nextPoll = history.hasMore ? 0 : Date.now() + 1000;
+        while (!stream.aborted && alive()) {
+          const current = snapshot;
+          if (current && current.latestSeq > after) {
+            for (let page = 0; page < 10; page++) {
+              const history = await store.history(id, after, 200);
+              if (history.messages.length) { after = history.nextAfterSeq; await stream.writeSSE({event: 'messages', id: String(after), data: JSON.stringify(history.messages)}); }
+              if (!history.hasMore) break;
+            }
           }
+          if (current && current.state !== sentState) { await stream.writeSSE({event: 'state', data: current.state}); sentState = current.state; }
           for (const draft of pending.values()) await stream.writeSSE({event: 'draft', data: JSON.stringify(draft)});
           pending.clear();
           if (Date.now() >= heartbeat) { await stream.writeSSE({event: 'heartbeat', data: '{}'}); heartbeat = Date.now() + 10000; }
           await stream.sleep(100);
         }
       } catch { /* Close without logging provider, transcript or database errors; reconnect recovers durable state. */ }
-      finally { unsubscribe?.(); activeStreams--; }
+      finally { unsubscribe?.(); unwatch(); release(); }
     });
     response.headers.set('Cache-Control', 'private, no-store, no-transform');
     response.headers.set('X-Accel-Buffering', 'no');

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { loadNotificationFactory } from './notification-adapters.js';
 import { serve } from '@hono/node-server';
 import pg from 'pg';
 import { LocalAttachmentStorage } from './attachment-storage.js';
@@ -7,6 +8,7 @@ import { loadLoginConfig } from './auth-config.js';
 import { databaseConfig, serverConfig } from './config.js';
 import { applyMigrations, databaseReady } from './database.js';
 import { ensureOwner } from './store.js';
+import { startNotificationWorker } from './notification-worker.js';
 import { startTaskScheduler } from './task-scheduler.js';
 import { createWorkspaces } from './workspaces.js';
 
@@ -19,10 +21,13 @@ try {
   pool.on('error', () => console.error('Database connection unavailable'));
   await applyMigrations(database);
   await databaseReady(database);
-  const workspaces = createWorkspaces({pool, bootstrapOwner: await ensureOwner(pool), storage: new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'),
+  const contitextSetting = process.env.CONTITEXT_API_URL?.trim();
+  const workspaces = createWorkspaces({pool, contitextApiUrl: contitextSetting === 'off' ? null : contitextSetting || undefined, notificationFactory:loadNotificationFactory(process.env.NOTIFICATION_CONFIG_FILE,config.publicOrigin), bootstrapOwner: await ensureOwner(pool), storage: new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'),
     ownerToken: config.ownerToken, loginConfig, ready: async () => { if (!maintenance.ready()) throw new Error('maintenance_unavailable'); await databaseReady(database); }, publicOrigin: config.publicOrigin, webRoot: config.webRoot});
+  await workspaces.restoreSessions();
   await workspaces.recover();
   const maintenance = startTaskScheduler(() => workspaces.maintain());
+  const notificationWorker=startNotificationWorker(()=>workspaces.deliverNotifications());
   const app = workspaces.app;
   const server = serve({fetch: app.fetch, port: config.port, hostname: config.host}, () => { console.info('Synauta listening');  });
   let closing = false;
@@ -30,7 +35,7 @@ try {
     if (closing) return;
     closing = true;
     const timeout = setTimeout(() => process.exit(1), 10000).unref();
-    void maintenance.stop().finally(() => { if ('closeAllConnections' in server) server.closeAllConnections(); server.close(() => { void database.end().finally(() => { clearTimeout(timeout); process.exit(0); }); }); });
+    void Promise.all([maintenance.stop(),notificationWorker.stop()]).finally(() => { if ('closeAllConnections' in server) server.closeAllConnections(); server.close(() => { void database.end().finally(() => { clearTimeout(timeout); process.exit(0); }); }); });
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);

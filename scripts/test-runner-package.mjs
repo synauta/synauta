@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { packageRunner } from './package-runner.mjs';
 import { version } from '../js/index.mjs';
 import { BUILD_INFO, RUNNER_POLICY } from '../packages/contracts/dist/index.js';

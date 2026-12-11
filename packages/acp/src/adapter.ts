@@ -9,13 +9,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
 import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork } from '@synauta/contracts';
-import type { Executor, AdapterResult } from '@synauta/runner';
+import { commandName, type Executor, type AdapterResult, type StepQuestion, type StepAnswer } from '@synauta/runner';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { RoomTools } from './room-tools.js';
-import type { PermissionHandler } from './permissions.js';
+import { printable, type PermissionHandler } from './permissions.js';
 
 type Session = {id: string; delivered: number; tools: RoomTools};
-type Turn = {identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>};
+type Turn = {ask?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>;identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>};
 type Process = {shutdown?:Promise<boolean>;child: ChildProcessWithoutNullStreams; connection: acp.ClientConnection; info: acp.InitializeResponse; sessions: Map<string, Session>; active?: Turn};
 const cancelOptions = (signal: AbortSignal) => ({cancellationSignal: signal, stopWaitingOnCancel: true});
 
@@ -31,7 +31,29 @@ export class AcpExecutor implements Executor {
   private readonly settled=new Map<string,boolean>();
   constructor(readonly config: AcpConfig, private readonly permission: PermissionHandler) {}
 
-  features():Feature[] {return ['task-handoff','work-status','artifacts'];}
+  /** The owner answers in Synauta. Tool details go only to the owner's approval view, never the room. */
+  private async askOwner(active: Turn, params: acp.RequestPermissionRequest, current: () => boolean): Promise<acp.RequestPermissionResponse> {
+    const cancelled: acp.RequestPermissionResponse = {outcome: {outcome: 'cancelled'}};
+    const title = printable(params.toolCall.title ?? '').trim().slice(0, 300) || 'Agent step';
+    const options = params.options.map(option => ({optionId: option.optionId, name: printable(option.name).trim().slice(0, 200) || option.kind, kind: option.kind}));
+    if (!active.ask || !options.length || options.length > 8 || options.some(option => !option.optionId || option.optionId.length > 200)) {
+      await active.report({state: 'blocked', summary: 'The agent asked for approval of a step that cannot be shown in Synauta, so the step was declined.'});
+      return cancelled;
+    }
+    const detail = params.toolCall.rawInput === undefined ? '' : printable(JSON.stringify(params.toolCall.rawInput)).slice(0, 4000);
+    await active.report({state: 'awaiting_permission', summary: 'Waiting for your approval in Synauta.'});
+    if (process.stderr.isTTY) console.error(`Approval requested in Synauta: ${printable(active.identity.agent)} · ${printable(active.identity.room)} · ${title}`);
+    const answer = await active.ask({requestKey: randomUUID(), title, detail, options}, active.signal);
+    if (active.signal.aborted || !current()) return cancelled;
+    const chosen = answer.status === 'selected' ? params.options.find(option => option.optionId === answer.optionId) : undefined;
+    if (!chosen) {
+      await active.report({state: 'blocked', summary: answer.status === 'expired' ? 'No answer before the turn time limit, so the step was declined.' : 'The approval request ended without an answer, so the step was declined.'});
+      return cancelled;
+    }
+    await active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'});
+    return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
+  }
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -77,12 +99,19 @@ export class AcpExecutor implements Executor {
       .onRequest('session/request_permission', async ({params}) => {
         const active = state?.active;
         if (!active || active.sessionId !== params.sessionId || active.signal.aborted) return {outcome: {outcome: 'cancelled'}};
-        await active.report({state:'awaiting_permission',summary:'Approval needed. Open the terminal running synauta acp connect on your agent computer.'});
+        if (this.config.approvals === 'synauta') return this.askOwner(active, params, () => state?.active === active);
+        // A background service has no terminal to ask in: say so plainly instead of
+        // pointing to a terminal that does not exist. Tool details stay private.
+        const background = !process.stdin.isTTY || !process.stderr.isTTY;
+        if (background) {
+          await active.report({state:'blocked',summary:`The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To approve steps, stop the background connection and run it in a terminal with ${commandName()} acp connect --config <its acp.json>.`});
+        } else await active.report({state:'awaiting_permission',summary:'Approval needed. Answer in the terminal running synauta acp connect on your agent computer.'});
         const response = await this.permission(params, active.signal,active.identity);
         if (active.signal.aborted || state?.active !== active) return {outcome: {outcome: 'cancelled'}};
         const outcome = response.outcome;
         if (outcome.outcome === 'selected' && !params.options.some(option => option.optionId === outcome.optionId)) return {outcome: {outcome: 'cancelled'}};
-        await active.report({state:'working',summary:'Permission prompt resolved; agent turn resumed.'});
+        // In the background the decline notice stays visible for the rest of the turn.
+        if (!background) await active.report({state:'working',summary:'Permission prompt resolved; agent turn resumed.'});
         return response;
       })
       .onNotification('session/update', ({params}) => {
@@ -163,7 +192,7 @@ export class AcpExecutor implements Executor {
     if (createHash('sha256').update(await readFile(file)).digest('hex') !== checksum) throw new Error('Attachment cache differs');
     return file;
   }
-  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{}): Promise<AdapterResult> {
+  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false,askOwner?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>): Promise<AdapterResult> {
     this.settled.set(work.lease.runId,true);
     const selected = this.config.agents.find(value => value.instanceId === work.instance.id);
     const mapping=selected?.repositoryBindings?.find(b=>b.id===work.repositoryBindingId);
@@ -184,9 +213,9 @@ export class AcpExecutor implements Executor {
     const state = await this.connect(agent,key);
     if (state.active) throw new Error('ACP agent is busy');
     const session = await this.session(state, agent, work, signal);
-    const turn: Turn = {identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
+    const turn: Turn = {...askOwner?{ask:askOwner}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
-    state.active = turn; session.tools.begin(work,report);
+    state.active = turn; session.tools.begin(work,report,consumeApproval);
     const cancel = () => {
       session.tools.end();
       void state.connection.agent.notify('session/cancel', {sessionId: session.id}).catch(() => {});
@@ -206,7 +235,11 @@ export class AcpExecutor implements Executor {
         work.collaborative ? 'To invite another participant after your reply, call synauta_room.request_reply with this turnId, target handle and reason. A text mention alone does not invite them.' : 'This is a human-led room. Do not request other participants to reply.',
         ...(work.features?.includes('artifacts') ? ['To share a selected report or image with the room, call synauta_room.publish_artifact with this turnId, a unique requestId, filename, encoding (utf8 or base64) and content bytes. Use your own permitted file tools to read any file you choose to share. Synauta does not scan local files. Up to eight artifacts, 20 MB total, subject to the room file limit. Queued artifacts become attachments only after your successful reply; they accompany task handoffs. Never upload credentials or unrelated private files.'] : []),
         ...(work.features?.includes('work-status') ? ['Use synauta_room.report_work_status with this turnId to share concise public progress, blockers or permission waits. Do not include secrets, local paths or private reasoning. Status is separate from connection health and does not complete the task.'] : []),
-        ...(work.task&&work.features?.includes('task-handoff') ? [`Current task: ${JSON.stringify(work.task)}. To delegate a defined work package to another participant, use synauta_room.handoff_task with a unique requestId, this turnId, target, title, instructions and expectedResult. Only call it for work requested by this task; a handoff is not owner acceptance. Parent/child work shares a bounded allowance.`, 'Handoffs are validated after your successful reply. Rejected handoffs are visible in task history; never claim queued work is complete.'] : []),
+        ...(work.task&&work.features?.includes('task-handoff') ? [`Current task: ${JSON.stringify({...work.task,governance:work.task.governance?{sessionId:work.task.governance.sessionId,revisionId:work.task.governance.revisionId}:undefined})}. To delegate a defined work package to another participant, use synauta_room.handoff_task with a unique requestId, this turnId, target, title, instructions and expectedResult. Only call it for work requested by this task; a handoff is not owner acceptance. Parent/child work shares a bounded allowance.`, 'Handoffs are validated after your successful reply. Rejected handoffs are visible in task history; never claim queued work is complete.'] : []),
+        ...(work.task?.governance&&work.features?.includes('governance-decisions') ? [`Council governance: ${JSON.stringify({sessionId:work.task.governance.sessionId,revisionId:work.task.governance.revisionId,agendaPages:work.task.governance.agendaPages?.length})}. Read the full immutable agenda with synauta_room.read_council_agenda, starting at page 0 and following nextPage. Use synauta_room.propose_decision with this turnId and a unique requestId. Supply statement, rationale, goal, category, estimatedCostUsd (null when unknown), changesGovernance and dissent. Code classifies the decision after your successful turn. Neither a proposal nor an approved planning decision grants external execution permission.`] : []),
+        ...(work.task?.governance&&work.features?.includes('action-approvals') ? ['For a specific L2 action, call synauta_room.request_approval with its exact operation and JSON parameters, a decision explanation and continuation instructions. Then end this turn at a safe point, without performing the action or leaving external operations in flight. Do not combine this request with decisions, invitations or handoffs. It becomes a durable approval only after this turn ends successfully and quiescently. Synauta releases this turn and later starts a continuation; do not wait in-session. Existing harness permissions still apply.'] : []),
+        ...(work.task?.approval ? [`Approval outcome: ${JSON.stringify(work.task.approval)}. Only an approved, unexpired outcome may be consumed. Immediately before the operation call synauta_room.consume_approval with this turnId, approvalId and the exact action JSON. Execute at most once, only after an explicit successful grant, enforcing all stated bounds in your own tool. A changed payload, rejection, expiry or uncertain response grants no permission. Never retry the external action after an unknown outcome; report it for owner reconciliation.`] : []),
+        ...(work.context.contitext ? [`This room works on Contitext project ${JSON.stringify(work.context.contitext.project)}. If you have your own Contitext connection, pass this project to its tools to read the latest handoff and to record decisions or a handoff; Synauta does not act in Contitext for you.${work.context.contitext.handoff ? ` Latest handoff, as last seen by Synauta:\n${work.context.contitext.handoff}` : ''}`] : []),
         'Shared room context follows as JSON:', JSON.stringify({title: work.context.roomTitle, participants: work.context.participants, summary: work.context.summary, triggerMessageId: trigger.id,
           messages: messages.map(({id, seq, author, body, late, attachments}) => ({id, seq, author, body, late, attachments: attachments.map(({id, filename, mediaType}) => ({id, filename, mediaType}))}))}),
       ].join('\n')}];

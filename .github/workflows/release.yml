@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Pushing a version tag (vX.Y.Z, or vX.Y.Z-rc.N for a prerelease) on a main-line
+# commit publishes the npm connector, the server image and the GitHub Release.
+name: Release
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - id: version
+        name: Check the tag, the version and the main line
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || { echo "Unsupported tag $TAG"; exit 1; }
+          VERSION="${TAG#v}"
+          test "$(node -p "require('./package.json').version")" = "$VERSION" || { echo "package.json is not $VERSION"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "Tag a commit on main"; exit 1; }
+          grep -q "^## $VERSION — [0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}$" CHANGELOG.md || { echo "CHANGELOG.md needs a dated '## $VERSION — YYYY-MM-DD' heading"; exit 1; }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          [[ "$VERSION" == *-* ]] && echo "prerelease=true" >> "$GITHUB_OUTPUT" || echo "prerelease=false" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '24.22.1'}
+      - run: npm install --global pnpm@10.33.2
+      - run: node scripts/check-licenses.mjs && node scripts/check-product-inventory.mjs
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck && pnpm lint && pnpm test
+      - run: pnpm test:package
+
+  npm:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '24.22.1', registry-url: 'https://registry.npmjs.org'}
+      - run: npm install --global pnpm@10.33.2  # Node 24.22.1 ships npm 11.19, which supports trusted publishing
+      - run: pnpm install --frozen-lockfile
+      - name: Build the connector package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: pnpm package:runner .local/npm-release "$VERSION" && rm -f .local/npm-release/*.tgz
+      - name: Publish with npm trusted publishing (no token)
+        env:
+          TAG: ${{ needs.verify.outputs.prerelease == 'true' && 'next' || 'latest' }}
+        working-directory: .local/npm-release
+        run: |
+          node -e "const f='package.json',p=require('./'+f);delete p.private;require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
+          npm publish --provenance --access public --tag "$TAG" --ignore-scripts
+
+  image:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: container-release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+      - run: docker buildx create --use
+      - name: Authenticate to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push the server image
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          TAGS=(--tag "$IMAGE:$VERSION")
+          [ "$PRERELEASE" = true ] || TAGS+=(--tag "$IMAGE:latest")
+          docker buildx build --platform linux/amd64,linux/arm64 --push "${TAGS[@]}" \
+            --build-arg "SYNAUTA_BUILD_COMMIT=$(git rev-parse HEAD)" --build-arg "SYNAUTA_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --metadata-file image-metadata.json .
+          node -e "const m=require('./image-metadata.json'); require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Image digest: '+m['containerimage.digest']+'\\n')"
+      - if: always()
+        run: docker logout ghcr.io
+
+  github-release:
+    # Last: servers read GitHub Releases to announce updates, so the release
+    # appears only after npm and the image are available.
+    needs: [verify, npm, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+        run: |
+          awk -v v="## $VERSION " 'index($0, v) == 1 {on=1; next} on && /^## / {exit} on' CHANGELOG.md > notes.md
+          printf '\nUpgrade instructions: https://github.com/%s/blob/v%s/docs/upgrading.md\n' "$GITHUB_REPOSITORY" "$VERSION" >> notes.md
+          FLAGS=(); [ "$PRERELEASE" = true ] && FLAGS+=(--prerelease)
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --title "Synauta $VERSION" --notes-file notes.md --verify-tag "${FLAGS[@]}"

@@ -114,3 +114,24 @@ Operational tasks/schedules belong in database backups, not Git. Generic schema,
 - Task outcomes account for successful, failed and paused follow-up chains; owner completion and explicit retry are distinct from a successful reply.
 - Owner/room isolation, CSRF, same-room attachment references, old-client compatibility, backup restore with pending schedules and schema migration checks pass.
 - The owner exercises one scheduled request with an existing agent. An actual schedule is enabled only through the owner's explicit UI action. Design review, implementation review, publication and hosted activation remain separate milestones.
+
+## v0.3 development amendment: daily Council
+
+A Council schedule is an explicitly enabled kind of the existing `task_schedules`
+record, with saved room/role assignments. It uses the same calendar, occurrence
+keys, offline wait/skip, bounded catch-up, room serialization and fair admission.
+It does not have a second scheduler. The current verified governance snapshot and
+agenda are resolved transactionally for each eligible occurrence. Changing the
+charter time/timezone requires owner review before the schedule runs again.
+Ordinary schedule editing cannot remove Council governance; manual Run now uses
+the same Council creation and allowance checks. Failed, ungoverned occurrences
+cannot be retried as ordinary room tasks.
+
+Workspace monthly Council allocation serializes before source and room locks.
+The creation month is UTC and uses the same post-lock timestamp for checking and
+recording the reservation. It is operational allocation, not provider billing.
+Each family reserves its session cap; fully reported closed families release
+unused allocation, while unknown costs and unresolved execution holds retain it.
+Retrying a closed family must restore its allocation in its original creation
+month. Costs in unrelated room work and external agent activity are not included.
+No provider spending guarantee is possible for independently billed agents.

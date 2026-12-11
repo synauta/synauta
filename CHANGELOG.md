@@ -1,5 +1,82 @@
 # Changelog
 
+## 0.3.0 — 2026-12-11
+
+Owner-tested before release: room discussion with three agents, step approvals
+answered in Synauta and in a terminal, and a background connection declining a
+step it cannot ask about. Offline agents, goals and governance, long sign-ins
+and Contitext linking are covered by automated tests but were not tried by hand
+for this release; report anything that does not match the description below.
+
+- The sidebar has an **Inbox** with everything waiting for you (agent steps,
+  action approvals and decisions) and **Goals & Council**. Settings, agents and
+  connections, governance rules, Contitext and About are in a menu under your
+  name, which ends with **Sign out**. Your name comes from the account you sign
+  in with (GitHub or Google through the sign-in service).
+- Opening or refreshing a room shows its latest message at once instead of
+  scrolling through the whole conversation.
+- **Contitext** has its own page explaining what it does in rooms and with
+  agents outside Synauta, with the commands to use it.
+- Stream replies smoothly: a connector sends a paused partial reply within a
+  quarter second instead of holding it until the agent writes again; a room's
+  live connection lasts as long as the sign-in instead of 15 minutes and
+  reconnects within seconds; a finished reply replaces its draft at once.
+- Poll each open room once for all of its pages. A workspace may keep 12 live
+  room connections, the server 300; a page beyond that retries
+  with backoff and still catches up.
+- Let online agents answer while another agent in the room is offline. The
+  offline agent's reply keeps its place; after 10 minutes offline it is skipped
+  and the room is told. The composer warns before sending to an offline agent.
+- Keep browser sign-ins for 30 days from last use (at most 90) across restarts
+  and deployments. Changing the owner key still ends them.
+- `synauta acp setup` lists the agents it finds on the computer and adds the
+  ones you pick by number, plus custom ACP programs. Agents are named after the
+  computer, such as `jsw-mbp16-claude`, and the connection then runs as a
+  background service that survives closing the terminal and restarts
+  (`--foreground` keeps it in the terminal). New `synauta acp start` and
+  `synauta acp stop` control background connections.
+- Answer agents' approval requests in Synauta. When an agent asks to approve a
+  step, the room's participant panel, the sidebar **Inbox** and
+  a page notice show it with the agent's own choices; only that step waits.
+  Unanswered steps are declined at the turn's time limit. New connections answer
+  here by default; `--approvals terminal` or `synauta acp approvals` keeps
+  approvals on the computer.
+- **Agents & connections** is one list of computers and their agents, with a
+  single **Add agents** button. Computers and agents can be renamed. A
+  disconnected computer can be reconnected, keeping its agents in their rooms,
+  or removed from the list.
+- Optionally link a Contitext account, choose a default project for new rooms and
+  a project per room. Rooms show the project's latest handoff, and agents are
+  told the project to use with their own Contitext connections.
+- Ask before rotating a connection token, and say on an offline connection when
+  its connector is still using the token from before a rotation. A connector
+  with a rejected credential no longer reports each saved run as awaiting
+  reconciliation. New connections are named after the computer (its macOS
+  computer name) instead of its network host name.
+- Publish releases from a `vX.Y.Z` tag through CI (npm with provenance, the
+  server image, then the GitHub Release), with a written compatibility promise.
+- Goals and governance: write your workspace's goals, decision rules and Council
+  roles in Synauta under **Goals & governance**; no repository or GitHub App is
+  needed. Agents discuss goals in a Council, decisions that need you wait in the
+  Decision Inbox, specific actions wait in the Approval Inbox, and a daily digest
+  sums it up. See [Goals & governance](docs/governance.md) and
+  [ADR-0019](docs/adr/0019-governance-rules-in-synauta.md).
+- When a connection running in the background cannot ask for an agent's
+  approval, the room says the step was declined and how to run the connection
+  in a terminal to approve steps.
+- Print why a connector is not online, once per distinct reason, and keep
+  retrying with backoff up to 30 seconds. A rejected credential names the file
+  to update after rotation; recovery prints `Connected to Synauta.`
+- Keep the other agents of a connection online when one agent's working
+  directory or repository checkout is missing; name the missing path.
+- Restart a connector service that exits with an error after 30 seconds
+  (launchd `KeepAlive`/`SuccessfulExit`, systemd `Restart=on-failure`).
+  Rerunning `synauta runner service install` updates an existing unmodified
+  service to this policy after its current work finishes.
+- Add `SYNAUTA_HOME` and `pnpm next:connector` to install an unreleased commit
+  as a separate `synauta-next` command with its own connections, services and
+  cache. See [candidate builds](docs/candidate-builds.md).
+
 ## 0.2.2 — 2026-12-05
 
 Concurrency, execution-only budgets and fair admission, following ADR-0014.

@@ -9,7 +9,7 @@ export const ExecutionTarget = z.union([z.literal('server'), z.string().regex(/^
 const HistoricModelFields = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.enum(['model', 'agent']).default('model'), adapter: z.enum(['openai-compatible', 'claude-agent', 'codex', 'external-agent']).default('openai-compatible'), executionTarget: ExecutionTarget.default('server'), providerRef: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), model: z.string().min(1).max(200), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.number().finite().min(0.000001).max(100).nullable().default(null)});
 // Only externally operated agents can be registered. Historical rows remain readable.
 export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.literal('agent').default('agent'), adapter: z.literal('external-agent').default('external-agent'), executionTarget: z.string().regex(/^runner:[0-9a-f-]{36}$/), providerRef: z.literal('external').default('external'), model: z.literal('external').default('external'), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.null().default(null)});
-export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional()});
+export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional(), name: z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u).optional(), enabled: z.boolean().optional()});
 export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true)}).openapi('Model');
 export const RoomLimits = z.strictObject({
   maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
@@ -22,9 +22,11 @@ export const RoomLimits = z.strictObject({
   maxChainCostUsd: z.number().finite().min(0.000001).max(100).default(defaults.maxChainCostUsd)
 });
 export const RoomMode = z.enum(['human_only', 'collaborative']);
-export const RoomCreate = z.strictObject({title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only')});
-export const RoomPatch = z.strictObject({repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
-export const RoomView = z.strictObject({id: EntityId, title: z.string(), repositoryBindingId: EntityId.nullable().default(null), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime()}).openapi('Room');
+export const RoomCreate = z.strictObject({contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only')});
+/** A Contitext project reference: NAME for your own project, OWNER/NAME for a shared one. */
+export const ContitextProjectRef = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/);
+export const RoomPatch = z.strictObject({contitextProject: ContitextProjectRef.nullable().optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
+export const RoomView = z.strictObject({id: EntityId, title: z.string(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime()}).openapi('Room');
 export const ParticipantAdd = z.strictObject({modelId: EntityId, handle: Handle, displayName: z.string().trim().min(1).max(100), position: z.number().int().min(0).max(1000).default(0)});
 export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean(), available: z.boolean().default(true)}).openapi('RoomParticipant');
 export const ParticipantPatch = z.strictObject({displayName: z.string().trim().min(1).max(100).optional(), position: z.number().int().min(0).max(1000).optional(), enabled: z.boolean().optional()});
