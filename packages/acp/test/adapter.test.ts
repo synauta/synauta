@@ -189,7 +189,7 @@ it('offers task handoff only for negotiated sessions and deduplicates the active
 it('reports a permission wait without granting permission or exposing request arguments',async()=>{
  const reports:unknown[]=[];const w={...work('fixture:permission'),features:['work-status' as const]};
  const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);});
- expect(result.text).toBe('Not approved');expect(reports).toEqual([{state:'blocked',summary:'The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To approve steps, stop the background connection and run it in a terminal with synauta acp connect --config <its acp.json>.'}]);
+ expect(result.text).toBe('Not approved');expect(reports).toEqual([{state:'blocked',summary:'The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To answer steps like this in Synauta, run synauta acp approvals synauta --config <its acp.json> and restart the connection.'}]);
 });
 it('relays a permission request to Synauta when the connection answers there, and maps the owner\'s choice',async()=>{
  await executor.close();let terminal=0;
@@ -320,4 +320,13 @@ it('pages the immutable Council agenda only for the authenticated active turn',a
   for(const bad of [-1,2,1.1])expect((await send(bad)).status).toBe(400);expect((await send(0,randomUUID())).status).toBe(400);expect((await send(0,w.lease.runId,'bad')).status).toBe(403);
   tools.end();expect((await send(0)).status).toBe(409);const other=work();other.features=['governance-decisions'];tools.begin(other);expect((await send(0,other.lease.runId)).status).toBe(400);
  }finally{await tools.close();}
+});
+
+it('the ready message names where approvals go and never asks a background service to keep a terminal open', async () => {
+    const {readyMessage} = await import('../src/main.js');
+    expect(readyMessage('synauta', false)).toBe('ACP programs ready. Connecting to Synauta. Steps an agent asks to approve are answered in Synauta.');
+    expect(readyMessage('synauta', true)).toContain('answered in Synauta. Press Ctrl+C to disconnect.');
+    expect(readyMessage(undefined, true)).toContain('Keep this terminal open');
+    expect(readyMessage('terminal', false)).toContain('declined. To answer them in Synauta instead: synauta acp approvals synauta');
+    for (const approvals of ['synauta', 'terminal', undefined] as const) expect(readyMessage(approvals, false)).not.toContain('terminal open');
 });
