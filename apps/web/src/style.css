@@ -130,3 +130,5 @@
 .account-menu-list hr{border:0;border-top:1px solid #e3ecec;margin:4px 0}
 .sidebar-tool .count{display:inline-block;min-width:20px;margin-left:8px;padding:0 6px;border-radius:10px;background:var(--teal,#087f76);color:white;font-size:12px;text-align:center}
 .contitext-commands code{display:block;margin:4px 0}
+.contitext-intro{padding:20px 24px 0;line-height:1.5}.contitext-intro p,.contitext-intro ul{margin:0 0 .6em}.contitext-intro ul{padding-left:1.2em}.contitext-intro li{margin:.2em 0}
+.contitext-intro .contitext-commands{margin:0 0 .6em}.contitext-commands code{display:block;margin:0;line-height:1.5}

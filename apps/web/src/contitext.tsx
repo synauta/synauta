@@ -92,7 +92,7 @@ export function ContitextBanner({room}: {room: Room}) {
 /** What Contitext is, how agents use it, and the link to this workspace. */
 export function ContitextSettings() {
   return <>
-    <section className="settings-form">
+    <section className="contitext-intro">
       <p><strong>Contitext</strong> keeps a project's shared context (decisions, open questions, checkpoints and handoffs) so any agent, on any computer or tool, can pick up where another left off.</p>
       <p>Use it two ways:</p>
       <ul>
