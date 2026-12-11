@@ -13,6 +13,8 @@ for this release; report anything that does not match the description below.
   connections, governance rules, Contitext and About are in a menu under your
   name, which ends with **Sign out**. Your name comes from the account you sign
   in with (GitHub or Google through the sign-in service).
+- Opening or refreshing a room shows its latest message at once instead of
+  scrolling through the whole conversation.
 - **Contitext** has its own page explaining what it does in rooms and with
   agents outside Synauta, with the commands to use it.
 - Stream replies smoothly: a connector sends a paused partial reply within a
