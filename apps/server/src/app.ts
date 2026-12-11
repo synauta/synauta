@@ -5,6 +5,7 @@ import { GovernanceStore } from './governance-store.js';
 import { registerGovernance } from './governance-routes.js';
 import {versionServices} from './version.js';
 import {VersionInfo} from '@synauta/contracts';
+import { StepApprovals, registerStepApprovals } from './step-approvals.js';
 import { RunnerStore } from './runner-store.js';
 import { PairingStore } from './pairing-store.js';
 import { isPairingMachineRoute, registerPairings } from './pairing-routes.js';
@@ -34,6 +35,7 @@ export function createApp({contitext, notificationFactory, ownerToken, ready, st
   const versions = versionServices(publicOrigin);
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
   const runners = store ? new RunnerStore(store, streams, attachments) : undefined;
+  const stepApprovals = runners ? new StepApprovals(runners) : undefined;
   const auth = browserAuth ?? new BrowserAuth(ownerToken, publicOrigin, store?.ownerId);
   const apiLimit = new RateLimit(600);
   const machineEvents = new RateLimit(1800);
@@ -84,9 +86,10 @@ export function createApp({contitext, notificationFactory, ownerToken, ready, st
   app.get('/v1/updates',async c=>c.json(await versions.updates()));
   app.openAPIRegistry.registerComponent('securitySchemes', 'ownerBearer', {type: 'http', scheme: 'bearer'});
   if (registerLogin) registerAuth(app, auth, loginConfig ?? {ownerKeyLogin: !auth.secure}, authFetch, resolveIdentity);
-  registerWeb(app, auth, {store, ownerToken, streams});
+  registerWeb(app, auth, {store, ownerToken, streams, stepApprovals});
   if (attachments) registerAttachments(app, attachments);
   if (runners) registerRunners(app, runners);
+  if (stepApprovals) registerStepApprovals(app, stepApprovals);
   if (runners) registerPairings(app, new PairingStore(runners));
   if (store && contitext) registerContitext(app, store, contitext);
   if (!store && contitext) registerContitextCallback(app, contitext);

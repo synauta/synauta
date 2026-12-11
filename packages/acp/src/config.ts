@@ -14,11 +14,15 @@ export const agentConfigSchema = z.strictObject({
   repositoryBindings:z.array(z.strictObject({id:z.uuid(),name:z.string().trim().min(1).max(100),cwd:z.string().min(1).max(4096)})).max(32).optional(),
   harness: z.strictObject({kind: z.enum(['codex', 'claude']), executable: z.string().min(1).max(4096)}).optional(),
 });
-const schema = z.strictObject({connectionFile: z.string().min(1), agents: z.array(agentConfigSchema).min(1).max(32)});
+// Where agents' approval requests go. "synauta": the owner answers in Synauta (web or phone).
+// "terminal": only in a terminal running this connection; in the background they are declined.
+// Only the person who runs setup on this computer chooses; the server cannot change it.
+export const ApprovalMode = z.enum(['synauta', 'terminal']);
+const schema = z.strictObject({connectionFile: z.string().min(1), approvals: ApprovalMode.optional(), agents: z.array(agentConfigSchema).min(1).max(32)});
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
 /** A configured agent left offline because a local folder it needs is missing. */
 export type UnavailableAgent = {instanceId: string; path: string; reason: 'working_directory_missing' | 'repository_checkout_missing'};
-export type AcpConfig = {connection: Config; agents: AgentConfig[]; unavailable?: UnavailableAgent[]};
+export type AcpConfig = {connection: Config; agents: AgentConfig[]; unavailable?: UnavailableAgent[]; approvals?: 'synauta' | 'terminal'};
 const isDirectory = (path: string) => {try {return lstatSync(path).isDirectory();} catch {return false;}};
 export function loadAcpConfig(file: string): AcpConfig {
   let result: AcpConfig;
@@ -50,7 +54,7 @@ export function loadAcpConfig(file: string): AcpConfig {
       paths.set(path,binding.id);
     }
     const available = new Set(agents.map(agent => agent.instanceId));
-    result = {connection: {...connection, instances: connection.instances.filter(i => available.has(i.id))}, agents, ...unavailable.length ? {unavailable} : {}};
+    result = {connection: {...connection, instances: connection.instances.filter(i => available.has(i.id))}, agents, ...unavailable.length ? {unavailable} : {}, ...config.approvals ? {approvals: config.approvals} : {}};
   } catch { throw new Error('Invalid ACP connection configuration'); }
   if (!result.agents.length) throw new Error(`No configured agent can start. ${describeUnavailable(result.unavailable ?? [])}`);
   return result;

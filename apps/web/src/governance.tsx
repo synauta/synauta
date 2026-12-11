@@ -6,6 +6,7 @@ import { DecisionRecordPanel } from './decision-record.js';
 import { DigestPanel } from './digests.js';
 import { CouncilOperations } from './council-operations.js';
 import { ApprovalInbox } from './approval-inbox.js';
+import { StepApprovalList } from './step-approvals.js';
 type Overview=GovernanceState;
 type Decision=GovernanceDecision;
 
@@ -30,6 +31,7 @@ export function GovernancePanel({rooms,close,openRoom,approvalId=null,digestId=n
     <header className="governance-header"><div><div className="eyebrow">YOUR WORKSPACE</div><h1>Goals &amp; governance</h1></div><button onClick={close}>Back to rooms</button></header>
     <p>Define shared goals, deliberate with your existing agents, and review decisions in one place.</p>
     <DigestPanel selectedId={digestId}/>
+    <StepApprovalList openRoom={openRoom}/>
     <ApprovalInbox selectedId={approvalId} openRoom={openRoom}/>
     {error&&<p role="alert" className="notice error-notice">{error}</p>}{notice&&<p role="status" className="notice">{notice}</p>}
     {!overview?<p>Loading governance…</p>:<>

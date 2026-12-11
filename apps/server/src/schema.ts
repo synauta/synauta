@@ -58,6 +58,18 @@ export const approvalRequests = pgTable('approval_requests', {
 },t=>[uniqueIndex('approval_request_key').on(t.sourceRunId,t.requestKey),index('approval_owner_inbox').on(t.ownerId,t.status,t.expiresAt),
   uniqueIndex('approval_task_parked').on(t.taskId).where(sql`${t.resumedAt} IS NULL AND ${t.status} <> 'withdrawn'`),
   check('approval_status',sql`${t.status} IN ('pending','approved','rejected','expired','withdrawn')`),check('approval_urgency',sql`${t.urgency} IN ('normal','urgent')`),check('approval_payload_hash',sql`${t.payloadHash} ~ '^[a-f0-9]{64}$'`)]);
+// One agent step waiting for the owner's answer. Details are visible only to the owner.
+export const stepApprovals = pgTable('step_approvals', {
+  id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
+  roomId:uuid('room_id').notNull().references(()=>rooms.id),runId:uuid('run_id').notNull().references(()=>runs.id),
+  participantId:uuid('participant_id').notNull().references(()=>roomParticipants.id),runnerId:uuid('runner_id').notNull().references(()=>runners.id),
+  fencingToken:integer('fencing_token').notNull(),requestKey:uuid('request_key').notNull(),
+  title:text('title').notNull(),detail:text('detail').notNull(),options:jsonb('options').notNull(),
+  status:text('status').notNull().default('pending'),optionId:text('option_id'),
+  createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),expiresAt:timestamp('expires_at',{withTimezone:true}).notNull(),
+  decidedAt:timestamp('decided_at',{withTimezone:true}),
+},t=>[uniqueIndex('step_approval_key').on(t.runId,t.requestKey),index('step_approval_pending').on(t.ownerId,t.status),
+  check('step_approval_status',sql`${t.status} IN ('pending','selected','expired','cancelled')`)]);
 export const approvalEvents = pgTable('approval_events', {
   id:uuid('id').defaultRandom().primaryKey(),approvalId:uuid('approval_id').notNull().references(()=>approvalRequests.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
   action:text('action').notNull(),actorKind:text('actor_kind').notNull(),actorId:text('actor_id').notNull(),channel:text('channel').notNull(),detail:jsonb('detail').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),

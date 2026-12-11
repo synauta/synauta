@@ -8,6 +8,7 @@ import type { BrowserAuth } from './browser-auth.js';
 import type { RoomStore } from './store.js';
 import type { RunStreams, Draft } from './live.js';
 import { workStatus } from './work-status.js';
+import type { StepApprovals } from './step-approvals.js';
 import { WorkStatusView } from '@synauta/contracts';
 import { markdownExport } from './export.js';
 import { RoomWatch, type RoomSnapshot } from './room-watch.js';
@@ -19,7 +20,7 @@ const ChainParam = z.object({id: EntityId, chain: EntityId});
 const OK = z.strictObject({ok: z.literal(true)});
 const json = (schema: z.ZodType) => ({description: 'Success', content: {'application/json': {schema}}});
 
-export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: RoomStore | undefined; ownerToken: string; streams: RunStreams | undefined}) {
+export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: RoomStore | undefined; ownerToken: string; streams: RunStreams | undefined; stepApprovals?: StepApprovals | undefined}) {
   app.openAPIRegistry.registerComponent('securitySchemes', 'browserSession', {type: 'apiKey', in: 'cookie', name: 'synauta_session'});
   const {store, streams} = deps;
   if (!store) return;
@@ -44,8 +45,8 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
     return c.body(result.markdown, 200, {'Content-Type': 'text/markdown; charset=utf-8'});
   });
   const watch = new RoomWatch(async roomId => {
-    const [room, participants, runs, chains, tasks, status, latestSeq] = await Promise.all([store.getRoom(roomId), store.participants(roomId), store.listRuns(roomId), store.listChains(roomId), store.tasks.cards(roomId), workStatus(store, roomId), store.latestSeq(roomId)]);
-    return {state: JSON.stringify({room, participants, runs, chains, tasks, workStatus: status}), latestSeq};
+    const [room, participants, runs, chains, tasks, status, latestSeq, stepApprovals] = await Promise.all([store.getRoom(roomId), store.participants(roomId), store.listRuns(roomId), store.listChains(roomId), store.tasks.cards(roomId), workStatus(store, roomId), store.latestSeq(roomId), deps.stepApprovals?.pending(roomId) ?? []]);
+    return {state: JSON.stringify({room, participants, runs, chains, tasks, workStatus: status, stepApprovals}), latestSeq};
   });
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/events', security, request: {params: IdParam, query: z.object({after: z.coerce.number().int().min(0).max(2147483647).default(0)})}, responses: {...errors, 200: {description: 'Durable messages, room state and transient drafts over SSE', content: {'text/event-stream': {schema: z.string()}}}}}), async c => {
     const id = c.req.valid('param').id;

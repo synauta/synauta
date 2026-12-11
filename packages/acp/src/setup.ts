@@ -9,11 +9,11 @@ import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { PairingClaim, PairingClaimed, PairingCode, PairingPolled, type PairingAgentInput } from '@synauta/contracts';
 import { userPaths, computerName, commandName } from '@synauta/runner';
-import { agentConfigSchema, loadAcpConfig, type AgentConfig } from './config.js';
+import { ApprovalMode, agentConfigSchema, loadAcpConfig, type AgentConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
 
-const pendingSchema = z.strictObject({server: z.string(), claim: PairingClaim, agents: z.array(agentConfigSchema).min(1).max(16), pairingId: z.uuid().optional()});
+const pendingSchema = z.strictObject({server: z.string(), claim: PairingClaim, agents: z.array(agentConfigSchema).min(1).max(16), approvals: ApprovalMode.optional(), pairingId: z.uuid().optional()});
 type Pending = z.infer<typeof pendingSchema>;
 export const quoteArgument = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 export function setupOrigin(value: string) {
@@ -110,7 +110,7 @@ export async function chooseAgents(ask: Ask, machine: string, cwd: string, detec
   return selected;
 }
 
-export async function startSetup(server: string, code: string, deviceName: string, agents: SelectedAgent[], root: string) {
+export async function startSetup(server: string, code: string, deviceName: string, agents: SelectedAgent[], root: string, approvals: 'synauta' | 'terminal' = 'synauta') {
   const origin = setupOrigin(server);
   const token = randomBytes(32).toString('hex');
   const claim = PairingClaim.parse({code, deviceName, credentialHash:createHash('sha256').update(token).digest('hex'), agents:agents.map(a => ({localId:a.config.instanceId,name:a.name,kind:a.kind}))});
@@ -118,7 +118,7 @@ export async function startSetup(server: string, code: string, deviceName: strin
   const directory = join(root, randomUUID()); await mkdir(directory, {mode:0o700});
   // Persist the locally generated credential before any network side effect.
   await writeFile(join(directory,'credential'), token+'\n', {flag:'wx',mode:0o600});
-  const pending = pendingSchema.parse({server:origin, claim, agents:agents.map(a => a.config)});
+  const pending = pendingSchema.parse({server:origin, claim, agents:agents.map(a => a.config), approvals});
   await savePrivate(join(directory,'setup.json'),JSON.stringify(pending,null,2)+'\n');
   return directory;
 }
@@ -161,7 +161,8 @@ export async function pollSetup(directory: string, fetcher: typeof fetch = fetch
   await savePrivate(join(directory,'connection.json'),JSON.stringify({server:pending.server,credentialFile:'credential',stateDirectory:'state',instances:registrations.map(r => ({id:r.id}))},null,2)+'\n');
   const agents = pending.agents.map(a => ({...a,instanceId:registrations.find(r => r.localId === a.instanceId)!.id}));
   const file = join(directory,'acp.json');
-  await savePrivate(file,JSON.stringify({connectionFile:'connection.json',agents},null,2)+'\n');
+  // A setup saved before this choice existed keeps the earlier, terminal-only behaviour.
+  await savePrivate(file,JSON.stringify({connectionFile:'connection.json',...pending.approvals ? {approvals:pending.approvals} : {},agents},null,2)+'\n');
   if (loadAcpConfig(file).unavailable?.length) throw new Error('A selected working directory is missing. Choose an existing folder and resume setup.');
   return {status:result.status,file};
 }
@@ -175,7 +176,7 @@ export async function checkSetup(file: string) {
     if(cancelled.signal.aborted)throw new Error('Connection check cancelled. Use the saved reconnect command when ready.');
   } finally { await executor.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop); }
 }
-export async function setupAcp(options: {server?: string; code?: string; resume?: string}) {
+export async function setupAcp(options: {server?: string; code?: string; resume?: string; approvals?: 'synauta' | 'terminal'}) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run setup in an interactive terminal on the agent computer.');
   if (process.platform === 'win32') throw new Error('This setup wizard currently supports macOS and Linux. Use manual ACP configuration for other platforms.');
   const terminal = createInterface({input:process.stdin,output:process.stdout});
@@ -196,7 +197,9 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
       console.info('Connecting:');
       for (const agent of agents) console.info(`  ${agent.name}  ${LABEL[agent.kind]} · ${agent.config.command} · working in ${agent.config.cwd}`);
       console.info('They run with their own tools, permissions, accounts and billing. Synauta stores only its own connection credential. Rename agents later in Synauta.');
-      directory = await startSetup(server,code,deviceName,agents,join(userPaths().data,'connections'));
+      const approvals = options.approvals ?? 'synauta';
+      console.info(approvals === 'synauta' ? 'Approvals: when an agent asks you to approve a step, answer in Synauta (room sidebar or Approval Inbox, also on your phone).' : 'Approvals: only in a terminal running this connection; in the background such steps are declined.');
+      directory = await startSetup(server,code,deviceName,agents,join(userPaths().data,'connections'),approvals);
     }
     console.info(`If this stops, continue with: ${commandName()} acp setup --resume ${quoteArgument(directory)}`);
     const claim = await claimSetup(directory,fetcher);
@@ -217,4 +220,12 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
     if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved reconnect command when ready.');
     return file;
   } finally {prompting=false;terminal.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop);}
+}
+
+/** Change where an existing connection's approval requests go. Takes effect when it restarts. */
+export async function setApprovals(file: string, mode: 'synauta' | 'terminal') {
+  const path = resolve(file);
+  const value = JSON.parse(await readPrivate(path)) as Record<string, unknown>;
+  loadAcpConfig(path);
+  await savePrivate(path, JSON.stringify({...value, approvals: ApprovalMode.parse(mode)}, null, 2)+'\n');
 }

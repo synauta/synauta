@@ -23,7 +23,7 @@ import type { z } from 'zod';
 import type { Config } from './config.js';
 import {computerName} from './computer-name.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
@@ -55,6 +55,9 @@ export type AdapterResult = {
   approval?: Completion['approval'];
   files: { filename: string; bytes: Uint8Array; uploadKey?:string }[];
 };
+/** One agent step the owner answers in Synauta, with the agent's own options. */
+export type StepQuestion = {requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
+export type StepAnswer = {status:'selected'|'expired'|'cancelled';optionId:string|null};
 export interface Executor {
   concurrency?(instanceId:string):number;
   repositoryMappingRevision?():string;
@@ -71,6 +74,7 @@ export interface Executor {
     download: (attachmentId: string) => Promise<Uint8Array>,
     report?: (report:WorkReportInput)=>Promise<void>,
     consumeApproval?: (approvalId:string,payloadHash:string)=>Promise<boolean>,
+    askOwner?: (request:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -219,7 +223,7 @@ export class RunnerClient {
     const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
     const concurrent={...modern,features:[...new Set([...modern.features,'concurrent-execution'])],capacity:{...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),connector:this.config.maximum??6,agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]}))}};
     // Negotiate only schema incompatibility. Never hide authentication or policy errors.
-    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>{
+    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('step-approvals')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='step-approvals')}]:[variant]).flatMap(variant=>{
       if(!('features' in variant)||!Array.isArray(variant.features))return [variant];
       const withoutApproval={...variant,features:variant.features.filter(feature=>feature!=='action-approvals')};
       // A server older than this connector rejects features it does not know; retry without the newest ones.
@@ -392,6 +396,21 @@ export class RunnerClient {
           if(!work.features?.includes('action-approvals')||controller.signal.aborted)return false;
           // Never retry an uncertain consumption response. No confirmed grant means no execution.
           try {const response=await this.request('/v1/runs/'+work.lease.runId+'/consume-approval',{approvalId,payloadHash,fencingToken:work.lease.fencingToken},controller.signal);return (response as {ok?:unknown})?.ok===true&&!controller.signal.aborted;}catch{return false;}
+        },
+        async (question,signal)=>{
+          const cancelled:StepAnswer={status:'cancelled',optionId:null};
+          if(!work.features?.includes('step-approvals')||controller.signal.aborted)return cancelled;
+          const both=AbortSignal.any([signal,controller.signal]),fencingToken=work.lease.fencingToken;
+          // Any failure reads as "not approved": the step never runs on an uncertain answer.
+          try {
+            const secret=readSecret(this.config.credentialFile),hide=(text:string)=>text.replaceAll(secret,'[redacted]');
+            let state=StepApprovalState.parse(await this.retry('/v1/runs/'+work.lease.runId+'/step-approvals',{fencingToken,...question,title:hide(question.title),detail:hide(question.detail)},both));
+            while(state.status==='pending'){
+              await new Promise<void>((resolve,reject)=>{const timer=setTimeout(resolve,2000);both.addEventListener('abort',()=>{clearTimeout(timer);reject(new Error('aborted'));},{once:true});});
+              state=StepApprovalState.parse(await this.retry('/v1/runs/'+work.lease.runId+'/step-approvals/'+state.id,{fencingToken},both));
+            }
+            return both.aborted?cancelled:{status:state.status,optionId:state.optionId};
+          } catch {return cancelled;}
         },
       );
       finished=true;

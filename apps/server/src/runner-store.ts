@@ -36,6 +36,7 @@ function view(r: Row, includeSoftware = false) {
     lastHeartbeat: r.last_heartbeat ? iso(r.last_heartbeat) : null,
     rotatedAt: iso(r.rotated_at),
     repositoryBindings: r.repository_bindings ?? [],
+    ...(r.software && Array.isArray(r.features) ? {approvals: r.features.includes('step-approvals') ? 'synauta' as const : 'computer' as const} : {}),
   });
 }
 export class RunnerStore {

@@ -55,6 +55,8 @@ export const RunnerView = z.strictObject({
   capacity: CapacityView.optional(),
   holds: z.array(ExecutionHold).optional(),
   software: RunnerSoftware.nullable().optional(),
+  /** Where this connection's agents ask for step approval: in Synauta, or only on the computer. */
+  approvals: z.enum(['synauta', 'computer']).optional(),
   versionStatus:z.strictObject({status:z.enum(['unknown','unsupported','update_available','current']),message:z.string().max(1000)}).optional(),
 });
 export const RunnerSecret = z.strictObject({

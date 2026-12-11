@@ -54,7 +54,7 @@ export function isRunnerRoute(method: string, path: string) {
   return (
     (method === 'POST' &&
       (/^\/v1\/runners\/(register|[a-f0-9-]{36}\/heartbeat)$/.test(path) ||
-        /^\/v1\/runs\/(claim|[a-f0-9-]{36}\/(events|complete|files|settle|consume-approval))$/.test(
+        /^\/v1\/runs\/(claim|[a-f0-9-]{36}\/(events|complete|files|settle|consume-approval|step-approvals(\/[a-f0-9-]{36})?))$/.test(
           path,
         ))) ||
     (method === 'GET' &&

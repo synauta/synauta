@@ -38,7 +38,15 @@ Install and sign in to your agent through its usual tools. An ACP entry point mu
 5. Open the printed approval URL in your signed-in Synauta browser. Check the fingerprint and agents, then approve. A code alone cannot authorize a connection.
 6. Setup starts the agents once, then runs the connection in the background (on macOS and Linux with the published package). It keeps running after you close the terminal or restart. Starting does not prove an agent is signed in: add it to a room and mention it to check that it replies.
 
-In the background, steps your agents ask you to approve in a terminal are declined. To approve them yourself, run `synauta acp stop`, then the printed `synauta acp connect --config …` command, which keeps the connection in that terminal. `synauta acp setup … --foreground` does the same from the start.
+### Approvals
+
+Some agents ask before a step, for example before writing a file outside their folder. Whether they ask is the agent's own setting; Synauta does not change it.
+
+When an agent asks, Synauta shows the request in the room's participant panel, in **Goals & governance → Agent steps** and as a notice at the top of the page, on a phone too. It shows the agent, the room, the step and its details, with the agent's own choices, such as **Allow once** or **Reject**. Only that agent's step waits; other agents keep working. If nobody answers before the turn's time limit (one hour by default), the step is declined and the agent is told. The room records who answered and what, without the step's details.
+
+Answering in Synauta lets your Synauta server approve steps on that computer, so setup asks the computer's owner, not the server, to allow it. It is on for new connections. To keep approvals only in a terminal on that computer instead, run setup with `--approvals terminal`, or change an existing connection with `synauta acp approvals terminal --config …/acp.json` and restart it (`synauta acp stop`, then `synauta acp start`). In terminal mode a background connection declines such steps; run `synauta acp connect --config …` in a terminal to answer them there. Connections set up before this option answer only in a terminal until you switch them with `synauta acp approvals synauta --config …`.
+
+`synauta acp setup … --foreground` keeps the connection in the terminal so you can watch it; approvals still go where the connection's setting says.
 
 The wizard writes mode-0600 files inside a mode-0700 connection directory under `~/.local/share/synauta/connections/`. These include only Synauta's own connection credential and local command/configuration references, not imported agent credentials. Keep them outside public repositories. The web server stores the credential hash, connection identity and registrations. It never supplies executable paths, arguments or working directories.
 

@@ -9,13 +9,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
 import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork } from '@synauta/contracts';
-import { commandName, type Executor, type AdapterResult } from '@synauta/runner';
+import { commandName, type Executor, type AdapterResult, type StepQuestion, type StepAnswer } from '@synauta/runner';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { RoomTools } from './room-tools.js';
-import type { PermissionHandler } from './permissions.js';
+import { printable, type PermissionHandler } from './permissions.js';
 
 type Session = {id: string; delivered: number; tools: RoomTools};
-type Turn = {identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>};
+type Turn = {ask?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>;identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>};
 type Process = {shutdown?:Promise<boolean>;child: ChildProcessWithoutNullStreams; connection: acp.ClientConnection; info: acp.InitializeResponse; sessions: Map<string, Session>; active?: Turn};
 const cancelOptions = (signal: AbortSignal) => ({cancellationSignal: signal, stopWaitingOnCancel: true});
 
@@ -31,7 +31,29 @@ export class AcpExecutor implements Executor {
   private readonly settled=new Map<string,boolean>();
   constructor(readonly config: AcpConfig, private readonly permission: PermissionHandler) {}
 
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project'];}
+  /** The owner answers in Synauta. Tool details go only to the owner's approval view, never the room. */
+  private async askOwner(active: Turn, params: acp.RequestPermissionRequest, current: () => boolean): Promise<acp.RequestPermissionResponse> {
+    const cancelled: acp.RequestPermissionResponse = {outcome: {outcome: 'cancelled'}};
+    const title = printable(params.toolCall.title ?? '').trim().slice(0, 300) || 'Agent step';
+    const options = params.options.map(option => ({optionId: option.optionId, name: printable(option.name).trim().slice(0, 200) || option.kind, kind: option.kind}));
+    if (!active.ask || !options.length || options.length > 8 || options.some(option => !option.optionId || option.optionId.length > 200)) {
+      await active.report({state: 'blocked', summary: 'The agent asked for approval of a step that cannot be shown in Synauta, so the step was declined.'});
+      return cancelled;
+    }
+    const detail = params.toolCall.rawInput === undefined ? '' : printable(JSON.stringify(params.toolCall.rawInput)).slice(0, 4000);
+    await active.report({state: 'awaiting_permission', summary: 'Waiting for your approval in Synauta.'});
+    if (process.stderr.isTTY) console.error(`Approval requested in Synauta: ${printable(active.identity.agent)} · ${printable(active.identity.room)} · ${title}`);
+    const answer = await active.ask({requestKey: randomUUID(), title, detail, options}, active.signal);
+    if (active.signal.aborted || !current()) return cancelled;
+    const chosen = answer.status === 'selected' ? params.options.find(option => option.optionId === answer.optionId) : undefined;
+    if (!chosen) {
+      await active.report({state: 'blocked', summary: answer.status === 'expired' ? 'No answer before the turn time limit, so the step was declined.' : 'The approval request ended without an answer, so the step was declined.'});
+      return cancelled;
+    }
+    await active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'});
+    return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
+  }
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -77,6 +99,7 @@ export class AcpExecutor implements Executor {
       .onRequest('session/request_permission', async ({params}) => {
         const active = state?.active;
         if (!active || active.sessionId !== params.sessionId || active.signal.aborted) return {outcome: {outcome: 'cancelled'}};
+        if (this.config.approvals === 'synauta') return this.askOwner(active, params, () => state?.active === active);
         // A background service has no terminal to ask in: say so plainly instead of
         // pointing to a terminal that does not exist. Tool details stay private.
         const background = !process.stdin.isTTY || !process.stderr.isTTY;
@@ -169,7 +192,7 @@ export class AcpExecutor implements Executor {
     if (createHash('sha256').update(await readFile(file)).digest('hex') !== checksum) throw new Error('Attachment cache differs');
     return file;
   }
-  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false): Promise<AdapterResult> {
+  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false,askOwner?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>): Promise<AdapterResult> {
     this.settled.set(work.lease.runId,true);
     const selected = this.config.agents.find(value => value.instanceId === work.instance.id);
     const mapping=selected?.repositoryBindings?.find(b=>b.id===work.repositoryBindingId);
@@ -190,7 +213,7 @@ export class AcpExecutor implements Executor {
     const state = await this.connect(agent,key);
     if (state.active) throw new Error('ACP agent is busy');
     const session = await this.session(state, agent, work, signal);
-    const turn: Turn = {identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
+    const turn: Turn = {...askOwner?{ask:askOwner}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
     state.active = turn; session.tools.begin(work,report,consumeApproval);
     const cancel = () => {

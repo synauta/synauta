@@ -10,8 +10,9 @@ const help = `Synauta room and runner commands
 
   acp connect --config FILE
   acp check --config FILE
-  acp setup --server URL --code CODE [--foreground]
+  acp setup --server URL --code CODE [--approvals synauta|terminal] [--foreground]
   acp setup --resume DIRECTORY [--foreground]
+  acp approvals synauta|terminal --config FILE
   acp start
   acp stop
   status
@@ -47,7 +48,7 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
+    config:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
   }});
   if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
@@ -61,10 +62,11 @@ async function main() {
   if(positionals.join(' ')==='runner service install'){if(Object.keys(values).some(key=>!['yes','config'].includes(key)))throw new Error('Use runner service install --config FILE [--yes]');const {installService}=await import('./upgrade.js');await installService(required('config'),Boolean(values.yes));return;}
   if(values.yes)throw new Error('--yes is only accepted for an explicit upgrade or service installation');
   if (positionals.join(' ') === 'acp setup') {
-    if (Object.keys(values).some(key => !['server','code','resume','foreground'].includes(key)) || values.resume && (values.server || values.code)) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
+    if (Object.keys(values).some(key => !['server','code','resume','foreground','approvals'].includes(key)) || values.resume && (values.server || values.code || values.approvals)) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
+    if (values.approvals !== undefined && !['synauta','terminal'].includes(values.approvals)) throw new Error('--approvals must be synauta or terminal');
     const {setupAcp, runAcp} = await import('@synauta/acp');
     const {commandName} = await import('@synauta/runner');
-    const file = await setupAcp({...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {}});
+    const file = await setupAcp({...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
     // A background service survives closing the terminal and restarting the
     // computer. Steps an agent asks to approve in a terminal need the foreground.
     const {serviceSupported,installService,retireReplacedServices} = await import('./upgrade.js');
@@ -72,11 +74,22 @@ async function main() {
     if (!values.foreground && !unsupported) {
       await installService(file, true, true);
       await retireReplacedServices(file);
-      console.info(`Done. The connection runs in the background and starts again after a restart.\nIn the background, steps your agents ask you to approve in a terminal are declined. To approve them, run: ${commandName()} acp stop, then ${commandName()} acp connect --config ${JSON.stringify(file)}`);
+      const {loadAcpConfig} = await import('@synauta/acp');
+      console.info(loadAcpConfig(file).approvals === 'synauta'
+        ? 'Done. The connection runs in the background and starts again after a restart. You can close this terminal.\nWhen an agent asks you to approve a step, answer it in Synauta.'
+        : `Done. The connection runs in the background and starts again after a restart.\nIn the background, steps your agents ask you to approve are declined. To approve them, run: ${commandName()} acp stop, then ${commandName()} acp connect --config ${JSON.stringify(file)}`);
       return;
     }
     if (unsupported) console.info(`${unsupported} Running in this terminal instead.`);
     await runAcp(file); return;
+  }
+  if (positionals[0] === 'acp' && positionals[1] === 'approvals') {
+    const mode = positionals[2];
+    if (positionals.length !== 3 || !['synauta','terminal'].includes(mode ?? '') || Object.keys(values).some(key => key !== 'config')) throw new Error('Use acp approvals synauta|terminal --config FILE');
+    const {setApprovals} = await import('@synauta/acp');
+    const {commandName} = await import('@synauta/runner');
+    await setApprovals(required('config'), mode as 'synauta'|'terminal');
+    console.info(`Saved. Restart the connection to apply it: ${commandName()} acp stop, then ${commandName()} acp start.`); return;
   }
   if (positionals.join(' ') === 'acp start' || positionals.join(' ') === 'acp stop') {
     if (Object.keys(values).length) throw new Error(`acp ${positionals[1]} takes no options`);
@@ -89,7 +102,7 @@ async function main() {
     await runAcp(required('config'), positionals[1] === 'check'); return;
   }
   if(positionals.join(' ')==='runner') throw new Error('Synauta does not start agents. Connect your existing agent using the external-agent protocol.');
-  if(values.check || values.server || values.config || values.code || values.resume || values.foreground)throw new Error('Use acp setup or acp connect to configure an existing-agent connection');
+  if(values.check || values.server || values.config || values.code || values.resume || values.foreground || values.approvals)throw new Error('Use acp setup or acp connect to configure an existing-agent connection');
   const url = new URL(process.env.SYNAUTA_URL ?? 'http://127.0.0.1:18790');
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !loopback)) throw new Error('Use HTTPS or a loopback URL without embedded credentials');
