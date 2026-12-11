@@ -11,14 +11,14 @@ import {upgradeCommand,UPGRADE_GUIDE,type InstallKind} from '@synauta/contracts'
 
 const exec=promisify(execFile);
 const root=()=>join(userPaths().state,'services');
-type Service={id:string;config:string;state:string;unit:string;platform:'darwin'|'linux';cli:string;method:InstallKind;unitHash:string;updateCheck?:string;updateCache?:string;home?:string;candidate?:string};
+type Service={id:string;config:string;state:string;unit:string;platform:'darwin'|'linux';cli:string;method:InstallKind;unitHash:string;updateCheck?:string;updateCache?:string;home?:string;candidate?:string;command?:string};
 export const serviceId=(config:string)=>userPaths().servicePrefix+createHash('sha256').update(config).digest('hex').slice(0,16);
 const xml=(value:string)=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&apos;');
 // systemd expands percent specifiers and dollar variables even in quoted values.
 const systemd=(value:string,expandDollar=true)=>'"'+value.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%').replaceAll('$',()=>expandDollar?'$$':'$')+'"';
 export function serviceContents(service:Service,node:string,path:string) {
   const args=[node,service.cli,'acp','connect','--config',service.config];
-  const env={PATH:path,...service.updateCheck?{SYNAUTA_UPDATE_CHECK:service.updateCheck}:{},...service.updateCache?{SYNAUTA_UPDATE_CACHE_DIR:service.updateCache}:{},...service.home?{SYNAUTA_HOME:service.home}:{},...service.candidate?{SYNAUTA_CANDIDATE:service.candidate}:{}};
+  const env={PATH:path,...service.updateCheck?{SYNAUTA_UPDATE_CHECK:service.updateCheck}:{},...service.updateCache?{SYNAUTA_UPDATE_CACHE_DIR:service.updateCache}:{},...service.home?{SYNAUTA_HOME:service.home}:{},...service.candidate?{SYNAUTA_CANDIDATE:service.candidate}:{},...service.command?{SYNAUTA_COMMAND:service.command}:{}};
   if(args.concat(Object.values(env)).some(v=>/[\r\n\0]/.test(v)))throw new Error('Service paths must not contain control characters');
   if(service.platform==='darwin')return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>${service.id}</string><key>ProgramArguments</key><array>${args.map(a=>`<string>${xml(a)}</string>`).join('')}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>30</integer><key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k,v])=>`<key>${k}</key><string>${xml(v)}</string>`).join('')}</dict><key>StandardOutPath</key><string>${xml(join(service.state,'service.log'))}</string><key>StandardErrorPath</key><string>${xml(join(service.state,'service.log'))}</string></dict></plist>\n`;
   return `[Unit]\nDescription=Synauta existing-agent connector\n[Service]\nType=simple\nExecStart=${args.map(arg=>systemd(arg)).join(' ')}\n${Object.entries(env).map(([k,v])=>'Environment='+systemd(k+'='+v,false)).join('\n')}\nRestart=on-failure\nRestartSec=30\nTimeoutStopSec=30\n[Install]\nWantedBy=default.target\n`;
@@ -65,7 +65,7 @@ export async function installService(file:string,yes:boolean,quiet=false) {
   const cli=original.replace(/^(.*)\/Cellar\/synauta\/[^/]+\/(.*)$/, '$1/opt/synauta/$2');
   const node=process.execPath.replace(/^(.*)\/Cellar\/node\/[^/]+\/(.*)$/, '$1/opt/node/$2');
   if(cli.includes('/Cellar/') || cli.includes('/runtime/') || currentInstallMethod()==='source')throw new Error('Install the published package and invoke its stable bin path before installing a service.');
-  const service:Service={id,config,state:loaded.connection.stateDirectory,unit,platform:process.platform,cli,method,unitHash:'',...process.env.SYNAUTA_UPDATE_CHECK?{updateCheck:process.env.SYNAUTA_UPDATE_CHECK}:{},...process.env.SYNAUTA_UPDATE_CACHE_DIR?{updateCache:process.env.SYNAUTA_UPDATE_CACHE_DIR}:{},...userPaths().home?{home:userPaths().home!}:{},...process.env.SYNAUTA_CANDIDATE?{candidate:process.env.SYNAUTA_CANDIDATE}:{}};
+  const service:Service={id,config,state:loaded.connection.stateDirectory,unit,platform:process.platform,cli,method,unitHash:'',...process.env.SYNAUTA_UPDATE_CHECK?{updateCheck:process.env.SYNAUTA_UPDATE_CHECK}:{},...process.env.SYNAUTA_UPDATE_CACHE_DIR?{updateCache:process.env.SYNAUTA_UPDATE_CACHE_DIR}:{},...userPaths().home?{home:userPaths().home!}:{},...process.env.SYNAUTA_CANDIDATE?{candidate:process.env.SYNAUTA_CANDIDATE}:{},...process.env.SYNAUTA_COMMAND?{command:process.env.SYNAUTA_COMMAND}:{}};
   const contents=serviceContents(service,node,process.env.PATH ?? '/usr/bin:/bin');
   service.unitHash=createHash('sha256').update(contents).digest('hex');
   if(!quiet)console.info(`Install a user connector service for ${config}. Agent permissions remain unchanged; permission requests needing a terminal will be cancelled. Use foreground acp connect if your agent needs interactive approval.`);
