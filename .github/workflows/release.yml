@@ -56,7 +56,7 @@ jobs:
       - name: Build the connector package
         env:
           VERSION: ${{ needs.verify.outputs.version }}
-        run: pnpm package:runner .local/npm-release "$VERSION" && rm -f .local/npm-release/*.tgz
+        run: mkdir -p .local && pnpm package:runner .local/npm-release "$VERSION" && rm -f .local/npm-release/*.tgz
       - name: Publish with npm trusted publishing (no token)
         env:
           TAG: ${{ needs.verify.outputs.prerelease == 'true' && 'next' || 'latest' }}
