@@ -104,7 +104,7 @@ export const WorkDetail = z.strictObject({item: WorkItemView, turns: z.array(Wor
 export const WorkDecision = z.strictObject({
   decision: z.enum(['accept', 'send_back', 'answer', 'stop']),
   note: z.string().trim().max(6000).default(''),
-}).refine(v => !['send_back', 'answer'].includes(v.decision) || v.note.length > 0, 'Sending back or answering needs a note');
+}).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note');
 export const WorkNote = z.strictObject({note: text(6000)});
 export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), costUsd: z.number().min(0).max(10000).optional()})
   .refine(v => Object.keys(v).length > 0, 'Extend at least one limit');
