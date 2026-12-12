@@ -204,3 +204,8 @@
 .work-form label.check input{width:auto;flex:none;margin-top:3px}
 .work-form label small{font-weight:400;color:#5b6f78}
 .work-form fieldset legend{font-weight:600;padding:0 4px}
+.access-list{list-style:none;padding:0;margin:0;display:grid;gap:8px}
+.access-list li{display:flex;justify-content:space-between;align-items:center;gap:12px;border:1px solid #d3e1e3;border-radius:10px;padding:10px 12px}
+.access-list li div{display:flex;flex-direction:column;gap:2px}.access-list small{color:#5b6f78}
+.access-issue{display:grid;gap:10px;margin-top:10px}
+.access-secret{display:block;word-break:break-all;padding:8px;background:#f4f8f8;border-radius:8px;margin:6px 0}

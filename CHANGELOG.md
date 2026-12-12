@@ -19,6 +19,11 @@
   and a reviewer (or one or two reviewers) by a built-in playbook, with plan
   and final gates, structured turn results, round, turn, time and cost limits,
   and owner decisions, notes, extend, pause and reassign. API only for now.
+- `synauta login URL` signs the command line in by browser approval (also
+  from a computer reached over SSH) and keeps the token in a private file;
+  `synauta logout` ends it. Account → Access lists and revokes command-line
+  tokens and issues tokens for scripts. `synauta work start|list|show|note|
+  accept|send-back|answer|stop` manage work items. The owner key keeps working.
 - Web: a **Work** panel in each room (New work, list, detail with the turn
   timeline, gates, notes, pause, extend, reassign and stop), a workspace
   **Work** page with items waiting for you first, and work items in the Inbox
