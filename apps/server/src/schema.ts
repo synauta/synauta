@@ -211,6 +211,8 @@ export const agentPairings = pgTable('agent_pairings', {
 export const deviceRequests = pgTable('device_requests', {
   id: uuid('id').defaultRandom().primaryKey(), credentialHash: text('credential_hash').notNull().unique(), deviceName: text('device_name').notNull(),
   agents: jsonb('agents').notNull(), status: text('status').default('waiting').notNull(), ownerId: uuid('owner_id').references(() => owners.id),
+  // Set when an existing connection asks to add agents; approval registers them on it.
+  runnerId: uuid('runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
   expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [index('device_requests_expiry').on(t.expiresAt),
   check('device_requests_status', sql`${t.status} IN ('waiting','approved','rejected')`),

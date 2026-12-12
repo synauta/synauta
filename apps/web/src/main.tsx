@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Markdown } from './markdown.js';
@@ -68,6 +68,9 @@ function App() {
   const [state, setState] = useState<RoomState | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const feed = useRef<ReturnType<typeof roomFeed> | null>(null);
+  // Earlier messages load when the reader scrolls near the top; the view keeps its place.
+  const [hasEarlier, setHasEarlier] = useState(false);
+  const keepPlace = useRef<number | null>(null);
   const jumpToMessage = useRef<number | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [connection, setConnection] = useState<'connecting' | 'live' | 'reconnecting'>('connecting');
@@ -130,7 +133,7 @@ function App() {
   // Returning from Contitext sign-in: show the result in Settings.
   useEffect(() => { if (new URLSearchParams(window.location.search).has('contitext')) setPanel('about'); }, []);
   useEffect(() => {
-    setState(null); setMessages([]); setDrafts({}); stickToBottom.current = true;
+    setState(null); setMessages([]); setDrafts({}); setHasEarlier(false); stickToBottom.current = true;
     if (!selected || !session) return;
     setConnection('connecting');
     const current = roomFeed<RoomState>(selected, {
@@ -144,6 +147,7 @@ function App() {
       },
       draft: draft => setDrafts(previous => ({...previous, [draft.runId]: draft.text})),
       unauthorized: () => { setSession(null); setCsrf(''); },
+      earlier: setHasEarlier,
     });
     feed.current = current;
     return () => { current.close(); if (feed.current === current) feed.current = null; };
@@ -151,10 +155,23 @@ function App() {
   useEffect(() => {
     if (panel || jumpToMessage.current === null) return;
     const element = document.getElementById(`message-${jumpToMessage.current}`);
-    if (!element) return;
+    // A linked message older than the loaded page: load earlier pages until it appears.
+    if (!element) { if (hasEarlier && messages.length && messages[0]!.seq > jumpToMessage.current) void feed.current?.earlier(); return; }
     const discussion = element.closest('details'); if (discussion) discussion.open = true;
     element.scrollIntoView({block:'center'}); jumpToMessage.current = null;
   }, [messages, panel]);
+  useLayoutEffect(() => {
+    const element = transcript.current;
+    if (keepPlace.current === null || !element) return;
+    element.style.scrollBehavior = 'auto'; element.scrollTop += element.scrollHeight - keepPlace.current; element.style.scrollBehavior = '';
+    keepPlace.current = null;
+  }, [messages]);
+  function earlierOnScroll(element: HTMLDivElement) {
+    if (!hasEarlier || keepPlace.current !== null || element.scrollTop > 300) return;
+    keepPlace.current = element.scrollHeight;
+    // The layout effect restores the place once the earlier messages render; nothing arrived, nothing to restore.
+    void feed.current?.earlier()?.then(count => { if (!count) keepPlace.current = null; });
+  }
   function closeTasks(seq?: number) {
     if (seq !== undefined) { jumpToMessage.current = seq; stickToBottom.current = false; }
     setPanel(null); feed.current?.refresh();
@@ -271,8 +288,8 @@ function App() {
         {room && <ContitextBanner room={room}/>}
         {room?.paused && <div className="notice pause-notice">Room paused. The current reply can finish; queued replies will wait.</div>}
         {pausedChains.map(chain => <div className="notice pause-notice" key={chain.id}><div><strong>Conversation limit reached</strong><span>{label(chain.reason ?? 'limit reached')} · {chain.invocations} calls · {chain.followups} follow-ups</span></div><button disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/chains/${chain.id}/continue`, 'POST', undefined, crypto.randomUUID()); })}>Continue with new allowance</button><button className="text-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/chains/${chain.id}/stop`, 'POST'); })}>Stop chain</button></div>)}
-        <NetworkStatus/><StepApprovalBanner openRoom={id=>{setSelected(id);setMobileRooms(false);setShowSeats(true);}}/><div className="transcript" ref={attachTranscript} onLoadCapture={toLatest} onScroll={() => { const element = transcript.current; if (element) stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120; }} aria-label="Conversation transcript">
-          <div className="transcript-inner"><div className="room-intro"><span className="intro-hash">#</span><h2>{room?.title ?? 'Your conversation'}</h2><p>Everyone here shares the same conversation. Start a reply with a mention.</p></div>
+        <NetworkStatus/><StepApprovalBanner openRoom={id=>{setSelected(id);setMobileRooms(false);setShowSeats(true);}}/><div className="transcript" ref={attachTranscript} onLoadCapture={toLatest} onScroll={() => { const element = transcript.current; if (element) { stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120; earlierOnScroll(element); } }} aria-label="Conversation transcript">
+          <div className="transcript-inner">{hasEarlier ? <p className="earlier-note" role="status">Scroll up for earlier messages</p> : <div className="room-intro"><span className="intro-hash">#</span><h2>{room?.title ?? 'Your conversation'}</h2><p>Everyone here shares the same conversation. Start a reply with a mention.</p></div>}
           {roomEntries(messages).map(entry => entry.kind==='task' ? <TaskDiscussion key={`task-${entry.taskId}`} entry={entry} task={state?.tasks?.find(t=>t.id===entry.taskId)} openTask={()=>{setTaskId(entry.taskId);setPanel('tasks');}}/> : ((message: Message) => <article key={message.id} className={`message ${message.authorKind}`} id={`message-${message.seq}`}><div className={`avatar ${message.authorKind === 'human' ? 'owner-avatar' : message.authorKind === 'system' ? 'system-avatar' : 'model-avatar'}`}>{message.authorKind === 'human' ? 'Y' : message.authorKind === 'system' ? '·' : message.author.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{message.authorKind === 'human' ? 'You' : state?.participants.find(p => p.handle === message.author)?.displayName ?? message.author}</strong>{message.authorKind === 'participant' && <span className="kind-label">{models.find(m=>m.id===state?.participants.find(p=>p.handle===message.author)?.modelId)?.kind === 'agent' ? 'AGENT' : 'MODEL'}</span>}<time dateTime={message.createdAt}>{time(message.createdAt)}</time><a href={`#message-${message.seq}`} className="message-number" title={message.id}>#{message.seq}</a>{message.late && <span className="late-badge">Late reply</span>}{message.runId && <button className="text-button run-link" onClick={() => void action(async () => setRunDetails(await api<Run>(`/v1/runs/${message.runId}`)))}>Run details</button>}</div><div className="markdown"><Markdown text={message.body}/></div>{message.authorKind==='system' && message.author==='Task' && <div className="task-transcript-card"><strong>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.state ?? 'task')}</strong><span>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.reason ?? '')}</span><button className="text-button" onClick={()=>{setTaskId(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.id ?? null);setPanel('tasks');}}>View task</button></div>}<AttachmentList files={message.attachments ?? []}/></div></article>)(entry.message))}
           {active.filter(run => run.status === 'running').map(run => <article className="message participant streaming" key={run.id}><div className="avatar model-avatar">{state?.participants.find(p => p.id === run.participantId)?.handle.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{state?.participants.find(p => p.id === run.participantId)?.displayName}</strong><span className="thinking">{run.cancelRequested ? 'Stopping…' : 'Replying…'}</span><button className="text-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/runs/${run.id}/stop`, 'POST'); })}>Stop</button></div><div className="markdown">{drafts[run.id] ? <Markdown text={drafts[run.id]!}/> : <span className="typing" aria-label="Waiting for reply"><i/><i/><i/></span>}</div></div></article>)}
           </div>
@@ -311,7 +328,7 @@ function ParticipantForm({models, handles, nextPosition, save, openModels}: {mod
   const suggestHandle = (name: string) => { const base=(name.toLowerCase().replace(/[^a-z0-9_-]/g,'').replace(/^[^a-z]+/,'').slice(0,24) || 'agent'); let handle=base; for(let n=2;handles.includes(handle) || handle==='all';n++)handle=base+'-'+n; return handle; };
   const [model, setModel] = useState(models[0]?.id ?? ''); const [handle, setHandle] = useState(suggestHandle(models[0]?.name ?? 'agent')); const [name, setName] = useState(models[0]?.name ?? ''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   if (!models.length) return <div className="empty-modal"><p>Connect an existing agent, then bring it into this room. Repository access is not required to discuss.</p><button className="primary" onClick={openModels}>Connect an existing agent</button></div>;
-  return <form className="settings-form" onSubmit={event => { event.preventDefault(); setBusy(true);setError('');void save({modelId:model,handle,displayName:name,position:Math.min(nextPosition,1000)}).catch(e => setError(errorText(e))).finally(() => setBusy(false)); }}><button type="button" onClick={openModels}>Connect an existing agent</button><label>Registered agent<select value={model} onChange={event => { setModel(event.target.value);const nextName=models.find(item => item.id === event.target.value)?.name ?? '';setName(nextName);setHandle(suggestHandle(nextName)); }}>{models.map(item => <option key={item.id} value={item.id}>{item.name}{item.available ? ' · Connected' : ' · Offline'}</option>)}</select></label><label>Name in this room<input value={name} onChange={event => setName(event.target.value)} required maxLength={100}/></label><label>Mention handle<input value={handle} onChange={event => setHandle(event.target.value)} required pattern="[a-z][a-z0-9_\-]{0,31}" maxLength={32} placeholder="reviewer"/></label><p className="small-note">Use lowercase letters, numbers, underscores or hyphens. Mention this participant with @{handle || 'reviewer'}.</p>{error && <p className="error" role="alert">{error}</p>}<div className="modal-actions"><button className="primary" disabled={busy}>{busy ? 'Adding…' : 'Add to room'}</button></div></form>;
+  return <form className="settings-form" onSubmit={event => { event.preventDefault(); setBusy(true);setError('');void save({modelId:model,handle,displayName:name,position:Math.min(nextPosition,1000)}).catch(e => setError(errorText(e))).finally(() => setBusy(false)); }}><button type="button" onClick={openModels}>Connect an existing agent</button><label>Registered agent<select value={model} onChange={event => { setModel(event.target.value);const nextName=models.find(item => item.id === event.target.value)?.name ?? '';setName(nextName);setHandle(suggestHandle(nextName)); }}>{models.map(item => <option key={item.id} value={item.id}>{item.name}{item.available ? ' · Connected' : ' · Offline'}</option>)}</select></label>{models.find(item => item.id === model)?.available === false && <p className="offline-note" role="status">This agent's computer is offline. It can join now, and replies once its connection runs again: on that computer, run <code>synauta acp start</code>.</p>}<label>Name in this room<input value={name} onChange={event => setName(event.target.value)} required maxLength={100}/></label><label>Mention handle<input value={handle} onChange={event => setHandle(event.target.value)} required pattern="[a-z][a-z0-9_\-]{0,31}" maxLength={32} placeholder="reviewer"/></label><p className="small-note">Use lowercase letters, numbers, underscores or hyphens. Mention this participant with @{handle || 'reviewer'}.</p>{error && <p className="error" role="alert">{error}</p>}<div className="modal-actions"><button className="primary" disabled={busy}>{busy ? 'Adding…' : 'Add to room'}</button></div></form>;
 }
 try { const destination=takeApprovalReturn(window.sessionStorage);if(destination&&!window.location.hash)history.replaceState(null,'',window.location.pathname+window.location.search+destination); } catch { /* Navigation never requires browser storage. */ }
 createRoot(document.getElementById('root')!).render(<StrictMode><App/></StrictMode>);

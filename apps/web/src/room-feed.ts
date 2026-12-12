@@ -12,13 +12,29 @@ export function roomFeed<T>(roomId: string, handlers: {
   draft: (draft: {runId: string; text: string}) => void;
   connection: (state: Connection) => void;
   unauthorized: () => void;
+  /** Whether messages earlier than the loaded ones exist. */
+  earlier?: (available: boolean) => void;
 }) {
   let source: EventSource | null = null;
-  let closed = false, polling = false, after = 0, lastFrame = Date.now(), failures = 0;
+  let closed = false, polling = false, after = 0, lastFrame = Date.now(), failures = 0, oldest = 0, loadingEarlier = false, hasEarlier = false;
   const accept = (messages: Message[]) => {
     if (closed) return;
     handlers.messages(messages);
     after = Math.max(after, ...messages.map(message => message.seq));
+    if (messages.length) oldest = oldest ? Math.min(oldest, ...messages.map(message => message.seq)) : Math.min(...messages.map(message => message.seq));
+  };
+  // A room opens at its latest page; earlier pages load on request (scrolling up).
+  /** Returns how many messages arrived. */
+  const loadEarlier = async () => {
+    if (closed || loadingEarlier || (oldest && !hasEarlier)) return 0;
+    loadingEarlier = true;
+    try {
+      const history = await api<History>(`/v1/rooms/${roomId}/messages?before=${oldest || 2147483647}&limit=100`);
+      if (closed) return 0;
+      accept(history.messages);
+      hasEarlier = history.hasMore; handlers.earlier?.(hasEarlier);
+      return history.messages.length;
+    } finally { loadingEarlier = false; }
   };
   const connect = () => {
     if (closed) return;
@@ -71,7 +87,7 @@ export function roomFeed<T>(roomId: string, handlers: {
     connect();
     void catchUp();
   };
-  connect();
+  void loadEarlier().catch(() => {}).finally(connect);
   const timer = window.setInterval(() => {
     if (document.visibilityState === 'hidden') return;
     if (Date.now() - lastFrame > 25000) connect();
@@ -81,6 +97,7 @@ export function roomFeed<T>(roomId: string, handlers: {
   document.addEventListener('visibilitychange', recover);
   return {
     refresh: recover,
+    earlier: () => loadEarlier().catch(() => 0),
     close() {
       closed = true; source?.close(); window.clearInterval(timer);
       window.removeEventListener('online', recover);

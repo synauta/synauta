@@ -54,7 +54,8 @@ export const RunView = z.strictObject({
 export const ChainView = z.strictObject({id: EntityId, roomId: EntityId, status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(), followups: z.number().int(), invocations: z.number().int(), spentUsd: z.number().nonnegative(), reservedUsd: z.number().nonnegative(), unknownCost: z.boolean(), limits: RoomLimits, startedAt: z.iso.datetime()}).openapi('Chain');
 export const MessageAccepted = z.strictObject({message: MessageView, runs: z.array(RunView), replayed: z.boolean()}).openapi('MessageAccepted');
 export const HistoryView = z.strictObject({messages: z.array(MessageView), nextAfterSeq: z.number().int().nonnegative(), hasMore: z.boolean()}).openapi('History');
-export const HistoryQuery = z.object({after: z.coerce.number().int().min(0).max(2147483647).default(0), limit: z.coerce.number().int().min(1).max(200).default(100)});
+// `before` pages backwards: the latest messages first, then earlier ones on demand. `hasMore` then means earlier messages exist.
+export const HistoryQuery = z.object({after: z.coerce.number().int().min(0).max(2147483647).default(0), before: z.coerce.number().int().min(1).max(2147483647).optional(), limit: z.coerce.number().int().min(1).max(200).default(100)});
 export const IdParam = z.object({id: EntityId});
 export const RequestHeaders = z.object({'idempotency-key': RequestKey});
 export type Model = z.infer<typeof ModelView>;

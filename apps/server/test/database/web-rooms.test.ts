@@ -51,6 +51,17 @@ describe('Web room controls and bounded collaboration', () => {
     expect((await store.listRooms())[0]!.title).toBe('Busy');
     expect(newest.pinned).toBe(false);
   });
+  it('pages history backwards from the latest message', async () => {
+    const room = await store.createRoom({title: 'Long room', mode: 'human_only', limits: {}});
+    for (let i = 1; i <= 5; i++) await store.postMessage(room.id, `Message ${i}`, `page-${i}`);
+    const latest = await store.history(room.id, 0, 2, 2147483647);
+    expect(latest.messages.map(m => m.body)).toEqual(['Message 4', 'Message 5']); expect(latest.hasMore).toBe(true);
+    const earlier = await store.history(room.id, 0, 2, latest.messages[0]!.seq);
+    expect(earlier.messages.map(m => m.body)).toEqual(['Message 2', 'Message 3']); expect(earlier.hasMore).toBe(true);
+    const first = await store.history(room.id, 0, 2, earlier.messages[0]!.seq);
+    expect(first.messages.map(m => m.body)).toEqual(['Message 1']); expect(first.hasMore).toBe(false);
+    expect((await store.history(room.id, latest.messages[1]!.seq, 2)).messages).toEqual([]);
+  });
   it('delivers the structured invitation reason as the follow-up trigger exactly once', async () => {
     const {room} = await setup();
     await store.postMessage(room.id, '@alpha Review the proposal', 'invitation');

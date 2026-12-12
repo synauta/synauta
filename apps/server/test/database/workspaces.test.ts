@@ -117,6 +117,19 @@ it('connects a computer that asks without a code once a signed-in owner approves
   expect((await (await app.request('/v1/runners', {headers: b})).json() as {name: string}[]).map(r => r.name)).toEqual(['New computer']);
   expect(await (await app.request('/v1/runners', {headers: a})).json()).toEqual([]);
   expect((await app.request('/v1/runs/claim', post({runnerId: polled.runnerId, requestId: randomUUID()}, machine))).status).toBe(200);
+  // The same computer adds an agent to its connection instead of pairing again.
+  const more = await app.request('/v1/runners/agent-requests', post({agents: [{localId: randomUUID(), name: 'new-computer-codex', kind: 'codex'}]}, machine));
+  expect(more.status).toBe(200);
+  const extension = await more.json() as {id: string; fingerprint: string};
+  expect((await app.request('/v1/runners/agent-requests', post({agents: [{localId: randomUUID(), name: 'x', kind: 'codex'}]}, json))).status).toBe(401);
+  expect((await app.request(`/v1/device-requests/${extension.id}`, {headers: a})).status).toBe(404);
+  expect(await (await app.request(`/v1/device-requests/${extension.id}`, {headers: b})).json()).toMatchObject({deviceName: 'New computer', connectionId: polled.runnerId, status: 'waiting'});
+  expect(await (await app.request('/v1/runners/agent-requests/poll', post({id: extension.id}, machine))).json()).toMatchObject({status: 'waiting'});
+  expect((await app.request(`/v1/device-requests/${extension.id}/approve`, post({fingerprint: extension.fingerprint}, b))).status).toBe(200);
+  const added = await (await app.request('/v1/runners/agent-requests/poll', post({id: extension.id}, machine))).json() as {status: string; runnerId: string; registrations: {id: string; name: string}[]};
+  expect(added).toMatchObject({status: 'approved', runnerId: polled.runnerId}); expect(added.registrations.map(r => r.name)).toEqual(['new-computer-codex']);
+  expect((await (await app.request('/v1/runners', {headers: b})).json() as unknown[]).length).toBe(1);
+  expect((await (await app.request('/v1/models', {headers: b})).json() as {name: string; executionTarget: string}[]).filter(m => m.executionTarget === 'runner:' + polled.runnerId).map(m => m.name).sort()).toEqual(['new-computer-codex', 'new-computer-hermes']);
   // A rejected request never connects.
   const other = randomBytes(32).toString('hex');
   const rejected = await (await app.request('/v1/device-requests', post({...ask, credentialHash: createHash('sha256').update(other).digest('hex')}, json))).json() as {id: string; fingerprint: string};

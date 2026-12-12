@@ -324,14 +324,16 @@ export class RoomStore {
   async latestSeq(roomId: string) {
     return Number((await this.pool.query<{next_seq: number}>('SELECT next_seq FROM rooms WHERE id=$1 AND owner_id=$2', [roomId, this.ownerId])).rows[0]?.next_seq ?? 0);
   }
-  async history(roomId: string, after = 0, limit = 100) {
+  async history(roomId: string, after = 0, limit = 100, before?: number) {
     await this.room(this.pool, roomId);
+    // Backwards pages take the `limit` messages just before `before`, still returned oldest first.
+    const page = before === undefined ? 'seq>$2 ORDER BY seq' : 'seq<$2 ORDER BY seq DESC';
     const result = (await this.pool.query<Row>(`SELECT m.*, task.id AS task_id,task.request->>'title' AS task_title FROM
-      (SELECT * FROM messages WHERE room_id=$1 AND seq>$2 ORDER BY seq LIMIT $3) m
+      (SELECT * FROM messages WHERE room_id=$1 AND ${page} LIMIT $3) m
       LEFT JOIN LATERAL (SELECT t.id,t.request FROM tasks t WHERE t.room_id=m.room_id AND
         (t.trigger_message_id=m.id OR EXISTS (SELECT 1 FROM task_attempts a JOIN runs r ON r.chain_id=a.chain_id WHERE a.task_id=t.id AND (r.id=m.run_id OR r.trigger_message_id=m.id))) LIMIT 1) task ON true
-      ORDER BY m.seq`, [roomId, after, limit + 1])).rows.map(messageView);
-    const messages = await hydrateAttachments(this.pool, result.slice(0, limit));
+      ORDER BY m.seq`, [roomId, before ?? after, limit + 1])).rows.map(messageView);
+    const messages = await hydrateAttachments(this.pool, before === undefined ? result.slice(0, limit) : result.slice(-limit));
     return {messages, nextAfterSeq: messages.at(-1)?.seq ?? after, hasMore: result.length > limit};
   }
   async exportSnapshot(roomId: string) {

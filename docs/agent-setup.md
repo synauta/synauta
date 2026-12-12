@@ -42,6 +42,14 @@ synauta connect https://your-synauta.example
 3. Check that the page shows the same computer, agents and fingerprint, tick the confirmation and select **Approve this computer**. Reject anything you did not start yourself: an approved computer receives room work for its agents. The link works for ten minutes.
 4. Setup then starts the agents and runs the connection in the background, as below.
 
+Setup always asks for the agents' working folder. It suggests the folder you ran
+it from, but never your home folder.
+
+If this computer already has a connection to the same server, setup offers to add
+the new agents to it instead of creating a second connection. You approve the
+added agents in the browser the same way, and setup restarts the connection's
+background service to start them.
+
 ### With a setup command
 
 The earlier way still works, and is how you reconnect a disconnected computer:

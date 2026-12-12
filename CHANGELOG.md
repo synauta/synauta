@@ -15,6 +15,13 @@
 - `synauta connect URL` connects a new computer without a setup code: it prints a
   link, and you approve the computer in a browser where you are signed in, after
   checking its agents and fingerprint. The setup code remains for reconnecting.
+- Rooms open at their latest messages; earlier messages load as you scroll up,
+  so long rooms open quickly.
+- Setup always asks for the agents' working folder and never defaults to the
+  home folder. On a computer that already has a connection to the server, it
+  offers to add the new agents to that connection instead of a second one.
+- Adding an offline agent to a room shows that its computer is offline and how
+  to start its connection.
 - A reply can be retried once: a second **Retry this participant** no longer asks
   the agent again (retry the newer reply if that one fails too).
 - The participants panel shows what each agent is doing now (Replying, Queued,
