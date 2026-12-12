@@ -347,3 +347,22 @@ export const workEvents = pgTable('work_events', {
   id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
   type: text('type').notNull(), detail: jsonb('detail').default({}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
 }, t => [index('work_events_item').on(t.workItemId)]);
+
+// v0.4: tokens for the CLI, issued by browser approval or by hand. Only a hash is stored.
+export const accessTokens = pgTable('access_tokens', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  name: text('name').notNull(), scope: text('scope').default('manage').notNull(), tokenHash: text('token_hash').notNull().unique(),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), lastUsedAt: timestamp('last_used_at', {withTimezone: true}),
+  expiresAt: timestamp('expires_at', {withTimezone: true}), revokedAt: timestamp('revoked_at', {withTimezone: true}),
+}, t => [index('access_tokens_owner').on(t.ownerId),
+  check('access_tokens_scope', sql`${t.scope} IN ('manage')`),
+  check('access_tokens_hash', sql`${t.tokenHash} ~ '^[a-f0-9]{64}$'`)]);
+// A CLI asks to sign in; a signed-in owner approves it in the browser.
+export const loginRequests = pgTable('login_requests', {
+  id: uuid('id').defaultRandom().primaryKey(), secretHash: text('secret_hash').notNull().unique(), name: text('name').notNull(),
+  status: text('status').default('waiting').notNull(), ownerId: uuid('owner_id').references(() => owners.id),
+  tokenId: uuid('token_id').references(() => accessTokens.id),
+  expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [index('login_requests_expiry').on(t.expiresAt),
+  check('login_requests_status', sql`${t.status} IN ('waiting','approved','delivered','rejected')`),
+  check('login_requests_secret_hash', sql`${t.secretHash} ~ '^[a-f0-9]{64}$'`)]);

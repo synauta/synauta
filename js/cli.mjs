@@ -9,6 +9,8 @@ const help = `Synauta — shared rooms for people and their independent agents
 
 Usage:
   synauta connect URL
+  synauta login URL | logout
+  synauta work start | list | show | note | accept | send-back | answer | stop [options]
   synauta acp setup --server URL --code CODE
   synauta acp check | connect --config FILE
   synauta upgrade [--yes]
@@ -30,7 +32,7 @@ if (args.length === 0 || command === '--help' || command === '-h')
 else if (command === '--version' && args.length === 1) console.log(version);
 else if (command === 'init' || command === 'validate')
   await import('./legacy-cli.mjs');
-else if (command === 'runner' || command === 'rooms' || command === 'acp' || command === 'connect' || command === 'version' || command === 'upgrade') {
+else if (command === 'runner' || command === 'rooms' || command === 'acp' || command === 'connect' || command === 'login' || command === 'logout' || command === 'work' || command === 'version' || command === 'upgrade') {
   if (!supportsNodeVersion(process.versions.node)) {
     console.error(
       `synauta: runner and room commands require ${supportedNodeDescription}. Detected ${process.version}.`,

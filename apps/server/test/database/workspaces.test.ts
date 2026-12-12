@@ -170,3 +170,52 @@ it('keeps browser sign-ins across a restart and ends them when the owner key cha
   expect((await rotated.app.request(request())).status).toBe(401);
   expect((await pool.query('SELECT 1 FROM browser_sessions WHERE owner_id=$1', [second])).rowCount).toBe(0);
 });
+
+it('signs the CLI in by browser approval, scopes the token to its workspace, and stops it on revoke', async () => {
+  const a = headers(first), b = headers(second), app = workspaces.app, json = {'content-type': 'application/json'};
+  const secret = randomBytes(32).toString('hex'), secretHash = createHash('sha256').update(secret).digest('hex');
+  const created = await app.request('/v1/login-requests', post({name: 'Laptop over SSH', secretHash}, json));
+  expect(created.status).toBe(200);
+  const login = await created.json() as {id: string; code: string};
+  expect(login.code).toBe(secretHash.slice(0, 8).toUpperCase().replace(/^(.{4})/, '$1-'));
+  const cli = {authorization: 'Bearer ' + secret, ...json};
+  const poll = async () => (await app.request('/v1/login-requests/poll', post({id: login.id}, cli))).json() as Promise<{status: string; token?: string}>;
+  expect(await poll()).toEqual({status: 'waiting'});
+  expect((await app.request('/v1/login-requests/poll', post({id: login.id}, {...cli, authorization: 'Bearer ' + 'c'.repeat(64)}))).status).toBe(401);
+  expect(await (await app.request(`/v1/login-requests/${login.id}`, {headers: b})).json()).toMatchObject({name: 'Laptop over SSH', code: login.code, status: 'waiting'});
+  expect((await app.request(`/v1/login-requests/${login.id}/approve`, post({code: '0000-0000'}, b))).status).toBe(409);
+  expect((await app.request(`/v1/login-requests/${login.id}/approve`, post({code: login.code}, b))).status).toBe(200);
+  expect((await app.request(`/v1/login-requests/${login.id}/approve`, post({code: login.code}, a))).status).toBe(409);
+  const approved = await poll();
+  expect(approved.status).toBe('approved'); expect(approved.token).toMatch(/^syn_/);
+  // The token is handed over once.
+  expect(await poll()).toEqual({status: 'delivered'});
+  const token = {authorization: 'Bearer ' + approved.token, ...json};
+  const room = await app.request('/v1/rooms', post({title: 'From the CLI'}, token));
+  expect(room.status).toBe(200);
+  expect((await (await app.request('/v1/rooms', {headers: b})).json() as {title: string}[]).map(r => r.title)).toContain('From the CLI');
+  expect((await (await app.request('/v1/rooms', {headers: a})).json() as {title: string}[]).map(r => r.title)).not.toContain('From the CLI');
+  // A token cannot manage tokens or approve sign-ins.
+  expect((await app.request('/v1/access-tokens', {headers: token})).status).toBe(403);
+  expect((await app.request('/v1/access-tokens', post({name: 'escalate'}, token))).status).toBe(403);
+  expect((await app.request(`/v1/login-requests/${login.id}`, {headers: token})).status).toBe(403);
+  const listed = await (await app.request('/v1/access-tokens', {headers: b})).json() as {id: string; name: string; lastUsedAt: string | null; current: boolean}[];
+  expect(listed).toHaveLength(1); expect(listed[0]).toMatchObject({name: 'Laptop over SSH'}); expect(listed[0]!.lastUsedAt).not.toBeNull();
+  expect(await (await app.request('/v1/access-tokens', {headers: a})).json()).toEqual([]);
+  expect((await app.request(`/v1/access-tokens/${listed[0]!.id}`, {method: 'DELETE', headers: a})).status).toBe(404);
+  expect((await app.request(`/v1/access-tokens/${listed[0]!.id}`, {method: 'DELETE', headers: b})).status).toBe(200);
+  expect((await app.request('/v1/rooms', {headers: token})).status).toBe(401);
+  expect(listed[0]!.current).toBe(false);
+  // A token issued by hand, shown once, ends itself.
+  const manual = await (await app.request('/v1/access-tokens', post({name: 'Script', expiresInDays: 30}, b))).json() as {secret: string; token: {expiresAt: string}};
+  expect(manual.token.expiresAt).not.toBeNull();
+  const scripted = {authorization: 'Bearer ' + manual.secret};
+  expect((await app.request('/v1/rooms', {headers: scripted})).status).toBe(200);
+  expect((await app.request('/v1/access-tokens/current', {method: 'DELETE', headers: scripted})).status).toBe(200);
+  expect((await app.request('/v1/rooms', {headers: scripted})).status).toBe(401);
+  // A rejected or expired request never yields a token.
+  const other = randomBytes(32).toString('hex');
+  const rejected = await (await app.request('/v1/login-requests', post({name: 'Unknown', secretHash: createHash('sha256').update(other).digest('hex')}, json))).json() as {id: string};
+  expect((await app.request(`/v1/login-requests/${rejected.id}/reject`, post({}, b))).status).toBe(200);
+  expect(await (await app.request('/v1/login-requests/poll', post({id: rejected.id}, {authorization: 'Bearer ' + other, ...json}))).json()).toEqual({status: 'rejected'});
+});

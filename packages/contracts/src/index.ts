@@ -14,3 +14,4 @@ export * from './decision-records.js';
 export * from './approvals.js';
 export * from './step-approvals.js';
 export * from './notifications.js';
+export * from './access.js';

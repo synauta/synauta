@@ -17,6 +17,7 @@ import type { RoomStore } from './store.js';
 import { registerRooms } from './routes.js';
 import { registerTasks } from './task-routes.js';
 import { registerWork } from './work-routes.js';
+import { registerAccess } from './access-routes.js';
 import { DomainError } from './errors.js';
 import { BrowserAuth, RateLimit } from './browser-auth.js';
 import { registerAttachments } from './attachment-routes.js';
@@ -65,6 +66,9 @@ export function createApp({contitext, notificationFactory, ownerToken, ready, st
     const denied = auth.authorize(c.req.raw, browserAuth ? store?.ownerId : undefined);
     if (!(denied ? unauthorizedLimit : apiLimit).allow()) { c.header('Retry-After', '60'); return c.json({error: 'rate_limited'}, 429); }
     if (denied) return c.json({error: denied === 401 ? 'unauthorized' : 'forbidden'}, denied);
+    // Later middleware may replace the request object; keep which CLI token (if any) was used.
+    const tokenId = auth.tokenId(c.req.raw);
+    if (tokenId) (c as unknown as {set(key: string, value: string): void}).set('accessTokenId', tokenId);
     await next();
   });
   const smallBody = bodyLimit({maxSize: 65536, onError: c => c.json({error: 'request_too_large'}, 413)});
@@ -94,7 +98,7 @@ export function createApp({contitext, notificationFactory, ownerToken, ready, st
   if (runners) registerPairings(app, new PairingStore(runners));
   if (store && contitext) registerContitext(app, store, contitext);
   if (!store && contitext) registerContitextCallback(app, contitext);
-  if (store) { registerGovernance(app, new GovernanceStore(store),notificationFactory); registerRooms(app, store); registerTasks(app, store); registerWork(app, store); }
+  if (store) { registerGovernance(app, new GovernanceStore(store),notificationFactory); registerRooms(app, store); registerTasks(app, store); registerWork(app, store); registerAccess(app, store); }
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {
     app.use('/assets/*', serveStatic({root: webRoot}));

@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { OpenAPIHono } from '@hono/zod-openapi';
-import { PairingClaim, PairingPoll, DeviceRequestCreate } from '@synauta/contracts';
+import { PairingClaim, PairingPoll, DeviceRequestCreate, LoginPoll, LoginRequestCreate } from '@synauta/contracts';
+import { createLoginRequest, pollLoginRequest, tokenOwner } from './access.js';
 import { createDeviceRequest, pollDeviceRequest } from './device-requests.js';
 import { ContitextIntegration, CONTITEXT_DEFAULT_API } from './contitext.js';
 import { createApp, type AppDependencies } from './app.js';
@@ -19,6 +20,8 @@ import { NotificationStore } from './notification-store.js';
 import { DomainError } from './errors.js';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+/** A CLI access token (v0.4), as opposed to the owner key or a connection credential. */
+const ACCESS_BEARER = /^Bearer syn_[A-Za-z0-9_-]{43}$/;
 const credential = (request: Request) => request.headers.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
 async function pairingBody(request: Request): Promise<unknown> {
   const reader = request.clone().body?.getReader();
@@ -74,6 +77,19 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
     c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
     try {
       let ownerId: string | undefined;
+      if (c.req.method === 'POST' && (c.req.path === '/v1/login-requests' || c.req.path === '/v1/login-requests/poll')) {
+        // A CLI asking to sign in belongs to no workspace until an owner approves it.
+        if (!pairingRate.allow()) throw new DomainError('rate_limited', 429);
+        if (c.req.header('origin') && c.req.header('origin') !== origin) throw new DomainError('forbidden', 403);
+        const body = await pairingBody(c.req.raw);
+        if (c.req.path === '/v1/login-requests') {
+          const input = LoginRequestCreate.safeParse(body); if (!input.success) throw new DomainError('invalid_request');
+          return c.json(await createLoginRequest(pool, input.data), 200);
+        }
+        const input = LoginPoll.safeParse(body), secret = credential(c.req.raw);
+        if (!input.success || !secret) throw new DomainError('unauthorized', 401);
+        return c.json(await pollLoginRequest(pool, input.data.id, secret), 200);
+      }
       if (c.req.method === 'POST' && (c.req.path === '/v1/device-requests' || c.req.path === '/v1/device-requests/poll')) {
         // A computer asking to connect belongs to no workspace until an owner approves it.
         if (!pairingRate.allow()) throw new DomainError('rate_limited', 429);
@@ -109,6 +125,16 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
         if (!token) throw new DomainError('unauthorized', 401);
         const matches = (await pool.query<{owner_id: string}>("SELECT owner_id FROM runners WHERE status='active' AND (credential_hash=$1 OR (previous_hash=$1 AND previous_until>now()))", [digest(token)])).rows;
         if (matches.length === 1) ownerId = matches[0]!.owner_id;
+      } else if (ACCESS_BEARER.test(c.req.header('authorization') ?? '')) {
+        // A CLI access token: checked against the database on every request.
+        if (!machineRate.allow()) throw new DomainError('rate_limited', 429);
+        const found = await tokenOwner(pool, c.req.header('authorization')!.slice(7));
+        if (!found) throw new DomainError('unauthorized', 401);
+        // Tokens and sign-in approvals are managed in a signed-in browser only; a token may end itself.
+        const selfRevoke = c.req.method === 'DELETE' && c.req.path === '/v1/access-tokens/current';
+        if (!selfRevoke && (c.req.path.startsWith('/v1/access-tokens') || /^\/v1\/login-requests\//.test(c.req.path))) throw new DomainError('browser_required', 403);
+        auth.grantToken(c.req.raw, found.ownerId, found.tokenId);
+        ownerId = found.ownerId;
       } else {
         if (auth.changed(c.req.raw)) throw new DomainError('session_changed', 409);
         const denied = auth.authorize(c.req.raw);
