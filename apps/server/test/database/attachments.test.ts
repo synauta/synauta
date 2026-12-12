@@ -62,6 +62,8 @@ it('reserves quota across concurrent uploads and releases it after a failed stre
   await expect(limited.upload(room.id, 'bad.txt', 20, stream(Buffer.alloc(21)))).rejects.toMatchObject({code: 'attachment_size_mismatch'});
   expect(await readdir(root)).toEqual([]);
   expect((await limited.upload(room.id, 'valid.txt', 100, stream(Buffer.alloc(100)))).size).toBe(100);
+  expect(await limited.usage()).toEqual({usedBytes: 100, limitBytes: 100, files: 1});
+  expect(new AttachmentService(pool, store.ownerId, new LocalAttachmentStorage(root)).quotaBytes).toBe(2 * 1024 * 1024 * 1024);
 });
 it('checks room limits again at message commit and detects changed bytes before download', async () => {
   const room = await store.createRoom({title: 'Limits'}); const file = await upload(room.id, 'large.txt', Buffer.alloc(2 * 1024 * 1024, 65));

@@ -337,6 +337,8 @@ export const workTurns = pgTable('work_turns', {
   taskId: uuid('task_id').notNull().unique().references(() => tasks.id), round: integer('round').notNull(), stage: text('stage').notNull(), role: text('role').notNull(),
   participantId: uuid('participant_id').notNull().references(() => roomParticipants.id), state: text('state').default('open').notNull(),
   result: jsonb('result'), reason: text('reason'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), finishedAt: timestamp('finished_at', {withTimezone: true}),
+  // What the previous step or the owner handed to this turn.
+  carry: text('carry').default('').notNull(),
 }, t => [index('work_turns_item').on(t.workItemId),
   // Only one turn of a work item runs at a time.
   uniqueIndex('work_turns_one_open').on(t.workItemId).where(sql`${t.state} = 'open'`),

@@ -5,7 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { RoomLimits, STAGE_RESULTS, TurnResult, WorkItemView, WorkLimits, WorkTurnView, WorkEventView, type WorkExtend, type WorkPending } from '@synauta/contracts';
+import { RoomLimits, STAGE_RESULTS, TurnResult, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -77,8 +77,11 @@ export class WorkStore {
 
   /** Validates a role holder: an enabled agent participant of this room. */
   private async participant(c: PoolClient, roomId: string, id: string) {
-    const row = (await c.query<Row>(`SELECT p.*,t.kind,t.enabled AS template_enabled FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE p.id=$1 AND p.room_id=$2`, [id, roomId])).rows[0];
+    const row = (await c.query<Row>(`SELECT p.*,t.kind,t.enabled AS template_enabled,r.features AS runner_features FROM room_participants p JOIN participant_templates t ON t.id=p.template_id
+      LEFT JOIN runners r ON 'runner:'||r.id::text=t.execution_target AND r.owner_id=t.owner_id WHERE p.id=$1 AND p.room_id=$2`, [id, roomId])).rows[0];
     if (!row || !row.enabled || !row.template_enabled || row.kind !== 'agent') throw new DomainError('work_role_unavailable', 409);
+    // Work item roles need a connector that can submit structured turn results (0.4 or later).
+    if (!(Array.isArray(row.runner_features) && row.runner_features.includes('dispatch'))) throw new DomainError('work_connector_update_required', 409);
     return row;
   }
 
@@ -129,7 +132,7 @@ export class WorkStore {
     const remaining = Math.max(60, Math.floor(limits.seconds - used.seconds));
     const taskLimits = RoomLimits.parse(task.work_limits);
     await c.query('UPDATE tasks SET work_limits=$2 WHERE id=$1', [task.id, JSON.stringify({...taskLimits, maxChainSeconds: Math.min(taskLimits.maxChainSeconds, remaining), maxRunSeconds: Math.min(taskLimits.maxRunSeconds, remaining)})]);
-    await c.query('INSERT INTO work_turns(work_item_id,task_id,round,stage,role,participant_id) VALUES ($1,$2,$3,$4,$5,$6)', [item.id, task.id, next.round, next.stage, next.role, next.participantId]);
+    await c.query('INSERT INTO work_turns(work_item_id,task_id,round,stage,role,participant_id,carry) VALUES ($1,$2,$3,$4,$5,$6,$7)', [item.id, task.id, next.round, next.stage, next.role, next.participantId, next.carry.slice(0, 8000)]);
     await this.set(c, item, {state: next.stage === 'finish' ? 'finishing' : 'queued', stage: next.stage, round: next.round, pending: null, next_turn: null});
     await this.event(c, item, 'turn_started', {stage: next.stage, role: next.role, round: next.round, participantId: next.participantId, taskId: task.id});
   }
@@ -155,6 +158,18 @@ export class WorkStore {
       participantId: next.participantId, messageIds: [...new Set([refs.briefMessageId, ...refs.messageIds, ...notes.map(n => n.messageId)])].slice(0, 8), attachmentIds: refs.attachmentIds};
   }
 
+  /** The full context of a work turn, for connectors that negotiated `dispatch`. */
+  async context(chainId: string): Promise<WorkTurnContextInput | undefined> {
+    const db = this.store.pool;
+    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i.acceptance,i.finish_instruction,i.playbook FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id
+      WHERE a.chain_id=$1 AND i.owner_id=$2`, [chainId, this.store.ownerId])).rows[0];
+    if (!turn) return undefined;
+    const notes = (await db.query<{note: string}>("SELECT detail->>'note' AS note FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 20", [turn.work_item_id])).rows.map(r => r.note.slice(0, 4000)).reverse();
+    const previous = (await db.query<Row>("SELECT stage,role,round,result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL AND id<>$2 ORDER BY created_at DESC LIMIT 24", [turn.work_item_id, turn.id])).rows.reverse()
+      .map(r => ({stage: r.stage, role: r.role, round: r.round, result: r.result}));
+    return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
+      allowedResults: STAGE_RESULTS[turn.stage as Stage], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: turn.carry});
+  }
   /** Records a turn result from the run event stream. One result per turn; a replay of the same result is accepted. */
   async recordResult(c: PoolClient, run: Row, result: TurnResultInput) {
     const turn = (await c.query<Row>(`SELECT w.*,i.state AS item_state FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id

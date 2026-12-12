@@ -23,7 +23,7 @@ import type { z } from 'zod';
 import type { Config } from './config.js';
 import {computerName} from './computer-name.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
@@ -75,6 +75,8 @@ export interface Executor {
     report?: (report:WorkReportInput)=>Promise<void>,
     consumeApproval?: (approvalId:string,payloadHash:string)=>Promise<boolean>,
     askOwner?: (request:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,
+    /** Sends a work turn's structured result; resolves to null when accepted, or the server's reason. */
+    submitResult?: (result:TurnResultInput)=>Promise<string|null>,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -223,7 +225,7 @@ export class RunnerClient {
     const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
     const concurrent={...modern,features:[...new Set([...modern.features,'concurrent-execution'])],capacity:{...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),connector:this.config.maximum??6,agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]}))}};
     // Negotiate only schema incompatibility. Never hide authentication or policy errors.
-    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('step-approvals')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='step-approvals')}]:[variant]).flatMap(variant=>{
+    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('dispatch')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='dispatch')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('step-approvals')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='step-approvals')}]:[variant]).flatMap(variant=>{
       if(!('features' in variant)||!Array.isArray(variant.features))return [variant];
       const withoutApproval={...variant,features:variant.features.filter(feature=>feature!=='action-approvals')};
       // A server older than this connector rejects features it does not know; retry without the newest ones.
@@ -411,6 +413,17 @@ export class RunnerClient {
             }
             return both.aborted?cancelled:{status:state.status,optionId:state.optionId};
           } catch {return cancelled;}
+        },
+        async result=>{
+          if(!work.features?.includes('dispatch')||!work.task?.work||controller.signal.aborted)return 'work_turn_unavailable';
+          let outcome:string|null=null;
+          // A rejected result consumes no event sequence, so the agent can correct it within the turn.
+          const next=eventQueue.then(async()=>{
+            try {apply(await this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'turn_result',result}},controller.signal));sequence++;}
+            catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){outcome=error.code??'turn_result_rejected';return;}throw error;}
+          });
+          eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));
+          await next;return outcome;
         },
       );
       finished=true;

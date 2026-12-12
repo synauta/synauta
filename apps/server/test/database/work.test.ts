@@ -21,7 +21,7 @@ async function setup(mode: 'collaborative' | 'human_only' = 'collaborative') {
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
   const second = await store.addParticipant(room.id, {modelId: d.id, handle: 'second', displayName: 'Second', position: 2});
-  for (const m of [a, b, d]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [a, b, d]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, d, maker, reviewer, second};
 }
 const brief = (makerId: string, reviewerId: string, extra: object = {}) => WorkItemCreate.parse({title: 'Plan a trip', brief: 'Draft a three-day travel plan for Lisbon.', acceptance: ['Fits a weekend'], makerId, reviewerIds: [reviewerId], ...extra});
@@ -181,7 +181,7 @@ it('does not count waiting for the owner or an offline agent as execution', asyn
   await pool.query("UPDATE runners SET last_heartbeat=now()-interval '10 minutes' WHERE id=$1", [a.executionTarget.slice(7)]);
   await store.work.note(item.id, 'Take your time.');
   expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_agent', used: {seconds: 0}});
-  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing'], instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
   await turn((await claim(a.executionTarget))!, {type: 'question', question: 'Which month?', options: []});
   const used = (await store.work.get(item.id)).item.used.seconds;
   await pool.query("UPDATE work_items SET updated_at=now()-interval '1 hour' WHERE id=$1", [item.id]);
@@ -195,4 +195,25 @@ it('lists items waiting for the owner first, across rooms', async () => {
   await turn((await claim(two.a.executionTarget))!, {type: 'question', question: 'Which dates?', options: []});
   expect((await store.work.list()).map(i => i.id)).toEqual([second.id, first.id]);
   expect((await store.work.list(one.room.id)).map(i => i.id)).toEqual([first.id]);
+});
+
+it('offers work roles only to connectors with dispatch, and gives them the full turn context', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing'], instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await expect(store.work.create(room.id, brief(maker.id, reviewer.id))).rejects.toMatchObject({code: 'work_connector_update_required'});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  await store.work.note(item.id, 'Prefer trains.');
+  await turn((await claim(a.executionTarget))!, ready);
+  const review = (await claim(b.executionTarget))!;
+  expect(review.task?.work).toMatchObject({itemId: item.id, stage: 'review', role: 'reviewer', allowedResults: ['verdict', 'blocked', 'question'], brief: 'Draft a three-day travel plan for Lisbon.', notes: ['Prefer trains.']});
+  expect(review.task?.work?.previous).toEqual([{stage: 'make', role: 'maker', round: 1, result: ready}]);
+  expect(review.task?.work?.carry).toContain('Plan drafted.');
+  // A connector without dispatch gets ordinary task context only, with no work fields.
+  await turn(review, approve);
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing'], instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await store.tasks.create(room.id, {request: {title: 'Plain task', instructions: 'Say hello.', expectedResult: 'A greeting', participantId: reviewer.id, messageIds: [], attachmentIds: []}}, randomUUID());
+  const plain = (await claim(b.executionTarget))!;
+  expect(plain.task).toBeTruthy(); expect(plain.task).not.toHaveProperty('work');
+  await expect(runners.event(b.executionTarget.slice(7), EventPost.parse({runId: plain.lease.runId, fencingToken: plain.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result: approve}}))).rejects.toMatchObject({code: 'feature_not_negotiated'});
 });

@@ -313,7 +313,7 @@ export class RunnerStore {
     ).rows[0];
     return {
       work: RunnerWork.parse({
-        ...((row.runner_features as string[]).length ? {features:row.runner_features,task:await this.store.tasks.workContext(String(row.chain_id),String(row.id))} : {}),
+        ...((row.runner_features as string[]).length ? {features:row.runner_features,task:await this.store.tasks.workContext(String(row.chain_id),String(row.id),row.runner_features as string[])} : {}),
         lease: {
           runId: claim.run.id,
           fencingToken: claim.fence,
@@ -372,6 +372,7 @@ export class RunnerStore {
         await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'work_status',$2)",[input.runId,JSON.stringify(report)]);
       }
       if (input.event.type === 'turn_result') {
+        if (!(row.runner_features as string[]).includes('dispatch')) throw new DomainError('feature_not_negotiated', 409);
         if (row.cancel_requested || row.status !== 'running') throw new DomainError('work_turn_closed', 409);
         await this.store.work.recordResult(client, row, input.event.result);
         await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'turn_result',$2)", [input.runId, JSON.stringify({type: input.event.result.type})]);

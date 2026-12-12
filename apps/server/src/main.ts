@@ -22,7 +22,10 @@ try {
   await applyMigrations(database);
   await databaseReady(database);
   const contitextSetting = process.env.CONTITEXT_API_URL?.trim();
-  const workspaces = createWorkspaces({pool, contitextApiUrl: contitextSetting === 'off' ? null : contitextSetting || undefined, notificationFactory:loadNotificationFactory(process.env.NOTIFICATION_CONFIG_FILE,config.publicOrigin), bootstrapOwner: await ensureOwner(pool), storage: new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'),
+  // WORKSPACE_STORAGE_LIMIT_MB caps each workspace's stored files (default 2048).
+  const storageLimit = Number(process.env.WORKSPACE_STORAGE_LIMIT_MB ?? 2048);
+  if (!Number.isInteger(storageLimit) || storageLimit < 1 || storageLimit > 10_000_000) throw new Error('WORKSPACE_STORAGE_LIMIT_MB must be a whole number of megabytes');
+  const workspaces = createWorkspaces({storageLimitBytes: storageLimit * 1024 * 1024, pool, contitextApiUrl: contitextSetting === 'off' ? null : contitextSetting || undefined, notificationFactory:loadNotificationFactory(process.env.NOTIFICATION_CONFIG_FILE,config.publicOrigin), bootstrapOwner: await ensureOwner(pool), storage: new LocalAttachmentStorage(process.env.ATTACHMENTS_DIR ?? '.local/attachments'),
     ownerToken: config.ownerToken, loginConfig, ready: async () => { if (!maintenance.ready()) throw new Error('maintenance_unavailable'); await databaseReady(database); }, publicOrigin: config.publicOrigin, webRoot: config.webRoot});
   await workspaces.restoreSessions();
   await workspaces.recover();

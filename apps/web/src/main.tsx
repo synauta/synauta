@@ -271,7 +271,7 @@ function App() {
       <div className="sidebar-bottom"><label className="check"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)}/> Show archived</label>
         <button className="sidebar-tool" onClick={()=>{setApprovalId(null);setPage('inbox');}}>Inbox{waiting>0&&<span className="count">{waiting}</span>}</button>
         <button className="sidebar-tool" onClick={()=>{setGovernanceTab('goals');setPage('governance');}}>Goals &amp; Council</button>
-        <AccountMenu name={me || 'Workspace owner'} signOut={() => void action(async () => { await api('/auth/logout', 'POST'); setSession(null); setCsrf(''); })} items={[
+        <AccountMenu name={me || 'Workspace owner'} status={storageStatus} signOut={() => void action(async () => { await api('/auth/logout', 'POST'); setSession(null); setCsrf(''); })} items={[
           {label:'Agents & connections',onSelect:()=>setPanel('models')},
           {label:'Governance rules',onSelect:()=>{setGovernanceTab('rules');setPage('governance');}},
           {label:'Contitext',onSelect:()=>setPanel('contitext')},
@@ -334,3 +334,10 @@ try { const destination=takeApprovalReturn(window.sessionStorage);if(destination
 createRoot(document.getElementById('root')!).render(<StrictMode><App/></StrictMode>);
 
 void retireBrowserFeatures();
+
+/** "Storage: 1.2 GB of 2 GB used" for the account menu. */
+async function storageStatus() {
+  const usage = await api<{usedBytes: number; limitBytes: number; files: number}>('/v1/storage');
+  const size = (n: number) => n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(n >= 10 * 1024 ** 3 ? 0 : 1)} GB` : n >= 1024 ** 2 ? `${Math.round(n / 1024 ** 2)} MB` : `${Math.ceil(n / 1024)} KB`;
+  return `Storage: ${size(usage.usedBytes)} of ${size(usage.limitBytes)} used`;
+}

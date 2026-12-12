@@ -40,6 +40,8 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
   pool: Pool; bootstrapOwner: string; storage: AttachmentStorage;
   /** Contitext API base; null turns the optional integration off. */
   contitextApiUrl?: string | null | undefined;
+  /** Stored files per workspace, uploads and agent files together. Default 2 GB. */
+  storageLimitBytes?: number | undefined;
 }) {
   const {pool, bootstrapOwner, storage} = input;
   const origin = input.publicOrigin ?? 'http://localhost';
@@ -54,7 +56,7 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
   function context(ownerId: string) {
     let found = contexts.get(ownerId);
     if (!found) {
-      const store = new RoomStore(pool, ownerId), attachments = new AttachmentService(pool, ownerId, storage);
+      const store = new RoomStore(pool, ownerId), attachments = new AttachmentService(pool, ownerId, storage, input.storageLimitBytes);
       store.contitextDefaults = Boolean(contitext);
       // Active spaces remain resident so upload locks, SSE limits and transient
       // drafts cannot be reset by cache eviction. Enrollment is operator-bounded.

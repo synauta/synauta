@@ -19,6 +19,12 @@
   and a reviewer (or one or two reviewers) by a built-in playbook, with plan
   and final gates, structured turn results, round, turn, time and cost limits,
   and owner decisions, notes, extend, pause and reassign. API only for now.
+- Connectors (0.4) end work item turns with `submit_turn_result` and receive
+  the full work item context; 0.3 connectors keep working but cannot hold a
+  work item role. Images and embedded files in an agent's reply become room
+  attachments. Each workspace's stored files are capped by
+  `WORKSPACE_STORAGE_LIMIT_MB` (default 2 GB, was 1 GB) and the total is shown
+  in the account menu.
 - Rooms open at their latest messages; earlier messages load as you scroll up,
   so long rooms open quickly.
 - Setup always asks for the agents' working folder and never defaults to the
