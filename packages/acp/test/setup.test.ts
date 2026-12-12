@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import {afterEach,beforeEach,expect,it} from 'vitest';
-import {mkdtemp,rm,symlink,chmod,readFile,writeFile,stat} from 'node:fs/promises';
+import {mkdtemp,mkdir,rm,symlink,chmod,readFile,writeFile,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {startSetup,loadSetup,claimSetup,pollSetup,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
+import {startSetup,loadSetup,claimSetup,pollSetup,chooseWorkingFolder,existingConnections,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
 let root:string;
 beforeEach(async()=>{root=await mkdtemp(join(tmpdir(),'synauta-setup-'));});
 afterEach(async()=>{await rm(root,{recursive:true,force:true});});
@@ -42,6 +42,15 @@ it('picks by number, adds custom programs, and keeps names unique',async()=>{
   const selected=await chooseAgents(ask,'jsw-mbp16',root,detected(root),findExecutable);
   expect(selected.map(a=>a.name)).toEqual(['jsw-mbp16-hermes','jsw-mbp16-my-agent','jsw-mbp16-my-agent-2']);
   expect(selected[1]).toMatchObject({kind:'custom',config:{command:program,args:['--acp'],cwd:root}});
+});
+it('asks for the working folder and never defaults to the home folder',async()=>{
+  const asked:string[]=[];
+  const ask=(answers:string[])=>async(question:string,fallback='')=>{asked.push(question+'|'+fallback);return answers.shift() ?? fallback;};
+  expect(await chooseWorkingFolder(ask([]),root,'/home/someone')).toBe(root);
+  expect(asked.at(-1)).toBe('Working folder for these agents|'+root);
+  await expect(chooseWorkingFolder(ask([]),root,root)).rejects.toThrow('existing working folder');
+  expect(asked.at(-1)).toContain('not your home folder)|');
+  expect(await chooseWorkingFolder(ask(['',join(root,'missing'),root]),root,root)).toBe(root);
 });
 it('rejects numbers outside the list and requires an installed custom program',async()=>{
   await expect(chooseAgents(answers({'Connect which':'4'}),'m',root,detected(root))).rejects.toThrow('1 to 3');
@@ -106,6 +115,28 @@ it('asks to connect without a code, sends no credential, and polls the request',
   expect(calls[1]).toMatchObject({url:'https://example.invalid/v1/device-requests/poll',auth:'Bearer '+token});
 });
 
+it('adds agents to an existing connection after approval and keeps its other agents',async()=>{
+  const dir=join(root,'conn');await mkdir(dir,{mode:0o700});const old=randomUUID();
+  await writeFile(join(dir,'credential'),'e'.repeat(64)+'\n',{mode:0o600});
+  await writeFile(join(dir,'connection.json'),JSON.stringify({server:'https://example.invalid',credentialFile:'credential',stateDirectory:'state',instances:[{id:old}]}),{mode:0o600});
+  await writeFile(join(dir,'acp.json'),JSON.stringify({connectionFile:'connection.json',approvals:'synauta',agents:[{instanceId:old,command:process.execPath,args:[],cwd:root}]}),{mode:0o600});
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
+  expect(await existingConnections(root,'https://other.invalid')).toEqual([]);
+  const added=agents(),id=randomUUID(),registered=randomUUID();let polls=0;const auth:string[]=[];
+  const server:typeof fetch=async(input,init)=>{
+    auth.push(new Headers(init?.headers).get('authorization') ?? '');
+    if(String(input).endsWith('/v1/runners/agent-requests'))return Response.json({id,expiresAt:new Date().toISOString(),fingerprint:'AAAA-BBBB-CCCC-DDDD'});
+    return Response.json(++polls<2?{status:'waiting',runnerId:null,registrations:[]}:{status:'approved',runnerId:randomUUID(),registrations:[{localId:added[0]!.config.instanceId,name:added[0]!.name,kind:added[0]!.kind,id:registered}]});
+  };
+  let shown='';
+  expect(await extendConnection(join(dir,'acp.json'),added,claim=>{shown=claim.url;},undefined,server)).toBe(join(dir,'acp.json'));
+  expect(shown).toBe(`https://example.invalid/#device=${id}`);expect(auth.every(a=>a==='Bearer '+'e'.repeat(64))).toBe(true);
+  const acp=JSON.parse(await readFile(join(dir,'acp.json'),'utf8'));
+  expect(acp.approvals).toBe('synauta');expect(acp.agents.map((a:{instanceId:string})=>a.instanceId)).toEqual([old,registered]);
+  expect(JSON.parse(await readFile(join(dir,'connection.json'),'utf8')).instances).toEqual([{id:old},{id:registered}]);
+  expect((await stat(join(dir,'acp.json'))).mode & 0o077).toBe(0);
+});
+
 it.each(['SIGTERM','SIGHUP'] as const)('cleans up detached ACP children on %s during a setup check',async signal=>{
   const events=join(root,'events.jsonl'), config=join(root,'acp.json'), id=randomUUID();
   await writeFile(join(root,'credential'),'a'.repeat(64),{mode:0o600});
@@ -125,7 +156,7 @@ it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on
   const child=spawn(process.execPath,['--input-type=module','-e',`import {setupAcp} from ${JSON.stringify(moduleUrl)}; process.stdin.isTTY=true;process.stdout.isTTY=true;try{await setupAcp({server:'https://example.invalid',code:'ABCD-1234-EF56'});}catch{process.exitCode=1;}`],{stdio:['pipe','pipe','pipe']});
   let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
   try{
-    await expect.poll(()=>output.includes('Connect which?'),{timeout:5000}).toBe(true);
+    await expect.poll(()=>output.includes('Working folder'),{timeout:5000}).toBe(true);
     const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));child.kill(signal);await exited;
     expect(child.exitCode).toBe(1);
   }finally{child.kill('SIGKILL');}

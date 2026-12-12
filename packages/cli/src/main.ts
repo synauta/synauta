@@ -76,8 +76,10 @@ async function main() {
     const file = await setupAcp({...device ? {device:true} : {},...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
     // A background service survives closing the terminal and restarting the
     // computer. Steps an agent asks to approve in a terminal need the foreground.
-    const {serviceSupported,installService,retireReplacedServices} = await import('./upgrade.js');
+    const {serviceSupported,installService,retireReplacedServices,restartService} = await import('./upgrade.js');
     const unsupported = values.foreground ? null : serviceSupported();
+    // Agents added to an existing connection start when its service restarts.
+    if (!values.foreground && !unsupported && await restartService(file)) { console.info('Done. The connection restarted in the background with the added agents.'); return; }
     if (!values.foreground && !unsupported) {
       await installService(file, true, true);
       await retireReplacedServices(file);

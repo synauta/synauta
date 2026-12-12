@@ -162,3 +162,5 @@
 .sidebar .owner{margin-top:.4rem;padding:.6rem .25rem}
 /* The checkbox sits beside its sentence, not above it (settings-form labels stack by default). */
 .settings-form label.pairing-confirm{flex-direction:row;font-weight:500}
+.earlier-note{text-align:center;color:var(--muted);font-size:.8125rem;margin:.5rem 0 1rem}
+.offline-note{margin:0;padding:.6rem .8rem;border-radius:8px;background:#fff6e5;color:#7a4b00;font-size:.875rem}

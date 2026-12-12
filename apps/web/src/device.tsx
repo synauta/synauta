@@ -35,8 +35,7 @@ export function DeviceApproval({id, done}: {id: string; done: () => Promise<void
   if (!request) return <div className="settings-form pairing-flow">{error ? <p className="error" role="alert">{error === 'device request not found' ? 'This connection request was not found. It may belong to another account. Run the connect command again.' : error}</p> : <p role="status">Loading…</p>}</div>;
   return <div className="settings-form pairing-flow">
     {request.status === 'waiting' && <>
-      <p>A computer asks to connect these agents to your Synauta:</p>
-      <p>Computer: <strong>{request.deviceName}</strong></p>
+      {request.connectionId ? <p>Your connected computer <strong>{request.deviceName}</strong> asks to add these agents:</p> : <><p>A computer asks to connect these agents to your Synauta:</p><p>Computer: <strong>{request.deviceName}</strong></p></>}
       <ul>{request.agents.map(agent => <li key={agent.localId}>{agent.name} · {KIND[agent.kind]}</li>)}</ul>
       <p>Compare this fingerprint with the one in that computer's terminal:</p><p className="pairing-fingerprint mono">{request.fingerprint}</p>
       <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>I ran the connect command on this computer, and the fingerprint matches its terminal.</label>
@@ -47,7 +46,7 @@ export function DeviceApproval({id, done}: {id: string; done: () => Promise<void
       </div>
     </>}
     {request.status === 'approved' && <>
-      <p><strong>{request.deviceName}</strong> is connected. The terminal finishes by starting the connection in the background; it keeps running after you close the terminal or restart.</p>
+      <p>{request.connectionId ? <>The agents were added to <strong>{request.deviceName}</strong>. The terminal restarts its connection to start them.</> : <><strong>{request.deviceName}</strong> is connected. The terminal finishes by starting the connection in the background; it keeps running after you close the terminal or restart.</>}</p>
       <ul>{request.agents.map(agent => { const model = models.find(m => m.name === agent.name); return <li key={agent.localId}>{agent.name}: <strong>{model?.available ? 'Connected' : 'Starting…'}</strong></li>; })}</ul>
       <p>Add these agents to a room and mention one to check that it replies.</p>
       <button className="primary" disabled={busy} onClick={() => void action(done)}>Open agents &amp; connections</button>

@@ -75,7 +75,7 @@ export class PairingStore {
   private deviceView(row: Row) {
     const expired = row.status === 'waiting' && (row.expires_at as Date).getTime() <= Date.now();
     return DeviceRequestView.parse({id: row.id, status: expired ? 'expired' : row.status, expiresAt: (row.expires_at as Date).toISOString(), deviceName: row.device_name,
-      agents: row.agents, fingerprint: fingerprint(String(row.credential_hash)), pairingId: row.status === 'approved' ? row.id : null});
+      agents: row.agents, fingerprint: fingerprint(String(row.credential_hash)), pairingId: row.status === 'approved' && !row.runner_id ? row.id : null, connectionId: row.runner_id ?? null});
   }
   async getDevice(id: string) { return this.runners.transaction(async client => this.deviceView(await this.device(client, id))); }
   async approveDevice(id: string, expected: string) {
@@ -85,6 +85,18 @@ export class PairingStore {
       if (current.fingerprint !== expected) throw new DomainError('fingerprint_mismatch', 409);
       if (current.status === 'approved') return current;
       if (current.status !== 'waiting') throw new DomainError('device_request_not_pending', 409);
+      if (row.runner_id) {
+        // An existing connection adds agents: register them on it, nothing else changes.
+        const runner = (await client.query<{status: string}>('SELECT status FROM runners WHERE id=$1 AND owner_id=$2', [row.runner_id, this.store.ownerId])).rows[0];
+        if (runner?.status !== 'active') throw new DomainError('connection_not_active', 409);
+        const registrations = [];
+        for (const agent of PairingClaim.shape.agents.parse(row.agents)) {
+          const instance = (await client.query<{id: string}>("INSERT INTO participant_templates(owner_id,name,kind,adapter,execution_target,provider_ref,model) VALUES($1,$2,'agent','external-agent',$3,'external','user-owned') RETURNING id", [this.store.ownerId, agent.name, 'runner:' + row.runner_id])).rows[0]!;
+          registrations.push({...agent, id: instance.id});
+        }
+        await client.query("UPDATE device_requests SET status='approved',registrations=$2 WHERE id=$1", [id, JSON.stringify(registrations)]);
+        return this.deviceView({...row, status: 'approved'});
+      }
       // The pairing takes the request's id, so the computer's poll finds its registrations.
       await client.query("INSERT INTO agent_pairings(id,owner_id,code_hash,credential_hash,device_name,agents,status,expires_at) VALUES($1,$2,$3,$4,$5,$6,'review',$7)",
         [id, this.store.ownerId, digest(randomBytes(32).toString('hex')), row.credential_hash, row.device_name, JSON.stringify(row.agents), row.expires_at]);
@@ -92,6 +104,25 @@ export class PairingStore {
       await this.approveIn(client, id, expected);
       return this.deviceView({...row, status: 'approved', owner_id: this.store.ownerId});
     });
+  }
+  /** An active connection asks to add agents; the owner approves it like a new computer. */
+  async requestAgents(runnerId: string, agents: z.infer<typeof PairingClaim>['agents']) {
+    return this.runners.transaction(async client => {
+      await this.lock(client);
+      const runner = (await client.query<{name: string}>("SELECT name FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'", [runnerId, this.store.ownerId])).rows[0];
+      if (!runner) throw new DomainError('unauthorized', 401);
+      if (Number((await client.query("SELECT count(*) FROM device_requests WHERE runner_id=$1 AND status='waiting' AND expires_at>now()", [runnerId])).rows[0].count) >= 5) throw new DomainError('rate_limited', 429);
+      // The request has its own random fingerprint so the terminal and the browser can be compared.
+      const hash = digest(randomBytes(32).toString('hex'));
+      const row = (await client.query<Row>("INSERT INTO device_requests(credential_hash,device_name,agents,owner_id,runner_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes') RETURNING *", [hash, runner.name, JSON.stringify(agents), this.store.ownerId, runnerId])).rows[0]!;
+      return {id: String(row.id), expiresAt: (row.expires_at as Date).toISOString(), fingerprint: fingerprint(hash)};
+    });
+  }
+  async pollAgents(runnerId: string, id: string) {
+    const row = (await this.store.pool.query<Row>('SELECT * FROM device_requests WHERE id=$1 AND runner_id=$2 AND owner_id=$3', [id, runnerId, this.store.ownerId])).rows[0];
+    if (!row) throw new DomainError('device_request_not_found', 404);
+    const current = this.deviceView(row);
+    return PairingPolled.parse({status: current.status, runnerId: current.status === 'approved' ? runnerId : null, registrations: current.status === 'approved' ? row.registrations : []});
   }
   async rejectDevice(id: string) {
     return this.runners.transaction(async client => {

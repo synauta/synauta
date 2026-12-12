@@ -2,8 +2,8 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { basename, delimiter, isAbsolute, join, resolve } from 'node:path';
+import { access, lstat, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
@@ -90,6 +90,21 @@ async function customAgent(ask: Ask, machine: string, cwd: string, taken: string
   return {name,kind:'custom',config:{instanceId:randomUUID(),command,args,cwd:directory}};
 }
 /** Lists the agents found on this computer and lets the person pick by number. */
+/**
+ * The folder the agents work in. Asked every time; the current folder is the
+ * default unless it is the home directory, which is never chosen by default.
+ */
+export async function chooseWorkingFolder(ask: Ask, cwd: string, home = homedir()) {
+  const suggested = resolve(cwd) === resolve(home) ? '' : cwd;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const answer = (await ask(suggested ? 'Working folder for these agents' : 'Working folder for these agents (a project folder, not your home folder)', suggested)).trim();
+    if (!answer) { console.info('Enter a folder, for example ~/projects/my-project.'); continue; }
+    const directory = resolve(answer.startsWith('~/') ? join(home, answer.slice(2)) : answer);
+    try { if ((await lstat(directory)).isDirectory()) return directory; } catch { /* reported below */ }
+    console.info(`${directory} is not an existing folder.`);
+  }
+  throw new Error('Choose an existing working folder, then run setup again.');
+}
 export async function chooseAgents(ask: Ask, machine: string, cwd: string, detected: DetectedAgent[], find = findExecutable): Promise<SelectedAgent[]> {
   const ready = detected.filter(agent => agent.config);
   console.info('Agents on this computer:');
@@ -199,7 +214,17 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
       const code = options.device ? null : PairingCode.parse((options.code ?? await ask('Pairing code from Add agent in Synauta')).toUpperCase());
       const deviceName = computerName();
       console.info(`This computer: ${deviceName} (rename it later in Synauta)`);
-      const agents = await chooseAgents(ask,deviceName,process.cwd(),await detectAgents(process.cwd()));
+      const existing = (await existingConnections(join(userPaths().data,'connections'),server))[0];
+      const extend = existing ? (await ask(`This computer already connects to ${server} with ${existing.agents} ${existing.agents === 1 ? 'agent' : 'agents'}. Add the new agents to that connection instead of a second one? yes/no`,'yes')).toLowerCase() !== 'no' : false;
+      const folder = await chooseWorkingFolder(ask,process.cwd());
+      const agents = await chooseAgents(ask,deviceName,folder,await detectAgents(folder));
+      if (existing && extend) {
+        for (const agent of agents) console.info(`  ${agent.name}  ${LABEL[agent.kind]} · ${agent.config.command} · working in ${agent.config.cwd}`);
+        const file = await extendConnection(existing.file,agents,claim => console.info(`Open this link in a browser where you are signed in to Synauta, and approve adding these agents:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. The link works for ten minutes.`),cancelled.signal,fetcher);
+        prompting=false;terminal.close();
+        await checkSetup(file);
+        return file;
+      }
       console.info('Connecting:');
       for (const agent of agents) console.info(`  ${agent.name}  ${LABEL[agent.kind]} · ${agent.config.command} · working in ${agent.config.cwd}`);
       console.info('They run with their own tools, permissions, accounts and billing. Synauta stores only its own connection credential. Rename agents later in Synauta.');
@@ -230,6 +255,50 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
   } finally {prompting=false;terminal.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop);}
 }
 
+/** Connections this installation already has with the server, newest first. */
+export async function existingConnections(root: string, origin: string) {
+  const found: {file: string; agents: number; modified: number}[] = [];
+  for (const name of await readdir(root).catch(() => [] as string[])) {
+    const file = join(root, name, 'acp.json');
+    try {
+      const config = loadAcpConfig(file);
+      if (config.connection.server === origin) found.push({file, agents: config.agents.length + (config.unavailable?.length ?? 0), modified: (await lstat(file)).mtimeMs});
+    } catch { /* Not a complete connection of this server. */ }
+  }
+  return found.sort((a, b) => b.modified - a.modified);
+}
+/**
+ * Adds agents to an existing connection. The connection asks with its own
+ * credential, the owner approves in the browser, and the new agents are appended
+ * to its local configuration. Restart its service to start them.
+ */
+export async function extendConnection(file: string, agents: SelectedAgent[], report: (claim: {url: string; fingerprint: string}) => void, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
+  const config = loadAcpConfig(file), server = config.connection.server;
+  const token = (await readPrivate(config.connection.credentialFile)).trim();
+  const ask = {agents: agents.map(a => ({localId: a.config.instanceId, name: a.name, kind: a.kind}))};
+  const created = DeviceRequestCreated.parse(await request(server, '/v1/runners/agent-requests', ask, token, fetcher));
+  report({url: server + '/#device=' + created.id, fingerprint: created.fingerprint});
+  const deadline = Date.now() + 10*60*1000;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) throw new Error('Cancelled. Nothing was added; run the command again when ready.');
+    const result = PairingPolled.parse(await request(server, '/v1/runners/agent-requests/poll', {id: created.id}, token, fetcher));
+    if (result.status === 'approved') {
+      const registrations = result.registrations;
+      if (registrations.length !== agents.length || ask.agents.some(a => !registrations.some(r => r.localId === a.localId && r.name === a.name && r.kind === a.kind))) throw new Error('Unexpected registrations from Synauta. Nothing was added.');
+      const raw = JSON.parse(await readPrivate(file)) as {connectionFile: string; agents: AgentConfig[]};
+      const connectionFile = resolve(dirname(file), raw.connectionFile);
+      const connection = JSON.parse(await readPrivate(connectionFile)) as {instances: {id: string}[]};
+      const added = agents.map(a => ({...a.config, instanceId: registrations.find(r => r.localId === a.config.instanceId)!.id}));
+      await savePrivate(connectionFile, JSON.stringify({...connection, instances: [...connection.instances, ...added.map(a => ({id: a.instanceId}))]}, null, 2)+'\n');
+      await savePrivate(file, JSON.stringify({...raw, agents: [...raw.agents, ...added]}, null, 2)+'\n');
+      loadAcpConfig(file);
+      return file;
+    }
+    if (result.status !== 'waiting') throw new Error(`Request ${result.status}. Nothing was added.`);
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  throw new Error('Approval wait expired. Nothing was added; run the command again.');
+}
 /** Change where an existing connection's approval requests go. Takes effect when it restarts. */
 export async function setApprovals(file: string, mode: 'synauta' | 'terminal') {
   const path = resolve(file);
