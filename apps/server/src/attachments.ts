@@ -22,7 +22,12 @@ export async function hydrateAttachments(db: Pool | PoolClient, messages: Messag
 export class AttachmentService {
   private active = 0;
   private downloads = 0;
-  constructor(private readonly pool: Pool, readonly ownerId: string, readonly storage: AttachmentStorage, private readonly quotaBytes = 1024 * 1024 * 1024) {}
+  constructor(private readonly pool: Pool, readonly ownerId: string, readonly storage: AttachmentStorage, readonly quotaBytes = 2 * 1024 * 1024 * 1024) {}
+  /** The workspace's stored files (uploads and agent files) against its limit. */
+  async usage() {
+    const row = (await this.pool.query<{bytes: string; count: string}>("SELECT COALESCE(sum(size),0)::text AS bytes,count(*)::text AS count FROM attachments WHERE owner_id=$1", [this.ownerId])).rows[0]!;
+    return {usedBytes: Number(row.bytes), limitBytes: this.quotaBytes, files: Number(row.count)};
+  }
   async upload(roomId: string, filename: string, size: number, body: ReadableStream<Uint8Array>, output?: {runId:string;uploadKey:string}) {
     if (this.active >= 2) throw new DomainError('upload_busy', 429);
     this.active++;

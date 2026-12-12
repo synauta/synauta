@@ -45,3 +45,14 @@ it.each([
     expect(Boolean(registrations.at(-1)?.capacity)).toBe(supported.includes('concurrent-execution'));
   }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+it('retries registration without dispatch on a server that does not know it',async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'synauta-feature-test-'));const file=join(directory,'credential');await writeFile(file,'a'.repeat(64),{mode:0o600});
+  try {
+    const calls:Record<string,unknown>[]=[];
+    const fetcher:typeof fetch=async(_input,init)=>{const body=JSON.parse(String(init?.body)) as {features?:string[]};calls.push(body);return body.features?.includes('dispatch')?new Response('{}',{status:400}):Response.json({runner:{id:randomUUID(),name:'Fixture',status:'active',online:true,lastHeartbeat:null,rotatedAt:new Date().toISOString()},instances:[],features:body.features});};
+    const executor:Executor={features:()=>['task-handoff','dispatch'],capabilities:()=>{throw new Error('No instances');},execute:async()=>{throw new Error('Must not execute');}};
+    const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:file,stateDirectory:directory,instances:[]},executor,fetcher);
+    await client.register();expect(calls).toHaveLength(2);expect(calls[0]?.features).toContain('dispatch');expect(calls[1]?.features).toEqual(['task-handoff','execution-timing']);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});

@@ -64,6 +64,15 @@ async function handle(message) {
       const attachment=context.messages.flatMap(m=>m.attachments).find(a=>a.filename==='proposal.md');
       if(!attachment)throw new Error('Missing handoff artifact');
       text(params.sessionId,'Reviewed the shared proposal attachment.');
+    } else if(requested.includes('fixture:submit')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      const tools=await session.client.listTools();await record({type:'tools',names:tools.tools.map(t=>t.name)});
+      if(tools.tools.some(t=>t.name==='submit_turn_result')) {
+        const wrong=await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'verdict',verdict:'approve',summary:'Wrong stage',findings:[],outputs:[]}}});
+        const right=await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'ready_for_review',summary:'Synthetic work done',checks:'Ran the fixture',outputs:[]}}});
+        await record({type:'submit',wrong:wrong.isError??false,wrongText:wrong.content?.[0]?.text,right:right.isError??false,mentionsWork:input.includes('Synthetic brief')});
+      }
+      text(params.sessionId,'Synthetic turn finished');
     } else if(requested.includes('fixture:handoff')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
       const tools=await session.client.listTools();await record({type:'tools',names:tools.tools.map(t=>t.name)});

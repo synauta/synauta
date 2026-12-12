@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID, createHash} from 'node:crypto';
 import {ActionApprovalRequest, canonicalActionJson, RunnerInstance, RoomLimits, type RemoteWork} from '@synauta/contracts';
-import {AcpExecutor} from '../dist/adapter.js';
+import {AcpExecutor, captureReplyContent} from '../dist/adapter.js';
 import {describeUnavailable, loadAcpConfig, type AcpConfig} from '../dist/config.js';
 import type {PermissionHandler} from '../src/permissions.js';
 import {serializePermissions} from '../src/permissions.js';
@@ -186,6 +186,18 @@ it('offers task handoff only for negotiated sessions and deduplicates the active
   const human=await executor.execute({...w,roomId:randomUUID(),collaborative:false},new AbortController().signal,async()=>{},noFiles);expect(human.handoffs).toEqual([]);
 });
 
+it('offers submit_turn_result only for dispatch work turns and explains a rejected result within the turn',async()=>{
+  await executor.execute(work('fixture:submit'),new AbortController().signal,async()=>{},noFiles);
+  expect((await events()).find(e=>e.type==='tools')?.names).not.toContain('submit_turn_result');
+  const w=work('fixture:submit');w.features=['task-handoff','dispatch'];
+  w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,work:{itemId:randomUUID(),turnId:randomUUID(),title:'Synthetic item',playbook:'make_and_review',stage:'make',role:'maker',round:1,allowedResults:['ready_for_review','blocked','question'],brief:'Synthetic brief',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:''}};
+  const submitted:unknown[]=[];
+  await executor.execute({...w,roomId:randomUUID()},new AbortController().signal,async()=>{},noFiles,async()=>{},async()=>false,undefined,async result=>{submitted.push(result);return null;});
+  expect(submitted).toEqual([{type:'ready_for_review',summary:'Synthetic work done',checks:'Ran the fixture',outputs:[]}]);
+  expect((await events()).filter(e=>e.type==='submit').at(-1)).toMatchObject({wrong:true,right:false,mentionsWork:true});
+  expect(String((await events()).filter(e=>e.type==='submit').at(-1)?.wrongText)).toContain('result_not_allowed_for_stage');
+});
+
 it('reports a permission wait without granting permission or exposing request arguments',async()=>{
  const reports:unknown[]=[];const w={...work('fixture:permission'),features:['work-status' as const]};
  const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);});
@@ -329,4 +341,15 @@ it('the ready message names where approvals go and never asks a background servi
     expect(readyMessage(undefined, true)).toContain('Keep this terminal open');
     expect(readyMessage('terminal', false)).toContain('declined. To answer them in Synauta instead: synauta acp approvals synauta');
     for (const approvals of ['synauta', 'terminal', undefined] as const) expect(readyMessage(approvals, false)).not.toContain('terminal open');
+});
+
+it('keeps reply images and embedded files as attachments, and never reads a linked local file',()=>{
+  const png=Buffer.from('89504e470d0a1a0a','hex').toString('base64');
+  const turn={capture:[] as {filename:string;bytes:Buffer}[]};
+  captureReplyContent(turn,{type:'image',data:png,mimeType:'image/png'});
+  captureReplyContent(turn,{type:'resource',resource:{uri:'file:///Users/someone/report.md',text:'# Report'}});
+  captureReplyContent(turn,{type:'resource_link',uri:'file:///etc/hosts',name:'hosts'});
+  captureReplyContent(turn,{type:'image',data:png,mimeType:'image/svg+xml'});
+  expect(turn.capture.map(f=>[f.filename,f.bytes.toString('base64')])).toEqual([['reply-image-1.png',png],['report.md',Buffer.from('# Report').toString('base64')]]);
+  const off={};captureReplyContent(off,{type:'image',data:png,mimeType:'image/png'});expect(off).toEqual({});
 });

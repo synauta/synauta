@@ -61,6 +61,18 @@ export const TurnResult = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([])}),
 ]);
 /** Which results a turn may return at each stage. */
+/** What a connector that negotiated `dispatch` receives with a work item turn, in full. */
+export const WorkTurnContext = z.strictObject({
+  itemId: EntityId, turnId: EntityId, title: z.string().max(200), playbook: z.string().max(40),
+  stage: WorkStage, role: WorkRole, round: z.number().int().min(1).max(100),
+  allowedResults: z.array(z.string().max(40)).max(5),
+  brief: z.string().max(20000), acceptance: z.array(z.string().max(500)).max(20), finishInstruction: z.string().max(2000).nullable(),
+  notes: z.array(z.string().max(4000)).max(20),
+  previous: z.array(z.strictObject({stage: WorkStage, role: WorkRole, round: z.number().int(), result: z.lazy(() => TurnResult)})).max(24),
+  carry: z.string().max(8000),
+});
+export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
+export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;
 export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof TurnResult>['type'][]> = {
   plan: ['plan', 'blocked', 'question'],
   make: ['ready_for_review', 'blocked', 'question'],
