@@ -409,13 +409,16 @@ export class RoomStore {
       return run;
     });
   }
-  async claim(leaseSeconds = 30, remote?: {runnerId: string; requestId: string}): Promise<ClaimedRun | null> {
+  async claim(leaseSeconds = 30, remote?: {runnerId: string; requestId: string; recover?: boolean}): Promise<ClaimedRun | null> {
     if (!remote) return null;
     return this.transaction(async client => {
       if (remote) {
         await admissionLock(client,this.ownerId);
         const prior = (await client.query<Row>('SELECT * FROM runs WHERE runner_id=$1 AND claim_request_id=$2', [remote.runnerId, remote.requestId])).rows[0];
         if (prior) return prior.status === 'running' && (prior.lease_expires_at as Date).getTime()>Date.now() ? this.claimed(client, prior) : null;
+        // A connector recovering an interrupted claim learns whether that claim got a run;
+        // it must not be handed work queued since, which it would only fail.
+        if (remote.recover) return null;
 
       }
       const visited=new Set<string>();

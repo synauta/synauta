@@ -95,6 +95,8 @@ export const Claim = z.strictObject({
   runnerId: EntityId,
   requestId: EntityId,
   waitSeconds: z.number().int().min(0).max(25).default(0),
+  /** Only return a run this request already claimed; never claim new work. Servers with `dispatch`. */
+  recover: z.literal(true).optional(),
 });
 export const TranscriptContext = z.strictObject({
   participants: z.array(z.string()).optional(),

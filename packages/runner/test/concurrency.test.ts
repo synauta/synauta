@@ -48,11 +48,23 @@ it('recovers uncertain executing journals without replay, and settles only work 
   await writeFile(join(root,`run-${key}.json`),JSON.stringify({phase:'claiming',requestId:key}),{mode:0o600});
   const executor:Executor={capabilities:()=>caps,execute:async()=>{throw new Error('Must never execute during recovery');}};
   const fetcher:typeof fetch=async(url,init)=>{
-    if(String(url).endsWith('/claim')){expect(JSON.parse(String(init?.body)).requestId).toBe(key);return Response.json({work:neverStarted,cancellations:[]});}
+    if(String(url).endsWith('/claim')){const body=JSON.parse(String(init?.body));expect(body.requestId).toBe(key);expect(body).not.toHaveProperty('recover');return Response.json({work:neverStarted,cancellations:[]});}
     if(String(url).endsWith('/complete')){sent.push(JSON.parse(String(init?.body)));return Response.json({});}
     throw new Error('Unexpected request');
   };
   await new RunnerClient(config,executor,fetcher).recover();expect(sent.find(c=>c.runId===uncertain.lease.runId)).toMatchObject({quiescent:false,errorCode:'runner_restarted'});expect(sent.find(c=>c.runId===neverStarted.lease.runId)).toMatchObject({quiescent:true,errorCode:'runner_restarted'});
+}));
+
+it('asks a dispatch server only for the run an interrupted claim already got',async()=>fixture(async(root,config)=>{
+  const key=randomUUID(),bodies:Record<string,unknown>[]=[];
+  await writeFile(join(root,`run-${key}.json`),JSON.stringify({phase:'claiming',requestId:key}),{mode:0o600});
+  const executor:Executor={capabilities:()=>caps,execute:async()=>{throw new Error('Must never execute during recovery');}};
+  const fetcher:typeof fetch=async(url,init)=>{
+    if(String(url).endsWith('/claim')){bodies.push(JSON.parse(String(init?.body)));return Response.json({work:null,cancellations:[]});}
+    throw new Error('Unexpected request');
+  };
+  const client=new RunnerClient(config,executor,fetcher);(client as unknown as {recoversClaims:boolean}).recoversClaims=true;
+  await client.recover();expect(bodies).toEqual([expect.objectContaining({requestId:key,recover:true})]);expect((await readdir(root)).filter(f=>/^run-.*\.json$/.test(f))).toHaveLength(0);
 }));
 
 it('continues other rooms while one result awaits acknowledgement in the background',async()=>fixture(async(root,config)=>{

@@ -118,6 +118,16 @@ describe('runner protocol persisted ownership and replay protection', () => {
     ).toHaveLength(1);
     expect((await runners.claim(runner.runner.id, requestId)).work).toBeNull();
   });
+  it('recovers an interrupted claim without being handed work queued since', async () => {
+    const { runner } = await setup();
+    // A claim journalled before a crash that never got a run must not take the queued one.
+    expect((await runners.claim(runner.runner.id, randomUUID(), true)).work).toBeNull();
+    const requestId = randomUUID();
+    const work = (await runners.claim(runner.runner.id, requestId)).work!;
+    expect(work).not.toBeNull();
+    // A claim that did get a run recovers that run.
+    expect((await runners.claim(runner.runner.id, requestId, true)).work!.lease.runId).toBe(work.lease.runId);
+  });
   it('deduplicates deltas, refuses event gaps and delivers Stop through heartbeats', async () => {
     const { runner, room } = await setup();
     const work = (await runners.claim(runner.runner.id, randomUUID())).work!;
