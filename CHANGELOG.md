@@ -19,6 +19,10 @@
   and a reviewer (or one or two reviewers) by a built-in playbook, with plan
   and final gates, structured turn results, round, turn, time and cost limits,
   and owner decisions, notes, extend, pause and reassign. API only for now.
+- Web: a **Work** panel in each room (New work, list, detail with the turn
+  timeline, gates, notes, pause, extend, reassign and stop), a workspace
+  **Work** page with items waiting for you first, and work items in the Inbox
+  and its count.
 - Connectors (0.4) end work item turns with `submit_turn_result` and receive
   the full work item context; 0.3 connectors keep working but cannot hold a
   work item role. Images and embedded files in an agent's reply become room

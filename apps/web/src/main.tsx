@@ -7,6 +7,7 @@ import { Markdown } from './markdown.js';
 import { ContitextBanner, ContitextRoomSettings, ContitextSettings } from './contitext.js';
 import { AccountMenu } from './account-menu.js';
 import { InboxPanel, useInboxCount } from './inbox.js';
+import { RoomWork, WorkPage } from './work.js';
 import { roomFeed } from './room-feed.js';
 import { TaskDiscussion } from './task-discussion.js';
 import { roomEntries } from './room-entries.js';
@@ -31,7 +32,7 @@ import type { Session } from './auth.js';
 import './style.css';
 
 type RoomState = {stepApprovals?:StepApproval[];workStatus?:WorkStatus[];room: Room; participants: RoomParticipant[]; runs: Run[]; chains: Chain[]; tasks?: Pick<Task,'id'|'title'|'participantId'|'triggerMessageId'|'state'|'reason'|'dueAt'|'startBy'|'scheduleId'>[]};
-type Panel = 'about' | 'contitext' | 'tasks' | 'room' | 'settings' | 'models' | 'participant' | 'pairing' | 'device' | null;
+type Panel = 'about' | 'contitext' | 'tasks' | 'work' | 'room' | 'settings' | 'models' | 'participant' | 'pairing' | 'device' | null;
 const time = (date: string) => new Date(date).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
 const label = (value: string) => ({agent_offline:'Agent is offline; others in the room can reply first',council_connector_upgrade_required:'Council needs a connector with governance support',governance_tightened:'Stopped because governance became more restrictive',connector_draining:'Connector is finishing current work before an upgrade',waiting_for_fair_turn:'Waiting for this room’s turn',waiting_for_repository:'Waiting for repository',waiting_for_agent:'Waiting for agent capacity',waiting_for_connector:'Waiting for connection capacity',waiting_for_room:'Waiting for an unresolved run in this room',repository_mapping_required:'Waiting for a local repository mapping',repository_binding_required:'Repository binding needs owner configuration',runner_restarted:'Connector restarted — previous execution was not replayed',run_timeout:'Execution time limit reached',chain_duration_limit:'Workflow execution budget exhausted',task_family_duration_limit:'Workflow execution budget exhausted',runner_upgrade_required:'Connector upgrade required — run synauta runner upgrade on the agent computer',owner_stopped:'Stopped by owner',runner_stopped:'Connector stopped',connection_lost:'Connection lost — check the agent before retrying',runner_cancelled:'Connector cancelled without a specific reason',lease_expired:'Connection lease expired — outcome uncertain'}[value] ?? value.replaceAll('_', ' '));
 // Small inline icons keep each room on one line.
@@ -52,7 +53,7 @@ function notificationRoom(hash: string) { const match = /^#room=([a-f0-9-]{36})$
 function App() {
   const [digestId,setDigestId]=useState<string|null>(()=>/^#digest=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1]??null);
   const [approvalId,setApprovalId]=useState<string|null>(()=>/^#approval=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1]??null);
-  const [page,setPage]=useState<null|'inbox'|'governance'>(()=>/^#approval=[a-f0-9-]{36}$/.test(window.location.hash)?'inbox':/^#digest=[a-f0-9-]{36}$/.test(window.location.hash)?'governance':null);
+  const [page,setPage]=useState<null|'inbox'|'governance'|'work'>(()=>/^#approval=[a-f0-9-]{36}$/.test(window.location.hash)?'inbox':/^#digest=[a-f0-9-]{36}$/.test(window.location.hash)?'governance':null);
   const [governanceTab,setGovernanceTab]=useState<'goals'|'council'|'digest'|'rules'>(()=>/^#digest=/.test(window.location.hash)?'digest':'goals');
 
   const [session, setSession] = useState<Session | null>(null);
@@ -257,7 +258,7 @@ function App() {
   const filtered = rooms.filter(item => (showArchived || item.status === 'active') && item.title.toLowerCase().includes(search.toLowerCase()));
   const leavePage=()=>{setPage(null);setApprovalId(null);setDigestId(null);history.replaceState(null,'',selected?'#room='+selected:window.location.pathname);};
   const openRoomFromPage=(id:string)=>{setSelected(id);window.location.hash="room="+id;setPage(null);setApprovalId(null);setDigestId(null);};
-  const governance=page==='governance'?<GovernancePanel key={governanceTab} rooms={rooms} digestId={digestId} initialTab={governanceTab} close={leavePage} openRoom={openRoomFromPage}/>:page==='inbox'?<InboxPanel approvalId={approvalId} close={leavePage} openRoom={openRoomFromPage}/>:null;
+  const governance=page==='governance'?<GovernancePanel key={governanceTab} rooms={rooms} digestId={digestId} initialTab={governanceTab} close={leavePage} openRoom={openRoomFromPage}/>:page==='inbox'?<InboxPanel approvalId={approvalId} close={leavePage} openRoom={openRoomFromPage} openWork={()=>setPage('work')}/>:page==='work'?<WorkPage rooms={rooms} close={leavePage} openRoom={openRoomFromPage}/>:null;
   return <div className="workspace">
     <VersionNotices info={versions} hasDraft={Boolean(text || pending || uploading || busy || panel || Object.values(draftFiles).some(files=>files.length))}/>
     <aside className={`sidebar ${mobileRooms ? 'mobile-open' : ''}`}>
@@ -270,6 +271,7 @@ function App() {
       </div>; })}{!filtered.length && <p className="sidebar-empty">Your next conversation starts here.</p>}</nav>
       <div className="sidebar-bottom"><label className="check"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)}/> Show archived</label>
         <button className="sidebar-tool" onClick={()=>{setApprovalId(null);setPage('inbox');}}>Inbox{waiting>0&&<span className="count">{waiting}</span>}</button>
+        <button className="sidebar-tool" onClick={()=>setPage('work')}>Work</button>
         <button className="sidebar-tool" onClick={()=>{setGovernanceTab('goals');setPage('governance');}}>Goals &amp; Council</button>
         <AccountMenu name={me || 'Workspace owner'} status={storageStatus} signOut={() => void action(async () => { await api('/auth/logout', 'POST'); setSession(null); setCsrf(''); })} items={[
           {label:'Agents & connections',onSelect:()=>setPanel('models')},
@@ -281,7 +283,7 @@ function App() {
       </div>
     </aside>
     {governance ? <main className="room-main governance-shell">{governance}</main> : <main className="room-main">
-      <header className="room-header"><button className="mobile-only icon-button" aria-label="Open rooms" onClick={() => setMobileRooms(true)}>☰</button><div><div className="eyebrow">SHARED CONVERSATION</div><h1>{room?.title ?? (selected ? 'Opening room…' : 'A place to think together')}</h1></div><div className="header-actions">{room && <><span className={`connection ${connection}`} role="status">{connection === 'live' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Reconnecting'}</span><button onClick={() => void action(exportRoom)} disabled={busy}>Export</button><button onClick={() => {setTaskId(null);setPanel('tasks');}}>Tasks &amp; schedules</button><button onClick={() => setPanel('settings')}>Room settings</button><button className="seats-toggle" onClick={() => setShowSeats(!showSeats)}>Participants</button></>}</div></header>
+      <header className="room-header"><button className="mobile-only icon-button" aria-label="Open rooms" onClick={() => setMobileRooms(true)}>☰</button><div><div className="eyebrow">SHARED CONVERSATION</div><h1>{room?.title ?? (selected ? 'Opening room…' : 'A place to think together')}</h1></div><div className="header-actions">{room && <><span className={`connection ${connection}`} role="status">{connection === 'live' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Reconnecting'}</span><button onClick={() => void action(exportRoom)} disabled={busy}>Export</button><button onClick={() => setPanel('work')}>Work</button><button onClick={() => {setTaskId(null);setPanel('tasks');}}>Tasks &amp; schedules</button><button onClick={() => setPanel('settings')}>Room settings</button><button className="seats-toggle" onClick={() => setShowSeats(!showSeats)}>Participants</button></>}</div></header>
       {error && <div className="notice error-notice" role="alert"><span>{error}</span><button className="text-button" onClick={() => setError('')}>Dismiss</button></div>}
       {!selected ? <section className="welcome"><div className="welcome-glyph"><Mark/></div><div className="eyebrow">MAKE ROOM FOR ANOTHER PERSPECTIVE</div><h2>Start with a question.<br/>Build on each answer.</h2><p>Create a room, connect your agents, and let the conversation stay in one place.</p><button className="primary" onClick={() => setPanel('room')}>Create your first room</button></section> : <>
         {room && <div className="room-toolbar"><span className={`mode-chip ${room.mode}`}>{room.mode === 'collaborative' ? 'Collaborative' : 'Human-led'}</span><span className="muted">{seats.filter(p => p.enabled).length} participants</span><div className="spacer"/>{room.status === 'archived' ? <span>Archived room</span> : <button className="text-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${room.id}`, 'PATCH', {paused: !room.paused}); })}>{room.paused ? 'Resume room' : 'Pause room'}</button>}{active.length > 0 && <button className="danger-outline" disabled={busy} onClick={() => void action(async () => { for (const chain of new Set(active.map(run => run.chainId))) await api(`/v1/rooms/${selected}/chains/${chain}/stop`, 'POST'); })}>Stop replies</button>}</div>}
@@ -308,6 +310,7 @@ function App() {
     {panel === 'contitext' && <Modal title="Contitext" close={()=>setPanel(null)}><ContitextSettings/></Modal>}
     {panel === 'room' && <Modal title="Create a room" close={() => setPanel(null)}><RoomForm save={async value => { const created = await api<Room>('/v1/rooms', 'POST', value); await refresh(); setSelected(created.id); setPanel(null); }}/></Modal>}
     {panel === 'tasks' && room && <Modal title="Tasks & schedules" wide close={()=>closeTasks()}><RoomTasks key={room.id} initialTaskId={taskId} showMessage={closeTasks} room={room} participants={seats} messages={messages}/></Modal>}
+    {panel === 'work' && room && <Modal title="Work" wide close={()=>setPanel(null)}><RoomWork key={room.id} room={room} participants={seats}/></Modal>}
     {panel === 'settings' && room && <Modal title="Room settings" close={() => setPanel(null)}><RoomForm room={room} save={async value => { await api(`/v1/rooms/${room.id}`, 'PATCH', value); await refresh(); setPanel(null); }}/><RepositorySettings key={room.id} room={room} changed={refresh}/><ContitextRoomSettings key={'ct-'+room.id} room={room} changed={refresh}/></Modal>}
     {panel === 'models' && <Modal title="Agents & connections" close={() => setPanel(null)}><AgentDirectory changed={refresh} connect={replaces => connectAgent(null, replaces ?? null)} openRun={id=>void action(async()=>{setRunDetails(await api<Run>(`/v1/runs/${id}`));setPanel(null);})}/></Modal>}
     {panel === 'participant' && selected && <Modal title="Add an agent" close={() => setPanel(null)}><ParticipantForm handles={state?.participants.map(p => p.handle) ?? []} models={models.filter(item => item.enabled && !item.retired && connections.some(c => c.status === 'active' && item.executionTarget === 'runner:'+c.id))} nextPosition={(state?.participants.at(-1)?.position ?? -10) + 10} save={async value => { await api(`/v1/rooms/${selected}/participants`, 'POST', value); setPanel(null); }} openModels={() => connectAgent(selected)}/></Modal>}
