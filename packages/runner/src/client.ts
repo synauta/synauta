@@ -96,6 +96,7 @@ export class RunnerClient {
   private recovery=Promise.resolve();
   private concurrent=false;
   private reportsReadiness=false;
+  private recoversClaims=false;
   private acceptingWork:boolean|undefined;
   private readiness=Promise.resolve();
   private syncReadiness() {
@@ -241,6 +242,7 @@ export class RunnerClient {
     this.capacitySignature=signature;
     this.concurrent=response.features?.includes('concurrent-execution')===true;
     this.reportsReadiness=response.features?.includes('admission-readiness')===true;
+    this.recoversClaims=response.features?.includes('dispatch')===true;
     this.acceptingWork=undefined;
     if(registration.repositoryBindings.length&&!this.concurrent)throw new Error('Repository protection requires a server and connector supporting concurrent execution');
     this.capacity=this.concurrent?Math.min(this.config.maximum??6,response.runner.capacity?.connector??1):1;
@@ -288,7 +290,7 @@ export class RunnerClient {
         if(record.phase==='complete')completion=CompletePost.parse(record.completion);
         else {
           // A lost claim acknowledgement is resolved with exactly the original key.
-          const work=record.work ? RunnerWork.parse(record.work) : ClaimResponse.parse(await this.retry('/v1/runs/claim',{runnerId:this.runnerId,requestId:record.requestId,waitSeconds:0})).work;
+          const work=record.work ? RunnerWork.parse(record.work) : ClaimResponse.parse(await this.retry('/v1/runs/claim',{runnerId:this.runnerId,requestId:record.requestId,waitSeconds:0,...(this.recoversClaims?{recover:true}:{})})).work;
           if(!work){await rm(path,{force:true});continue;}
           completion=CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'failed',errorCode:'runner_restarted',...(work.features?.some(feature=>feature==='concurrent-execution'||feature==='action-approvals')?{quiescent:record.phase==='claiming'}:{})});
           await this.persist(path,{phase:'complete',requestId:record.requestId,completion});

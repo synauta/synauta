@@ -19,6 +19,9 @@
   and a reviewer (or one or two reviewers) by a built-in playbook, with plan
   and final gates, structured turn results, round, turn, time and cost limits,
   and owner decisions, notes, extend, pause and reassign. API only for now.
+- Fixed: a connector stopped while waiting for work no longer fails a
+  message queued before it restarts (`runner_restarted`). With a 0.4 server
+  it only recovers a run its interrupted claim had already received.
 - `synauta login URL` signs the command line in by browser approval (also
   from a computer reached over SSH) and keeps the token in a private file;
   `synauta logout` ends it. Account → Access lists and revokes command-line

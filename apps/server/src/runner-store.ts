@@ -296,8 +296,8 @@ export class RunnerStore {
       return { cancellations, leases };
     });
   }
-  async claim(id: string, requestId: string) {
-    const claim = await this.store.claim(45, { runnerId: id, requestId });
+  async claim(id: string, requestId: string, recover = false) {
+    const claim = await this.store.claim(45, { runnerId: id, requestId, ...(recover ? {recover} : {}) });
     if (!claim) return { work: null, cancellations: [] };
     const row = (
       await this.store.pool.query<Row>('SELECT * FROM runs WHERE id=$1', [

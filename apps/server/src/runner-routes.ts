@@ -170,7 +170,7 @@ export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
       const deadline = Date.now() + input.waitSeconds * 1000;
       do {
         await runners.authenticate(c.req.raw);
-        const result = await runners.claim(id, input.requestId);
+        const result = await runners.claim(id, input.requestId, input.recover === true);
         if (result.work || Date.now() >= deadline) return c.json(result, 200);
         await new Promise((resolve) => setTimeout(resolve, 500));
       } while (!c.req.raw.signal.aborted);
