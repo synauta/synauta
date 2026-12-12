@@ -315,3 +315,33 @@ export const notificationDeliveries = pgTable('notification_deliveries', {
   firstAttemptAt:timestamp('first_attempt_at',{withTimezone:true}),lastError:text('last_error'),sentAt:timestamp('sent_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[uniqueIndex('notification_event_channel').on(t.ownerId,t.eventKey,t.channel),index('notification_due').on(t.status,t.nextAttemptAt),
   check('notification_status',sql`${t.status} IN ('pending','sending','sent','failed','cancelled')`),check('notification_channel',sql`${t.channel} IN ('email','webhook')`),check('notification_attempts',sql`${t.attempts} BETWEEN 0 AND 6`)]);
+
+// v0.4 Dispatch. A work item carries one brief between roles by a built-in
+// playbook; each turn is one room task for one participant.
+export const workItems = pgTable('work_items', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), brief: text('brief').notNull(),
+  acceptance: jsonb('acceptance').default([]).notNull(), playbook: text('playbook').notNull(), playbookSnapshot: jsonb('playbook_snapshot').notNull(),
+  makerId: uuid('maker_id').references(() => roomParticipants.id), reviewerIds: jsonb('reviewer_ids').notNull(),
+  planFirst: boolean('plan_first').default(false).notNull(), finishInstruction: text('finish_instruction'),
+  references: jsonb('references').default({}).notNull(), limits: jsonb('limits').notNull(),
+  state: text('state').notNull(), stage: text('stage'), round: integer('round').default(1).notNull(), paused: boolean('paused').default(false).notNull(),
+  // The turn to start when the owner answers, resumes or extends.
+  pending: jsonb('pending'), nextTurn: jsonb('next_turn'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [index('work_items_room').on(t.roomId), index('work_items_owner_state').on(t.ownerId, t.state),
+  check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review')`),
+  check('work_items_state', sql`${t.state} IN ('queued','working','waiting_for_agent','waiting_for_you','ready_for_you','finishing','accepted','stopped','failed')`),
+  check('work_items_stage', sql`${t.stage} IS NULL OR ${t.stage} IN ('plan','make','review','finish')`)]);
+export const workTurns = pgTable('work_turns', {
+  id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
+  taskId: uuid('task_id').notNull().unique().references(() => tasks.id), round: integer('round').notNull(), stage: text('stage').notNull(), role: text('role').notNull(),
+  participantId: uuid('participant_id').notNull().references(() => roomParticipants.id), state: text('state').default('open').notNull(),
+  result: jsonb('result'), reason: text('reason'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), finishedAt: timestamp('finished_at', {withTimezone: true}),
+}, t => [index('work_turns_item').on(t.workItemId),
+  // Only one turn of a work item runs at a time.
+  uniqueIndex('work_turns_one_open').on(t.workItemId).where(sql`${t.state} = 'open'`),
+  check('work_turns_state', sql`${t.state} IN ('open','done','failed','cancelled')`)]);
+export const workEvents = pgTable('work_events', {
+  id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
+  type: text('type').notNull(), detail: jsonb('detail').default({}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [index('work_events_item').on(t.workItemId)]);
