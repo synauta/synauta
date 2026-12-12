@@ -326,7 +326,14 @@ export class TaskStore {
       else if(childFailure || row.handoff_failed) await this.change(c,row,'needs_attention',row.handoff_failed?'handoff_rejected':'child_needs_attention',false);
       else if(latest.length && latest.every(r=>r.status==='succeeded') && !latest.some(r=>r.chain_state && ChainState.parse(r.chain_state).status==='stopped')) await this.change(c,row,'reply_received',null,false);
       else {const state=latest.find(r=>r.chain_state)?.chain_state;const familyReason=state?ChainState.parse(state).reason:null;await this.change(c,row,'needs_attention',familyReason?.startsWith('task_family_')?familyReason:String(latest.find(r=>r.status!=='succeeded')?.error_code ?? 'execution_stopped'),false);}
-    }
+    }    // Work items move on once their turn's task has settled.
+    await this.store.work.advance(c,roomId);
+  }
+  /** A work item turn: one participant, started now. Caller holds the room lock. */
+  async createTurnTask(c: PoolClient, roomId: string, request: TaskInput) {
+    await this.validate(c,roomId,request);
+    const now=(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
+    return this.newTask(c,roomId,request,now,new Date(+now+86400000),null);
   }
   /** Bounded catch-up: at most one occurrence and one missed-range event per schedule. */
   async tick(at?: Date) {

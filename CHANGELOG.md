@@ -15,6 +15,10 @@
 - `synauta connect URL` connects a new computer without a setup code: it prints a
   link, and you approve the computer in a browser where you are signed in, after
   checking its agents and fingerprint. The setup code remains for reconnecting.
+- Work items (v0.4 Dispatch, server side): one brief carried between a maker
+  and a reviewer (or one or two reviewers) by a built-in playbook, with plan
+  and final gates, structured turn results, round, turn, time and cost limits,
+  and owner decisions, notes, extend, pause and reassign. API only for now.
 - Rooms open at their latest messages; earlier messages load as you scroll up,
   so long rooms open quickly.
 - Setup always asks for the agents' working folder and never defaults to the

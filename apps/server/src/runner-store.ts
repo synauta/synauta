@@ -371,6 +371,11 @@ export class RunnerStore {
         await client.query('UPDATE runs SET work_report=$2,work_reported_at=clock_timestamp() WHERE id=$1',[input.runId,JSON.stringify(report)]);
         await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'work_status',$2)",[input.runId,JSON.stringify(report)]);
       }
+      if (input.event.type === 'turn_result') {
+        if (row.cancel_requested || row.status !== 'running') throw new DomainError('work_turn_closed', 409);
+        await this.store.work.recordResult(client, row, input.event.result);
+        await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'turn_result',$2)", [input.runId, JSON.stringify({type: input.event.result.type})]);
+      }
       if (input.event.type === 'tool_activity')
         await client.query(
           'INSERT INTO run_events(run_id,type,payload) VALUES ($1,$2,$3)',

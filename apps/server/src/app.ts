@@ -16,6 +16,7 @@ import { bodyLimit } from 'hono/body-limit';
 import type { RoomStore } from './store.js';
 import { registerRooms } from './routes.js';
 import { registerTasks } from './task-routes.js';
+import { registerWork } from './work-routes.js';
 import { DomainError } from './errors.js';
 import { BrowserAuth, RateLimit } from './browser-auth.js';
 import { registerAttachments } from './attachment-routes.js';
@@ -93,7 +94,7 @@ export function createApp({contitext, notificationFactory, ownerToken, ready, st
   if (runners) registerPairings(app, new PairingStore(runners));
   if (store && contitext) registerContitext(app, store, contitext);
   if (!store && contitext) registerContitextCallback(app, contitext);
-  if (store) { registerGovernance(app, new GovernanceStore(store),notificationFactory); registerRooms(app, store); registerTasks(app, store); }
+  if (store) { registerGovernance(app, new GovernanceStore(store),notificationFactory); registerRooms(app, store); registerTasks(app, store); registerWork(app, store); }
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {
     app.use('/assets/*', serveStatic({root: webRoot}));

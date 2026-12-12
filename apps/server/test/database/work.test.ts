@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// v0.4 Dispatch work items, driven by a fixture connector (acceptance criteria 1–7, 10, 14–18).
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import pg from 'pg';
+import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { applyMigrations } from '../../src/database.js';
+import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { RunnerStore } from '../../src/runner-store.js';
+import { PLAYBOOKS } from '../../src/work-store.js';
+
+const url = process.env.TEST_DATABASE_URL;
+if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
+const pool = new pg.Pool({connectionString: url, max: 8}); let store: ProtocolRoomStore; let runners: RunnerStore;
+beforeAll(() => applyMigrations(pool)); afterAll(() => pool.end());
+beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Work test',$1) RETURNING id", [randomUUID()]); store = new ProtocolRoomStore(pool, o.rows[0]!.id); runners = new RunnerStore(store); });
+
+async function setup(mode: 'collaborative' | 'human_only' = 'collaborative') {
+  const room = await store.createRoom({title: 'Work room', mode, limits: {}});
+  const a = await store.createModel({name: 'Maker', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reviewer', providerRef: 'mock', model: 'b'}), d = await store.createModel({name: 'Second reviewer', providerRef: 'mock', model: 'd'});
+  const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
+  const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
+  const second = await store.addParticipant(room.id, {modelId: d.id, handle: 'second', displayName: 'Second', position: 2});
+  for (const m of [a, b, d]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  return {room, a, b, d, maker, reviewer, second};
+}
+const brief = (makerId: string, reviewerId: string, extra: object = {}) => WorkItemCreate.parse({title: 'Plan a trip', brief: 'Draft a three-day travel plan for Lisbon.', acceptance: ['Fits a weekend'], makerId, reviewerIds: [reviewerId], ...extra});
+const claim = async (target: string) => (await runners.claim(target.slice(7), randomUUID())).work;
+let seq = 0;
+async function turn(w: RemoteWork, result?: TurnResultInput, status: 'succeeded' | 'failed' = 'succeeded') {
+  const runner = w.instance.executionTarget.slice(7);
+  if (result) await runners.event(runner, EventPost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result}}));
+  await runners.complete(runner, CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status, text: 'Synthetic turn reply'}));
+}
+beforeEach(() => { seq = 0; });
+const ready: TurnResultInput = {type: 'ready_for_review', summary: 'Plan drafted.', checks: 'Checked opening hours.', outputs: [{kind: 'link', url: 'https://example.invalid/plan'}]};
+const changes = (repeated = false): TurnResultInput => ({type: 'verdict', verdict: 'changes_requested', summary: 'Day two is too long.', findings: [{severity: 'medium', location: 'Day 2', description: 'Too many museums.', repeated}], outputs: []});
+const approve: TurnResultInput = {type: 'verdict', verdict: 'approve', summary: 'Looks good.', findings: [], outputs: []};
+
+it('rejects work outside collaborative rooms, with unknown roles, or one participant in both roles', async () => {
+  const human = await setup('human_only');
+  await expect(store.work.create(human.room.id, brief(human.maker.id, human.reviewer.id))).rejects.toMatchObject({code: 'work_needs_collaborative_room'});
+  const {room, maker, reviewer} = await setup();
+  await expect(store.work.create(room.id, brief(maker.id, randomUUID()))).rejects.toMatchObject({code: 'work_role_unavailable'});
+  expect(() => brief(maker.id, maker.id)).toThrow();
+  await store.updateParticipant(room.id, reviewer.id, {enabled: false});
+  await expect(store.work.create(room.id, brief(maker.id, reviewer.id))).rejects.toMatchObject({code: 'work_role_unavailable'});
+});
+
+it('alternates maker and reviewer, runs one turn at a time, and stops at Ready for you on approve (no repository needed)', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  expect(item).toMatchObject({state: 'queued', stage: 'make', round: 1, currentParticipantId: maker.id});
+  expect(await claim(b.executionTarget)).toBeNull();
+  const w1 = (await claim(a.executionTarget))!; expect(w1.task?.title).toContain('make 1');
+  expect((await store.work.get(item.id)).item.state).toBe('working');
+  await turn(w1, ready);
+  expect((await store.work.get(item.id)).item).toMatchObject({stage: 'review', round: 1, currentParticipantId: reviewer.id});
+  expect(await claim(a.executionTarget)).toBeNull();
+  const w2 = (await claim(b.executionTarget))!; expect(JSON.stringify(w2.context)).toContain('Draft a three-day travel plan');
+  await turn(w2, changes());
+  expect((await store.work.get(item.id)).item).toMatchObject({stage: 'make', round: 2, currentParticipantId: maker.id});
+  const w3 = (await claim(a.executionTarget))!; await turn(w3, ready);
+  const w4 = (await claim(b.executionTarget))!; await turn(w4, approve);
+  const done = await store.work.get(item.id);
+  expect(done.item).toMatchObject({state: 'ready_for_you', pending: {kind: 'ready'}, round: 2, lastResult: 'verdict: approve'});
+  expect(done.turns.map(t => [t.stage, t.round, t.state])).toEqual([['make', 1, 'done'], ['review', 1, 'done'], ['make', 2, 'done'], ['review', 2, 'done']]);
+  expect((await store.work.decide(item.id, 'accept', '')).state).toBe('accepted');
+  expect(await claim(a.executionTarget)).toBeNull();
+});
+
+it('holds the plan gate until accepted and restarts the plan on send-back', async () => {
+  const {room, a, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {planFirst: true}));
+  await turn((await claim(a.executionTarget))!, {type: 'plan', plan: 'Day 1 Alfama, Day 2 Belém, Day 3 Sintra.'});
+  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'approve_plan'}});
+  expect(await claim(a.executionTarget)).toBeNull();
+  await store.work.decide(item.id, 'send_back', 'Add a food tour.');
+  const again = (await claim(a.executionTarget))!; expect(again.task?.title).toContain('plan 1');
+  await turn(again, {type: 'plan', plan: 'Now with a food tour.'});
+  expect((await store.work.decide(item.id, 'accept', '')).stage).toBe('make');
+  const make = (await claim(a.executionTarget))!; expect(JSON.stringify(make.context)).toContain('Add a food tour.');
+});
+
+it('starts exactly one finish turn when a finish instruction is set', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {finishInstruction: 'Open a pull request for the branch.'}));
+  await turn((await claim(a.executionTarget))!, ready); await turn((await claim(b.executionTarget))!, approve);
+  expect((await store.work.decide(item.id, 'accept', '')).state).toBe('finishing');
+  await expect(store.work.decide(item.id, 'accept', '')).rejects.toMatchObject({code: 'work_decision_not_allowed'});
+  const finish = (await claim(a.executionTarget))!; expect(finish.task?.title).toContain('finish');
+  await turn(finish, {type: 'ready_for_review', summary: 'Opened the pull request.', checks: '', outputs: [{kind: 'pull_request', url: 'https://example.invalid/pr/1'}]});
+  expect((await store.work.get(item.id)).item.state).toBe('accepted');
+  expect(await claim(a.executionTarget)).toBeNull();
+});
+
+it('completes a Review item with two independent reviews', async () => {
+  const {room, b, d, reviewer, second} = await setup();
+  const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Review a document', brief: 'Review the linked proposal.', playbook: 'review', reviewerIds: [reviewer.id, second.id]}));
+  await turn((await claim(b.executionTarget))!, changes());
+  expect((await store.work.get(item.id)).item.currentParticipantId).toBe(second.id);
+  await turn((await claim(d.executionTarget))!, approve);
+  expect((await store.work.get(item.id)).item).toMatchObject({state: 'ready_for_you', playbook: 'review'});
+});
+
+it('keeps the playbook snapshot of running items', async () => {
+  const {room, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  await pool.query("UPDATE work_items SET playbook_snapshot=jsonb_set(playbook_snapshot,'{version}','99') WHERE id<>$1", [item.id]);
+  expect(item.playbookVersion).toBe(PLAYBOOKS.make_and_review.version);
+  expect((await store.work.get(item.id)).item.playbookVersion).toBe(PLAYBOOKS.make_and_review.version);
+});
+
+it('fails a turn without a result, never retries it automatically, and rejects results for the wrong stage', async () => {
+  const {room, a, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  const w = (await claim(a.executionTarget))!;
+  await expect(runners.event(a.executionTarget.slice(7), EventPost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, sequence: ++seq, event: {type: 'turn_result', result: approve}}))).rejects.toMatchObject({code: 'result_not_allowed_for_stage'});
+  seq--;
+  await turn(w);
+  const failed = await store.work.get(item.id);
+  expect(failed.item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'turn_failed'}});
+  expect(failed.turns[0]).toMatchObject({state: 'failed', reason: 'no_result'});
+  expect(await claim(a.executionTarget)).toBeNull();
+  await store.work.decide(item.id, 'answer', 'Please submit the result this time.');
+  const retry = (await claim(a.executionTarget))!; await turn(retry, ready);
+  expect((await store.work.get(item.id)).item.stage).toBe('review');
+});
+
+it('accepts a replayed result once and creates no duplicate turn', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  const w = (await claim(a.executionTarget))!, runner = a.executionTarget.slice(7);
+  const post = EventPost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, sequence: ++seq, event: {type: 'turn_result', result: ready}});
+  await runners.event(runner, post); await runners.event(runner, post);
+  const complete = CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'succeeded', text: 'Done'});
+  await runners.complete(runner, complete); await runners.complete(runner, complete);
+  await store.work.get(item.id);
+  expect((await store.work.get(item.id)).turns).toHaveLength(2);
+  expect(await claim(b.executionTarget)).not.toBeNull();
+  expect(await claim(b.executionTarget)).toBeNull();
+});
+
+it('parks on a question and resumes the same role with the answer', async () => {
+  const {room, a, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  await turn((await claim(a.executionTarget))!, {type: 'question', question: 'Budget or luxury?', options: ['Budget', 'Luxury']});
+  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'question'}, currentParticipantId: null});
+  await store.work.decide(item.id, 'answer', 'Budget.');
+  const resumed = (await claim(a.executionTarget))!;
+  expect(resumed.task?.title).toContain('make 1'); expect(JSON.stringify(resumed.context)).toContain('Budget.');
+});
+
+it('sends the item to the owner at the round limit and on a repeated finding; Extend records who changed what', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {limits: {rounds: 1}}));
+  await turn((await claim(a.executionTarget))!, ready); await turn((await claim(b.executionTarget))!, changes());
+  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
+  await store.work.extend(item.id, {rounds: 3});
+  const detail = await store.work.get(item.id);
+  expect(detail.item).toMatchObject({stage: 'make', round: 2, limits: {rounds: 3}});
+  expect(detail.events.find(e => e.type === 'extended')?.detail).toMatchObject({by: 'owner', before: {rounds: 1}, after: {rounds: 3}});
+  await turn((await claim(a.executionTarget))!, ready); await turn((await claim(b.executionTarget))!, changes(true));
+  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'repeated_finding'}});
+});
+
+it('stops the running turn, and no later result moves a stopped item', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  const w = (await claim(a.executionTarget))!;
+  expect((await store.work.decide(item.id, 'stop', '')).state).toBe('stopped');
+  await expect(turn(w, ready)).rejects.toBeTruthy();
+  await runners.complete(a.executionTarget.slice(7), CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'cancelled', text: ''})).catch(() => {});
+  expect((await store.work.get(item.id)).item.state).toBe('stopped');
+  expect(await claim(b.executionTarget)).toBeNull();
+});
+
+it('does not count waiting for the owner or an offline agent as execution', async () => {
+  const {room, a, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  await pool.query("UPDATE runners SET last_heartbeat=now()-interval '10 minutes' WHERE id=$1", [a.executionTarget.slice(7)]);
+  await store.work.note(item.id, 'Take your time.');
+  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_agent', used: {seconds: 0}});
+  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing'], instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await turn((await claim(a.executionTarget))!, {type: 'question', question: 'Which month?', options: []});
+  const used = (await store.work.get(item.id)).item.used.seconds;
+  await pool.query("UPDATE work_items SET updated_at=now()-interval '1 hour' WHERE id=$1", [item.id]);
+  expect((await store.work.get(item.id)).item.used.seconds).toBe(used);
+});
+
+it('lists items waiting for the owner first, across rooms', async () => {
+  const one = await setup(), two = await setup();
+  const first = await store.work.create(one.room.id, brief(one.maker.id, one.reviewer.id));
+  const second = await store.work.create(two.room.id, brief(two.maker.id, two.reviewer.id));
+  await turn((await claim(two.a.executionTarget))!, {type: 'question', question: 'Which dates?', options: []});
+  expect((await store.work.list()).map(i => i.id)).toEqual([second.id, first.id]);
+  expect((await store.work.list(one.room.id)).map(i => i.id)).toEqual([first.id]);
+});

@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+// v0.4 Dispatch: work items carried between agents by a built-in playbook.
+import { z } from '@hono/zod-openapi';
+import { EntityId } from './rooms.js';
+
+const text = (max: number) => z.string().trim().min(1).max(max);
+const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
+
+export const Playbook = z.enum(['make_and_review', 'review']);
+export const WorkStage = z.enum(['plan', 'make', 'review', 'finish']);
+export const WorkRole = z.enum(['maker', 'reviewer']);
+export const WorkState = z.enum(['queued', 'working', 'waiting_for_agent', 'waiting_for_you', 'ready_for_you', 'finishing', 'accepted', 'stopped', 'failed']);
+export const ACTIVE_WORK_STATES = ['queued', 'working', 'waiting_for_agent', 'finishing'] as const;
+
+/** Defaults and maximums from the specification (F7). */
+export const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600} as const;
+export const WORK_LIMIT_MAXIMUMS = {rounds: 12, turns: 40, seconds: 24 * 3600} as const;
+export const WorkLimits = z.strictObject({
+  rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).default(WORK_LIMIT_DEFAULTS.rounds),
+  turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).default(WORK_LIMIT_DEFAULTS.turns),
+  seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).default(WORK_LIMIT_DEFAULTS.seconds),
+  /** Known cost allowance in USD; null uses the room's chain cost limit. */
+  costUsd: z.number().min(0).max(10000).nullable().default(null),
+});
+
+export const FINISH_PRESETS = ['Open a pull request for the branch.', 'Merge nothing; summarize the result in the room.'] as const;
+
+export const WorkItemCreate = z.strictObject({
+  title: text(200),
+  brief: text(20000),
+  acceptance: z.array(text(1000)).max(20).default([]),
+  playbook: Playbook.default('make_and_review'),
+  /** make_and_review: maker and reviewer. review: one or two reviewers. */
+  makerId: EntityId.optional(),
+  reviewerIds: z.array(EntityId).min(1).max(2).refine(v => new Set(v).size === v.length, 'Duplicate reviewer'),
+  planFirst: z.boolean().default(false),
+  finishInstruction: z.string().trim().max(2000).nullable().default(null),
+  limits: WorkLimits.partial().default({}),
+  messageIds: ids, attachmentIds: ids,
+}).refine(v => v.playbook === 'review' ? !v.makerId && !v.planFirst && !v.finishInstruction : Boolean(v.makerId) && v.reviewerIds.length === 1 && !v.reviewerIds.includes(v.makerId!), 'Make and review needs one maker and one different reviewer; Review takes only reviewers');
+
+export const OutputReference = z.discriminatedUnion('kind', [
+  z.strictObject({kind: z.literal('link'), url: z.url().max(2000), label: z.string().trim().max(200).optional()}),
+  z.strictObject({kind: z.literal('commit'), repository: z.string().trim().min(1).max(300), branch: z.string().trim().max(300).optional(), commit: z.string().trim().regex(/^[0-9a-f]{7,64}$/i)}),
+  z.strictObject({kind: z.literal('pull_request'), url: z.url().max(2000), label: z.string().trim().max(200).optional()}),
+  z.strictObject({kind: z.literal('attachment'), attachmentId: EntityId}),
+]);
+export const Finding = z.strictObject({
+  severity: z.enum(['high', 'medium', 'low']),
+  location: z.string().trim().max(500).default(''),
+  description: text(4000),
+  /** Marked by the reviewer when the same finding was raised in the previous round. */
+  repeated: z.boolean().default(false),
+});
+export const TurnResult = z.discriminatedUnion('type', [
+  z.strictObject({type: z.literal('plan'), plan: text(20000)}),
+  z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([])}),
+  z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([])})
+    .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
+  z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000)}),
+  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([])}),
+]);
+/** Which results a turn may return at each stage. */
+export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof TurnResult>['type'][]> = {
+  plan: ['plan', 'blocked', 'question'],
+  make: ['ready_for_review', 'blocked', 'question'],
+  review: ['verdict', 'blocked', 'question'],
+  finish: ['ready_for_review', 'blocked', 'question'],
+};
+
+/** What the owner is asked to decide while the item waits for them. */
+export const WorkPending = z.strictObject({
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending']),
+  detail: z.string().max(4000).default(''),
+});
+export const WorkTurnView = z.strictObject({
+  id: EntityId, round: z.number().int(), stage: WorkStage, role: WorkRole, participantId: EntityId, taskId: EntityId,
+  state: z.enum(['open', 'done', 'failed', 'cancelled']), result: TurnResult.nullable(), reason: z.string().nullable(),
+  createdAt: z.iso.datetime(), finishedAt: z.iso.datetime().nullable(),
+});
+export const WorkItemView = z.strictObject({
+  id: EntityId, roomId: EntityId, title: z.string(), brief: z.string(), acceptance: z.array(z.string()),
+  playbook: Playbook, playbookVersion: z.number().int(), makerId: EntityId.nullable(), reviewerIds: z.array(EntityId),
+  planFirst: z.boolean(), finishInstruction: z.string().nullable(), limits: WorkLimits,
+  state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
+  used: z.strictObject({turns: z.number().int(), seconds: z.number(), costUsd: z.number()}),
+  currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
+  createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
+}).openapi('WorkItem');
+export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});
+export const WorkDetail = z.strictObject({item: WorkItemView, turns: z.array(WorkTurnView), events: z.array(WorkEventView)});
+export const WorkDecision = z.strictObject({
+  decision: z.enum(['accept', 'send_back', 'answer', 'stop']),
+  note: z.string().trim().max(6000).default(''),
+}).refine(v => !['send_back', 'answer'].includes(v.decision) || v.note.length > 0, 'Sending back or answering needs a note');
+export const WorkNote = z.strictObject({note: text(6000)});
+export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), costUsd: z.number().min(0).max(10000).optional()})
+  .refine(v => Object.keys(v).length > 0, 'Extend at least one limit');
+export const WorkReassign = z.strictObject({role: WorkRole, participantId: EntityId, previousId: EntityId.optional()});
+export const WorkControl = z.strictObject({paused: z.boolean()});
+
+export type WorkItem = z.infer<typeof WorkItemView>;
+export type WorkTurn = z.infer<typeof WorkTurnView>;
+export type TurnResultInput = z.infer<typeof TurnResult>;
+export type WorkItemInput = z.infer<typeof WorkItemCreate>;

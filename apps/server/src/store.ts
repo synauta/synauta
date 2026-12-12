@@ -15,6 +15,7 @@ import { routeHuman } from './routing.js';
 import { ChainState } from './chains.js';
 import { chainExecutionSeconds, deadlineReason, terminalExplanation, runTiming, expiredReason } from './execution.js';
 import { TaskStore } from './task-store.js';
+import { WorkStore } from './work-store.js';
 import {AdmissionStore, admissionLock} from './admission.js';
 import {FairAdmissionStore,targetOnlineSql} from './fair-admission.js';
 import {cachedHandoff} from './contitext.js';
@@ -41,6 +42,7 @@ export async function ensureOwner(pool: Pool): Promise<string> {
 export class RoomStore {
   readonly approvals = new ApprovalStore(this);
   readonly tasks = new TaskStore(this);
+  readonly work = new WorkStore(this);
   readonly admission = new AdmissionStore(this);
   readonly fairAdmission = new FairAdmissionStore(this);
   private readonly lockedRooms = new WeakMap<PoolClient, Set<string>>();
