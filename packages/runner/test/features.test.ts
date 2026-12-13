@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect,it } from 'vitest';
 import { RunnerClient,type Executor } from '../src/client.js';
+import { failureText } from '../src/client.js';
 
 it('falls back to unchanged registration on a legacy server without retrying an agent',async()=>{
   const directory=await mkdtemp(join(tmpdir(),'synauta-feature-test-'));const file=join(directory,'credential');await writeFile(file,'a'.repeat(64),{mode:0o600});
@@ -55,4 +56,10 @@ it('retries registration without dispatch on a server that does not know it',asy
     const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:file,stateDirectory:directory,instances:[]},executor,fetcher);
     await client.register();expect(calls).toHaveLength(2);expect(calls[0]?.features).toContain('dispatch');expect(calls[1]?.features).toEqual(['task-handoff','execution-timing']);
   }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+it('names a failure and its causes on one line', () => {
+  const inner = Object.assign(new Error('Authentication required\nmore'), {code: -32000});
+  expect(failureText(new Error('ACP turn failed', {cause: inner}))).toBe('ACP turn failed ← Authentication required (-32000)');
+  expect(failureText('plain')).toBe('plain');
 });

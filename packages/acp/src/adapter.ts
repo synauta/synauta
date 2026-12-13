@@ -291,9 +291,9 @@ export class AcpExecutor implements Executor {
         files.push({filename: file.filename, bytes: file.bytes, uploadKey: randomUUID()}); bytes += file.bytes.length;
       }
       return {text: turn.text, nativeSession: null, resumed: false, usage: null, ...shared, files};
-    } catch {
+    } catch (error) {
       this.settled.set(work.lease.runId,await this.disconnect(key,state)); // No silent replay of failed or interrupted work.
-      throw new Error('ACP turn failed or cancelled. Check the agent connection before explicitly retrying.');
+      throw new Error('ACP turn failed or cancelled. Check the agent connection before explicitly retrying.', {cause: error});
     } finally {signal.removeEventListener('abort', cancel); session.tools.end(); delete state.active;}
     } finally {this.reservations.delete(work.lease.runId);}
   }

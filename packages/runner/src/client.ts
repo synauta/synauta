@@ -468,7 +468,9 @@ export class RunnerClient {
         ...(work.features?.includes('action-approvals') && result.approval ? {approval:result.approval} : {}),
         attachmentIds,
       });
-    } catch {
+    } catch (error) {
+      // The local log says why; the server only records the error code.
+      if (!controller.signal.aborted) console.error(`Reply ${work.lease.runId.slice(0, 8)} failed: ${failureText(error)}`);
       completion = CompletePost.parse({
         ...fences,
         status: controller.signal.aborted && ['runner_stopped','server_cancelled'].includes(String(controller.signal.reason)) ? 'cancelled' : 'failed',
@@ -540,4 +542,16 @@ export class RunnerClient {
     const outcomes=await Promise.allSettled([...Array.from({length:this.capacity},()=>worker()),maintain()]);
     const failed=outcomes.find(r=>r.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
   }
+}
+
+/** One line naming an error and its causes, without message content. */
+export function failureText(error: unknown): string {
+  const parts: string[] = [];
+  for (let current = error, depth = 0; current && depth < 4; depth++) {
+    const value = current as {message?: unknown; code?: unknown; data?: unknown; cause?: unknown};
+    const text = typeof value.message === 'string' ? value.message : String(current);
+    parts.push(text.split('\n')[0]!.slice(0, 200) + (value.code !== undefined ? ` (${String(value.code)})` : ''));
+    current = value.cause;
+  }
+  return parts.join(' ← ') || 'unknown error';
 }
