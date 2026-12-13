@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import {afterEach,beforeEach,expect,it} from 'vitest';
+import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {mkdtemp,mkdir,rm,symlink,chmod,readFile,writeFile,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -20,7 +20,7 @@ function answers(map:Record<string,string>) {
 }
 const detected=(cwd:string):DetectedAgent[]=>[
   {kind:'claude',label:'Claude Code',config:{command:process.execPath,args:[],cwd,harness:{kind:'claude',executable:process.execPath}},missing:null},
-  {kind:'codex',label:'Codex',config:null,missing:'its ACP adapter codex-acp is not installed'},
+  {kind:'codex',label:'Codex',config:null,missing:'its ACP adapter codex-acp is not installed',install:'@agentclientprotocol/codex-acp'},
   {kind:'hermes',label:'Hermes',config:{command:process.execPath,args:['acp'],cwd},missing:null},
 ];
 it('names agents after the computer and adds every ready agent by default',async()=>{
@@ -61,11 +61,17 @@ it('offers only the custom program when nothing is detected, and labels machines
   const ask=answers({'ACP program':process.execPath,'Add another':'no'});
   expect((await chooseAgents(ask,'m',root,[]))[0]).toMatchObject({kind:'custom',name:'m-node'});
 });
+it('gives the command that installs a missing adapter',async()=>{
+  const lines:string[]=[];const info=vi.spyOn(console,'info').mockImplementation(line=>{lines.push(String(line));});
+  try{await chooseAgents(answers({}),'m',root,detected(root));}finally{info.mockRestore();}
+  expect(lines.join('\n')).toContain('npm install -g @agentclientprotocol/codex-acp');
+});
 it('detects installed agents without running them',async()=>{
   const seen:string[]=[];
   const found=await detectAgents(root,async name=>{seen.push(name);return name==='claude'||name==='hermes'?'/bin/'+name:null;});
   expect(found.map(a=>[a.kind,!!a.config])).toEqual([['claude',false],['hermes',true]]);
   expect(found[0]!.missing).toContain('claude-agent-acp');
+  expect(found[0]!.install).toBe('@agentclientprotocol/claude-agent-acp');
 });
 it('restricts pairing origins and quotes local paths without shell interpolation',()=>{
   expect(setupOrigin('https://example.invalid/')).toBe('https://example.invalid');

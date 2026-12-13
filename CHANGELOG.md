@@ -19,6 +19,8 @@
   and a reviewer (or one or two reviewers) by a built-in playbook, with plan
   and final gates, structured turn results, round, turn, time and cost limits,
   and owner decisions, notes, extend, pause and reassign. API only for now.
+- When Claude Code or Codex is found without its ACP adapter, setup prints the
+  `npm install -g …` command that adds it.
 - Setup explains that the working folder may hold several projects, and a
   candidate build (such as `synauta-next`) says when the standard `synauta`
   installation already connects this computer to the same server, so the same

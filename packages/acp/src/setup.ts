@@ -55,7 +55,9 @@ const LABEL = {codex:'Codex',claude:'Claude Code',hermes:'Hermes',custom:'Custom
 export function machineSlug(name: string) {
   return name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60) || 'computer';
 }
-export type DetectedAgent = {kind: Exclude<PairingAgentInput['kind'],'custom'>; label: string; config: Omit<AgentConfig,'instanceId'> | null; missing: string | null};
+export type DetectedAgent = {kind: Exclude<PairingAgentInput['kind'],'custom'>; label: string; config: Omit<AgentConfig,'instanceId'> | null; missing: string | null; install?: string};
+/** npm packages providing the ACP adapters setup looks for. */
+export const ADAPTER_PACKAGES = {claude: '@agentclientprotocol/claude-agent-acp', codex: '@agentclientprotocol/codex-acp'} as const;
 async function adapter(name: string, find: typeof findExecutable) {
   return await find(name) ?? await find(join(userPaths().data,'acp-adapters/node_modules/.bin',name)) ?? await find(join(homedir(),'.local/share/synauta/acp-adapters/node_modules/.bin',name));
 }
@@ -67,7 +69,7 @@ export async function detectAgents(cwd: string, find = findExecutable): Promise<
     if (!binary) continue;
     const name = kind === 'codex' ? 'codex-acp' : 'claude-agent-acp';
     const command = await adapter(name, find);
-    found.push({kind, label: LABEL[kind], config: command ? {command, args: [], cwd, harness: {kind, executable: binary}} : null, missing: command ? null : `its ACP adapter ${name} is not installed`});
+    found.push({kind, label: LABEL[kind], config: command ? {command, args: [], cwd, harness: {kind, executable: binary}} : null, missing: command ? null : `its ACP adapter ${name} is not installed`, ...(command ? {} : {install: ADAPTER_PACKAGES[kind]})});
   }
   const hermes = await find('hermes');
   if (hermes) found.push({kind:'hermes', label: LABEL.hermes, config: {command: hermes, args: ['acp'], cwd}, missing: null});
@@ -112,7 +114,10 @@ export async function chooseAgents(ask: Ask, machine: string, cwd: string, detec
   console.info('Agents on this computer:');
   ready.forEach((agent, index) => console.info(`  ${index+1}. ${agent.label}`));
   console.info(`  ${ready.length+1}. Custom ACP program`);
-  for (const agent of detected.filter(agent => !agent.config)) console.info(`  (${agent.label} was found, but ${agent.missing}. Install it, then run setup again to include it.)`);
+  const missing = detected.filter(agent => !agent.config);
+  for (const agent of missing) console.info(`  (${agent.label} was found, but ${agent.missing}.)`);
+  const packages = missing.flatMap(agent => agent.install ? [agent.install] : []);
+  if (packages.length) console.info(`  To include ${packages.length === 1 ? 'it' : 'them'}, run this, then run setup again (it uses the agent's existing sign-in):\n    npm install -g ${packages.join(' ')}`);
   const fallback = ready.length ? ready.map((_, index) => index+1).join(',') : String(ready.length+1);
   const answer = await ask('Connect which? Numbers separated by commas',fallback);
   const picks = [...new Set(answer.split(/[\s,]+/).filter(Boolean).map(Number))];
