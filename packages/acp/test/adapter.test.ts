@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import {afterEach, beforeEach, expect, it} from 'vitest';
+import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID, createHash} from 'node:crypto';
 import {ActionApprovalRequest, canonicalActionJson, RunnerInstance, RoomLimits, type RemoteWork} from '@synauta/contracts';
-import {AcpExecutor, captureReplyContent} from '../dist/adapter.js';
+import {AcpExecutor, agentErrorReply, captureReplyContent} from '../dist/adapter.js';
+import {agentFix, checkReplies} from '../dist/setup.js';
 import {describeUnavailable, loadAcpConfig, type AcpConfig} from '../dist/config.js';
 import type {PermissionHandler} from '../src/permissions.js';
 import {serializePermissions} from '../src/permissions.js';
@@ -352,4 +353,34 @@ it('keeps reply images and embedded files as attachments, and never reads a link
   captureReplyContent(turn,{type:'image',data:png,mimeType:'image/svg+xml'});
   expect(turn.capture.map(f=>[f.filename,f.bytes.toString('base64')])).toEqual([['reply-image-1.png',png],['report.md',Buffer.from('# Report').toString('base64')]]);
   const off={};captureReplyContent(off,{type:'image',data:png,mimeType:'image/png'});expect(off).toEqual({});
+});
+
+it('checks each agent with a real one-word reply and names what failed', async () => {
+  expect(await executor.probe(instance.id, AbortSignal.timeout(20000))).toBe('ok');
+  const fixture = fileURLToPath(new URL('./fixture.mjs', import.meta.url));
+  const failing = randomUUID(), erroring = randomUUID();
+  const mixed: AcpConfig = {...config, connection: {...config.connection, instances: [...config.connection.instances, {id: failing}, {id: erroring}]},
+    agents: [...config.agents, {instanceId: failing, command: process.execPath, args: [fixture, join(root, 'events.jsonl'), 'refuse'], cwd: root, harness: {kind: 'claude', executable: '/opt/homebrew/bin/claude'}},
+      {instanceId: erroring, command: process.execPath, args: [fixture, join(root, 'events.jsonl'), 'error'], cwd: root, harness: {kind: 'codex', executable: '/opt/homebrew/bin/codex'}}]};
+  const checker = new AcpExecutor(mixed, deny);
+  const lines: string[] = []; const info = vi.spyOn(console, 'info').mockImplementation(line => { lines.push(String(line)); });
+  try { expect(await checkReplies(mixed, checker, AbortSignal.timeout(30000))).toBe(2); }
+  finally { info.mockRestore(); await checker.close(); }
+  const out = lines.join('\n');
+  expect(out).toContain('✓ node replied');
+  expect(out).toMatch(/✗ Claude Code did not reply: .*Authentication required/);
+  expect(out).toContain('then /login');
+  expect(out).toMatch(/✗ Codex did not reply: .*model is not supported/);
+  expect(out).toContain('npm install -g @openai/codex@latest');
+});
+
+it('recognises a provider error passed on as a reply', () => {
+  expect(agentErrorReply('{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The model is not supported."}}')).toBe('The model is not supported.');
+  expect(agentErrorReply('{"error":{"message":"Rate limited"}}')).toBe('Rate limited');
+  expect(agentErrorReply('Here is the JSON: {"type":"error"}')).toBeNull();
+  expect(agentErrorReply('{"type":"result","error":{"message":"x"}}')).toBeNull();
+  expect(agentErrorReply('{"name":"report"}')).toBeNull();
+  expect(agentFix('claude', '/opt/homebrew/bin/claude', 'too old … Update it to 2.1.328')).toBe('brew upgrade --cask claude-code');
+  expect(agentFix('claude', '/home/me/.local/bin/claude', 'too old')).toBe('claude update');
+  expect(agentFix(undefined, '/bin/x', 'something else')).toBeNull();
 });

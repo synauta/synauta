@@ -196,6 +196,31 @@ export class AcpExecutor implements Executor {
     if (createHash('sha256').update(await readFile(file)).digest('hex') !== checksum) throw new Error('Attachment cache differs');
     return file;
   }
+  /**
+   * Starts one agent, opens a session with the room tools as a real turn does, and
+   * asks for a one-word reply. Setup and `acp check --reply` use it to find problems (an
+   * outdated agent, a missing sign-in, an unavailable model) before a room does.
+   */
+  async probe(instanceId: string, signal: AbortSignal): Promise<string> {
+    const agent = this.config.agents.find(value => value.instanceId === instanceId);
+    if (!agent) throw new Error('Unknown agent');
+    const key = `probe:${instanceId}`;
+    try {
+      const state = await this.connect(agent, key);
+      const session = await this.session(state, agent, {roomId: 'probe', participantId: instanceId, features: []} as unknown as RemoteWork, signal);
+      const turn: Turn = {identity: {agent: instanceId, room: 'setup check', runId: 'probe'}, report: async () => {}, sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit: async () => {}};
+      state.active = turn;
+      try {
+        const response = await state.connection.agent.request('session/prompt', {sessionId: session.id, prompt: [{type: 'text', text: 'This is a connection check from Synauta. Reply with the single word ok. Do not use any tools.'}]}, cancelOptions(signal));
+        if (signal.aborted) throw new Error('The check timed out');
+        if (turn.failed || response.stopReason !== 'end_turn') throw new Error(`The turn ended without a reply (${response.stopReason})`);
+        const refusal = agentErrorReply(turn.text);
+        if (refusal) throw new Error('The agent returned an error instead of a reply', {cause: new Error(refusal)});
+        if (!turn.text.trim()) throw new Error('The agent replied with no text');
+        return turn.text.trim().slice(0, 80);
+      } finally { delete state.active; session.tools.end(); }
+    } finally { await this.disconnect(key); }
+  }
   async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false,askOwner?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,submitResult:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable'): Promise<AdapterResult> {
     this.settled.set(work.lease.runId,true);
     const selected = this.config.agents.find(value => value.instanceId === work.instance.id);
@@ -280,6 +305,8 @@ export class AcpExecutor implements Executor {
       const response = await state.connection.agent.request('session/prompt', {sessionId: session.id, prompt: content}, cancelOptions(signal));
       await turn.queue;
       if (signal.aborted || turn.failed || response.stopReason !== 'end_turn') throw new Error('ACP turn incomplete');
+      const refusal = agentErrorReply(turn.text);
+      if (refusal) throw new Error('The agent returned an error instead of a reply', {cause: new Error(refusal)});
       session.delivered = work.context.uptoSeq;
       this.settled.set(work.lease.runId,true);
       const shared = session.tools.finish();
@@ -319,4 +346,22 @@ function safeName(uri: string) {
   const last = uri.split(/[\\/]/).pop()?.split(/[?#]/)[0] ?? '';
   const name = last.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
   return name && name !== '.' && name !== '..' && !/^_+$/.test(name) ? name : null;
+}
+
+/**
+ * The message of a provider error that an agent passed on as its reply, such as
+ * `{"type":"error","error":{"message":"The 'x' model is not supported…"}}`, or null
+ * for an ordinary reply. Only a reply that is entirely such an object counts.
+ */
+export function agentErrorReply(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}') || trimmed.length > 8192) return null;
+  try {
+    const value = JSON.parse(trimmed) as {type?: unknown; error?: unknown};
+    const error = value.error as {message?: unknown} | string | undefined;
+    // Either {"type":"error",…} or a bare {"error":{"message":…}} with no other kind.
+    if (value.type !== 'error' && (value.type !== undefined || !error)) return null;
+    const message = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : null;
+    return message ? message.slice(0, 300) : 'error';
+  } catch { return null; }
 }

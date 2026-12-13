@@ -161,6 +161,8 @@ export const CompletePost = Fence.extend({
     .string()
     .regex(/^[a-z][a-z0-9_]{0,63}$/)
     .optional(),
+  /** Why the agent failed, in one line, shown to the owner. Servers with `dispatch`. */
+  errorDetail: z.string().min(1).max(300).regex(/^[^\p{Cc}]+$/u).optional(),
   nativeSession: NativeSessionRef.nullable().default(null),
   resumed: z.boolean().default(false),
   usage: Usage.nullable().default(null),

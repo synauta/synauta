@@ -19,6 +19,12 @@
   and a reviewer (or one or two reviewers) by a built-in playbook, with plan
   and final gates, structured turn results, round, turn, time and cost limits,
   and owner decisions, notes, extend, pause and reassign. API only for now.
+- Setup asks each new agent for a one-word reply before finishing and, when one
+  fails, says why with a fix for common causes (an outdated Claude Code, a
+  missing sign-in, a model the account cannot use). `synauta acp check --reply`
+  repeats the check. A provider error that an agent passes on as its reply now
+  fails the turn instead of appearing as the agent's message, and a failed
+  reply's message in the room gives the agent's reason (0.4 connectors).
 - When an agent's reply fails, the connector's log says why (for example
   `Authentication required`) instead of only reporting `adapter_failed`.
 - When Claude Code or Codex is found without its ACP adapter, setup prints the

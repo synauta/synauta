@@ -12,7 +12,7 @@ Usage:
   synauta login URL | logout
   synauta work start | list | show | note | accept | send-back | answer | stop [options]
   synauta acp setup --server URL --code CODE
-  synauta acp check | connect --config FILE
+  synauta acp check | connect --config FILE   (acp check --reply also tests a reply)
   synauta upgrade [--yes]
   synauta runner list | create | rotate | revoke | upgrade [options]
   synauta rooms --help

@@ -31,6 +31,13 @@ async function handle(message) {
   } else if(method==='session/prompt') {
     const session=sessions.get(params.sessionId);session.prompt=id;
     const input=params.prompt.filter(c=>c.type==='text').map(c=>c.text).join('\n');
+    // A setup check has no room context: answer as the third argument says.
+    if(!input.includes('Shared room context follows as JSON:')){
+      const mode=process.argv[3]??'ok';
+      if(mode==='refuse'){write({id,error:{code:-32000,message:'Authentication required'}});return;}
+      text(params.sessionId,mode==='error'?JSON.stringify({type:'error',status:400,error:{type:'invalid_request_error',message:"The 'x' model is not supported."}}):'ok');
+      write({id,result:{stopReason:'end_turn'}});return;
+    }
     const context=JSON.parse(params.prompt[0].text.split('Shared room context follows as JSON:\n')[1]);
     const requested=context.messages.find(message=>message.id===context.triggerMessageId)?.body??'';
     await record({type:'prompt',sessionId:params.sessionId,input,image:params.prompt.some(c=>c.type==='image')});
