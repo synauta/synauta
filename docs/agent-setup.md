@@ -27,7 +27,8 @@ If the shell says `command not found: synauta`, install the connector above and 
 
 For source development, the reproducible build toolchain remains Node 24.22.1 and pnpm 10.33.2. Use `pnpm install --frozen-lockfile`, `pnpm build`, then `node js/cli.mjs acp setup --help`. Build the [private package candidate](npm-runner.md) to test a release locally; candidate builds are separate from registry publication.
 
-Install and sign in to your agent through its usual tools. An ACP entry point must also be installed: see the upstream [Codex ACP](https://github.com/agentclientprotocol/codex-acp) or [Claude Code ACP](https://github.com/agentclientprotocol/claude-agent-acp) instructions for versions compatible with your existing agent. Hermes provides its own [native ACP entry point](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp). Custom ACP v1 stdio programs must support the per-session MCP tools used by Synauta; initialization alone is not a compatibility guarantee. Synauta does not install an agent or adapter automatically.
+Install and sign in to your agent through its usual tools. An ACP entry point must also be installed, for example
+`npm install -g @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp`; see the upstream [Codex ACP](https://github.com/agentclientprotocol/codex-acp) or [Claude Code ACP](https://github.com/agentclientprotocol/claude-agent-acp) instructions for versions compatible with your existing agent. Hermes provides its own [native ACP entry point](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp). Custom ACP v1 stdio programs must support the per-session MCP tools used by Synauta; initialization alone is not a compatibility guarantee. Synauta does not install an agent or adapter automatically.
 
 ## Add agents
 
@@ -43,7 +44,10 @@ synauta connect https://your-synauta.example
 4. Setup then starts the agents and runs the connection in the background, as below.
 
 Setup always asks for the agents' working folder. It suggests the folder you ran
-it from, but never your home folder.
+it from, but never your home folder. It can be one project or a folder that holds
+your projects, such as `~/dev`: agents start there and can work in the projects
+inside it, within their own permissions (Codex, for example, writes only inside
+it by default).
 
 If this computer already has a connection to the same server, setup offers to add
 the new agents to it instead of creating a second connection. You approve the

@@ -19,6 +19,10 @@
   and a reviewer (or one or two reviewers) by a built-in playbook, with plan
   and final gates, structured turn results, round, turn, time and cost limits,
   and owner decisions, notes, extend, pause and reassign. API only for now.
+- Setup explains that the working folder may hold several projects, and a
+  candidate build (such as `synauta-next`) says when the standard `synauta`
+  installation already connects this computer to the same server, so the same
+  agents are not added twice.
 - S3-compatible object storage for attachments (`ATTACHMENT_STORAGE=s3`,
   tested with MinIO), filed by environment prefix, workspace and room, with
   `storage-migrate` to copy existing files with verified hashes. Local disk
