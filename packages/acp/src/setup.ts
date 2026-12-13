@@ -91,14 +91,16 @@ async function customAgent(ask: Ask, machine: string, cwd: string, taken: string
 }
 /** Lists the agents found on this computer and lets the person pick by number. */
 /**
- * The folder the agents work in. Asked every time; the current folder is the
+ * The folder the agents start in. Asked every time; the current folder is the
  * default unless it is the home directory, which is never chosen by default.
+ * A folder holding several projects is fine: agents can work in any of them,
+ * within their own permissions (some limit writing to this folder).
  */
 export async function chooseWorkingFolder(ask: Ask, cwd: string, home = homedir()) {
   const suggested = resolve(cwd) === resolve(home) ? '' : cwd;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const answer = (await ask(suggested ? 'Working folder for these agents' : 'Working folder for these agents (a project folder, not your home folder)', suggested)).trim();
-    if (!answer) { console.info('Enter a folder, for example ~/projects/my-project.'); continue; }
+    const answer = (await ask(suggested ? 'Working folder for these agents' : 'Working folder for these agents (a project, or a folder with your projects such as ~/dev; not your home folder)', suggested)).trim();
+    if (!answer) { console.info('Enter a folder, for example ~/dev or ~/projects/my-project. Agents start there and can work in projects inside it.'); continue; }
     const directory = resolve(answer.startsWith('~/') ? join(home, answer.slice(2)) : answer);
     try { if ((await lstat(directory)).isDirectory()) return directory; } catch { /* reported below */ }
     console.info(`${directory} is not an existing folder.`);
@@ -215,6 +217,8 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
       const deviceName = computerName();
       console.info(`This computer: ${deviceName} (rename it later in Synauta)`);
       const existing = (await existingConnections(join(userPaths().data,'connections'),server))[0];
+      const other = await otherInstallation(server);
+      if (other) console.info(`The ${other.command} command on this computer also connects to ${server} (${other.agents} ${other.agents === 1 ? 'agent' : 'agents'}). This connection is separate and appears as a second computer in Synauta: do not choose agents that connection already runs, or they appear twice. Rename one of the computers in Synauta to tell them apart.`);
       const extend = existing ? (await ask(`This computer already connects to ${server} with ${existing.agents} ${existing.agents === 1 ? 'agent' : 'agents'}. Add the new agents to that connection instead of a second one? yes/no`,'yes')).toLowerCase() !== 'no' : false;
       const folder = await chooseWorkingFolder(ask,process.cwd());
       const agents = await chooseAgents(ask,deviceName,folder,await detectAgents(folder));
@@ -256,6 +260,15 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
 }
 
 /** Connections this installation already has with the server, newest first. */
+/**
+ * A connection to the same server made by the standard installation, when this
+ * one runs with its own SYNAUTA_HOME (a candidate such as synauta-next, or a test home).
+ */
+export async function otherInstallation(origin: string, env: NodeJS.ProcessEnv = process.env, root = join(userPaths({...env, SYNAUTA_HOME: ''}).data, 'connections')) {
+  if (!env.SYNAUTA_HOME?.trim()) return null;
+  const found = await existingConnections(root, origin);
+  return found.length ? {command: 'synauta', agents: found.reduce((sum, c) => sum + c.agents, 0)} : null;
+}
 export async function existingConnections(root: string, origin: string) {
   const found: {file: string; agents: number; modified: number}[] = [];
   for (const name of await readdir(root).catch(() => [] as string[])) {

@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {startSetup,loadSetup,claimSetup,pollSetup,chooseWorkingFolder,existingConnections,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
+import {startSetup,loadSetup,claimSetup,pollSetup,chooseWorkingFolder,existingConnections,otherInstallation,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
 let root:string;
 beforeEach(async()=>{root=await mkdtemp(join(tmpdir(),'synauta-setup-'));});
 afterEach(async()=>{await rm(root,{recursive:true,force:true});});
@@ -122,6 +122,10 @@ it('adds agents to an existing connection after approval and keeps its other age
   await writeFile(join(dir,'acp.json'),JSON.stringify({connectionFile:'connection.json',approvals:'synauta',agents:[{instanceId:old,command:process.execPath,args:[],cwd:root}]}),{mode:0o600});
   expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
   expect(await existingConnections(root,'https://other.invalid')).toEqual([]);
+  // A candidate with its own home is told about the standard installation's connection.
+  expect(await otherInstallation('https://example.invalid',{SYNAUTA_HOME:'/opt/candidate'},root)).toEqual({command:'synauta',agents:1});
+  expect(await otherInstallation('https://example.invalid',{},root)).toBeNull();
+  expect(await otherInstallation('https://other.invalid',{SYNAUTA_HOME:'/opt/candidate'},root)).toBeNull();
   const added=agents(),id=randomUUID(),registered=randomUUID();let polls=0;const auth:string[]=[];
   const server:typeof fetch=async(input,init)=>{
     auth.push(new Headers(init?.headers).get('authorization') ?? '');
