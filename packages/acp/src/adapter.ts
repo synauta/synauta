@@ -73,7 +73,7 @@ export class AcpExecutor implements Executor {
     await writeFile(file+'.tmp',JSON.stringify({revision:this.mappingRevision,mappings}),{mode:0o600});await rename(file+'.tmp',file);
     }
     try { for (const agent of this.config.agents) await this.connect(agent); }
-    catch { await this.close(); throw new Error('ACP connection failed. Check the selected agent command and its normal login.'); }
+    catch (error) { await this.close(); throw new Error('ACP connection failed. Check the selected agent command and its normal login.', {cause: error}); }
   }
   reports() {
     return [...this.processes.entries()].map(([instanceId, process]) => ({instanceId, agent: process.info.agentInfo ?? null, protocolVersion: process.info.protocolVersion, verifiedParallelRuns:this.concurrency(instanceId.split(':')[0]!), capabilities: this.capabilities(instanceId.split(':')[0]!)}));
@@ -95,7 +95,7 @@ export class AcpExecutor implements Executor {
     this.connecting.add(child);
     child.stderr.resume();
     try {await new Promise<void>((accept, reject) => {child.once('spawn', accept); child.once('error', reject);});}
-    catch {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP process failed to start');}
+    catch (error) {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP process failed to start', {cause: error});}
     if (this.stopping) {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP connection is stopping');}
     let state: Process | undefined;
     const connection = acp.client({name: 'synauta'})
@@ -142,7 +142,7 @@ export class AcpExecutor implements Executor {
       this.advertised.set(agent.instanceId, {imageInput: info.agentCapabilities?.promptCapabilities?.image === true, fileInput: true,
         fileOutput: true, tools: true, nativeSessions: false, streaming: true, cancellation: true, usage: false, readOnlyEnforced: false});
       return state;
-    } catch {connection.close(); await this.terminate(child); throw new Error('ACP initialization failed');}
+    } catch (error) {connection.close(); await this.terminate(child); throw new Error('ACP initialization failed', {cause: error});}
     finally {this.connecting.delete(child);}
   }
   private async terminate(child: ChildProcessWithoutNullStreams):Promise<boolean> {
@@ -181,7 +181,7 @@ export class AcpExecutor implements Executor {
           {name:'SYNAUTA_ROOM_FEATURES',value:JSON.stringify(work.features ?? [])},
           {name: 'SYNAUTA_ROOM_TOOL_URL', value: tools.url}, {name: 'SYNAUTA_ROOM_TOOL_TOKEN', value: tools.token}]}]}, cancelOptions(signal));
       const session = {id: created.sessionId, delivered: 0, tools}; state.sessions.set(key, session); return session;
-    } catch {await tools.close(); throw new Error('ACP session unavailable. Check the agent\'s normal login and support for per-session MCP tools; initialization alone does not prove room compatibility.');}
+    } catch (error) {await tools.close(); throw new Error('ACP session unavailable. Check the agent\'s normal login and support for per-session MCP tools; initialization alone does not prove room compatibility.', {cause: error});}
   }
   private async cache(id: string, bytes: Uint8Array, checksum: string) {
     const root = this.config.connection.stateDirectory;
