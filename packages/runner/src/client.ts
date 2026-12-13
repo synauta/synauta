@@ -242,6 +242,7 @@ export class RunnerClient {
     this.capacitySignature=signature;
     this.concurrent=response.features?.includes('concurrent-execution')===true;
     this.reportsReadiness=response.features?.includes('admission-readiness')===true;
+    // A server with dispatch also takes claim recovery and failure details.
     this.recoversClaims=response.features?.includes('dispatch')===true;
     this.acceptingWork=undefined;
     if(registration.repositoryBindings.length&&!this.concurrent)throw new Error('Repository protection requires a server and connector supporting concurrent execution');
@@ -470,11 +471,15 @@ export class RunnerClient {
       });
     } catch (error) {
       // The local log says why; the server only records the error code.
-      if (!controller.signal.aborted) console.error(`Reply ${work.lease.runId.slice(0, 8)} failed: ${failureText(error)}`);
+      const detail = controller.signal.aborted ? '' : failureText(error);
+      if (detail) console.error(`Reply ${work.lease.runId.slice(0, 8)} failed: ${detail}`);
+      // The innermost cause is the agent's own words; servers with dispatch show it in the room.
+      const shown = detail.split(' ← ').at(-1)!.replace(/\p{Cc}/gu, ' ').trim().slice(0, 300);
       completion = CompletePost.parse({
         ...fences,
         status: controller.signal.aborted && ['runner_stopped','server_cancelled'].includes(String(controller.signal.reason)) ? 'cancelled' : 'failed',
         errorCode: controller.signal.aborted ? String(controller.signal.reason) : 'adapter_failed',
+        ...(this.recoversClaims && shown ? {errorDetail: shown} : {}),
       });
     } finally {
       clearInterval(heartbeat);

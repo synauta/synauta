@@ -19,7 +19,7 @@ const help = `Synauta room and runner commands
   work stop --item ID
   connect [URL] [--approvals synauta|terminal] [--foreground]
   acp connect --config FILE
-  acp check --config FILE
+  acp check --config FILE [--reply]   --reply also asks each agent for a one-word reply
   acp setup --server URL --code CODE [--approvals synauta|terminal] [--foreground]
   acp setup --resume DIRECTORY [--foreground]
   acp approvals synauta|terminal --config FILE
@@ -60,7 +60,7 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}
+    config:{type:'string'}, reply:{type:'boolean'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}
   }});
   if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
@@ -117,9 +117,9 @@ async function main() {
     await controlServices(positionals[1] === 'start' ? 'start' : 'stop'); return;
   }
   if (positionals.join(' ') === 'acp connect' || positionals.join(' ') === 'acp check') {
-    if (Object.keys(values).some(key => key !== 'config')) throw new Error('ACP commands accept only --config');
+    if (Object.keys(values).some(key => key !== 'config' && !(key === 'reply' && positionals[1] === 'check'))) throw new Error('ACP commands accept only --config (and acp check --reply)');
     const {runAcp} = await import('@synauta/acp');
-    await runAcp(required('config'), positionals[1] === 'check'); return;
+    await runAcp(required('config'), positionals[1] === 'check', values.reply === true); return;
   }
   if (positionals[0] === 'login' || positionals.join(' ') === 'logout') {
     if (Object.keys(values).length || positionals.length > 2 || (positionals[0] === 'login' && positionals.length !== 2)) throw new Error('Use synauta login URL, or synauta logout');

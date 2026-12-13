@@ -8,8 +8,8 @@ import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { PairingClaim, PairingClaimed, PairingCode, PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput } from '@synauta/contracts';
-import { userPaths, computerName, commandName } from '@synauta/runner';
-import { ApprovalMode, agentConfigSchema, loadAcpConfig, type AgentConfig } from './config.js';
+import { userPaths, computerName, commandName, failureText } from '@synauta/runner';
+import { ApprovalMode, agentConfigSchema, loadAcpConfig, type AcpConfig, type AgentConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
 
@@ -199,9 +199,39 @@ export async function checkSetup(file: string) {
   const stop = () => {cancelled.abort();void executor.close();};
   process.once('SIGINT',stop);process.once('SIGTERM',stop);process.once('SIGHUP',stop);
   try {
-    await executor.start(); console.info('Agents started.');
+    await executor.start(); console.info('Agents started. Asking each for a one-word reply to check it works…');
     if(cancelled.signal.aborted)throw new Error('Connection check cancelled. Use the saved reconnect command when ready.');
+    const failed = await checkReplies(config, executor, cancelled.signal);
+    if (failed) console.info(`The connection is saved and the working agents are available. After fixing the above, check again with: ${commandName()} acp check --reply --config ${quoteArgument(file)}`);
   } finally { await executor.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop); }
+}
+/** Asks every agent for a reply and prints the result with a fix for known problems. Returns the number that failed. */
+export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor, 'probe'>, signal: AbortSignal, timeoutMs = 120000, print: (line: string) => void = console.info) {
+  let failed = 0;
+  for (const agent of config.agents) {
+    const label = agent.harness ? LABEL[agent.harness.kind] : basename(agent.command);
+    try {
+      await executor.probe(agent.instanceId, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
+      print(`  ✓ ${label} replied.`);
+    } catch (error) {
+      failed++;
+      const reason = failureText(error);
+      print(`  ✗ ${label} did not reply: ${reason}`);
+      const fix = agentFix(agent.harness?.kind, agent.harness?.executable ?? agent.command, reason);
+      if (fix) print(`    Fix: ${fix}`);
+    }
+  }
+  return failed;
+}
+/** A command or step for agent problems seen in practice, or null. */
+export function agentFix(kind: 'claude' | 'codex' | undefined, executable: string, reason: string): string | null {
+  const text = reason.toLowerCase();
+  if (kind === 'claude' && /too old|update it to/.test(text)) return executable.includes('/Caskroom/') || executable.startsWith('/opt/homebrew/') || executable.startsWith('/usr/local/') ? 'brew upgrade --cask claude-code' : 'claude update';
+  if (kind === 'claude' && /authentication required|sign in|not logged in|login/.test(text)) return 'sign in to Claude Code on this computer: run claude in a terminal here (not over SSH), then /login.';
+  if (kind === 'codex' && /model/.test(text) && /not supported|not_found|not found|accessible/.test(text)) return "Codex's model is not available to your account: update Codex with npm install -g @openai/codex@latest, or set model in ~/.codex/config.toml.";
+  if (kind === 'codex' && /authentication|unauthorized|login|401/.test(text)) return 'sign in to Codex on this computer: codex login';
+  if (/timed out/.test(text)) return "the agent did not answer within two minutes: start it in a terminal and check it works on its own.";
+  return null;
 }
 /** `device`: no code; the computer asks to connect and the owner approves it in a signed-in browser. */
 export async function setupAcp(options: {server?: string; code?: string; resume?: string; approvals?: 'synauta' | 'terminal'; device?: boolean}) {

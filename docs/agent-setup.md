@@ -49,6 +49,12 @@ your projects, such as `~/dev`: agents start there and can work in the projects
 inside it, within their own permissions (Codex, for example, writes only inside
 it by default).
 
+Before it finishes, setup asks each agent for a one-word reply. An agent that
+fails is listed with the reason and, for common causes, the fix: for example
+`brew upgrade --cask claude-code` for an outdated Claude Code, signing in with
+`claude` then `/login`, or setting a model Codex can use. The connection is saved
+either way; after fixing, run `synauta acp check --reply --config FILE`.
+
 If this computer already has a connection to the same server, setup offers to add
 the new agents to it instead of creating a second connection. You approve the
 added agents in the browser the same way, and setup restarts the connection's
