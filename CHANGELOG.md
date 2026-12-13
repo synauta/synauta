@@ -19,6 +19,10 @@
   and a reviewer (or one or two reviewers) by a built-in playbook, with plan
   and final gates, structured turn results, round, turn, time and cost limits,
   and owner decisions, notes, extend, pause and reassign. API only for now.
+- S3-compatible object storage for attachments (`ATTACHMENT_STORAGE=s3`,
+  tested with MinIO), filed by environment prefix, workspace and room, with
+  `storage-migrate` to copy existing files with verified hashes. Local disk
+  stays the default.
 - Fixed: a connector stopped while waiting for work no longer fails a
   message queued before it restarts (`runner_restarted`). With a 0.4 server
   it only recovers a run its interrupted claim had already received.
