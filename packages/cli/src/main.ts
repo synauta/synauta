@@ -38,7 +38,8 @@ const help = `Synauta room and runner commands
   model list
   agent add --name NAME --runner ID
   room list
-  room create --title TITLE
+  room create --title TITLE [--mode collaborative|human-led]
+  room mode --room ID --mode collaborative|human-led   collaborative rooms let agents hand work to each other and run work items
   participant list --room ID
   participant add --room ID --model ID --handle HANDLE --name NAME [--position N]
   say --room ID --text TEXT [--request-id KEY] [--no-wait]
@@ -60,7 +61,7 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, reply:{type:'boolean'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}
+    config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}
   }});
   if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
@@ -141,11 +142,11 @@ async function main() {
     catch { throw new Error('Not signed in. Run synauta login URL, or set SYNAUTA_OWNER_TOKEN_FILE.'); }
     if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid owner token file');
   }
-  async function request(path: string, body?: object, key?: string, markdown = false): Promise<unknown> {
+  async function request(path: string, body?: object, key?: string, markdown = false, method?: 'PATCH'): Promise<unknown> {
     let response: Response;
     try {
       response = await fetch(new URL(path, url), {
-        method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+        method: method ?? (body === undefined ? 'GET' : 'POST'), redirect: 'error', signal: AbortSignal.timeout(10000),
         headers: {authorization: `Bearer ${token}`, ...(body ? {'content-type': 'application/json'} : {}), ...(key ? {'idempotency-key': key} : {})},
         ...(body ? {body: JSON.stringify(body)} : {})
       });
@@ -154,7 +155,8 @@ async function main() {
       if (response.status === 401 && saved) throw new Error('The sign-in was revoked or expired. Run synauta login again.');
       const payload: unknown = await response.json().catch(() => null);
       const code = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string' && /^[a-z_]+$/.test(payload.error) ? payload.error : 'request_failed';
-      throw new Error(`${code} (HTTP ${response.status})`);
+      const hint = code === 'work_needs_collaborative_room' ? `. Work items need a collaborative room: ${(await import('@synauta/runner')).commandName()} room mode --room ID --mode collaborative` : '';
+      throw new Error(`${code} (HTTP ${response.status})${hint}`);
     }
     return markdown ? response.text() : response.json();
   }
@@ -223,7 +225,8 @@ async function main() {
     case 'model list': result = await request('/v1/models'); break;
     case 'agent add': result = await request('/v1/models', {name: required('name'), executionTarget: 'runner:' + id('runner')}); break;
     case 'room list': result = await request('/v1/rooms'); break;
-    case 'room create': result = await request('/v1/rooms', {title: required('title')}); break;
+    case 'room create': result = await request('/v1/rooms', {title: required('title'), ...(values.mode === undefined ? {} : {mode: roomMode(values.mode)})}); break;
+    case 'room mode': result = await request(`/v1/rooms/${id('room')}`, {mode: roomMode(required('mode'))}, undefined, false, 'PATCH'); break;
     case 'participant list': result = await request(`/v1/rooms/${id('room')}/participants`); break;
     case 'participant add': result = await request(`/v1/rooms/${id('room')}/participants`, {modelId: id('model'), handle: required('handle'), displayName: required('name'), position: Number(values.position ?? 0)}); break;
     case 'say': {
@@ -256,4 +259,11 @@ catch (error) {
   // Filesystem errors can contain personal paths; schema errors may quote private input.
   const safe = error instanceof Error && !('code' in error) && error.name !== 'ZodError' ? error.message : 'Invalid command, configuration or server response';
   console.error(safe); process.exitCode = 1;
+}
+
+/** The CLI's words for a room mode, as the web shows them. */
+export function roomMode(value: string): 'collaborative' | 'human_only' {
+  if (value === 'collaborative') return 'collaborative';
+  if (['human-led', 'human_only', 'human-only'].includes(value)) return 'human_only';
+  throw new Error('--mode must be collaborative or human-led');
 }

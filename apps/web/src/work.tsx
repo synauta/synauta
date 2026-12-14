@@ -58,9 +58,9 @@ export function RoomWork({room, participants, openRoomMessage}: {room: Room; par
 }
 
 /** The workspace Work page, waiting-for-you first. */
-export function WorkPage({rooms, close, openRoom}: {rooms: Room[]; close: () => void; openRoom: (id: string) => void}) {
+export function WorkPage({rooms, close, openRoom, initialId = null}: {rooms: Room[]; close: () => void; openRoom: (id: string) => void; initialId?: string | null}) {
   const [items] = useWork('/v1/work', 10000);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialId);
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const item = items?.find(i => i.id === selected);
   const roomId = item?.roomId;
@@ -77,12 +77,12 @@ export function WorkPage({rooms, close, openRoom}: {rooms: Room[]; close: () => 
 }
 
 /** Work items waiting for the owner, for the Inbox. */
-export function WorkInbox({openWork}: {openWork: () => void}) {
+export function WorkInbox({openWork}: {openWork: (id: string) => void}) {
   const [items] = useWork('/v1/work', 15000);
   const waiting = (items ?? []).filter(waits);
   if (!waiting.length) return null;
   return <section className="inbox-section"><h2>Work items</h2>
-    {waiting.map(item => <div className="inbox-item" key={item.id}><div><strong>{item.title}</strong><p>{item.pending ? `${PENDING[item.pending.kind]}: ${item.pending.detail}` : STATE[item.state]}</p><small className="muted">Waiting since {ago(item.updatedAt)}</small></div><button onClick={openWork}>Open</button></div>)}
+    {waiting.map(item => <div className="inbox-item" key={item.id}><div><strong>{item.title}</strong><p>{item.pending ? `${PENDING[item.pending.kind]}: ${item.pending.detail}` : STATE[item.state]}</p><small className="muted">Waiting since {ago(item.updatedAt)}</small></div><button onClick={() => openWork(item.id)}>Open</button></div>)}
   </section>;
 }
 export async function workWaitingCount() {
