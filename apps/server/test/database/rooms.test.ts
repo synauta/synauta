@@ -215,6 +215,12 @@ describe('persistent external-agent rooms on PostgreSQL', () => {
       expect(parsed.runs.map(run => run.status)).toEqual([]);
       expect(parsed.history.messages).toHaveLength(1);
       expect(result.stderr).not.toContain(token);
+      const env = {...process.env, SYNAUTA_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, SYNAUTA_OWNER_TOKEN_FILE: tokenFile};
+      const created = JSON.parse((await exec(process.execPath, ['packages/cli/dist/main.js', 'room', 'create', '--title', 'CLI collaborative', '--mode', 'collaborative'], {env, timeout: 10000})).stdout) as {id: string; mode: string};
+      expect(created.mode).toBe('collaborative');
+      const changed = JSON.parse((await exec(process.execPath, ['packages/cli/dist/main.js', 'room', 'mode', '--room', created.id, '--mode', 'human-led'], {env, timeout: 10000})).stdout) as {mode: string};
+      expect(changed.mode).toBe('human_only');
+      await expect(exec(process.execPath, ['packages/cli/dist/main.js', 'room', 'mode', '--room', created.id, '--mode', 'open'], {env, timeout: 10000})).rejects.toThrow(/collaborative or human-led/);
     } finally { if ('closeAllConnections' in server) server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(dir, {recursive: true, force: true}); }
   });
 });

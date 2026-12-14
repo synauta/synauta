@@ -19,6 +19,9 @@
   and a reviewer (or one or two reviewers) by a built-in playbook, with plan
   and final gates, structured turn results, round, turn, time and cost limits,
   and owner decisions, notes, extend, pause and reassign. API only for now.
+- Inbox's Open on a work item opens that item instead of the Work list.
+- `synauta room create --mode collaborative` and `synauta room mode` set a
+  room's mode from the CLI; `work start` in a human-led room says how to switch.
 - Setup asks each new agent for a one-word reply before finishing and, when one
   fails, says why with a fix for common causes (an outdated Claude Code, a
   missing sign-in, a model the account cannot use). `synauta acp check --reply`
