@@ -84,14 +84,16 @@ describe('Web room controls and bounded collaboration', () => {
     expect(invitation[0]).toMatchObject({id: second.run.triggerMessageId, authorKind: 'system', replyTo: history.find(message => message.body === outcome.text)!.id, runId: first.run.id});
     expect(await store.listRuns(room.id)).toHaveLength(2);
   });
-  it('caps chained replies at three, persists the pause across restart, and continues only once per key', async () => {
-    const {room} = await setup();
+  it('caps chained replies at the room limit, persists the pause across restart, and continues only once per key', async () => {
+    expect((await setup()).room.limits.maxFollowups).toBe(8);
+    const {room} = await setup({maxFollowups: 3});
     const accepted = await store.postMessage(room.id, '@alpha Begin', 'start');
     for (let n = 0; n < 4; n++) await reply([request()]);
     expect(await store.claim()).toBeNull();
     store = new ProtocolRoomStore(pool, store.ownerId);
     expect(await store.listRuns(room.id)).toHaveLength(4);
     expect((await store.listChains(room.id))[0]).toMatchObject({status: 'paused', reason: 'followup_limit', followups: 3, invocations: 4});
+    expect((await store.history(room.id)).messages.at(-1)!.body).toBe("Chain paused: followup_limit. The agents have asked each other for 3 replies in this chain, the room's limit (Agent follow-ups in the room's limits). Continue explicitly grants another allowance.");
     const chain = accepted.runs[0]!.chainId;
     await Promise.all([store.continueChain(room.id, chain, 'continue-once'), store.continueChain(room.id, chain, 'continue-once')]);
     expect(await store.listRuns(room.id)).toHaveLength(5);
@@ -102,7 +104,7 @@ describe('Web room controls and bounded collaboration', () => {
     expect((await pool.query("SELECT id FROM run_events WHERE run_id=$1 AND type='chain_continued'", [accepted.runs[0]!.id])).rowCount).toBe(1);
   });
   it('does not count the initial fan-out and executes admitted replies before pausing a batch', async () => {
-    const {room} = await setup();
+    const {room} = await setup({maxFollowups: 3});
     await store.postMessage(room.id, '@all Begin', 'all');
     await reply([request(), request(), request(), request()]);
     for (let n = 0; n < 4; n++) await reply();

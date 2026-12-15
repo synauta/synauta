@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New rooms allow eight agent follow-ups per chain instead of three, and a
+  paused chain's notice says which limit stopped it and where to change it.
 - Retrying a cancelled or failed reply now tells the agent that the earlier
   attempt's cancel or failure notices are about that attempt, so it answers the
   message instead of stopping again. Stopping the retry still cancels it.
