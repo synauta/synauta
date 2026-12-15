@@ -8,6 +8,7 @@ import { ContitextBanner, ContitextRoomSettings, ContitextSettings } from './con
 import { AccountMenu } from './account-menu.js';
 import { InboxPanel, useInboxCount } from './inbox.js';
 import { RoomWork, WorkPage } from './work.js';
+import { firstWorkVisit, nextWorkVisit, workPageKey } from './work-navigation.js';
 import { roomFeed } from './room-feed.js';
 import { TaskDiscussion } from './task-discussion.js';
 import { roomEntries } from './room-entries.js';
@@ -54,7 +55,7 @@ function notificationRoom(hash: string) { const match = /^#room=([a-f0-9-]{36})$
 function App() {
   const [digestId,setDigestId]=useState<string|null>(()=>/^#digest=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1]??null);
   const [approvalId,setApprovalId]=useState<string|null>(()=>/^#approval=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1]??null);
-  const [workId,setWorkId]=useState<string|null>(null);
+  const [workVisit,setWorkVisit]=useState(firstWorkVisit);
   const [page,setPage]=useState<null|'inbox'|'governance'|'work'>(()=>/^#approval=[a-f0-9-]{36}$/.test(window.location.hash)?'inbox':/^#digest=[a-f0-9-]{36}$/.test(window.location.hash)?'governance':null);
   const [governanceTab,setGovernanceTab]=useState<'goals'|'council'|'digest'|'rules'>(()=>/^#digest=/.test(window.location.hash)?'digest':'goals');
 
@@ -262,7 +263,7 @@ function App() {
   const filtered = rooms.filter(item => (showArchived || item.status === 'active') && item.title.toLowerCase().includes(search.toLowerCase()));
   const leavePage=()=>{setPage(null);setApprovalId(null);setDigestId(null);history.replaceState(null,'',selected?'#room='+selected:window.location.pathname);};
   const openRoomFromPage=(id:string)=>{setSelected(id);window.location.hash="room="+id;setPage(null);setApprovalId(null);setDigestId(null);};
-  const governance=page==='governance'?<GovernancePanel key={governanceTab} rooms={rooms} digestId={digestId} initialTab={governanceTab} close={leavePage} openRoom={openRoomFromPage}/>:page==='inbox'?<InboxPanel approvalId={approvalId} close={leavePage} openRoom={openRoomFromPage} openWork={(id:string)=>{setWorkId(id);setPage('work');}}/>:page==='work'?<WorkPage key={workId??'all'} rooms={rooms} initialId={workId} close={leavePage} openRoom={openRoomFromPage}/>:null;
+  const governance=page==='governance'?<GovernancePanel key={governanceTab} rooms={rooms} digestId={digestId} initialTab={governanceTab} close={leavePage} openRoom={openRoomFromPage}/>:page==='inbox'?<InboxPanel approvalId={approvalId} close={leavePage} openRoom={openRoomFromPage} openWork={(id:string)=>{setWorkVisit(visit=>nextWorkVisit(visit,id));setPage('work');}}/>:page==='work'?<WorkPage key={workPageKey(workVisit)} rooms={rooms} initialId={workVisit.id} close={leavePage} openRoom={openRoomFromPage}/>:null;
   return <div className="workspace">
     <VersionNotices info={versions} hasDraft={Boolean(text || pending || uploading || busy || panel || Object.values(draftFiles).some(files=>files.length))}/>
     <aside className={`sidebar ${mobileRooms ? 'mobile-open' : ''}`}>
@@ -275,7 +276,7 @@ function App() {
       </div>; })}{!filtered.length && <p className="sidebar-empty">Your next conversation starts here.</p>}</nav>
       <div className="sidebar-bottom"><label className="check"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)}/> Show archived</label>
         <button className="sidebar-tool" onClick={()=>{setApprovalId(null);setPage('inbox');}}>Inbox{waiting>0&&<span className="count">{waiting}</span>}</button>
-        <button className="sidebar-tool" onClick={()=>{setWorkId(null);setPage('work');}}>Work</button>
+        <button className="sidebar-tool" onClick={()=>{setWorkVisit(visit=>nextWorkVisit(visit));setPage('work');}}>Work</button>
         <button className="sidebar-tool" onClick={()=>{setGovernanceTab('goals');setPage('governance');}}>Goals &amp; Council</button>
         <AccountMenu name={me || 'Workspace owner'} status={storageStatus} signOut={() => void action(async () => { await api('/auth/logout', 'POST'); setSession(null); setCsrf(''); })} items={[
           {label:'Agents & connections',onSelect:()=>setPanel('models')},
