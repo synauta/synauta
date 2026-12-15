@@ -57,7 +57,7 @@ export function AccessSettings() {
     <p>Command lines signed in with <code>synauta login</code>, and tokens you issued for scripts. Revoking one stops it on its next request. Computers that connect agents are listed under Agents &amp; connections.</p>
     {tokens === null ? <p className="muted">Loading…</p> : tokens.length === 0 ? <p className="muted">Nothing is signed in.</p> :
       <ul className="access-list">{tokens.map(t => <li key={t.id}><div><strong>{t.name}</strong><small>Created {date(t.createdAt)} · last used {date(t.lastUsedAt)}{t.expiresAt ? ` · expires ${date(t.expiresAt)}` : ''}</small></div>
-        <button className="danger-outline" disabled={busy} onClick={() => void act(async () => { await api(`/v1/access-tokens/${t.id}`, 'DELETE'); })}>Revoke</button></li>)}</ul>}
+        <button className="danger-outline" disabled={busy} onClick={() => { if (window.confirm(`Revoke ${t.name}? It stops working on its next request.`)) void act(async () => { await api(`/v1/access-tokens/${t.id}`, 'DELETE'); }); }}>Revoke</button></li>)}</ul>}
     <details><summary>Issue a token for a script</summary>
       <form className="access-issue" onSubmit={e => { e.preventDefault(); void act(async () => { const created = await api<{secret: string}>('/v1/access-tokens', 'POST', {name, expiresInDays: days ? Number(days) : null}); setSecret(created.secret); setName(''); setDays(''); }); }}>
         <label>Name<input value={name} onChange={e => setName(e.target.value)} maxLength={80} required placeholder="For example: nightly report"/></label>
