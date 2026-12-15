@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Web: Add agent refreshes which agents are online when it opens; revoking a
+  sign-in or token asks first; small attachments show their size in bytes; a
+  bare URL followed by Chinese punctuation links only the URL; an offline agent
+  reads Offline in the room as in Add agent.
 - New rooms allow eight agent follow-ups per chain instead of three, and a
   paused chain's notice says which limit stopped it and where to change it.
 - Retrying a cancelled or failed reply now tells the agent that the earlier
