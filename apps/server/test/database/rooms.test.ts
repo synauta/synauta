@@ -16,7 +16,7 @@ import { RunnerStore } from '../../src/runner-store.js';
 import { RunStreams } from '../../src/live.js';
 import { CompletePost } from '@synauta/contracts';
 import { ProtocolRoomStore } from './fixtures.js';
-import { RETRY_NOTE, type PreparedContext } from '../../src/context.js';
+import { RETRY_NOTE, RETRY_PREFIX, type PreparedContext } from '../../src/context.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
@@ -133,36 +133,44 @@ describe('persistent external-agent rooms on PostgreSQL', () => {
     const {room} = await roomWithModels();
     await store.postMessage(room.id, '@alpha Reply only OK', 'retry-context');
     const bodies = (claim: {context: PreparedContext}) => claim.context.messages.map(m => m.body);
+    const isMarked = (body: string) => body.startsWith(RETRY_PREFIX) && body.endsWith(`(${RETRY_NOTE})`);
+    // 1. Owner cancels the first attempt, then retries it.
     const cancelled = (await store.claim())!;
     await store.stopRun(cancelled.run.id);
     await store.finish(cancelled, {status: 'cancelled', errorCode: 'owner_stopped'});
-    // The retry sees the trigger unchanged and both notices of the cancelled attempt marked.
+    expect((await store.getRun(cancelled.run.id)).status).toBe('cancelled');
     await store.retry(cancelled.run.id, 'after-cancel');
     const first = (await store.claim())!;
     expect(first.run.parentRunId).toBe(cancelled.run.id);
     expect(bodies(first)[0]).toBe('@alpha Reply only OK');
     const marked = bodies(first).slice(1);
     expect(marked).toHaveLength(2);
-    expect(marked[0]).toMatch(/^Chain stopped: owner_stopped\./);
-    expect(marked[1]).toMatch(/^Run cancelled by the owner\./);
-    for (const body of marked) expect(body).toContain(RETRY_NOTE);
-    // Stopping the retry itself is still a real cancellation.
-    await store.stopRun(first.run.id);
-    expect(await store.cancellationRequested(first)).toBe(true);
+    expect(marked[0]).toContain('Chain stopped: owner_stopped.');
+    expect(marked[1]).toContain('Run cancelled by the owner.');
+    expect(marked.every(isMarked)).toBe(true);
+    // 2. The retry really fails (no stop): a failed run with its own notice, retried again.
     await store.finish(first, {status: 'failed', errorCode: 'adapter_failed'});
-    // A retry of the retry marks the notices of every earlier attempt, including the failure.
+    expect((await store.getRun(first.run.id))).toMatchObject({status: 'failed', errorCode: 'adapter_failed'});
+    const failure = (await store.history(room.id)).messages.filter(m => m.runId === first.run.id && m.authorKind === 'system');
+    expect(failure.map(m => m.body)).toContain('Run stopped: adapter_failed.');
     await store.retry(first.run.id, 'after-failure');
     await expect(store.retry(first.run.id, 'after-failure-again')).rejects.toMatchObject({code: 'already_retried'});
     const second = (await store.claim())!;
+    expect(second.run.parentRunId).toBe(first.run.id);
     const notices = bodies(second).slice(1);
-    expect(notices.length).toBeGreaterThanOrEqual(3);
-    for (const body of notices) expect(body).toContain(RETRY_NOTE);
-    await store.finish(second, {status: 'succeeded', text: 'OK'});
-    // An ordinary new message is not a retry: old notices reach it unchanged.
+    expect(notices.some(body => body.includes('Run stopped: adapter_failed.'))).toBe(true);
+    expect(notices.some(body => body.includes('Run cancelled by the owner.'))).toBe(true);
+    expect(notices.every(isMarked)).toBe(true);
+    // 3. Stopping the retry itself is still a real cancellation.
+    await store.stopRun(second.run.id);
+    expect(await store.cancellationRequested(second)).toBe(true);
+    await store.finish(second, {status: 'cancelled', errorCode: 'owner_stopped'});
+    expect((await store.getRun(second.run.id)).status).toBe('cancelled');
+    // 4. An ordinary new message is not a retry: old notices reach it unchanged.
     await store.postMessage(room.id, '@alpha Next question', 'after-retry');
     const ordinary = (await store.claim())!;
     expect(ordinary.run.parentRunId).toBeNull();
-    expect(bodies(ordinary).filter(body => body.includes(RETRY_NOTE))).toEqual([]);
+    expect(bodies(ordinary).filter(body => body.includes(RETRY_NOTE) || body.startsWith(RETRY_PREFIX))).toEqual([]);
     expect(bodies(ordinary)).toContain('Run cancelled by the owner.');
   });
   it('rejects stale fencing tokens and ignores repeated successful completions', async () => {
