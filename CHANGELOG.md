@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Retrying a cancelled or failed reply now tells the agent that the earlier
+  attempt's cancel or failure notices are about that attempt, so it answers the
+  message instead of stopping again. Stopping the retry still cancels it.
+- Clicking **Work** in the sidebar while a work item is open returns to the list.
 - A connector running as a background service no longer asks you to keep a
   terminal open. It says where agents' approval requests go: answered in
   Synauta, or declined, with the command to answer them in Synauta instead.

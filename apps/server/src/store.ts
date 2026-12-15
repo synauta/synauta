@@ -8,7 +8,7 @@ import type { Pool, PoolClient } from 'pg';
 import { MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView } from '@synauta/contracts';
 import type { Limits, LimitsInput, Message, Model, Room, RoomParticipant, Run, Chain, Mode, RoomUpdate, SeatUpdate, ReplyRequest, Completion } from '@synauta/contracts';
 import { attachmentView, hydrateAttachments } from './attachments.js';
-import { buildContext } from './context.js';
+import { buildContext, markRetriedAttemptNotices } from './context.js';
 import type { PreparedContext } from './context.js';
 import { DomainError } from './errors.js';
 import { routeHuman } from './routing.js';
@@ -484,7 +484,12 @@ export class RoomStore {
         costs.spent + costs.reserved - root.state.costBase + (estimate ?? 0) > root.state.limits.maxChainCostUsd + 1e-9 ? 'cost_limit' : null;
       if (reason) { await this.pauseChain(client, root, String(room.id), reason); return null; }
       const trigger = messageView((await client.query<Row>('SELECT * FROM messages WHERE id=$1', [queued.trigger_message_id])).rows[0]!);
-      const history = (await client.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND seq<=$2 ORDER BY seq DESC LIMIT 128', [room.id, room.next_seq])).rows.reverse().map(messageView);
+      // Only an explicit owner retry (and the retries before it) marks earlier attempts' notices.
+      const retried = String(queued.idempotency_key ?? '').startsWith('retry:') && queued.parent_run_id ? new Set((await client.query<{id: string}>(`WITH RECURSIVE attempts(id,parent,key) AS (
+          SELECT id,parent_run_id,idempotency_key FROM runs WHERE id=$1
+          UNION ALL SELECT r.id,r.parent_run_id,r.idempotency_key FROM runs r JOIN attempts a ON r.id=a.parent WHERE a.key LIKE 'retry:%')
+        SELECT id FROM attempts WHERE id<>$1`, [queued.id])).rows.map(row => String(row.id))) : new Set<string>();
+      const history = markRetriedAttemptNotices((await client.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND seq<=$2 ORDER BY seq DESC LIMIT 128', [room.id, room.next_seq])).rows.reverse().map(messageView), retried, trigger.seq);
       const limits = {...root.state.limits, maxRunSeconds: Math.max(0.01, Math.min(root.state.limits.maxRunSeconds, remainingSeconds))};
       let context: PreparedContext;
       try {
