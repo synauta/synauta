@@ -217,3 +217,52 @@ it('offers work roles only to connectors with dispatch, and gives them the full 
   expect(plain.task).toBeTruthy(); expect(plain.task).not.toHaveProperty('work');
   await expect(runners.event(b.executionTarget.slice(7), EventPost.parse({runId: plain.lease.runId, fencingToken: plain.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result: approve}}))).rejects.toMatchObject({code: 'feature_not_negotiated'});
 });
+
+// QA06: the execution time allowance is a hard cap, also when less than a minute or a second is left.
+/** Makes a claimed run look as if it started `seconds` ago, with no deadline cutting it short. */
+const ranFor = (runId: string, seconds: number) => pool.query("UPDATE runs SET started_at=clock_timestamp()-$2*interval '1 second',deadline_at=now()+interval '1 day',lease_expires_at=now()+interval '1 day' WHERE id=$1", [runId, seconds]);
+it('caps a turn at the time left, below a minute too, and never starts one with less than a second left', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {limits: {seconds: 60}}));
+  const w1 = (await claim(a.executionTarget))!;
+  await ranFor(w1.lease.runId, 30.4); await turn(w1, ready);
+  // The review starts with about 29.6 s left: its runs get 29 s, not the former 60 s floor.
+  const w2 = (await claim(b.executionTarget))!;
+  expect(w2.limits.maxRunSeconds).toBeLessThanOrEqual(29);
+  expect((await pool.query<{l: object}>('SELECT work_limits AS l FROM tasks WHERE id=$1', [w2.task!.id])).rows[0]!.l).toMatchObject({maxRunSeconds: 29, maxChainSeconds: 29});
+  // QA06 reproduction: about 59.29 s used, 0.71 s left. No further turn starts; the item waits at the time limit.
+  await ranFor(w2.lease.runId, 28.887); await turn(w2, changes());
+  const parked = await store.work.get(item.id);
+  expect(parked.item.used.seconds).toBeGreaterThan(59); expect(parked.item.used.seconds).toBeLessThan(60);
+  expect(parked.item).toMatchObject({state: 'waiting_for_you', stage: 'review', pending: {kind: 'limit'}});
+  expect(parked.item.pending?.detail).toContain('execution time allowance (1 minute) is used up');
+  expect(parked.turns).toHaveLength(2);
+  expect(await claim(a.executionTarget)).toBeNull();
+  // Extend continues with the new allowance minus what was used.
+  await store.work.extend(item.id, {seconds: 120});
+  const resumed = (await claim(a.executionTarget))!;
+  expect(resumed.task?.title).toContain('make 2');
+  expect(resumed.limits.maxRunSeconds).toBeGreaterThan(59); expect(resumed.limits.maxRunSeconds).toBeLessThanOrEqual(60);
+});
+it('waits at the time limit when a turn is cut off by the allowance, and Extend runs the turn again', async () => {
+  const {room, a, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {limits: {seconds: 60}}));
+  const w = (await claim(a.executionTarget))!;
+  expect(w.limits.maxRunSeconds).toBe(60);
+  // The run reaches its deadline; the heartbeat asks the connector to stop, which then reports the cancellation.
+  await pool.query("UPDATE runs SET started_at=now()-interval '60 seconds',deadline_at=now()-interval '1 millisecond' WHERE id=$1", [w.lease.runId]);
+  const runner = a.executionTarget.slice(7);
+  expect((await runners.control(runner, {runnerId: runner, leases: [{runId: w.lease.runId, fencingToken: w.lease.fencingToken}]})).cancellations).toContain(w.lease.runId);
+  await runners.complete(runner, CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'cancelled', errorCode: 'server_cancelled', text: ''}));
+  expect(await store.getRun(w.lease.runId)).toMatchObject({status: 'failed', errorCode: expect.stringMatching(/duration_limit$/)});
+  const timed = await store.work.get(item.id);
+  expect(timed.turns.map(t => [t.state, t.reason])).toEqual([['failed', 'work_time_limit']]);
+  expect(timed.item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
+  expect(timed.item.used.seconds).toBeLessThanOrEqual(60);
+  expect(await claim(a.executionTarget)).toBeNull();
+  await store.work.extend(item.id, {seconds: 180});
+  const again = (await claim(a.executionTarget))!;
+  expect(again.task?.title).toContain('make 1');
+  expect(again.limits.maxRunSeconds).toBeGreaterThanOrEqual(119);
+  expect(again.limits.maxRunSeconds).toBeLessThanOrEqual(120);
+});

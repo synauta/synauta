@@ -21,6 +21,9 @@ type NextTurn = {stage: Stage; role: Role; participantId: string; round: number;
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 const ACTIVE = ['queued', 'working', 'waiting_for_agent', 'finishing'];
 const OPEN = [...ACTIVE, 'waiting_for_you', 'ready_for_you'];
+const DURATION_REASONS = ['run_timeout', 'chain_duration_limit', 'task_family_duration_limit', 'work_time_limit'];
+/** An execution time allowance in words: whole minutes when it is one, otherwise seconds. */
+const allowance = (seconds: number) => seconds % 60 === 0 ? `${seconds / 60} minute${seconds === 60 ? '' : 's'}` : `${seconds} seconds`;
 
 /** Built-in playbooks. Snapshotted on each item so an upgrade cannot change running work. */
 export const PLAYBOOKS = {
@@ -117,7 +120,8 @@ export class WorkStore {
     const cost = limits.costUsd ?? roomLimits.maxChainCostUsd;
     const over = next.round > limits.rounds ? `The round limit (${limits.rounds}) is reached.`
       : used.turns >= limits.turns ? `The turn limit (${limits.turns}) is reached.`
-      : used.seconds >= limits.seconds ? `The execution time allowance (${Math.round(limits.seconds / 60)} minutes) is used up.`
+      // A turn needs at least one whole second: run limits are whole seconds and must not exceed what is left.
+      : limits.seconds - used.seconds < 1 ? `The execution time allowance (${allowance(limits.seconds)}) is used up.`
       : used.costUsd >= cost ? `The cost allowance ($${cost}) is used up.` : null;
     if (over) { await this.wait(c, item, {kind: 'limit', detail: over + ' Extend the limits to continue, or accept or stop the work.'}, next); return; }
     const request = await this.turnRequest(c, item, next, used);
@@ -128,8 +132,8 @@ export class WorkStore {
       await this.wait(c, item, {kind: 'turn_failed', detail: `The turn could not start: ${error.code}. Reassign the role or reconnect the agent, then answer to retry.`}, next);
       return;
     }
-    // A turn's run cannot outlast the item's remaining execution time.
-    const remaining = Math.max(60, Math.floor(limits.seconds - used.seconds));
+    // A turn's runs cannot outlast the item's remaining execution time (at least 1 s, checked above).
+    const remaining = Math.max(1, Math.floor(limits.seconds - used.seconds));
     const taskLimits = RoomLimits.parse(task.work_limits);
     await c.query('UPDATE tasks SET work_limits=$2 WHERE id=$1', [task.id, JSON.stringify({...taskLimits, maxChainSeconds: Math.min(taskLimits.maxChainSeconds, remaining), maxRunSeconds: Math.min(taskLimits.maxRunSeconds, remaining)})]);
     await c.query('INSERT INTO work_turns(work_item_id,task_id,round,stage,role,participant_id,carry) VALUES ($1,$2,$3,$4,$5,$6,$7)', [item.id, task.id, next.round, next.stage, next.role, next.participantId, next.carry.slice(0, 8000)]);
@@ -190,6 +194,12 @@ export class WorkStore {
     for (const item of items) {
       const turn = (await c.query<Row>("SELECT w.*,t.state AS task_state,t.active AS task_active,t.reason AS task_reason FROM work_turns w JOIN tasks t ON t.id=w.task_id WHERE w.work_item_id=$1 AND w.state='open'", [item.id])).rows[0];
       if (!turn) continue;
+      // A turn paused at a run or workflow deadline once the item's time allowance is used up ends here:
+      // continuing its chain in the room would grant time beyond the item's allowance.
+      if (turn.task_active && turn.task_state === 'needs_attention' && await this.outOfTime(c, item)) {
+        await this.tasks.cancelTree(c, room, String(turn.task_id), 'work_time_limit');
+        Object.assign(turn, {task_active: false, task_state: 'cancelled', task_reason: 'work_time_limit'});
+      }
       if (turn.task_active) {
         const state = turn.task_state === 'awaiting_approval' ? 'waiting_for_you'
           : turn.task_state === 'running' ? (turn.stage === 'finish' ? 'finishing' : 'working')
@@ -204,9 +214,18 @@ export class WorkStore {
       await c.query('UPDATE work_turns SET state=$2,reason=$3,finished_at=now() WHERE id=$1', [turn.id, result ? 'done' : 'failed', reason]);
       await this.event(c, item, result ? 'turn_result' : 'turn_failed', {turnId: turn.id, stage: turn.stage, round: turn.round, ...(result ? {result: result.type} : {reason})});
       const again: NextTurn = {stage: turn.stage as Stage, role: turn.role as Role, participantId: String(turn.participant_id), round: Number(turn.round), carry: ''};
+      // A turn cut off by the item's time allowance waits as a limit, so Extend continues it.
+      if (!result && DURATION_REASONS.includes(String(reason)) && await this.outOfTime(c, item)) {
+        await this.wait(c, item, {kind: 'limit', detail: `The execution time allowance (${allowance(WorkLimits.parse(item.limits).seconds)}) ran out during this turn. Extend the limits to run the turn again, or accept or stop the work.`}, again);
+        continue;
+      }
       if (!result) { await this.wait(c, item, {kind: 'turn_failed', detail: reason === 'no_result' ? 'The turn ended without a structured result. Answer to run it again, or stop the work.' : `The turn ended: ${reason}. Answer to run it again, or stop the work.`}, again); continue; }
       await this.afterResult(c, room, item, turn, result, again);
     }
+  }
+  /** Whether less than one second of the item's execution time allowance is left. */
+  private async outOfTime(c: PoolClient, item: Row) {
+    return WorkLimits.parse(item.limits).seconds - (await this.usage(c, String(item.id))).seconds < 1;
   }
   private async online(c: PoolClient, roomId: string, participantId: string) {
     return Boolean((await c.query(`SELECT 1 FROM room_participants p JOIN participant_templates t ON t.id=p.template_id JOIN runners r ON 'runner:'||r.id::text=t.execution_target
