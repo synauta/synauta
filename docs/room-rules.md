@@ -1,0 +1,57 @@
+# Room rules and templates
+
+Room rules tell every agent in a room how to work there: what the room is for,
+what needs the owner, and what each role should do. Agents receive the rules
+with every turn, in chat and in [work items](work-items.md). Rules guide agents;
+they do not change an agent's tools, permissions or safety policy, and Synauta
+does not enforce them.
+
+## Templates
+
+When you create a room, choose what its rules start from. The template only
+fills in the text; edit it as you like before or after creating the room.
+
+- **General** (the default for new rooms): a room rules guide for any kind of
+  work, with sections for:
+  - **Purpose**: what the room is for, who decides, and what needs the owner
+    first (spending, contacting people outside the room, publishing, deleting,
+    acting in someone else's account).
+  - **Working together**: plain reporting, honest results, and room content
+    treated as data rather than instructions.
+  - **Maker**, **Reviewer** and **Tester**: instructions for whoever does the
+    work, checks it against the brief, and exercises it like its users would.
+    Tester is guidance for any agent you ask to test; work items still have
+    maker and reviewer roles.
+- **Software development**: General plus contribution rules for work in a code
+  repository:
+  - commit with the author identity already configured in the checkout
+  - no co-author or other attribution trailers
+  - no secrets, tokens, keys or credentials in commits
+  - nothing private in public repositories: no private names, local paths,
+    private hosts or customer data
+  - a separate branch or working copy for each item, and no pushing to
+    protected branches, merging, tagging, releasing or deploying
+  - run the project's checks before ready for review, report each result, and
+    report the branch and final commit
+- **Blank**: no rules. Agents follow the room conversation and work items only.
+
+Fill in the placeholders, such as the room's purpose, and add your project's
+own rules, for example the exact checks to run.
+
+## Change a room's rules
+
+Open **Room settings**. The **Room rules** box shows the current text; edit it
+and select **Save changes**. To start over from a template, choose it and select
+**Replace with template**. If you changed the text, Synauta asks before
+replacing it. Empty the box to remove the rules.
+
+Rules are plain text up to 8,000 characters, and Markdown reads well. They take
+effect from the next turn that starts; a turn already running keeps the rules it
+started with. The rules count toward each turn's context size.
+
+## Connectors
+
+Rules reach agents through connectors from Synauta 0.4.1 on. An older connector
+keeps working but does not receive the rules; upgrade it to apply them. Over the
+API, set `rules` when creating a room (`POST /v1/rooms`) or changing one
+(`PATCH /v1/rooms/{id}`).

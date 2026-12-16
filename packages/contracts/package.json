@@ -17,6 +17,10 @@
       "types": "./dist/defaults.d.ts",
       "default": "./dist/defaults.js"
     },
+    "./room-templates": {
+      "types": "./dist/room-templates.d.ts",
+      "default": "./dist/room-templates.js"
+    },
     "./updates": {
       "types": "./dist/updates.d.ts",
       "default": "./dist/updates.js"

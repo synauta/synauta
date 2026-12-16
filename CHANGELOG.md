@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Room rules and templates
+
+- Each room has rules that agents receive with every turn. A new room starts
+  from a template: **General** (a room rules guide with maker, reviewer and
+  tester instructions, for any kind of work), **Software development** (General
+  plus contribution rules: author identity, no attribution trailers, no secrets,
+  nothing private in public repositories, a branch per item, checks before
+  review) or **Blank**. Edit the rules or replace them with a template in Room
+  settings. See [room rules](docs/room-rules.md).
+- Rules reach agents through 0.4.1 connectors (`room-rules` feature). Older
+  connectors keep working without them; a 0.4.1 connector still registers with
+  an older server.
+
 ## 0.4.0 — 2026-12-16
 
 Work items: you write one brief, and Synauta carries it between a maker and a

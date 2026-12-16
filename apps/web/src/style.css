@@ -209,3 +209,4 @@
 .access-list li div{display:flex;flex-direction:column;gap:2px}.access-list small{color:#5b6f78}
 .access-issue{display:grid;gap:10px;margin-top:10px}
 .access-secret{display:block;word-break:break-all;padding:8px;background:#f4f8f8;border-radius:8px;margin:6px 0}
+.room-rules{border:1px solid var(--line);border-radius:10px;padding:.9rem 1rem;display:flex;flex-direction:column;gap:.6rem;margin:0}.room-rules legend{font-size:.875rem;font-weight:700;padding:0 .3rem}.room-rules textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8125rem;line-height:1.5;resize:vertical}.room-rules .small-note{margin:0}.room-rules-template{display:flex;gap:.6rem;align-items:flex-end;flex-wrap:wrap}.room-rules-template label{flex:1}

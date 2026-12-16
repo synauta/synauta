@@ -28,7 +28,7 @@ import type { z } from '@hono/zod-openapi';
 type Row = Record<string, unknown>;
 const iso = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
 export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, retired: r.adapter == null ? false : !isSupportedAdapter(r.adapter), providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
-const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, status: r.status, paused: r.paused, pinned: r.pinned ?? false, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at), ...(r.last_activity_at ? {lastActivityAt: iso(r.last_activity_at)} : {})});
+const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, rules: r.rules ?? '', status: r.status, paused: r.paused, pinned: r.pinned ?? false, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at), ...(r.last_activity_at ? {lastActivityAt: iso(r.last_activity_at)} : {})});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true, retired: r.retired ?? false});
 export const messageView = (r: Row): Message => MessageView.parse({...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
 export const runView = (r: Row): Run => RunView.parse({...runTiming(r),id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd)});
@@ -99,11 +99,11 @@ export class RoomStore {
     });
   }
   async listModels(): Promise<Model[]> { return (await this.pool.query<Row>(`SELECT t.*, (t.enabled AND ${supportedSql('t')} AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM participant_templates t WHERE owner_id=$1 ORDER BY name,id`, [this.ownerId])).rows.map(modelView); }
-  async createRoom(input: {repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode; contitextProject?: string | null | undefined}): Promise<Room> {
+  async createRoom(input: {repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode; contitextProject?: string | null | undefined; rules?: string | undefined}): Promise<Room> {
     await this.admission.validateBinding(this.pool,input.repositoryBindingId);
     // Without an explicit choice a new room uses the workspace's default Contitext project, if any.
-    const result = await this.pool.query<Row>(`INSERT INTO rooms(owner_id,title,limits,mode,repository_binding_id,contitext_project) VALUES ($1,$2,$3,$4,$5,
-      CASE WHEN $6::boolean THEN $7 WHEN $8::boolean THEN (SELECT default_project FROM contitext_links WHERE owner_id=$1) END) RETURNING *`, [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only', input.repositoryBindingId ?? null, input.contitextProject !== undefined, input.contitextProject ?? null, this.contitextDefaults]);
+    const result = await this.pool.query<Row>(`INSERT INTO rooms(owner_id,title,limits,mode,repository_binding_id,contitext_project,rules) VALUES ($1,$2,$3,$4,$5,
+      CASE WHEN $6::boolean THEN $7 WHEN $8::boolean THEN (SELECT default_project FROM contitext_links WHERE owner_id=$1) END,$9) RETURNING *`, [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only', input.repositoryBindingId ?? null, input.contitextProject !== undefined, input.contitextProject ?? null, this.contitextDefaults, input.rules ?? '']);
     return roomView(result.rows[0]!);
   }
   // Pinned rooms first, then the rooms with the most recent message.
@@ -134,6 +134,7 @@ export class RoomStore {
       await this.admission.validateBinding(client,patch.repositoryBindingId);
       if (patch.contitextProject !== undefined) await client.query('UPDATE rooms SET contitext_project=$2 WHERE id=$1', [id, patch.contitextProject]);
       if (patch.pinned !== undefined) await client.query('UPDATE rooms SET pinned=$2 WHERE id=$1', [id, patch.pinned]);
+      if (patch.rules !== undefined) await client.query('UPDATE rooms SET rules=$2 WHERE id=$1', [id, patch.rules]);
       const result = await client.query<Row>('UPDATE rooms SET title=$2,mode=$3,limits=$4,paused=$5,status=$6,repository_binding_id=$7 WHERE id=$1 RETURNING *',
         [id, patch.title ?? current.title, patch.mode ?? current.mode, JSON.stringify(patch.limits ?? current.limits), patch.paused ?? current.paused, patch.status ?? current.status, patch.repositoryBindingId === undefined ? current.repository_binding_id : patch.repositoryBindingId]);
       if (patch.repositoryBindingId !== undefined && patch.repositoryBindingId !== current.repository_binding_id) {
@@ -504,6 +505,8 @@ export class RoomStore {
           const handoff = cachedHandoff(this.ownerId, String(room.contitext_project));
           context.contitext = {project: String(room.contitext_project), handoff: handoff ? [handoff.summary, handoff.nextAction ? `Next: ${handoff.nextAction}` : null].filter(Boolean).join('\n').slice(0, 4000) || null : null};
         }
+        // Older connectors reject unknown context fields, so rules go only to those that announced room-rules.
+        if (room.rules && (runner.features as string[]).includes('room-rules')) context.rules = String(room.rules);
         if (Buffer.byteLength(JSON.stringify(context)) > Math.min(64000, limits.maxInputTokens - 2048)) throw new DomainError('context_budget_exceeded');
       }
       catch (error) {

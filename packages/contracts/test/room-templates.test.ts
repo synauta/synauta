@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+import { describe, expect, it } from 'vitest';
+import { ROOM_RULES_MAX_LENGTH, ROOM_TEMPLATES, RoomCreate, RoomPatch, TranscriptContext, roomTemplate } from '../src/index.js';
+
+describe('room templates', () => {
+  it('offers general, software development and blank starting points within the rules limit', () => {
+    expect(ROOM_TEMPLATES.map(template => template.id)).toEqual(['general', 'software', 'blank']);
+    for (const template of ROOM_TEMPLATES) {
+      expect(template.rules.length).toBeLessThanOrEqual(ROOM_RULES_MAX_LENGTH);
+      expect(RoomCreate.parse({title: 'Example', rules: template.rules}).rules).toBe(template.rules.trim());
+    }
+    expect(roomTemplate('blank').rules).toBe('');
+  });
+
+  it('gives the general template a rules guide and maker, reviewer and tester instructions', () => {
+    const rules = roomTemplate('general').rules;
+    for (const heading of ['## Purpose', '## Working together', '## Maker', '## Reviewer', '## Tester']) expect(rules).toContain(heading);
+  });
+
+  it('adds the contribution rules to the software development template', () => {
+    const rules = roomTemplate('software').rules;
+    expect(rules.startsWith(roomTemplate('general').rules)).toBe(true);
+    for (const rule of [/author identity already configured/, /co-author or other attribution trailers/, /Never commit secrets/, /private names, local machine paths, private host names/, /separate branch or working copy for each item/, /Run the project's checks/, /Do not push to protected branches, merge/]) expect(rules).toMatch(rule);
+  });
+
+  it('contains no private names, paths, hosts or addresses', () => {
+    for (const {rules} of ROOM_TEMPLATES) {
+      expect(rules).not.toMatch(/\/(?:Users|home|root)\/|[A-Za-z]:\\/);
+      expect(rules).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
+      expect(rules).not.toMatch(/\b\d{1,3}(?:\.\d{1,3}){3}\b|\blocalhost\b|\.(?:local|lan|internal)\b/);
+      for (const url of rules.match(/https?:\/\/[^\s)]*[^\s).,]/g) ?? []) expect(new URL(url).hostname).toBe('example.com');
+    }
+  });
+
+  it('bounds room rules on create, change and delivery', () => {
+    expect(RoomCreate.parse({title: 'Example'}).rules).toBe('');
+    expect(RoomPatch.safeParse({rules: 'x'.repeat(ROOM_RULES_MAX_LENGTH + 1)}).success).toBe(false);
+    const context = {fromSeq: 1, uptoSeq: 1, triggerMessageId: '4fc7adba-1732-4b3f-a875-27685de9c1e2', roomTitle: 'Example', messages: [], summary: null};
+    expect(TranscriptContext.safeParse({...context, rules: ''}).success).toBe(false);
+    expect(TranscriptContext.parse({...context, rules: 'Be brief.'}).rules).toBe('Be brief.');
+  });
+});

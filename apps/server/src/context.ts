@@ -9,6 +9,8 @@ export interface ContextSummary {
 }
 export interface PreparedContext {
   contitext?: {project: string; handoff: string | null};
+  /** The room owner's rules, for connectors with the room-rules feature. */
+  rules?: string;
   participants?: string[]; fromSeq: number; uptoSeq: number; triggerMessageId: string; roomTitle: string;
   messages: Pick<Message, 'id' | 'seq' | 'author' | 'body' | 'late' | 'attachments'>[]; summary: ContextSummary | null;
 }
