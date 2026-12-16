@@ -7,6 +7,7 @@ export * from './tasks.js';
 
 export * from './work.js';
 export * from './dispatch.js';
+export * from './work-plans.js';
 export * from './version.js';
 export * from './trial-access.js';
 export * from './governance.js';

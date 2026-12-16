@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
 import { useCallback, useEffect, useState } from 'react';
-import type { Room, RoomParticipant, TurnResultInput, WorkItem, WorkTurn } from '@synauta/contracts';
+import type { Room, RoomParticipant, TurnResultInput, WorkItem, WorkItemInput, WorkPlan, WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; createdAt: string};
@@ -45,10 +45,13 @@ function WorkRow({item, names, open}: {item: WorkItem; names: Map<string, string
 export function RoomWork({room, participants, openRoomMessage}: {room: Room; participants: RoomParticipant[]; openRoomMessage?: () => void}) {
   const [items, reload] = useWork(`/v1/rooms/${room.id}/work`);
   const [view, setView] = useState<'list' | 'new' | string>('list');
+  const [tab, setTab] = useState<'items' | 'plans'>('items');
   const names = new Map(participants.map(p => [p.id, p.displayName]));
   if (view === 'new') return <NewWork room={room} participants={participants} cancel={() => setView('list')} created={id => { void reload(); setView(id); }}/>;
   if (view !== 'list') return <WorkItemDetail id={view} participants={participants} back={() => { void reload(); setView('list'); }} {...openRoomMessage ? {openRoom: openRoomMessage} : {}}/>;
-  return <div className="work-panel">
+  const tabs = <div className="work-tabs" role="tablist"><button role="tab" aria-selected={tab === 'items'} className={tab === 'items' ? 'active' : ''} onClick={() => setTab('items')}>Work items</button><button role="tab" aria-selected={tab === 'plans'} className={tab === 'plans' ? 'active' : ''} onClick={() => setTab('plans')}>Plans</button></div>;
+  if (tab === 'plans') return <div className="work-panel">{tabs}<RoomPlans room={room} participants={participants} openItem={id => setView(id)}/></div>;
+  return <div className="work-panel">{tabs}
     <div className="work-panel-head"><p className="muted">One brief, carried between a maker and a reviewer until it is ready for you.</p>
       {room.mode === 'collaborative' && room.status === 'active' && <button className="primary" onClick={() => setView('new')}>New work</button>}</div>
     {room.mode !== 'collaborative' && <p className="notice">Work items need a collaborative room.</p>}
@@ -90,27 +93,31 @@ export async function workWaitingCount() {
 }
 
 function NewWork({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
+  return <ItemForm participants={participants} cancel={cancel} submitLabel="Start work" busyLabel="Starting…" submit={async body => created((await api<WorkItem>(`/v1/rooms/${room.id}/work`, 'POST', body)).id)}/>;
+}
+
+/** The fields of a work item: for starting one now, or for proposing or editing one in a plan. */
+function ItemForm({participants, initial, cancel, submit, submitLabel, busyLabel}: {participants: RoomParticipant[]; initial?: WorkItemInput; cancel: () => void; submit: (body: object) => Promise<void>; submitLabel: string; busyLabel: string}) {
   const agents = participants.filter(p => p.enabled);
-  const [title, setTitle] = useState(''), [brief, setBrief] = useState(''), [acceptance, setAcceptance] = useState('');
-  const [playbook, setPlaybook] = useState<'make_and_review' | 'review'>('make_and_review');
-  const [maker, setMaker] = useState(agents[0]?.id ?? ''), [reviewer, setReviewer] = useState(agents[1]?.id ?? ''), [second, setSecond] = useState('');
-  const [planFirst, setPlanFirst] = useState(false), [finish, setFinish] = useState('');
-  const [rounds, setRounds] = useState(4), [turns, setTurns] = useState(12), [hours, setHours] = useState(3);
+  const [title, setTitle] = useState(initial?.title ?? ''), [brief, setBrief] = useState(initial?.brief ?? ''), [acceptance, setAcceptance] = useState(initial?.acceptance.join('\n') ?? '');
+  const [playbook, setPlaybook] = useState<'make_and_review' | 'review'>(initial?.playbook ?? 'make_and_review');
+  const [maker, setMaker] = useState(initial?.makerId ?? agents[0]?.id ?? ''), [reviewer, setReviewer] = useState(initial?.reviewerIds[0] ?? agents[1]?.id ?? ''), [second, setSecond] = useState(initial?.reviewerIds[1] ?? '');
+  const [planFirst, setPlanFirst] = useState(initial?.planFirst ?? false), [finish, setFinish] = useState(initial?.finishInstruction ?? '');
+  const [rounds, setRounds] = useState(initial?.limits.rounds ?? 4), [turns, setTurns] = useState(initial?.limits.turns ?? 12), [hours, setHours] = useState((initial?.limits.seconds ?? 10800) / 3600);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const submit = async () => {
+  const send = async () => {
     setBusy(true); setError('');
     try {
-      const body = {title, brief, acceptance: acceptance.split('\n').map(s => s.trim()).filter(Boolean), playbook,
+      await submit({title, brief, acceptance: acceptance.split('\n').map(s => s.trim()).filter(Boolean), playbook,
         ...(playbook === 'make_and_review' ? {makerId: maker, planFirst, finishInstruction: finish.trim() || null} : {}),
-        reviewerIds: [reviewer, ...(playbook === 'review' && second ? [second] : [])], limits: {rounds, turns, seconds: Math.round(hours * 3600)}};
-      created((await api<WorkItem>(`/v1/rooms/${room.id}/work`, 'POST', body)).id);
+        reviewerIds: [reviewer, ...(playbook === 'review' && second ? [second] : [])], limits: {rounds, turns, seconds: Math.round(hours * 3600)}});
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const pick = (value: string, set: (v: string) => void, exclude: string[], optional = false) => <select value={value} onChange={e => set(e.target.value)} required={!optional}>
     {optional && <option value="">None</option>}
     {agents.filter(a => !exclude.includes(a.id) || a.id === value).map(a => <option key={a.id} value={a.id}>{a.displayName} (@{a.handle})</option>)}
   </select>;
-  return <form className="settings-form work-form" onSubmit={e => { e.preventDefault(); void submit(); }}>
+  return <form className="settings-form work-form" onSubmit={e => { e.preventDefault(); void send(); }}>
     <label>Title<input value={title} onChange={e => setTitle(e.target.value)} maxLength={200} required placeholder="What should get done"/></label>
     <label>Brief<textarea value={brief} onChange={e => setBrief(e.target.value)} maxLength={20000} rows={7} required placeholder="Context, constraints, where the work lives, what good looks like"/></label>
     <label>Acceptance criteria <small>(one per line, optional)</small><textarea value={acceptance} onChange={e => setAcceptance(e.target.value)} rows={3}/></label>
@@ -132,8 +139,94 @@ function NewWork({room, participants, cancel, created}: {room: Room; participant
     </fieldset>
     <p className="muted">Each agent keeps its own tools and permissions. Agents need a connector from Synauta 0.4 or later.</p>
     {error && <p className="error" role="alert">{error}</p>}
-    <div className="form-actions"><button type="button" onClick={cancel}>Cancel</button><button className="primary" disabled={busy || agents.length < (playbook === 'review' ? 1 : 2)}>{busy ? 'Starting…' : 'Start work'}</button></div>
+    <div className="form-actions"><button type="button" onClick={cancel}>Cancel</button><button className="primary" disabled={busy || agents.length < (playbook === 'review' ? 1 : 2)}>{busy ? busyLabel : submitLabel}</button></div>
   </form>;
+}
+
+const PLAN_STATE: Record<WorkPlan['state'], string> = {draft: 'Not started', running: 'Running', paused: 'Paused', done: 'Done', stopped: 'Stopped'};
+const ITEM_STATUS = (status: WorkPlan['items'][number]['status']) => status === 'proposed' ? 'Proposed' : status === 'selected' ? 'Selected, waiting its turn' : STATE[status];
+
+/** A room's work plans: proposed items the owner selects; selected items run one after another. */
+function RoomPlans({room, participants, openItem}: {room: Room; participants: RoomParticipant[]; openItem: (id: string) => void}) {
+  const [plans, setPlans] = useState<WorkPlan[] | null>(null);
+  const [view, setView] = useState<'list' | 'new' | string>('list');
+  const load = useCallback(async () => setPlans(await api<WorkPlan[]>(`/v1/rooms/${room.id}/plans`)), [room.id]);
+  useEffect(() => { void load().catch(() => setPlans([])); const t = setInterval(() => void load().catch(() => {}), 5000); return () => clearInterval(t); }, [load]);
+  if (view === 'new') return <NewPlan room={room} cancel={() => setView('list')} created={id => { void load(); setView(id); }}/>;
+  if (view !== 'list') return <PlanDetail id={view} participants={participants} back={() => { void load(); setView('list'); }} openItem={openItem}/>;
+  return <>
+    <div className="work-panel-head"><p className="muted">A goal with proposed work items. You choose which to run; selected items run one after another, each starting when you accept the one before.</p>
+      {room.status === 'active' && <button className="primary" onClick={() => setView('new')}>New plan</button>}</div>
+    {plans === null ? <p className="muted">Loading…</p> : plans.length === 0 ? <p className="muted">No plans in this room yet.</p>
+      : <div className="work-list">{plans.map(plan => { const done = plan.items.filter(i => i.status === 'accepted').length, selected = plan.items.filter(i => i.selected).length;
+        return <button key={plan.id} className={`work-row ${plan.state === 'paused' ? 'waiting' : ''}`} onClick={() => setView(plan.id)}>
+          <span className="work-row-title"><strong>{plan.title}</strong><small>{plan.items.length} item{plan.items.length === 1 ? '' : 's'} · {selected} selected · {done} accepted</small></span>
+          <span className="work-row-meta"><span className="work-state">{PLAN_STATE[plan.state]}</span></span></button>; })}</div>}
+  </>;
+}
+
+function NewPlan({room, cancel, created}: {room: Room; cancel: () => void; created: (id: string) => void}) {
+  const [title, setTitle] = useState(''), [goal, setGoal] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  return <form className="settings-form work-form" onSubmit={e => { e.preventDefault(); setBusy(true); setError(''); void api<WorkPlan>(`/v1/rooms/${room.id}/plans`, 'POST', {title, goal}).then(p => created(p.id), x => setError(errorText(x))).finally(() => setBusy(false)); }}>
+    <label>Title<input value={title} onChange={e => setTitle(e.target.value)} maxLength={200} required placeholder="What this plan achieves"/></label>
+    <label>Goal<textarea value={goal} onChange={e => setGoal(e.target.value)} maxLength={20000} rows={6} placeholder="The goal in your words, or where the plan document is"/></label>
+    <p className="muted">Add work items to the plan next. Nothing starts until you select items and start them.</p>
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="form-actions"><button type="button" onClick={cancel}>Cancel</button><button className="primary" disabled={busy}>Create plan</button></div>
+  </form>;
+}
+
+function PlanDetail({id, participants, back, openItem}: {id: string; participants: RoomParticipant[]; back: () => void; openItem: (id: string) => void}) {
+  const [plan, setPlan] = useState<WorkPlan | null>(null);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [editing, setEditing] = useState<'new' | string | null>(null), [open, setOpen] = useState<string | null>(null);
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const load = useCallback(async () => setPlan(await api<WorkPlan>(`/v1/plans/${id}`)), [id]);
+  useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load]);
+  const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
+  if (!plan) return <div className="work-detail"><button className="text-button" onClick={back}>← Plans</button>{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
+  const name = (pid?: string | null) => pid ? participants.find(p => p.id === pid)?.displayName ?? 'Agent' : '—';
+  const editable = plan.state !== 'stopped';
+  const item = editing && editing !== 'new' ? plan.items.find(i => i.id === editing) : undefined;
+  if (editing) return <div className="work-detail"><button className="text-button" onClick={() => setEditing(null)}>← {plan.title}</button><h2>{item ? 'Edit item' : 'Add item'}</h2>
+    <ItemForm participants={participants} {...item ? {initial: item.spec} : {}} cancel={() => setEditing(null)} submitLabel={item ? 'Save item' : 'Add item'} busyLabel="Saving…"
+      submit={async body => { setPlan(item ? await api<WorkPlan>(`/v1/plans/${id}/items/${item.id}`, 'PATCH', {spec: body}) : await api<WorkPlan>(`/v1/plans/${id}/items`, 'POST', body)); setEditing(null); }}/></div>;
+  const startable = plan.items.filter(i => !i.workItemId && checked.has(i.id));
+  const toggle = (itemId: string) => setChecked(prev => { const next = new Set(prev); if (next.has(itemId)) next.delete(itemId); else next.add(itemId); return next; });
+  return <div className="work-detail">
+    <div className="work-detail-head"><button className="text-button" onClick={back}>← Plans</button></div>
+    <h2>{plan.title}</h2>
+    <p className="muted">{PLAN_STATE[plan.state]} · {plan.items.filter(i => i.status === 'accepted').length} of {plan.items.filter(i => i.selected).length} selected items accepted · {plan.items.length} in total</p>
+    {plan.goal && <details className="work-brief"><summary>Goal</summary><p className="pre">{plan.goal}</p></details>}
+    {plan.pending && <div className="work-gate"><strong>Waiting for you</strong><p className="pre">{plan.pending}</p></div>}
+    {error && <p className="error" role="alert">{error}</p>}
+    <div className="work-actions">
+      {editable && <button className="primary" disabled={busy || !startable.length} onClick={() => void act(async () => { await api(`/v1/plans/${id}/start`, 'POST', {itemIds: startable.map(i => i.id)}); setChecked(new Set()); })}>Start selected{startable.length ? ` (${startable.length})` : ''}</button>}
+      {editable && <button disabled={busy} onClick={() => setEditing('new')}>Add item</button>}
+      {plan.state === 'running' && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'pause'}))}>Pause</button>}
+      {plan.state === 'paused' && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'resume'}))}>Resume</button>}
+      {editable && plan.state !== 'draft' && <button className="danger-outline" disabled={busy} onClick={() => { if (window.confirm('Stop this plan? No further items start. An item already running continues until you accept or stop it.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop'})); }}>Stop plan</button>}
+    </div>
+    <ol className="plan-items">{plan.items.map(i => <li key={i.id} className={`plan-item ${i.status}`}>
+      <div className="plan-item-head">
+        {!i.workItemId && !i.selected && editable ? <input type="checkbox" aria-label={`Select ${i.spec.title}`} checked={checked.has(i.id)} onChange={() => toggle(i.id)}/> : <span className="plan-item-mark" aria-hidden="true">{i.status === 'accepted' ? '✓' : i.workItemId ? '•' : i.selected ? '○' : ''}</span>}
+        <button className="text-button plan-item-title" onClick={() => setOpen(open === i.id ? null : i.id)}><strong>{i.position}. {i.spec.title}</strong></button>
+        <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span>
+      </div>
+      <small className="muted">{i.spec.playbook === 'review' ? 'Review' : `Maker ${name(i.spec.makerId)}`} · Reviewer {i.spec.reviewerIds.map(name).join(', ')}{i.spec.planFirst ? ' · plan first' : ''}</small>
+      {open === i.id && <div className="plan-item-body"><p className="pre">{i.spec.brief}</p>
+        {i.spec.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{i.spec.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
+        {i.spec.finishInstruction && <p><strong>Finish instruction:</strong> {i.spec.finishInstruction}</p>}
+        <p className="muted">Limits: {i.spec.limits.rounds} rounds, {i.spec.limits.turns} turns, {minutes(i.spec.limits.seconds)}</p>
+        <div className="form-actions">
+          {i.workItemId && <button onClick={() => openItem(i.workItemId!)}>Open work item</button>}
+          {!i.workItemId && editable && <button disabled={busy} onClick={() => setEditing(i.id)}>Edit</button>}
+          {!i.workItemId && i.selected && editable && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/items/${i.id}`, 'PATCH', {selected: false}))}>Unselect</button>}
+          {!i.workItemId && editable && <button className="danger-outline" disabled={busy} onClick={() => { if (window.confirm(`Remove "${i.spec.title}" from the plan?`)) void act(() => api(`/v1/plans/${id}/items/${i.id}`, 'DELETE')); }}>Remove</button>}
+        </div></div>}
+    </li>)}</ol>
+    {plan.items.length === 0 && <p className="muted">No items yet. Add the work items this goal needs.</p>}
+  </div>;
 }
 
 function ResultView({result}: {result: TurnResultInput}) {

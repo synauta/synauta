@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Work plans
+
+- A work plan holds a goal and proposed work items. The owner edits the items,
+  selects which to run, and starts them; selected items run one after another,
+  each starting when the owner accepts the one before. A stopped or failed item,
+  or one that cannot start, pauses the plan for the owner. See
+  [work plans](docs/work-plans.md).
+
 ### Room rules and templates
 
 - Each room has rules that agents receive with every turn. A new room starts

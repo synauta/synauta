@@ -11,6 +11,7 @@ import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import { executionSecondsSql } from './execution.js';
 import type { RoomStore } from './store.js';
+import { WorkPlanStore } from './work-plan-store.js';
 
 type Row = Record<string, unknown>;
 type Stage = 'plan' | 'make' | 'review' | 'finish';
@@ -39,7 +40,8 @@ const STAGE_GUIDE: Record<Stage, string> = {
 };
 
 export class WorkStore {
-  constructor(readonly store: RoomStore) {}
+  readonly plans: WorkPlanStore;
+  constructor(readonly store: RoomStore) { this.plans = new WorkPlanStore(this); }
   get tasks() { return this.store.tasks; }
 
   private async item(c: PoolClient, id: string, lock = true) {
@@ -57,6 +59,8 @@ export class WorkStore {
     await c.query(`UPDATE work_items SET ${entries.map(([k], i) => `${k}=$${i + 2}`).join(',')},updated_at=now() WHERE id=$1`, [item.id, ...entries.map(([k, v]) => json.has(k) && v !== null ? JSON.stringify(v) : v)]);
     Object.assign(item, fields);
     if (fields.state) await this.event(c, item, 'state', {state: fields.state, ...(fields.pending ? {pending: fields.pending} : {})});
+    // A plan moves on when one of its items ends.
+    if (fields.state && ['accepted', 'stopped', 'failed'].includes(fields.state)) await this.plans.afterItem(c, item);
   }
   /** Turns started, and execution and cost of every turn's task and the tasks it handed off (each run once). */
   private async usage(c: PoolClient, id: unknown) {
@@ -67,7 +71,7 @@ export class WorkStore {
         WITH RECURSIVE family AS (SELECT task_id AS id FROM work_turns WHERE work_item_id=$1 UNION SELECT t.id FROM tasks t JOIN family f ON t.parent_task_id=f.id) SELECT id FROM family))`, [id])).rows[0]!;
     return {turns: Number(row.turns), seconds: Number(row.seconds), costUsd: Number(row.cost)};
   }
-  private async view(c: PoolClient | null, row: Row) {
+  async view(c: PoolClient | null, row: Row) {
     const db = c ?? this.store.pool;
     const used = await this.usage(db as PoolClient, row.id);
     const open = (await db.query<Row>("SELECT participant_id FROM work_turns WHERE work_item_id=$1 AND state='open'", [row.id])).rows[0];
@@ -81,7 +85,7 @@ export class WorkStore {
   }
 
   /** Validates a role holder: an enabled agent participant of this room. */
-  private async participant(c: PoolClient, roomId: string, id: string) {
+  async participant(c: PoolClient, roomId: string, id: string) {
     const row = (await c.query<Row>(`SELECT p.*,t.kind,t.enabled AS template_enabled,r.features AS runner_features FROM room_participants p JOIN participant_templates t ON t.id=p.template_id
       LEFT JOIN runners r ON 'runner:'||r.id::text=t.execution_target AND r.owner_id=t.owner_id WHERE p.id=$1 AND p.room_id=$2`, [id, roomId])).rows[0];
     if (!row || !row.enabled || !row.template_enabled || row.kind !== 'agent') throw new DomainError('work_role_unavailable', 409);
@@ -93,25 +97,34 @@ export class WorkStore {
   async create(roomId: string, input: WorkItemInput) {
     return this.store.transaction(async c => {
       const room = await this.store.room(c, roomId, true);
-      if (room.status !== 'active') throw new DomainError('room_not_active', 409);
-      if (room.mode !== 'collaborative') throw new DomainError('work_needs_collaborative_room', 409);
-      for (const id of [...input.makerId ? [input.makerId] : [], ...input.reviewerIds]) await this.participant(c, roomId, id);
-      if (input.messageIds.length && (await c.query('SELECT id FROM messages WHERE room_id=$1 AND id=ANY($2::uuid[])', [roomId, input.messageIds])).rowCount !== input.messageIds.length) throw new DomainError('work_reference_unavailable', 409);
-      if (input.attachmentIds.length && (await c.query("SELECT id FROM attachments WHERE owner_id=$1 AND room_id=$2 AND message_id IS NOT NULL AND state='ready' AND id=ANY($3::uuid[])", [this.store.ownerId, roomId, input.attachmentIds])).rowCount !== input.attachmentIds.length) throw new DomainError('work_reference_unavailable', 409);
-      const limits = WorkLimits.parse(input.limits);
-      const playbook = PLAYBOOKS[input.playbook];
-      // The brief is posted once; every turn reads it from the room and from its instructions.
-      const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, input.brief, input.acceptance.length ? 'Acceptance criteria:\n' + input.acceptance.map(a => `- ${a}`).join('\n') : '', input.finishInstruction ? `Finish instruction: ${input.finishInstruction}` : ''].filter(Boolean).join('\n\n'));
-      const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'queued',NULL,1) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(input.acceptance), input.playbook, JSON.stringify(playbook),
-        input.makerId ?? null, JSON.stringify(input.reviewerIds), input.planFirst, input.finishInstruction, JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds}), JSON.stringify(limits)])).rows[0]!;
-      await this.event(c, row, 'created', {playbook: input.playbook, version: playbook.version});
-      const first: NextTurn = input.playbook === 'review'
-        ? {stage: 'review', role: 'reviewer', participantId: input.reviewerIds[0]!, round: 1, carry: ''}
-        : {stage: input.planFirst ? 'plan' : 'make', role: 'maker', participantId: input.makerId!, round: 1, carry: ''};
-      await this.start(c, room, row, first);
-      return this.view(c, row);
+      return this.view(c, await this.createIn(c, room, input));
     });
+  }
+  /** Checks that a room can take work items and that the roles are available. */
+  async validate(c: PoolClient, room: Row, input: WorkItemInput) {
+    if (room.status !== 'active') throw new DomainError('room_not_active', 409);
+    if (room.mode !== 'collaborative') throw new DomainError('work_needs_collaborative_room', 409);
+    for (const id of [...input.makerId ? [input.makerId] : [], ...input.reviewerIds]) await this.participant(c, String(room.id), id);
+  }
+  /** Creates and starts a work item. Caller holds the room lock. */
+  async createIn(c: PoolClient, room: Row, input: WorkItemInput) {
+    const roomId = String(room.id);
+    await this.validate(c, room, input);
+    if (input.messageIds.length && (await c.query('SELECT id FROM messages WHERE room_id=$1 AND id=ANY($2::uuid[])', [roomId, input.messageIds])).rowCount !== input.messageIds.length) throw new DomainError('work_reference_unavailable', 409);
+    if (input.attachmentIds.length && (await c.query("SELECT id FROM attachments WHERE owner_id=$1 AND room_id=$2 AND message_id IS NOT NULL AND state='ready' AND id=ANY($3::uuid[])", [this.store.ownerId, roomId, input.attachmentIds])).rowCount !== input.attachmentIds.length) throw new DomainError('work_reference_unavailable', 409);
+    const limits = WorkLimits.parse(input.limits);
+    const playbook = PLAYBOOKS[input.playbook];
+    // The brief is posted once; every turn reads it from the room and from its instructions.
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, input.brief, input.acceptance.length ? 'Acceptance criteria:\n' + input.acceptance.map(a => `- ${a}`).join('\n') : '', input.finishInstruction ? `Finish instruction: ${input.finishInstruction}` : ''].filter(Boolean).join('\n\n'));
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'queued',NULL,1) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(input.acceptance), input.playbook, JSON.stringify(playbook),
+      input.makerId ?? null, JSON.stringify(input.reviewerIds), input.planFirst, input.finishInstruction, JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds}), JSON.stringify(limits)])).rows[0]!;
+    await this.event(c, row, 'created', {playbook: input.playbook, version: playbook.version});
+    const first: NextTurn = input.playbook === 'review'
+      ? {stage: 'review', role: 'reviewer', participantId: input.reviewerIds[0]!, round: 1, carry: ''}
+      : {stage: input.planFirst ? 'plan' : 'make', role: 'maker', participantId: input.makerId!, round: 1, carry: ''};
+    await this.start(c, room, row, first);
+    return row;
   }
 
   /** Starts a turn, or parks the item when paused or out of allowance. Caller holds the room lock. */
@@ -327,7 +340,7 @@ export class WorkStore {
     const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item "${item.title}":\n\n${note}`);
     await this.event(c, item, 'note', {note, messageId: message.id});
   }
-  private async locked<T>(id: string, fn: (c: PoolClient, room: Row, item: Row) => Promise<T>) {
+  async locked<T>(id: string, fn: (c: PoolClient, room: Row, item: Row) => Promise<T>) {
     return this.store.transaction(async c => {
       const roomId = String((await this.item(c, id, false)).room_id);
       const room = await this.store.room(c, roomId, true);

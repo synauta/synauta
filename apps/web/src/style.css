@@ -168,6 +168,12 @@
 /* v0.4 work items */
 .work-panel,.modal .work-detail{padding:1.25rem 1.5rem}
 .work-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.work-tabs{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid #d3e1e3}.work-tabs button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;padding:6px 10px;font:inherit;color:#5b6f78;cursor:pointer}.work-tabs button.active{color:inherit;font-weight:600;border-bottom-color:#2f6f78}
+.plan-items{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:8px}
+.plan-item{background:white;border:1px solid #d3e1e3;border-radius:12px;padding:10px 12px;display:grid;gap:4px}
+.plan-item.waiting_for_you,.plan-item.ready_for_you{border-color:#e0a84a;background:#fffaf0}.plan-item.accepted{background:#f5faf6}
+.plan-item-head{display:flex;align-items:center;gap:8px}.plan-item-title{flex:1;text-align:left;padding:0}.plan-item-mark{width:16px;text-align:center;color:#2f7d4f}
+.plan-item-body{border-top:1px solid #e6eef0;padding-top:8px;display:grid;gap:6px}
 .work-list{display:grid;gap:8px}
 .work-room{font-size:12px;color:#5b6f78;margin:8px 0 2px}
 .work-row{display:flex;justify-content:space-between;gap:12px;width:100%;text-align:left;background:white;border:1px solid #d3e1e3;border-radius:12px;padding:12px 14px;cursor:pointer;font:inherit;color:inherit}
