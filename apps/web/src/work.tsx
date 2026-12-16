@@ -16,6 +16,8 @@ const PENDING: Record<string, string> = {
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
 };
 const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review'} as const;
+/** The server's work item limits when an item leaves them out (WORK_LIMIT_DEFAULTS). */
+const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600} as const;
 const waits = (item: WorkItem) => item.state === 'waiting_for_you' || item.state === 'ready_for_you';
 const minutes = (s: number) => s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 const ago = (iso: string) => { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
@@ -217,7 +219,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
       {open === i.id && <div className="plan-item-body"><p className="pre">{i.spec.brief}</p>
         {i.spec.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{i.spec.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
         {i.spec.finishInstruction && <p><strong>Finish instruction:</strong> {i.spec.finishInstruction}</p>}
-        <p className="muted">Limits: {i.spec.limits.rounds} rounds, {i.spec.limits.turns} turns, {minutes(i.spec.limits.seconds)}</p>
+        <p className="muted">Limits: {i.spec.limits.rounds ?? WORK_LIMIT_DEFAULTS.rounds} rounds, {i.spec.limits.turns ?? WORK_LIMIT_DEFAULTS.turns} turns, {minutes(i.spec.limits.seconds ?? WORK_LIMIT_DEFAULTS.seconds)}</p>
         <div className="form-actions">
           {i.workItemId && <button onClick={() => openItem(i.workItemId!)}>Open work item</button>}
           {!i.workItemId && editable && <button disabled={busy} onClick={() => setEditing(i.id)}>Edit</button>}
