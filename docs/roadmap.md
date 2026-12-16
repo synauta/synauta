@@ -1,6 +1,6 @@
 # Product roadmap
 
-Updated 2026-12-11. Synauta coordinates people and independently operated agents. Product acceptance, hosted admission and a user's recurring business workflow are separate outcomes.
+Updated 2026-12-16. Synauta coordinates people and independently operated agents. Product acceptance, hosted admission and a user's recurring business workflow are separate outcomes.
 
 ## v0.1 released
 
@@ -29,9 +29,9 @@ Version visibility, connector compatibility notices and explicit manual upgrades
 
 Per-agent concurrency, execution budgets that exclude queue waits and fair scheduling across rooms. See [the delivery specification](specs/v0.2.2-concurrency-and-execution.md) and [release checklist](verification/v0.2.2-release-checklist.md) and [publication ledger](verification/v0.2.2-release.md).
 
-## v0.3 candidate: Goals & Governance
+## v0.3 released: Goals & Governance
 
-Source 0.3.0 is a release candidate, not yet published or deployed. See the [specification](specs/v0.3-goals-and-governance.md), [ADR-0019](adr/0019-governance-rules-in-synauta.md) and the [changelog](../CHANGELOG.md).
+Released as 0.3.0 on 2026-12-11. See the [specification](specs/v0.3-goals-and-governance.md), [ADR-0019](adr/0019-governance-rules-in-synauta.md) and the [changelog](../CHANGELOG.md).
 
 - Goals, decision rules and Council roles kept in Synauta; a daily Council per workspace; decisions and action approvals waiting for the owner; a daily digest.
 - Agents' step approvals answered in Synauta instead of a terminal, so background connections need no one at the computer.
@@ -39,9 +39,17 @@ Source 0.3.0 is a release candidate, not yet published or deployed. See the [spe
 
 v0.3 decides; it does not execute. Carrying out approved decisions stays with the owner and the agents' existing tools.
 
-## Direction after v0.3
+## v0.4 released: Dispatch
 
-- **v0.4 Dispatch.** The owner starts one piece of work and agents hand it to each other through Contitext handoffs, stepping in only for decisions. See the draft [specification](specs/v0.4-dispatch.md). The first acceptance scenario is an implement → hand off → test and review → hand off back loop between two agents that today needs manual copy and paste. Multi-repository rooms and device-code connection are also planned here.
+Released as 0.4.0 on 2026-12-16. See the [specification](specs/v0.4-dispatch.md), [work items](work-items.md) and the [changelog](../CHANGELOG.md).
+
+- Work items: one brief carried between a maker and a reviewer (or one or two reviewers) by a built-in playbook, with plan and final gates, structured turn results, limits and owner controls, in the web, the CLI and the Inbox.
+- Connecting a computer and signing the CLI in by browser approval, and S3-compatible attachment storage.
+
+The two-week dogfooding test in the specification continues after release.
+
+## Direction after v0.4
+
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 

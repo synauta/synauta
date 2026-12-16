@@ -5,7 +5,7 @@ import { WorkReport } from './work.js';
 import { TurnResult } from './dispatch.js';
 
 export const API_VERSION = 'v1' as const;
-export const ROOMS_VERSION = '0.3.0' as const;
+export const ROOMS_VERSION = '0.4.0' as const;
 const id = z.uuid();
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const key = z.string().min(1).max(200);

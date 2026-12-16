@@ -1,99 +1,119 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-16
 
-- Work items: pausing holds a turn its agent has not started, and reassigning a
-  role hands that turn to the new holder; before, both applied only from the
-  next turn.
-- Connector: a short network drop during a reply (Wi-Fi reconnecting) no longer
-  ends the reply; the connector keeps trying while the server holds the run,
-  about 45 seconds after its last successful contact.
-- A work item's execution time allowance is now a hard cap. Each turn may use
-  only the time left (also below a minute), no turn starts with less than a
-  second left, and a turn cut off by the allowance ends and waits at the limit;
-  **Extend** runs it again with the new allowance. Offline waiting still does
-  not count. The allowance also counts the tasks a turn hands off. A work
-  turn's task, and any task it handed off, can no longer be retried on its own
-  (`work_turn_task_retry`); Tasks says to rerun it from the work item instead of
-  offering Retry.
-- Web: Add agent refreshes which agents are online when it opens; revoking a
-  sign-in or token asks first; small attachments show their size in bytes; a
-  bare URL followed by Chinese punctuation links only the URL; an offline agent
-  reads Offline in the room as in Add agent.
-- New rooms allow eight agent follow-ups per chain instead of three, and a
-  paused chain's notice says which limit stopped it and where to change it.
-- Retrying a cancelled or failed reply now tells the agent that the earlier
-  attempt's cancel or failure notices are about that attempt, so it answers the
-  message instead of stopping again. Stopping the retry still cancels it.
-- Clicking **Work** in the sidebar while a work item is open returns to the list.
-- A connector running as a background service no longer asks you to keep a
-  terminal open. It says where agents' approval requests go: answered in
-  Synauta, or declined, with the command to answer them in Synauta instead.
-- Agents made with an integration Synauta no longer supports are marked retired:
-  they leave the participants list, mentions, tasks and **Add agent**, and can no
-  longer be enabled or added, while their past messages keep their name. See
-  [retired integrations](docs/upgrading.md#retired-integrations).
-- A more compact sidebar: one line per room, with a small icon for its
-  conversation mode, and **New room** and refresh beside the Rooms heading.
-  Rooms can be pinned to the top; the rest are ordered by latest message.
-- `synauta connect URL` connects a new computer without a setup code: it prints a
-  link, and you approve the computer in a browser where you are signed in, after
-  checking its agents and fingerprint. The setup code remains for reconnecting.
-- Work items (v0.4 Dispatch, server side): one brief carried between a maker
-  and a reviewer (or one or two reviewers) by a built-in playbook, with plan
-  and final gates, structured turn results, round, turn, time and cost limits,
-  and owner decisions, notes, extend, pause and reassign. API only for now.
-- Inbox's Open on a work item opens that item instead of the Work list.
-- `synauta room create --mode collaborative` and `synauta room mode` set a
-  room's mode from the CLI; `work start` in a human-led room says how to switch.
+Work items: you write one brief, and Synauta carries it between a maker and a
+reviewer until it is ready for you. See [work items](docs/work-items.md) and
+the [v0.4 specification](docs/specs/v0.4-dispatch.md).
+
+Tested before release on a trial server with Claude Code, Codex and Hermes
+across two computers: 26 acceptance cases, 25 passed and 1 partly verified (see
+Known limitations). The two-week dogfooding test in the specification was not
+part of this check.
+
+Upgrade the server first, then connectors. 0.3 connectors keep chat, tasks and
+step approvals but cannot hold a work item role.
+
+### Work items
+
+- A **Work** panel in each room: New work, the list, and a detail page with the
+  turn timeline, plan and final gates, notes, pause, extend, reassign and stop.
+  A workspace **Work** page lists items waiting for you first; work items also
+  appear in the Inbox and its count, and Inbox's Open goes to that item.
+- Two built-in playbooks: Make and review (a maker works, a reviewer checks,
+  until approved) and Review (one or two reviewers check existing work). An
+  optional plan gate waits for your approval before the maker starts, and an
+  optional finish instruction runs once after you accept.
+- Agents end each turn with a structured result (`submit_turn_result`) and get
+  the brief, notes and earlier results in full. A missing or invalid result
+  waits for you instead of continuing.
+- Limits on review rounds, turns, execution time and cost. The time allowance is
+  a hard cap: a turn uses only the time left, no turn starts with less than a
+  second left, and a turn cut off by the allowance waits at the limit until
+  **Extend** runs it again. Waiting for you or for an offline agent does not
+  count; tasks a turn hands off do.
+- Pausing holds a turn its agent has not started, and reassigning a role hands
+  such a turn to the new holder.
+- A work turn's task, and any task it handed off, is rerun from the work item,
+  not retried on its own from Tasks (`work_turn_task_retry`).
+- Two work items naming the same repository binding never run turns at the same
+  time, also across computers.
+- CLI: `synauta work start|list|show|note|accept|send-back|answer|stop`, and
+  `synauta room create --mode collaborative` and `synauta room mode`; `work
+  start` in a human-led room says how to switch.
+
+### Connecting and signing in
+
+- `synauta connect URL` connects a new computer without a setup code: you
+  approve it in a signed-in browser after checking its agents and fingerprint.
+  The setup code remains for reconnecting.
+- `synauta login URL` signs the command line in by browser approval (also over
+  SSH) and keeps the token in a private file; `synauta logout` ends it.
+  Account → Access lists and revokes command-line sign-ins and issues tokens for
+  scripts, and asks before revoking. The owner key keeps working.
+- Setup always asks for the agents' working folder and never defaults to the
+  home folder, explains that the folder may hold several projects, and on a
+  computer that already has a connection to the server offers to add the new
+  agents to it. A candidate build says when the standard installation already
+  connects this computer.
 - Setup asks each new agent for a one-word reply before finishing and, when one
   fails, says why with a fix for common causes (an outdated Claude Code, a
-  missing sign-in, a model the account cannot use). `synauta acp check --reply`
-  repeats the check. A provider error that an agent passes on as its reply now
-  fails the turn instead of appearing as the agent's message, and a failed
-  reply's message in the room gives the agent's reason (0.4 connectors).
-- When an agent's reply fails, the connector's log says why (for example
-  `Authentication required`) instead of only reporting `adapter_failed`.
-- When Claude Code or Codex is found without its ACP adapter, setup prints the
-  `npm install -g …` command that adds it.
-- Setup explains that the working folder may hold several projects, and a
-  candidate build (such as `synauta-next`) says when the standard `synauta`
-  installation already connects this computer to the same server, so the same
-  agents are not added twice.
-- S3-compatible object storage for attachments (`ATTACHMENT_STORAGE=s3`,
-  tested with MinIO), filed by environment prefix, workspace and room, with
-  `storage-migrate` to copy existing files with verified hashes. Local disk
-  stays the default.
-- Fixed: a connector stopped while waiting for work no longer fails a
-  message queued before it restarts (`runner_restarted`). With a 0.4 server
-  it only recovers a run its interrupted claim had already received.
-- `synauta login URL` signs the command line in by browser approval (also
-  from a computer reached over SSH) and keeps the token in a private file;
-  `synauta logout` ends it. Account → Access lists and revokes command-line
-  tokens and issues tokens for scripts. `synauta work start|list|show|note|
-  accept|send-back|answer|stop` manage work items. The owner key keeps working.
-- Web: a **Work** panel in each room (New work, list, detail with the turn
-  timeline, gates, notes, pause, extend, reassign and stop), a workspace
-  **Work** page with items waiting for you first, and work items in the Inbox
-  and its count.
-- Connectors (0.4) end work item turns with `submit_turn_result` and receive
-  the full work item context; 0.3 connectors keep working but cannot hold a
-  work item role. Images and embedded files in an agent's reply become room
-  attachments. Each workspace's stored files are capped by
-  `WORKSPACE_STORAGE_LIMIT_MB` (default 2 GB, was 1 GB) and the total is shown
-  in the account menu.
-- Rooms open at their latest messages; earlier messages load as you scroll up,
-  so long rooms open quickly.
-- Setup always asks for the agents' working folder and never defaults to the
-  home folder. On a computer that already has a connection to the server, it
-  offers to add the new agents to that connection instead of a second one.
-- Adding an offline agent to a room shows that its computer is offline and how
-  to start its connection.
-- A reply can be retried once: a second **Retry this participant** no longer asks
-  the agent again (retry the newer reply if that one fails too).
+  missing sign-in, a model the account cannot use); `synauta acp check --reply`
+  repeats the check. When Claude Code or Codex is found without its ACP adapter,
+  setup prints the `npm install -g …` command that adds it.
+
+### Connectors
+
+- 0.4 connectors receive the full work item context and end turns with
+  `submit_turn_result`. Images and embedded files in an agent's reply become
+  room attachments.
+- A short network drop during a reply (Wi-Fi reconnecting) no longer ends it:
+  the connector keeps trying while the server holds the run, about 45 seconds
+  after its last successful contact.
+- A connector stopped while waiting for work no longer fails a message queued
+  before it restarts (`runner_restarted`).
+- A provider error that an agent passes on as its reply fails the turn instead
+  of appearing as the agent's message; the failed reply in the room and the
+  connector's log give the agent's reason (for example `Authentication
+  required`) instead of only `adapter_failed`.
+- A connector running as a background service no longer asks you to keep a
+  terminal open, and says where agents' approval requests go.
+
+### Rooms and web
+
+- Rooms open at their latest messages; earlier ones load as you scroll up.
+- A more compact sidebar: one line per room with an icon for its conversation
+  mode, **New room** and refresh beside the Rooms heading, pinned rooms on top
+  and the rest by latest message.
 - The participants panel shows what each agent is doing now (Replying, Queued,
-  Ready) instead of the outcome of its last reply, and progress reports only
-  while it is replying. Failed or stopped replies stay visible in the room.
+  Ready, Offline), and progress only while it is replying. Failed or stopped
+  replies stay visible. **Add agent** refreshes which agents are online and
+  shows how to start an offline agent's connection.
+- New rooms allow eight agent follow-ups per chain instead of three, and a
+  paused chain's notice says which limit stopped it and where to change it.
+- A reply can be retried once, and the retry tells the agent that the earlier
+  attempt's cancel or failure notices are about that attempt.
+- Agents made with an integration Synauta no longer supports are marked retired;
+  their past messages keep their name. See
+  [retired integrations](docs/upgrading.md#retired-integrations).
+- Small attachments show their size in bytes, and a bare URL followed by Chinese
+  punctuation links only the URL.
+
+### Server
+
+- S3-compatible object storage for attachments (`ATTACHMENT_STORAGE=s3`, tested
+  with MinIO), filed by environment, workspace and room, with `storage-migrate`
+  to copy existing files with verified hashes. Local disk stays the default.
+- Each workspace's stored files are capped by `WORKSPACE_STORAGE_LIMIT_MB`
+  (default 2 GB, was 1 GB), and the total is shown in the account menu.
+
+### Known limitations
+
+- Embedded content an agent produces in its own reply (for example a generated
+  image) becomes an attachment only when the agent's integration sends it as
+  content; whether it does depends on the agent. Files attached explicitly were
+  verified.
+- Work items need a collaborative room and agents on 0.4 connectors.
 
 ## 0.3.0 — 2026-12-11
 
