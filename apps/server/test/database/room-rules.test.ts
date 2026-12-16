@@ -27,6 +27,18 @@ async function turnContext(roomId:string,features:Feature[]){
   return work.context;
 }
 
+it('records the template the rules started from, and changes or clears it with the rules',async()=>{
+  const room=await store.createRoom({title:'Software work',rules:roomTemplate('software').rules,rulesTemplate:'software'});
+  expect(room.rulesTemplate).toBe('software');
+  await store.updateRoom(room.id,{rules:roomTemplate('software').rules+'\n- Brief the owner.'});
+  expect((await store.getRoom(room.id)).rulesTemplate).toBe('software');
+  await store.updateRoom(room.id,{rules:roomTemplate('general').rules,rulesTemplate:'general'});
+  expect((await store.getRoom(room.id)).rulesTemplate).toBe('general');
+  await store.updateRoom(room.id,{rules:'',rulesTemplate:null});
+  expect((await store.getRoom(room.id)).rulesTemplate).toBeNull();
+  expect((await store.createRoom({title:'No template'})).rulesTemplate).toBeNull();
+});
+
 it('creates rooms from a template or without rules, and changes the rules later',async()=>{
   const general=await store.createRoom({title:'General work',rules:roomTemplate('general').rules});
   expect(general.rules).toBe(roomTemplate('general').rules);

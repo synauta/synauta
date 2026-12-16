@@ -11,6 +11,9 @@
   nothing private in public repositories, a branch per item, checks before
   review) or **Blank**. Edit the rules or replace them with a template in Room
   settings. See [room rules](docs/room-rules.md).
+- Room settings say which template the rules came from, and whether they were
+  edited since (for example **Software development (edited)**), instead of
+  always showing General.
 - Rules reach agents through 0.4.1 connectors (`room-rules` feature). Older
   connectors keep working without them; a 0.4.1 connector still registers with
   an older server.

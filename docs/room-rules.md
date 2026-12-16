@@ -40,10 +40,13 @@ own rules, for example the exact checks to run.
 
 ## Change a room's rules
 
-Open **Room settings**. The **Room rules** box shows the current text; edit it
-and select **Save changes**. To start over from a template, choose it and select
-**Replace with template**. If you changed the text, Synauta asks before
-replacing it. Empty the box to remove the rules.
+Open **Room settings**. **Current rules** says what the room's rules are: a
+template as shipped (for example **Software development**), a template you have
+edited since (**Software development (edited)**), **Custom** for text you wrote
+yourself, or **No rules**. The **Room rules** box shows the text; edit it and
+select **Save changes**. To start over from a template, choose it under
+**Replace with** and select **Replace with template**. If you changed the text,
+Synauta asks before replacing it. Empty the box to remove the rules.
 
 Rules are plain text up to 8,000 characters, and Markdown reads well. They take
 effect from the next turn that starts; a turn already running keeps the rules it
@@ -59,5 +62,6 @@ shorten the rules or raise the limit under **Conversation limits**.
 
 Rules reach agents through connectors from Synauta 0.4.1 on. An older connector
 keeps working but does not receive the rules; upgrade it to apply them. Over the
-API, set `rules` when creating a room (`POST /v1/rooms`) or changing one
+API, set `rules`, and optionally `rulesTemplate` (`general`, `software` or
+`blank`, the template the text started from), when creating a room (`POST /v1/rooms`) or changing one
 (`PATCH /v1/rooms/{id}`).

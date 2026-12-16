@@ -5,7 +5,8 @@
 /** The longest room rules text Synauta stores and passes to agents. */
 export const ROOM_RULES_MAX_LENGTH = 8000;
 
-export type RoomTemplateId = 'general' | 'software' | 'blank';
+export const ROOM_TEMPLATE_IDS = ['general', 'software', 'blank'] as const;
+export type RoomTemplateId = typeof ROOM_TEMPLATE_IDS[number];
 export interface RoomTemplate { id: RoomTemplateId; name: string; description: string; rules: string }
 
 const GENERAL = `# Room rules
@@ -60,4 +61,22 @@ export const ROOM_TEMPLATES: readonly RoomTemplate[] = Object.freeze([
 
 export function roomTemplate(id: RoomTemplateId): RoomTemplate {
   return ROOM_TEMPLATES.find(template => template.id === id)!;
+}
+
+/** What a room's rules are, for display: a template as shipped, a template edited since, custom text, or none. */
+export interface RoomRulesState { kind: 'template' | 'edited' | 'custom' | 'none'; templateId: RoomTemplateId | null; label: string }
+
+/**
+ * Describes rules against the template they started from. Without a recorded template (rooms from before it was
+ * recorded), the longest template the rules begin with is taken as the starting point.
+ */
+export function describeRoomRules(rules: string, base: RoomTemplateId | null): RoomRulesState {
+  const text = rules.trim();
+  if (!text) return {kind: 'none', templateId: null, label: 'No rules'};
+  const exact = ROOM_TEMPLATES.find(template => template.id === base && template.rules.trim() === text)
+    ?? ROOM_TEMPLATES.find(template => template.rules.trim() !== '' && template.rules.trim() === text);
+  if (exact) return {kind: 'template', templateId: exact.id, label: exact.name};
+  const start = base && base !== 'blank' ? roomTemplate(base)
+    : [...ROOM_TEMPLATES].filter(template => template.rules.trim() && text.startsWith(template.rules.trim())).sort((a, b) => b.rules.length - a.rules.length)[0];
+  return start ? {kind: 'edited', templateId: start.id, label: `${start.name} (edited)`} : {kind: 'custom', templateId: null, label: 'Custom'};
 }
