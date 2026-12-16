@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { ROOM_RULES_MAX_LENGTH, ROOM_TEMPLATES, RoomCreate, RoomPatch, TranscriptContext, roomTemplate } from '../src/index.js';
+import { ROOM_RULES_MAX_LENGTH, ROOM_TEMPLATES, RoomCreate, RoomPatch, TranscriptContext, describeRoomRules, roomTemplate } from '../src/index.js';
 
 describe('room templates', () => {
   it('offers general, software development and blank starting points within the rules limit', () => {
@@ -38,5 +38,25 @@ describe('room templates', () => {
     const context = {fromSeq: 1, uptoSeq: 1, triggerMessageId: '4fc7adba-1732-4b3f-a875-27685de9c1e2', roomTitle: 'Example', messages: [], summary: null};
     expect(TranscriptContext.safeParse({...context, rules: ''}).success).toBe(false);
     expect(TranscriptContext.parse({...context, rules: 'Be brief.'}).rules).toBe('Be brief.');
+  });
+});
+
+describe('describing room rules', () => {
+  const general = roomTemplate('general').rules, software = roomTemplate('software').rules;
+  it('names the template when the rules are unchanged', () => {
+    expect(describeRoomRules(software, 'software')).toEqual({kind: 'template', templateId: 'software', label: 'Software development'});
+    expect(describeRoomRules(general, null)).toEqual({kind: 'template', templateId: 'general', label: 'General'});
+  });
+  it('marks a template edited after it was chosen, keeping where it started', () => {
+    expect(describeRoomRules(software + '\n## Reporting\n- Brief the owner.', 'software').label).toBe('Software development (edited)');
+    expect(describeRoomRules('Rewritten from the top.', 'software')).toEqual({kind: 'edited', templateId: 'software', label: 'Software development (edited)'});
+  });
+  it('finds the starting template for rooms that did not record one', () => {
+    expect(describeRoomRules(software + '\n- One more rule.', null)).toEqual({kind: 'edited', templateId: 'software', label: 'Software development (edited)'});
+    expect(describeRoomRules(general + '\n- One more rule.', null).templateId).toBe('general');
+  });
+  it('calls other text custom and empty text no rules', () => {
+    expect(describeRoomRules('Reply in plain language.', null)).toEqual({kind: 'custom', templateId: null, label: 'Custom'});
+    expect(describeRoomRules('  ', 'software')).toEqual({kind: 'none', templateId: null, label: 'No rules'});
   });
 });
