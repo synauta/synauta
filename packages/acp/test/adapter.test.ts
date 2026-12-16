@@ -348,7 +348,7 @@ it('keeps reply images and embedded files as attachments, and never reads a link
   const png=Buffer.from('89504e470d0a1a0a','hex').toString('base64');
   const turn={capture:[] as {filename:string;bytes:Buffer}[]};
   captureReplyContent(turn,{type:'image',data:png,mimeType:'image/png'});
-  captureReplyContent(turn,{type:'resource',resource:{uri:'file:///Users/someone/report.md',text:'# Report'}});
+  captureReplyContent(turn,{type:'resource',resource:{uri:'file:///workspace/report.md',text:'# Report'}});
   captureReplyContent(turn,{type:'resource_link',uri:'file:///etc/hosts',name:'hosts'});
   captureReplyContent(turn,{type:'image',data:png,mimeType:'image/svg+xml'});
   expect(turn.capture.map(f=>[f.filename,f.bytes.toString('base64')])).toEqual([['reply-image-1.png',png],['report.md',Buffer.from('# Report').toString('base64')]]);
@@ -381,6 +381,6 @@ it('recognises a provider error passed on as a reply', () => {
   expect(agentErrorReply('{"type":"result","error":{"message":"x"}}')).toBeNull();
   expect(agentErrorReply('{"name":"report"}')).toBeNull();
   expect(agentFix('claude', '/opt/homebrew/bin/claude', 'too old … Update it to 2.1.328')).toBe('brew upgrade --cask claude-code');
-  expect(agentFix('claude', '/home/me/.local/bin/claude', 'too old')).toBe('claude update');
+  expect(agentFix('claude', '/opt/tools/bin/claude', 'too old')).toBe('claude update');
   expect(agentFix(undefined, '/bin/x', 'something else')).toBeNull();
 });
