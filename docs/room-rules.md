@@ -47,7 +47,13 @@ replacing it. Empty the box to remove the rules.
 
 Rules are plain text up to 8,000 characters, and Markdown reads well. They take
 effect from the next turn that starts; a turn already running keeps the rules it
-started with. The rules count toward each turn's context size.
+started with.
+
+The rules count toward each turn's input limit. Synauta keeps them, and the
+message the agent answers, before it includes earlier conversation; with long
+rules, an agent sees less history. If the room's input token limit cannot hold
+the rules and the message, the turn fails with `room_rules_exceed_context_budget`:
+shorten the rules or raise the limit under **Conversation limits**.
 
 ## Connectors
 

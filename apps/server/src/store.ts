@@ -9,7 +9,7 @@ import { MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView 
 import type { Limits, LimitsInput, Message, Model, Room, RoomParticipant, Run, Chain, Mode, RoomUpdate, SeatUpdate, ReplyRequest, Completion } from '@synauta/contracts';
 import { attachmentView, hydrateAttachments } from './attachments.js';
 import { buildContext, markRetriedAttemptNotices } from './context.js';
-import type { PreparedContext } from './context.js';
+import type { FixedContext, PreparedContext } from './context.js';
 import { DomainError } from './errors.js';
 import { routeHuman } from './routing.js';
 import { ChainState } from './chains.js';
@@ -499,15 +499,15 @@ export class RoomStore {
       const limits = {...root.state.limits, maxRunSeconds: Math.max(0.01, Math.min(root.state.limits.maxRunSeconds, remainingSeconds))};
       let context: PreparedContext;
       try {
-        context = buildContext(String(room.title), Number(room.next_seq), await hydrateAttachments(client, history), await this.tasks.attachReferences(client,(await hydrateAttachments(client, [trigger]))[0]!), limits);
-        context.participants = (await client.query<{handle: string}>('SELECT handle FROM room_participants WHERE room_id=$1 AND enabled ORDER BY position,handle', [room.id])).rows.map(seat => seat.handle);
+        const fixed: FixedContext = {participants: (await client.query<{handle: string}>('SELECT handle FROM room_participants WHERE room_id=$1 AND enabled ORDER BY position,handle', [room.id])).rows.map(seat => seat.handle)};
         if (room.contitext_project && (runner.features as string[]).includes('contitext-project')) {
           const handoff = cachedHandoff(this.ownerId, String(room.contitext_project));
-          context.contitext = {project: String(room.contitext_project), handoff: handoff ? [handoff.summary, handoff.nextAction ? `Next: ${handoff.nextAction}` : null].filter(Boolean).join('\n').slice(0, 4000) || null : null};
+          fixed.contitext = {project: String(room.contitext_project), handoff: handoff ? [handoff.summary, handoff.nextAction ? `Next: ${handoff.nextAction}` : null].filter(Boolean).join('\n').slice(0, 4000) || null : null};
         }
         // Older connectors reject unknown context fields, so rules go only to those that announced room-rules.
-        if (room.rules && (runner.features as string[]).includes('room-rules')) context.rules = String(room.rules);
-        if (Buffer.byteLength(JSON.stringify(context)) > Math.min(64000, limits.maxInputTokens - 2048)) throw new DomainError('context_budget_exceeded');
+        if (room.rules && (runner.features as string[]).includes('room-rules')) fixed.rules = String(room.rules);
+        // The builder reserves these fields before choosing history, so they always fit with the trigger.
+        context = buildContext(String(room.title), Number(room.next_seq), await hydrateAttachments(client, history), await this.tasks.attachReferences(client,(await hydrateAttachments(client, [trigger]))[0]!), limits, fixed);
       }
       catch (error) {
         const code = error instanceof DomainError ? error.code : 'context_unavailable';

@@ -30,32 +30,44 @@ export function markRetriedAttemptNotices(messages: Message[], retriedRunIds: Re
   return messages.map(message => message.authorKind === 'system' && message.seq > triggerSeq && message.runId && retriedRunIds.has(message.runId)
     ? {...message, body: `${RETRY_PREFIX}${message.body}\n\n(${RETRY_NOTE})`} : message);
 }
-export function buildContext(title: string, uptoSeq: number, recent: Message[], trigger: Message, limits: Limits): PreparedContext {
+/** Context fields every turn must carry in full, whatever history fits. */
+export type FixedContext = Pick<PreparedContext, 'participants' | 'contitext' | 'rules'>;
+export function buildContext(title: string, uptoSeq: number, recent: Message[], trigger: Message, limits: Limits, fixed: FixedContext = {}): PreparedContext {
   // A conservative byte budget leaves room for provider chat framing. It is not a tokenizer.
   const budget = Math.min(64000, limits.maxInputTokens - 2048);
+  const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
   const toMessage = ({id, seq, author, body, late, attachments}: Message) => ({id, seq, author, body, late, attachments: attachments ?? []});
   const byId = new Map(recent.map(message => [message.id, message]));
   byId.set(trigger.id, trigger);
   const ordered = [...byId.values()].sort((a, b) => a.seq - b.seq);
   const kept = [toMessage(trigger)];
-  if (Buffer.byteLength(JSON.stringify(kept)) > budget / 2) throw new DomainError('trigger_exceeds_context_budget');
-  let used = Buffer.byteLength(JSON.stringify(kept));
+  if (size(kept) > budget / 2) throw new DomainError('trigger_exceeds_context_budget');
+  // Room rules, participants and the Contitext reference are reserved before any history is chosen.
+  const reserved = Object.values(fixed).some(value => value !== undefined) ? size(fixed) : 0;
+  if (fixed.rules && size(kept) + reserved > budget) throw new DomainError('room_rules_exceed_context_budget');
+  let used = size(kept);
   const excluded: Message[] = [];
   for (const message of [...ordered].reverse()) {
     if (message.id === trigger.id) continue;
-    const size = Buffer.byteLength(JSON.stringify(toMessage(message)));
-    if (used + size <= budget * 0.7) { kept.push(toMessage(message)); used += size; }
+    const bytes = size(toMessage(message));
+    if (used + bytes <= budget * 0.7 - reserved) { kept.push(toMessage(message)); used += bytes; }
     else excluded.push(message);
   }
   kept.sort((a, b) => a.seq - b.seq);
-  const omitted = Math.max(0, uptoSeq - kept.length);
-  const summary: ContextSummary | null = omitted > 0 ? {
-    version: 1, fromSeq: 1, uptoSeq, omittedMessages: omitted,
+  const summarize = (): ContextSummary | null => {
+    const omitted = Math.max(0, uptoSeq - kept.length);
     // Excerpts are a derived index, not a claim to summarize unseen or unresolved discussion.
-    excerpts: excluded.slice(0, 12).map(({id, seq, author, body}) => ({id, seq, author, excerpt: body.slice(0, 96)}))
-  } : null;
-  const result: PreparedContext = {fromSeq: summary ? 1 : kept[0]!.seq, uptoSeq, triggerMessageId: trigger.id, roomTitle: title, messages: kept, summary};
-  while (Buffer.byteLength(JSON.stringify(result)) > budget && summary?.excerpts.length) summary.excerpts.pop();
-  if (Buffer.byteLength(JSON.stringify(result)) > budget) throw new DomainError('context_budget_exceeded');
-  return result;
+    return omitted > 0 ? {version: 1, fromSeq: 1, uptoSeq, omittedMessages: omitted,
+      excerpts: excluded.slice(0, 12).map(({id, seq, author, body}) => ({id, seq, author, excerpt: body.slice(0, 96)}))} : null;
+  };
+  let summary = summarize();
+  const result = (): PreparedContext => ({...fixed, fromSeq: summary ? 1 : kept[0]!.seq, uptoSeq, triggerMessageId: trigger.id, roomTitle: title, messages: kept, summary});
+  while (size(result()) > budget && summary?.excerpts.length) summary.excerpts.pop();
+  // Still too large: drop the oldest history, never the trigger or the reserved fields.
+  while (size(result()) > budget && kept.length > 1) {
+    const oldest = kept.findIndex(message => message.id !== trigger.id);
+    kept.splice(oldest, 1); summary = summarize(); if (summary) summary.excerpts = [];
+  }
+  if (size(result()) > budget) throw new DomainError('context_budget_exceeded');
+  return result();
 }

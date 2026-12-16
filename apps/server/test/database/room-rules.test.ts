@@ -46,3 +46,13 @@ it('passes the rules to connectors that announced room rules, and only when ther
   await store.updateRoom(room.id,{rules:''});
   expect(await turnContext(room.id,['execution-timing','room-rules'])).not.toHaveProperty('rules');
 });
+
+it('keeps the rules and the trigger in a long conversation with a small input limit',async()=>{
+  const room=await store.createRoom({title:'Long rules room',rules:roomTemplate('software').rules,limits:{maxInputTokens:8192}});
+  for(let i=0;i<99;i++)await store.postMessage(room.id,`Note ${i} `+'x'.repeat(900),randomUUID());
+  const context=await turnContext(room.id,['execution-timing','room-rules']);
+  expect(context.rules).toBe(roomTemplate('software').rules);
+  expect(context.messages.at(-1)?.body).toMatch(/Status\?$/);
+  expect(context.summary).not.toBeNull();
+  expect(Buffer.byteLength(JSON.stringify(context))).toBeLessThanOrEqual(8192-2048);
+});
