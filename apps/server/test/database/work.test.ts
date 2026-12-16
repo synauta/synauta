@@ -217,3 +217,39 @@ it('offers work roles only to connectors with dispatch, and gives them the full 
   expect(plain.task).toBeTruthy(); expect(plain.task).not.toHaveProperty('work');
   await expect(runners.event(b.executionTarget.slice(7), EventPost.parse({runId: plain.lease.runId, fencingToken: plain.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result: approve}}))).rejects.toMatchObject({code: 'feature_not_negotiated'});
 });
+
+it('holds a turn its agent has not started while paused, and lets a started turn finish', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  await store.work.control(item.id, true);
+  expect(await claim(a.executionTarget)).toBeFalsy();
+  const paused = (await store.work.get(item.id)).item;
+  expect(paused).toMatchObject({state: 'queued', paused: true});
+  expect((await store.work.get(item.id)).turns).toHaveLength(0);
+  await store.work.control(item.id, false);
+  const make = await claim(a.executionTarget);
+  expect(make?.task?.work?.role).toBe('maker');
+  // Paused while running: the turn finishes; the next one waits for Resume.
+  await store.work.control(item.id, true);
+  await turn(make!, ready);
+  expect(await claim(b.executionTarget)).toBeFalsy();
+  await store.work.control(item.id, false);
+  expect((await claim(b.executionTarget))?.task?.work?.role).toBe('reviewer');
+  expect((await store.work.get(item.id)).item.used.turns).toBe(2);
+});
+
+it('gives a reassigned role the turn its previous holder has not started', async () => {
+  const {room, a, d, maker, reviewer, second} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  await store.work.reassign(item.id, 'maker', second.id);
+  expect(await claim(a.executionTarget)).toBeFalsy();
+  const make = await claim(d.executionTarget);
+  expect(make?.task?.work).toMatchObject({role: 'maker', stage: 'make', round: 1});
+  const view = await store.work.get(item.id);
+  expect(view.turns.map(t => t.participantId)).toEqual([second.id]);
+  expect(view.item.used.turns).toBe(1);
+  // A started turn stays with its holder.
+  await store.work.reassign(item.id, 'maker', maker.id);
+  await turn(make!, ready);
+  expect((await store.work.get(item.id)).turns[0]).toMatchObject({participantId: second.id, state: 'done'});
+});

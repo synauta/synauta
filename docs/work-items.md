@@ -24,6 +24,10 @@ results and findings, and lets you pause, add a note, extend limits, reassign a
 role or stop. Items waiting for you appear in the **Inbox** and on the **Work**
 page.
 
+Pause holds the next turn; a turn an agent is already working on may finish.
+Reassigning a role hands it the next turn, including one the previous holder has
+not started yet.
+
 An item comes to you when the reviewer approves, an agent asks a question or is
 blocked, a turn ends without a result, the same finding comes back two rounds in
 a row, or a limit is reached (rounds 4, turns 12, three hours of execution by
