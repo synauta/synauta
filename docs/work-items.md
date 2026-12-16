@@ -27,6 +27,8 @@ results and findings, and lets you pause, add a note, extend limits, reassign a
 role or stop. Items waiting for you appear in the **Inbox** and on the **Work**
 page.
 
+To run several items in order from one goal, use a [work plan](work-plans.md).
+
 Pause holds the next turn; a turn an agent is already working on may finish.
 Reassigning a role hands it the next turn, including one the previous holder has
 not started yet.

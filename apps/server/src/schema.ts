@@ -343,6 +343,19 @@ export const workTurns = pgTable('work_turns', {
   // Only one turn of a work item runs at a time.
   uniqueIndex('work_turns_one_open').on(t.workItemId).where(sql`${t.state} = 'open'`),
   check('work_turns_state', sql`${t.state} IN ('open','done','failed','cancelled')`)]);
+// v0.4.1 work plans: a goal with proposed work items the owner selects and starts.
+// Selected items run one after another; each becomes an ordinary work item when it starts.
+export const workPlans = pgTable('work_plans', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), goal: text('goal').default('').notNull(),
+  state: text('state').default('draft').notNull(), pending: text('pending'),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [index('work_plans_room').on(t.roomId), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','stopped')`)]);
+export const workPlanItems = pgTable('work_plan_items', {
+  id: uuid('id').defaultRandom().primaryKey(), planId: uuid('plan_id').notNull().references(() => workPlans.id),
+  position: integer('position').notNull(), spec: jsonb('spec').notNull(), selected: boolean('selected').default(false).notNull(),
+  workItemId: uuid('work_item_id').unique().references(() => workItems.id), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [index('work_plan_items_plan').on(t.planId, t.position)]);
 export const workEvents = pgTable('work_events', {
   id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
   type: text('type').notNull(), detail: jsonb('detail').default({}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),

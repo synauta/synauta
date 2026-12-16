@@ -309,6 +309,13 @@
       "when": 1797462137600,
       "tag": "0043_room_rules_template",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797463208817,
+      "tag": "0044_work_plans",
+      "breakpoints": true
     }
   ]
 }
