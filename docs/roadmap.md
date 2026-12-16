@@ -50,6 +50,7 @@ The two-week dogfooding test in the specification continues after release.
 
 ## Direction after v0.4
 
+- **v0.4.x Dispatch for medium-sized work.** Carry a multi-step task started by the owner from brief to accepted result: parent work split into child items, explicit outcomes against acceptance criteria, long-running turns, browser use by agents, time and cost guards that fit how each agent is paid for, and room rule templates. See the draft [v0.4.1 plan](specs/v0.4.1-plan.md). 0.4.1 is developed in a Synauta room.
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 
