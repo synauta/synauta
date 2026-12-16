@@ -8,14 +8,17 @@ import {realpathSync} from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
-import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork } from '@synauta/contracts';
+import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { workTurnPrompt } from './work-prompt.js';
 import { commandName, type Executor, type AdapterResult, type StepQuestion, type StepAnswer } from '@synauta/runner';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { RoomTools } from './room-tools.js';
 import { printable, type PermissionHandler } from './permissions.js';
 
 type Session = {id: string; delivered: number; tools: RoomTools};
-type Turn = {ask?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>;identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>};
+type Turn = {ask?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>;identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>;
+  /** Images and embedded files in the public reply, when the turn negotiated artifacts. */
+  capture?: {filename:string;bytes:Buffer}[]};
 type Process = {shutdown?:Promise<boolean>;child: ChildProcessWithoutNullStreams; connection: acp.ClientConnection; info: acp.InitializeResponse; sessions: Map<string, Session>; active?: Turn};
 const cancelOptions = (signal: AbortSignal) => ({cancellationSignal: signal, stopWaitingOnCancel: true});
 
@@ -53,7 +56,7 @@ export class AcpExecutor implements Executor {
     await active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'});
     return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
   }
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -70,7 +73,7 @@ export class AcpExecutor implements Executor {
     await writeFile(file+'.tmp',JSON.stringify({revision:this.mappingRevision,mappings}),{mode:0o600});await rename(file+'.tmp',file);
     }
     try { for (const agent of this.config.agents) await this.connect(agent); }
-    catch { await this.close(); throw new Error('ACP connection failed. Check the selected agent command and its normal login.'); }
+    catch (error) { await this.close(); throw new Error('ACP connection failed. Check the selected agent command and its normal login.', {cause: error}); }
   }
   reports() {
     return [...this.processes.entries()].map(([instanceId, process]) => ({instanceId, agent: process.info.agentInfo ?? null, protocolVersion: process.info.protocolVersion, verifiedParallelRuns:this.concurrency(instanceId.split(':')[0]!), capabilities: this.capabilities(instanceId.split(':')[0]!)}));
@@ -92,7 +95,7 @@ export class AcpExecutor implements Executor {
     this.connecting.add(child);
     child.stderr.resume();
     try {await new Promise<void>((accept, reject) => {child.once('spawn', accept); child.once('error', reject);});}
-    catch {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP process failed to start');}
+    catch (error) {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP process failed to start', {cause: error});}
     if (this.stopping) {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP connection is stopping');}
     let state: Process | undefined;
     const connection = acp.client({name: 'synauta'})
@@ -104,7 +107,7 @@ export class AcpExecutor implements Executor {
         // pointing to a terminal that does not exist. Tool details stay private.
         const background = !process.stdin.isTTY || !process.stderr.isTTY;
         if (background) {
-          await active.report({state:'blocked',summary:`The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To approve steps, stop the background connection and run it in a terminal with ${commandName()} acp connect --config <its acp.json>.`});
+          await active.report({state:'blocked',summary:`The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To answer steps like this in Synauta, run ${commandName()} acp approvals synauta --config <its acp.json> and restart the connection.`});
         } else await active.report({state:'awaiting_permission',summary:'Approval needed. Answer in the terminal running synauta acp connect on your agent computer.'});
         const response = await this.permission(params, active.signal,active.identity);
         if (active.signal.aborted || state?.active !== active) return {outcome: {outcome: 'cancelled'}};
@@ -119,7 +122,8 @@ export class AcpExecutor implements Executor {
         if (!active || params.sessionId !== active.sessionId || active.signal.aborted) return;
         const update = params.update;
         // Thoughts, tool inputs/results and private traces are never relayed to the room.
-        if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') return;
+        if (update.sessionUpdate !== 'agent_message_chunk') return;
+        if (update.content.type !== 'text') {captureReplyContent(active, update.content); return;}
         const text = update.content.text;
         if (active.text.length + text.length > 65536) {active.failed = true; connection.close(); return;}
         active.text += text;
@@ -138,7 +142,7 @@ export class AcpExecutor implements Executor {
       this.advertised.set(agent.instanceId, {imageInput: info.agentCapabilities?.promptCapabilities?.image === true, fileInput: true,
         fileOutput: true, tools: true, nativeSessions: false, streaming: true, cancellation: true, usage: false, readOnlyEnforced: false});
       return state;
-    } catch {connection.close(); await this.terminate(child); throw new Error('ACP initialization failed');}
+    } catch (error) {connection.close(); await this.terminate(child); throw new Error('ACP initialization failed', {cause: error});}
     finally {this.connecting.delete(child);}
   }
   private async terminate(child: ChildProcessWithoutNullStreams):Promise<boolean> {
@@ -177,7 +181,7 @@ export class AcpExecutor implements Executor {
           {name:'SYNAUTA_ROOM_FEATURES',value:JSON.stringify(work.features ?? [])},
           {name: 'SYNAUTA_ROOM_TOOL_URL', value: tools.url}, {name: 'SYNAUTA_ROOM_TOOL_TOKEN', value: tools.token}]}]}, cancelOptions(signal));
       const session = {id: created.sessionId, delivered: 0, tools}; state.sessions.set(key, session); return session;
-    } catch {await tools.close(); throw new Error('ACP session unavailable. Check the agent\'s normal login and support for per-session MCP tools; initialization alone does not prove room compatibility.');}
+    } catch (error) {await tools.close(); throw new Error('ACP session unavailable. Check the agent\'s normal login and support for per-session MCP tools; initialization alone does not prove room compatibility.', {cause: error});}
   }
   private async cache(id: string, bytes: Uint8Array, checksum: string) {
     const root = this.config.connection.stateDirectory;
@@ -192,7 +196,32 @@ export class AcpExecutor implements Executor {
     if (createHash('sha256').update(await readFile(file)).digest('hex') !== checksum) throw new Error('Attachment cache differs');
     return file;
   }
-  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false,askOwner?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>): Promise<AdapterResult> {
+  /**
+   * Starts one agent, opens a session with the room tools as a real turn does, and
+   * asks for a one-word reply. Setup and `acp check --reply` use it to find problems (an
+   * outdated agent, a missing sign-in, an unavailable model) before a room does.
+   */
+  async probe(instanceId: string, signal: AbortSignal): Promise<string> {
+    const agent = this.config.agents.find(value => value.instanceId === instanceId);
+    if (!agent) throw new Error('Unknown agent');
+    const key = `probe:${instanceId}`;
+    try {
+      const state = await this.connect(agent, key);
+      const session = await this.session(state, agent, {roomId: 'probe', participantId: instanceId, features: []} as unknown as RemoteWork, signal);
+      const turn: Turn = {identity: {agent: instanceId, room: 'setup check', runId: 'probe'}, report: async () => {}, sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit: async () => {}};
+      state.active = turn;
+      try {
+        const response = await state.connection.agent.request('session/prompt', {sessionId: session.id, prompt: [{type: 'text', text: 'This is a connection check from Synauta. Reply with the single word ok. Do not use any tools.'}]}, cancelOptions(signal));
+        if (signal.aborted) throw new Error('The check timed out');
+        if (turn.failed || response.stopReason !== 'end_turn') throw new Error(`The turn ended without a reply (${response.stopReason})`);
+        const refusal = agentErrorReply(turn.text);
+        if (refusal) throw new Error('The agent returned an error instead of a reply', {cause: new Error(refusal)});
+        if (!turn.text.trim()) throw new Error('The agent replied with no text');
+        return turn.text.trim().slice(0, 80);
+      } finally { delete state.active; session.tools.end(); }
+    } finally { await this.disconnect(key); }
+  }
+  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false,askOwner?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,submitResult:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable'): Promise<AdapterResult> {
     this.settled.set(work.lease.runId,true);
     const selected = this.config.agents.find(value => value.instanceId === work.instance.id);
     const mapping=selected?.repositoryBindings?.find(b=>b.id===work.repositoryBindingId);
@@ -213,9 +242,9 @@ export class AcpExecutor implements Executor {
     const state = await this.connect(agent,key);
     if (state.active) throw new Error('ACP agent is busy');
     const session = await this.session(state, agent, work, signal);
-    const turn: Turn = {...askOwner?{ask:askOwner}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
+    const turn: Turn = {...work.features?.includes('artifacts')?{capture:[]}:{},...askOwner?{ask:askOwner}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit};
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
-    state.active = turn; session.tools.begin(work,report,consumeApproval);
+    state.active = turn; session.tools.begin(work,report,consumeApproval,submitResult);
     const cancel = () => {
       session.tools.end();
       void state.connection.agent.notify('session/cancel', {sessionId: session.id}).catch(() => {});
@@ -239,6 +268,7 @@ export class AcpExecutor implements Executor {
         ...(work.task?.governance&&work.features?.includes('governance-decisions') ? [`Council governance: ${JSON.stringify({sessionId:work.task.governance.sessionId,revisionId:work.task.governance.revisionId,agendaPages:work.task.governance.agendaPages?.length})}. Read the full immutable agenda with synauta_room.read_council_agenda, starting at page 0 and following nextPage. Use synauta_room.propose_decision with this turnId and a unique requestId. Supply statement, rationale, goal, category, estimatedCostUsd (null when unknown), changesGovernance and dissent. Code classifies the decision after your successful turn. Neither a proposal nor an approved planning decision grants external execution permission.`] : []),
         ...(work.task?.governance&&work.features?.includes('action-approvals') ? ['For a specific L2 action, call synauta_room.request_approval with its exact operation and JSON parameters, a decision explanation and continuation instructions. Then end this turn at a safe point, without performing the action or leaving external operations in flight. Do not combine this request with decisions, invitations or handoffs. It becomes a durable approval only after this turn ends successfully and quiescently. Synauta releases this turn and later starts a continuation; do not wait in-session. Existing harness permissions still apply.'] : []),
         ...(work.task?.approval ? [`Approval outcome: ${JSON.stringify(work.task.approval)}. Only an approved, unexpired outcome may be consumed. Immediately before the operation call synauta_room.consume_approval with this turnId, approvalId and the exact action JSON. Execute at most once, only after an explicit successful grant, enforcing all stated bounds in your own tool. A changed payload, rejection, expiry or uncertain response grants no permission. Never retry the external action after an unknown outcome; report it for owner reconciliation.`] : []),
+        ...(work.task?.work&&work.features?.includes('dispatch') ? [workTurnPrompt(work.task.work)] : []),
         ...(work.context.contitext ? [`This room works on Contitext project ${JSON.stringify(work.context.contitext.project)}. If you have your own Contitext connection, pass this project to its tools to read the latest handoff and to record decisions or a handoff; Synauta does not act in Contitext for you.${work.context.contitext.handoff ? ` Latest handoff, as last seen by Synauta:\n${work.context.contitext.handoff}` : ''}`] : []),
         'Shared room context follows as JSON:', JSON.stringify({title: work.context.roomTitle, participants: work.context.participants, summary: work.context.summary, triggerMessageId: trigger.id,
           messages: messages.map(({id, seq, author, body, late, attachments}) => ({id, seq, author, body, late, attachments: attachments.map(({id, filename, mediaType}) => ({id, filename, mediaType}))}))}),
@@ -275,13 +305,63 @@ export class AcpExecutor implements Executor {
       const response = await state.connection.agent.request('session/prompt', {sessionId: session.id, prompt: content}, cancelOptions(signal));
       await turn.queue;
       if (signal.aborted || turn.failed || response.stopReason !== 'end_turn') throw new Error('ACP turn incomplete');
+      const refusal = agentErrorReply(turn.text);
+      if (refusal) throw new Error('The agent returned an error instead of a reply', {cause: new Error(refusal)});
       session.delivered = work.context.uptoSeq;
       this.settled.set(work.lease.runId,true);
-      return {text: turn.text, nativeSession: null, resumed: false, usage: null, ...session.tools.finish()};
-    } catch {
+      const shared = session.tools.finish();
+      // Reply images and files join explicitly published artifacts, within the same eight-file, 20 MB allowance.
+      let bytes = shared.files.reduce((n, f) => n + f.bytes.length, 0);
+      const files = [...shared.files];
+      for (const file of turn.capture ?? []) {
+        if (files.length >= 8 || bytes + file.bytes.length > 20 * 1024 * 1024) break;
+        files.push({filename: file.filename, bytes: file.bytes, uploadKey: randomUUID()}); bytes += file.bytes.length;
+      }
+      return {text: turn.text, nativeSession: null, resumed: false, usage: null, ...shared, files};
+    } catch (error) {
       this.settled.set(work.lease.runId,await this.disconnect(key,state)); // No silent replay of failed or interrupted work.
-      throw new Error('ACP turn failed or cancelled. Check the agent connection before explicitly retrying.');
+      throw new Error('ACP turn failed or cancelled. Check the agent connection before explicitly retrying.', {cause: error});
     } finally {signal.removeEventListener('abort', cancel); session.tools.end(); delete state.active;}
     } finally {this.reservations.delete(work.lease.runId);}
   }
+}
+
+const IMAGE_TYPES: Record<string, string> = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp'};
+/** Keeps an image or embedded file from the agent's reply. A link to a local file is never read. */
+export function captureReplyContent(turn: Pick<Turn, 'capture'>, content: acp.ContentBlock) {
+  const capture = turn.capture;
+  if (!capture || capture.length >= 8) return;
+  const total = capture.reduce((n, f) => n + f.bytes.length, 0);
+  const keep = (filename: string, bytes: Buffer) => { if (bytes.length && total + bytes.length <= 20 * 1024 * 1024) capture.push({filename, bytes}); };
+  if (content.type === 'image' && IMAGE_TYPES[content.mimeType] && content.data) {
+    const bytes = Buffer.from(content.data, 'base64');
+    if (bytes.toString('base64') === content.data.replace(/\s/g, '')) keep(`reply-image-${capture.length + 1}.${IMAGE_TYPES[content.mimeType]}`, bytes);
+  } else if (content.type === 'resource') {
+    const resource = content.resource, name = safeName(resource.uri) ?? `reply-file-${capture.length + 1}`;
+    if ('blob' in resource && typeof resource.blob === 'string') keep(name, Buffer.from(resource.blob, 'base64'));
+    else if ('text' in resource && typeof resource.text === 'string') keep(name, Buffer.from(resource.text, 'utf8'));
+  }
+}
+function safeName(uri: string) {
+  const last = uri.split(/[\\/]/).pop()?.split(/[?#]/)[0] ?? '';
+  const name = last.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 100);
+  return name && name !== '.' && name !== '..' && !/^_+$/.test(name) ? name : null;
+}
+
+/**
+ * The message of a provider error that an agent passed on as its reply, such as
+ * `{"type":"error","error":{"message":"The 'x' model is not supported…"}}`, or null
+ * for an ordinary reply. Only a reply that is entirely such an object counts.
+ */
+export function agentErrorReply(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}') || trimmed.length > 8192) return null;
+  try {
+    const value = JSON.parse(trimmed) as {type?: unknown; error?: unknown};
+    const error = value.error as {message?: unknown} | string | undefined;
+    // Either {"type":"error",…} or a bare {"error":{"message":…}} with no other kind.
+    if (value.type !== 'error' && (value.type !== undefined || !error)) return null;
+    const message = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : null;
+    return message ? message.slice(0, 300) : 'error';
+  } catch { return null; }
 }

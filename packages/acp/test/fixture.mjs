@@ -31,6 +31,13 @@ async function handle(message) {
   } else if(method==='session/prompt') {
     const session=sessions.get(params.sessionId);session.prompt=id;
     const input=params.prompt.filter(c=>c.type==='text').map(c=>c.text).join('\n');
+    // A setup check has no room context: answer as the third argument says.
+    if(!input.includes('Shared room context follows as JSON:')){
+      const mode=process.argv[3]??'ok';
+      if(mode==='refuse'){write({id,error:{code:-32000,message:'Authentication required'}});return;}
+      text(params.sessionId,mode==='error'?JSON.stringify({type:'error',status:400,error:{type:'invalid_request_error',message:"The 'x' model is not supported."}}):'ok');
+      write({id,result:{stopReason:'end_turn'}});return;
+    }
     const context=JSON.parse(params.prompt[0].text.split('Shared room context follows as JSON:\n')[1]);
     const requested=context.messages.find(message=>message.id===context.triggerMessageId)?.body??'';
     await record({type:'prompt',sessionId:params.sessionId,input,image:params.prompt.some(c=>c.type==='image')});
@@ -64,6 +71,15 @@ async function handle(message) {
       const attachment=context.messages.flatMap(m=>m.attachments).find(a=>a.filename==='proposal.md');
       if(!attachment)throw new Error('Missing handoff artifact');
       text(params.sessionId,'Reviewed the shared proposal attachment.');
+    } else if(requested.includes('fixture:submit')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      const tools=await session.client.listTools();await record({type:'tools',names:tools.tools.map(t=>t.name)});
+      if(tools.tools.some(t=>t.name==='submit_turn_result')) {
+        const wrong=await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'verdict',verdict:'approve',summary:'Wrong stage',findings:[],outputs:[]}}});
+        const right=await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'ready_for_review',summary:'Synthetic work done',checks:'Ran the fixture',outputs:[]}}});
+        await record({type:'submit',wrong:wrong.isError??false,wrongText:wrong.content?.[0]?.text,right:right.isError??false,mentionsWork:input.includes('Synthetic brief')});
+      }
+      text(params.sessionId,'Synthetic turn finished');
     } else if(requested.includes('fixture:handoff')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
       const tools=await session.client.listTools();await record({type:'tools',names:tools.tools.map(t=>t.name)});

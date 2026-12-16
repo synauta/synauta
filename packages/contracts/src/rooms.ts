@@ -10,7 +10,8 @@ const HistoricModelFields = z.strictObject({name: z.string().trim().min(1).max(1
 // Only externally operated agents can be registered. Historical rows remain readable.
 export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.literal('agent').default('agent'), adapter: z.literal('external-agent').default('external-agent'), executionTarget: z.string().regex(/^runner:[0-9a-f-]{36}$/), providerRef: z.literal('external').default('external'), model: z.literal('external').default('external'), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.null().default(null)});
 export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional(), name: z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u).optional(), enabled: z.boolean().optional()});
-export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true)}).openapi('Model');
+/** `retired`: the integration this was made with is no longer supported (for example the server-run models before 0.0.5). It cannot be enabled, added or used; its past messages keep their author. */
+export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('Model');
 export const RoomLimits = z.strictObject({
   maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
   maxRunSeconds: z.number().int().min(1).max(86400).default(defaults.maxRunSeconds),
@@ -25,10 +26,10 @@ export const RoomMode = z.enum(['human_only', 'collaborative']);
 export const RoomCreate = z.strictObject({contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only')});
 /** A Contitext project reference: NAME for your own project, OWNER/NAME for a shared one. */
 export const ContitextProjectRef = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/);
-export const RoomPatch = z.strictObject({contitextProject: ContitextProjectRef.nullable().optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
-export const RoomView = z.strictObject({id: EntityId, title: z.string(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime()}).openapi('Room');
+export const RoomPatch = z.strictObject({contitextProject: ContitextProjectRef.nullable().optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
+export const RoomView = z.strictObject({id: EntityId, title: z.string(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
 export const ParticipantAdd = z.strictObject({modelId: EntityId, handle: Handle, displayName: z.string().trim().min(1).max(100), position: z.number().int().min(0).max(1000).default(0)});
-export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean(), available: z.boolean().default(true)}).openapi('RoomParticipant');
+export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('RoomParticipant');
 export const ParticipantPatch = z.strictObject({displayName: z.string().trim().min(1).max(100).optional(), position: z.number().int().min(0).max(1000).optional(), enabled: z.boolean().optional()});
 export const AttachmentView = z.strictObject({
   id: EntityId, roomId: EntityId, messageId: EntityId.nullable(), direction: z.enum(['in', 'out']), filename: z.string().min(1).max(255),
@@ -53,7 +54,8 @@ export const RunView = z.strictObject({
 export const ChainView = z.strictObject({id: EntityId, roomId: EntityId, status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(), followups: z.number().int(), invocations: z.number().int(), spentUsd: z.number().nonnegative(), reservedUsd: z.number().nonnegative(), unknownCost: z.boolean(), limits: RoomLimits, startedAt: z.iso.datetime()}).openapi('Chain');
 export const MessageAccepted = z.strictObject({message: MessageView, runs: z.array(RunView), replayed: z.boolean()}).openapi('MessageAccepted');
 export const HistoryView = z.strictObject({messages: z.array(MessageView), nextAfterSeq: z.number().int().nonnegative(), hasMore: z.boolean()}).openapi('History');
-export const HistoryQuery = z.object({after: z.coerce.number().int().min(0).max(2147483647).default(0), limit: z.coerce.number().int().min(1).max(200).default(100)});
+// `before` pages backwards: the latest messages first, then earlier ones on demand. `hasMore` then means earlier messages exist.
+export const HistoryQuery = z.object({after: z.coerce.number().int().min(0).max(2147483647).default(0), before: z.coerce.number().int().min(1).max(2147483647).optional(), limit: z.coerce.number().int().min(1).max(200).default(100)});
 export const IdParam = z.object({id: EntityId});
 export const RequestHeaders = z.object({'idempotency-key': RequestKey});
 export type Model = z.infer<typeof ModelView>;

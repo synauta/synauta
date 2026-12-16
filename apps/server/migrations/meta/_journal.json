@@ -253,6 +253,48 @@
       "when": 1796993783270,
       "tag": "0035_empty_power_man",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797017113789,
+      "tag": "0036_odd_siren",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797023256504,
+      "tag": "0037_nasty_firebrand",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1797037974793,
+      "tag": "0038_square_tempest",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1797038650511,
+      "tag": "0039_aberrant_rafael_vega",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797039142421,
+      "tag": "0040_complex_azazel",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797040296412,
+      "tag": "0041_lowly_storm",
+      "breakpoints": true
     }
   ]
 }

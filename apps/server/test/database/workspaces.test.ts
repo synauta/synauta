@@ -93,6 +93,51 @@ it('routes pairing and runner credentials to their owner without granting browse
   expect((await app.request('/v1/runs/claim', post({runnerId: registered.runnerId, requestId: randomUUID()}, machine))).status).toBe(200);
 });
 
+it('connects a computer that asks without a code once a signed-in owner approves it', async () => {
+  const a = headers(first), b = headers(second), app = workspaces.app, json = {'content-type': 'application/json'};
+  const token = randomBytes(32).toString('hex'), credentialHash = createHash('sha256').update(token).digest('hex');
+  const ask = {credentialHash, deviceName: 'New computer', agents: [{localId: randomUUID(), name: 'new-computer-hermes', kind: 'hermes'}]};
+  const created = await app.request('/v1/device-requests', post(ask, json));
+  expect(created.status).toBe(200);
+  const request = await created.json() as {id: string; fingerprint: string};
+  expect((await app.request('/v1/device-requests', post(ask, json))).status).toBe(409);
+  const machine = {authorization: 'Bearer ' + token, ...json};
+  expect(await (await app.request('/v1/device-requests/poll', post({id: request.id}, machine))).json()).toEqual({status: 'waiting', runnerId: null, registrations: []});
+  expect((await app.request('/v1/device-requests/poll', post({id: request.id}, {...machine, authorization: 'Bearer ' + 'c'.repeat(64)}))).status).toBe(401);
+  const seen = await (await app.request(`/v1/device-requests/${request.id}`, {headers: b})).json() as {deviceName: string; fingerprint: string; status: string};
+  expect(seen).toMatchObject({deviceName: 'New computer', fingerprint: request.fingerprint, status: 'waiting'});
+  expect((await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: '0000-0000-0000-0000'}, b))).status).toBe(409);
+  expect((await app.request(`/v1/device-requests/${request.id}/approve`, {method: 'POST', headers: {cookie: b.cookie, origin, 'content-type': 'application/json'}, body: JSON.stringify({fingerprint: request.fingerprint})})).status).toBe(403);
+  const approved = await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: request.fingerprint}, b));
+  expect(approved.status).toBe(200); expect(await approved.json()).toMatchObject({status: 'approved', pairingId: request.id});
+  expect((await app.request(`/v1/device-requests/${request.id}`, {headers: a})).status).toBe(404);
+  expect((await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: request.fingerprint}, a))).status).toBe(404);
+  const polled = await (await app.request('/v1/device-requests/poll', post({id: request.id}, machine))).json() as {status: string; runnerId: string; registrations: {name: string}[]};
+  expect(polled.status).toBe('approved'); expect(polled.registrations.map(r => r.name)).toEqual(['new-computer-hermes']);
+  expect((await (await app.request('/v1/runners', {headers: b})).json() as {name: string}[]).map(r => r.name)).toEqual(['New computer']);
+  expect(await (await app.request('/v1/runners', {headers: a})).json()).toEqual([]);
+  expect((await app.request('/v1/runs/claim', post({runnerId: polled.runnerId, requestId: randomUUID()}, machine))).status).toBe(200);
+  // The same computer adds an agent to its connection instead of pairing again.
+  const more = await app.request('/v1/runners/agent-requests', post({agents: [{localId: randomUUID(), name: 'new-computer-codex', kind: 'codex'}]}, machine));
+  expect(more.status).toBe(200);
+  const extension = await more.json() as {id: string; fingerprint: string};
+  expect((await app.request('/v1/runners/agent-requests', post({agents: [{localId: randomUUID(), name: 'x', kind: 'codex'}]}, json))).status).toBe(401);
+  expect((await app.request(`/v1/device-requests/${extension.id}`, {headers: a})).status).toBe(404);
+  expect(await (await app.request(`/v1/device-requests/${extension.id}`, {headers: b})).json()).toMatchObject({deviceName: 'New computer', connectionId: polled.runnerId, status: 'waiting'});
+  expect(await (await app.request('/v1/runners/agent-requests/poll', post({id: extension.id}, machine))).json()).toMatchObject({status: 'waiting'});
+  expect((await app.request(`/v1/device-requests/${extension.id}/approve`, post({fingerprint: extension.fingerprint}, b))).status).toBe(200);
+  const added = await (await app.request('/v1/runners/agent-requests/poll', post({id: extension.id}, machine))).json() as {status: string; runnerId: string; registrations: {id: string; name: string}[]};
+  expect(added).toMatchObject({status: 'approved', runnerId: polled.runnerId}); expect(added.registrations.map(r => r.name)).toEqual(['new-computer-codex']);
+  expect((await (await app.request('/v1/runners', {headers: b})).json() as unknown[]).length).toBe(1);
+  expect((await (await app.request('/v1/models', {headers: b})).json() as {name: string; executionTarget: string}[]).filter(m => m.executionTarget === 'runner:' + polled.runnerId).map(m => m.name).sort()).toEqual(['new-computer-codex', 'new-computer-hermes']);
+  // A rejected request never connects.
+  const other = randomBytes(32).toString('hex');
+  const rejected = await (await app.request('/v1/device-requests', post({...ask, credentialHash: createHash('sha256').update(other).digest('hex')}, json))).json() as {id: string; fingerprint: string};
+  expect((await app.request(`/v1/device-requests/${rejected.id}/reject`, post({}, a))).status).toBe(200);
+  expect(await (await app.request('/v1/device-requests/poll', post({id: rejected.id}, {...machine, authorization: 'Bearer ' + other}))).json()).toMatchObject({status: 'rejected'});
+  expect((await app.request(`/v1/device-requests/${rejected.id}/approve`, post({fingerprint: rejected.fingerprint}, a))).status).toBe(409);
+});
+
 it('maintains every durable owner after restart without requiring an open browser', async () => {
   const rooms: {store: RoomStore; id: string}[] = [];
   for (const ownerId of [first, second]) {
@@ -124,4 +169,53 @@ it('keeps browser sign-ins across a restart and ends them when the owner key cha
   await rotated.restoreSessions();
   expect((await rotated.app.request(request())).status).toBe(401);
   expect((await pool.query('SELECT 1 FROM browser_sessions WHERE owner_id=$1', [second])).rowCount).toBe(0);
+});
+
+it('signs the CLI in by browser approval, scopes the token to its workspace, and stops it on revoke', async () => {
+  const a = headers(first), b = headers(second), app = workspaces.app, json = {'content-type': 'application/json'};
+  const secret = randomBytes(32).toString('hex'), secretHash = createHash('sha256').update(secret).digest('hex');
+  const created = await app.request('/v1/login-requests', post({name: 'Laptop over SSH', secretHash}, json));
+  expect(created.status).toBe(200);
+  const login = await created.json() as {id: string; code: string};
+  expect(login.code).toBe(secretHash.slice(0, 8).toUpperCase().replace(/^(.{4})/, '$1-'));
+  const cli = {authorization: 'Bearer ' + secret, ...json};
+  const poll = async () => (await app.request('/v1/login-requests/poll', post({id: login.id}, cli))).json() as Promise<{status: string; token?: string}>;
+  expect(await poll()).toEqual({status: 'waiting'});
+  expect((await app.request('/v1/login-requests/poll', post({id: login.id}, {...cli, authorization: 'Bearer ' + 'c'.repeat(64)}))).status).toBe(401);
+  expect(await (await app.request(`/v1/login-requests/${login.id}`, {headers: b})).json()).toMatchObject({name: 'Laptop over SSH', code: login.code, status: 'waiting'});
+  expect((await app.request(`/v1/login-requests/${login.id}/approve`, post({code: '0000-0000'}, b))).status).toBe(409);
+  expect((await app.request(`/v1/login-requests/${login.id}/approve`, post({code: login.code}, b))).status).toBe(200);
+  expect((await app.request(`/v1/login-requests/${login.id}/approve`, post({code: login.code}, a))).status).toBe(409);
+  const approved = await poll();
+  expect(approved.status).toBe('approved'); expect(approved.token).toMatch(/^syn_/);
+  // The token is handed over once.
+  expect(await poll()).toEqual({status: 'delivered'});
+  const token = {authorization: 'Bearer ' + approved.token, ...json};
+  const room = await app.request('/v1/rooms', post({title: 'From the CLI'}, token));
+  expect(room.status).toBe(200);
+  expect((await (await app.request('/v1/rooms', {headers: b})).json() as {title: string}[]).map(r => r.title)).toContain('From the CLI');
+  expect((await (await app.request('/v1/rooms', {headers: a})).json() as {title: string}[]).map(r => r.title)).not.toContain('From the CLI');
+  // A token cannot manage tokens or approve sign-ins.
+  expect((await app.request('/v1/access-tokens', {headers: token})).status).toBe(403);
+  expect((await app.request('/v1/access-tokens', post({name: 'escalate'}, token))).status).toBe(403);
+  expect((await app.request(`/v1/login-requests/${login.id}`, {headers: token})).status).toBe(403);
+  const listed = await (await app.request('/v1/access-tokens', {headers: b})).json() as {id: string; name: string; lastUsedAt: string | null; current: boolean}[];
+  expect(listed).toHaveLength(1); expect(listed[0]).toMatchObject({name: 'Laptop over SSH'}); expect(listed[0]!.lastUsedAt).not.toBeNull();
+  expect(await (await app.request('/v1/access-tokens', {headers: a})).json()).toEqual([]);
+  expect((await app.request(`/v1/access-tokens/${listed[0]!.id}`, {method: 'DELETE', headers: a})).status).toBe(404);
+  expect((await app.request(`/v1/access-tokens/${listed[0]!.id}`, {method: 'DELETE', headers: b})).status).toBe(200);
+  expect((await app.request('/v1/rooms', {headers: token})).status).toBe(401);
+  expect(listed[0]!.current).toBe(false);
+  // A token issued by hand, shown once, ends itself.
+  const manual = await (await app.request('/v1/access-tokens', post({name: 'Script', expiresInDays: 30}, b))).json() as {secret: string; token: {expiresAt: string}};
+  expect(manual.token.expiresAt).not.toBeNull();
+  const scripted = {authorization: 'Bearer ' + manual.secret};
+  expect((await app.request('/v1/rooms', {headers: scripted})).status).toBe(200);
+  expect((await app.request('/v1/access-tokens/current', {method: 'DELETE', headers: scripted})).status).toBe(200);
+  expect((await app.request('/v1/rooms', {headers: scripted})).status).toBe(401);
+  // A rejected or expired request never yields a token.
+  const other = randomBytes(32).toString('hex');
+  const rejected = await (await app.request('/v1/login-requests', post({name: 'Unknown', secretHash: createHash('sha256').update(other).digest('hex')}, json))).json() as {id: string};
+  expect((await app.request(`/v1/login-requests/${rejected.id}/reject`, post({}, b))).status).toBe(200);
+  expect(await (await app.request('/v1/login-requests/poll', post({id: rejected.id}, {authorization: 'Bearer ' + other, ...json}))).json()).toEqual({status: 'rejected'});
 });

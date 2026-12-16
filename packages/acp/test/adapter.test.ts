@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import {afterEach, beforeEach, expect, it} from 'vitest';
+import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID, createHash} from 'node:crypto';
-import {ActionApprovalRequest, canonicalActionJson, ModelView, RoomLimits, type RemoteWork} from '@synauta/contracts';
-import {AcpExecutor} from '../dist/adapter.js';
+import {ActionApprovalRequest, canonicalActionJson, RunnerInstance, RoomLimits, type RemoteWork} from '@synauta/contracts';
+import {AcpExecutor, agentErrorReply, captureReplyContent} from '../dist/adapter.js';
+import {agentFix, checkReplies} from '../dist/setup.js';
 import {describeUnavailable, loadAcpConfig, type AcpConfig} from '../dist/config.js';
 import type {PermissionHandler} from '../src/permissions.js';
 import {serializePermissions} from '../src/permissions.js';
 import {RoomTools} from '../src/room-tools.js';
 
-let root: string; let executor: AcpExecutor; let config: AcpConfig; let instance: ReturnType<typeof ModelView.parse>;
+let root: string; let executor: AcpExecutor; let config: AcpConfig; let instance: ReturnType<typeof RunnerInstance.parse>;
 const deny: PermissionHandler = async () => ({outcome:{outcome:'cancelled'}});
 beforeEach(async () => {
   root=await mkdtemp(join(tmpdir(),'synauta-acp-'));
-  instance=ModelView.parse({id:randomUUID(),name:'Synthetic external agent',kind:'agent',adapter:'external-agent',providerRef:'external',model:'user-owned',executionTarget:'runner:'+randomUUID(),enabled:true});
+  instance=RunnerInstance.parse({id:randomUUID(),name:'Synthetic external agent',kind:'agent',adapter:'external-agent',providerRef:'external',model:'user-owned',executionTarget:'runner:'+randomUUID(),enabled:true});
   config={connection:{server:'http://127.0.0.1:18790',credentialFile:join(root,'credential'),stateDirectory:join(root,'state'),instances:[{id:instance.id}]},
     agents:[{instanceId:instance.id,command:process.execPath,args:[fileURLToPath(new URL('./fixture.mjs',import.meta.url)),join(root,'events.jsonl')],cwd:root}]};
   executor=new AcpExecutor(config,deny);await executor.start();
@@ -186,10 +187,22 @@ it('offers task handoff only for negotiated sessions and deduplicates the active
   const human=await executor.execute({...w,roomId:randomUUID(),collaborative:false},new AbortController().signal,async()=>{},noFiles);expect(human.handoffs).toEqual([]);
 });
 
+it('offers submit_turn_result only for dispatch work turns and explains a rejected result within the turn',async()=>{
+  await executor.execute(work('fixture:submit'),new AbortController().signal,async()=>{},noFiles);
+  expect((await events()).find(e=>e.type==='tools')?.names).not.toContain('submit_turn_result');
+  const w=work('fixture:submit');w.features=['task-handoff','dispatch'];
+  w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,work:{itemId:randomUUID(),turnId:randomUUID(),title:'Synthetic item',playbook:'make_and_review',stage:'make',role:'maker',round:1,allowedResults:['ready_for_review','blocked','question'],brief:'Synthetic brief',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:''}};
+  const submitted:unknown[]=[];
+  await executor.execute({...w,roomId:randomUUID()},new AbortController().signal,async()=>{},noFiles,async()=>{},async()=>false,undefined,async result=>{submitted.push(result);return null;});
+  expect(submitted).toEqual([{type:'ready_for_review',summary:'Synthetic work done',checks:'Ran the fixture',outputs:[]}]);
+  expect((await events()).filter(e=>e.type==='submit').at(-1)).toMatchObject({wrong:true,right:false,mentionsWork:true});
+  expect(String((await events()).filter(e=>e.type==='submit').at(-1)?.wrongText)).toContain('result_not_allowed_for_stage');
+});
+
 it('reports a permission wait without granting permission or exposing request arguments',async()=>{
  const reports:unknown[]=[];const w={...work('fixture:permission'),features:['work-status' as const]};
  const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);});
- expect(result.text).toBe('Not approved');expect(reports).toEqual([{state:'blocked',summary:'The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To approve steps, stop the background connection and run it in a terminal with synauta acp connect --config <its acp.json>.'}]);
+ expect(result.text).toBe('Not approved');expect(reports).toEqual([{state:'blocked',summary:'The agent asked for approval of a step, but this connection runs in the background and cannot ask, so the step was declined. To answer steps like this in Synauta, run synauta acp approvals synauta --config <its acp.json> and restart the connection.'}]);
 });
 it('relays a permission request to Synauta when the connection answers there, and maps the owner\'s choice',async()=>{
  await executor.close();let terminal=0;
@@ -320,4 +333,54 @@ it('pages the immutable Council agenda only for the authenticated active turn',a
   for(const bad of [-1,2,1.1])expect((await send(bad)).status).toBe(400);expect((await send(0,randomUUID())).status).toBe(400);expect((await send(0,w.lease.runId,'bad')).status).toBe(403);
   tools.end();expect((await send(0)).status).toBe(409);const other=work();other.features=['governance-decisions'];tools.begin(other);expect((await send(0,other.lease.runId)).status).toBe(400);
  }finally{await tools.close();}
+});
+
+it('the ready message names where approvals go and never asks a background service to keep a terminal open', async () => {
+    const {readyMessage} = await import('../src/main.js');
+    expect(readyMessage('synauta', false)).toBe('ACP programs ready. Connecting to Synauta. Steps an agent asks to approve are answered in Synauta.');
+    expect(readyMessage('synauta', true)).toContain('answered in Synauta. Press Ctrl+C to disconnect.');
+    expect(readyMessage(undefined, true)).toContain('Keep this terminal open');
+    expect(readyMessage('terminal', false)).toContain('declined. To answer them in Synauta instead: synauta acp approvals synauta');
+    for (const approvals of ['synauta', 'terminal', undefined] as const) expect(readyMessage(approvals, false)).not.toContain('terminal open');
+});
+
+it('keeps reply images and embedded files as attachments, and never reads a linked local file',()=>{
+  const png=Buffer.from('89504e470d0a1a0a','hex').toString('base64');
+  const turn={capture:[] as {filename:string;bytes:Buffer}[]};
+  captureReplyContent(turn,{type:'image',data:png,mimeType:'image/png'});
+  captureReplyContent(turn,{type:'resource',resource:{uri:'file:///workspace/report.md',text:'# Report'}});
+  captureReplyContent(turn,{type:'resource_link',uri:'file:///etc/hosts',name:'hosts'});
+  captureReplyContent(turn,{type:'image',data:png,mimeType:'image/svg+xml'});
+  expect(turn.capture.map(f=>[f.filename,f.bytes.toString('base64')])).toEqual([['reply-image-1.png',png],['report.md',Buffer.from('# Report').toString('base64')]]);
+  const off={};captureReplyContent(off,{type:'image',data:png,mimeType:'image/png'});expect(off).toEqual({});
+});
+
+it('checks each agent with a real one-word reply and names what failed', async () => {
+  expect(await executor.probe(instance.id, AbortSignal.timeout(20000))).toBe('ok');
+  const fixture = fileURLToPath(new URL('./fixture.mjs', import.meta.url));
+  const failing = randomUUID(), erroring = randomUUID();
+  const mixed: AcpConfig = {...config, connection: {...config.connection, instances: [...config.connection.instances, {id: failing}, {id: erroring}]},
+    agents: [...config.agents, {instanceId: failing, command: process.execPath, args: [fixture, join(root, 'events.jsonl'), 'refuse'], cwd: root, harness: {kind: 'claude', executable: '/opt/homebrew/bin/claude'}},
+      {instanceId: erroring, command: process.execPath, args: [fixture, join(root, 'events.jsonl'), 'error'], cwd: root, harness: {kind: 'codex', executable: '/opt/homebrew/bin/codex'}}]};
+  const checker = new AcpExecutor(mixed, deny);
+  const lines: string[] = []; const info = vi.spyOn(console, 'info').mockImplementation(line => { lines.push(String(line)); });
+  try { expect(await checkReplies(mixed, checker, AbortSignal.timeout(30000))).toBe(2); }
+  finally { info.mockRestore(); await checker.close(); }
+  const out = lines.join('\n');
+  expect(out).toContain('✓ node replied');
+  expect(out).toMatch(/✗ Claude Code did not reply: .*Authentication required/);
+  expect(out).toContain('then /login');
+  expect(out).toMatch(/✗ Codex did not reply: .*model is not supported/);
+  expect(out).toContain('npm install -g @openai/codex@latest');
+});
+
+it('recognises a provider error passed on as a reply', () => {
+  expect(agentErrorReply('{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The model is not supported."}}')).toBe('The model is not supported.');
+  expect(agentErrorReply('{"error":{"message":"Rate limited"}}')).toBe('Rate limited');
+  expect(agentErrorReply('Here is the JSON: {"type":"error"}')).toBeNull();
+  expect(agentErrorReply('{"type":"result","error":{"message":"x"}}')).toBeNull();
+  expect(agentErrorReply('{"name":"report"}')).toBeNull();
+  expect(agentFix('claude', '/opt/homebrew/bin/claude', 'too old … Update it to 2.1.328')).toBe('brew upgrade --cask claude-code');
+  expect(agentFix('claude', '/opt/tools/bin/claude', 'too old')).toBe('claude update');
+  expect(agentFix(undefined, '/bin/x', 'something else')).toBeNull();
 });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { supportedSql } from './integrations.js';
 import { councilAgendaPages } from '@synauta/contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -21,7 +22,7 @@ const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 const taskView = (r: Row) => TaskView.parse({...r.request as TaskInput,parentTaskId:r.parent_task_id ?? null,rootTaskId:r.root_task_id ?? r.id,depth:r.depth ?? 0,id:r.id,roomId:r.room_id,scheduleId:r.schedule_id,revision:r.revision,state:r.state,reason:r.reason,active:r.active,dueAt:iso(r.due_at),startBy:iso(r.start_by),triggerMessageId:r.trigger_message_id,createdAt:iso(r.created_at),updatedAt:iso(r.updated_at)});
 const scheduleView = (r: Row) => ScheduleView.parse({id:r.id,roomId:r.room_id,revision:r.revision,definition:r.definition,council:r.council??null,status:r.status,reason:r.reason,nextDueAt:r.next_due_at ? iso(r.next_due_at) : null,createdAt:iso(r.created_at)});
 const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND (q.status='running' OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;
-const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND t.adapter='external-agent' AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
+const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND ${supportedSql('t')} AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
 
 // A fan-out starts only when every saved recipient is available. It then uses the
 // same ordered, bounded run chain as an owner-authored @all message.
@@ -30,7 +31,7 @@ export const allTargetsOnlineSql = `NOT EXISTS (
   LEFT JOIN room_participants seat ON seat.id::text=selected.id AND seat.room_id=task.room_id
   LEFT JOIN participant_templates template ON template.id=seat.template_id
   LEFT JOIN runners connection ON 'runner:'||connection.id::text=template.execution_target
-  WHERE seat.enabled IS NOT TRUE OR template.enabled IS NOT TRUE OR template.adapter IS DISTINCT FROM 'external-agent'
+  WHERE seat.enabled IS NOT TRUE OR template.enabled IS NOT TRUE OR NOT coalesce(${supportedSql('template')},false)
     OR connection.status IS DISTINCT FROM 'active' OR connection.last_heartbeat IS NULL
     OR connection.last_heartbeat<=clock_timestamp()-interval '45 seconds'
     OR NOT (connection.instances @> jsonb_build_array(jsonb_build_object('id',template.id))))`;
@@ -49,13 +50,14 @@ export class TaskStore {
     const original=RoomLimits.parse(root.work_limits ?? room.limits),current=RoomLimits.parse(room.limits);
     return {...original,maxInvocations:Math.min(original.maxInvocations,current.maxInvocations),maxChainSeconds:Math.min(original.maxChainSeconds,current.maxChainSeconds),maxChainCostUsd:Math.min(original.maxChainCostUsd,current.maxChainCostUsd),maxFollowups:Math.min(original.maxFollowups,current.maxFollowups)};
   }
-  async workContext(chainId: string,runId?:string) {
+  async workContext(chainId: string,runId?:string,features:string[]=[]) {
+    const work=features.includes('dispatch')?await this.store.work.context(chainId):undefined;
     const t=(await this.store.pool.query<Row>('SELECT t.* FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND t.owner_id=$2',[chainId,this.store.ownerId])).rows[0];
     const council=t ? (await this.store.pool.query<{id:string;revision_id:string;agenda:unknown}>('SELECT id,revision_id,agenda FROM council_sessions WHERE task_id=$1 AND owner_id=$2',[t.root_task_id ?? t.id,this.store.ownerId])).rows[0] : undefined;
     const row=t&&runId ? (await this.store.pool.query<Row>('SELECT * FROM approval_requests WHERE id=$1 AND owner_id=$2 AND continuation_run_id=$3',[t.approval_id,this.store.ownerId,runId])).rows[0]:undefined;
     const request=row?ActionApprovalRequest.parse(row.request):undefined;
     const approval=row&&request?ApprovalContinuation.parse({approvalId:row.id,status:row.status,payloadHash:row.payload_hash,action:request.action,expiresAt:iso(row.expires_at),reason:row.reason,instructions:request.continuation}):undefined;
-    return t ? {...(approval?{approval}:{}),...(council ? {governance:{sessionId:council.id,revisionId:council.revision_id,agendaPages:councilAgendaPages(council.agenda)}} : {}),id:String(t.id),rootId:String(t.root_task_id ?? t.id),parentId:t.parent_task_id?String(t.parent_task_id):null,title:(t.request as TaskInput).title,depth:Number(t.depth)} : null;
+    return t ? {...(work?{work}:{}),...(approval?{approval}:{}),...(council ? {governance:{sessionId:council.id,revisionId:council.revision_id,agendaPages:councilAgendaPages(council.agenda)}} : {}),id:String(t.id),rootId:String(t.root_task_id ?? t.id),parentId:t.parent_task_id?String(t.parent_task_id):null,title:(t.request as TaskInput).title,depth:Number(t.depth)} : null;
   }
   /** The room lock serializes the entire task family, including all retry attempts. */
   async familyBudget(c: PoolClient, chainId: string, estimate=0) {
@@ -256,6 +258,8 @@ export class TaskStore {
       } else if(action==='retry') {
         if(row.active || !['reply_received','needs_attention','missed','skipped','cancelled'].includes(String(row.state))) throw new DomainError('task_not_retryable',409);
         if(room.status!=='active') throw new DomainError('room_not_active',409);
+        // A work turn's task and the tasks it handed off belong to the work item: rerunning one alone would bypass the item's limits and state.
+        if(await this.workItemOf(c,id))throw new DomainError('work_turn_task_retry',409);
         const governed=(await c.query<{revision_id:string;active_revision_id:string}>('SELECT s.revision_id,g.active_revision_id FROM council_sessions s JOIN workspace_governance g ON g.owner_id=s.owner_id WHERE s.task_id=$1 AND s.owner_id=$2',[row.root_task_id ?? row.id,this.store.ownerId])).rows[0];
         if(!governed&&row.schedule_id&&(await c.query('SELECT 1 FROM task_schedules WHERE id=$1 AND council IS NOT NULL',[row.schedule_id])).rowCount)throw new DomainError('start_council_again',409);
         if(governed && governed.revision_id!==governed.active_revision_id)throw new DomainError('governance_revision_changed',409);
@@ -276,6 +280,12 @@ export class TaskStore {
       }
       return taskView(await this.task(c,roomId,id));
     });
+  }
+  /** The work item whose turn this task is, or whose turn handed it off; null for ordinary tasks. */
+  private async workItemOf(c: PoolClient, id: string): Promise<string|null> {
+    const row=(await c.query<{id:string}>(`WITH RECURSIVE lineage AS (SELECT id,parent_task_id FROM tasks WHERE id=$1 UNION SELECT p.id,p.parent_task_id FROM tasks p JOIN lineage l ON l.parent_task_id=p.id)
+      SELECT w.work_item_id AS id FROM work_turns w JOIN lineage l ON l.id=w.task_id LIMIT 1`,[id])).rows[0];
+    return row ? String(row.id) : null;
   }
   /** Caller must hold the room lock. Reconcile every exit from execution, including failures. */
   async reconcile(c: PoolClient, roomId: string, at?: Date) {
@@ -325,7 +335,14 @@ export class TaskStore {
       else if(childFailure || row.handoff_failed) await this.change(c,row,'needs_attention',row.handoff_failed?'handoff_rejected':'child_needs_attention',false);
       else if(latest.length && latest.every(r=>r.status==='succeeded') && !latest.some(r=>r.chain_state && ChainState.parse(r.chain_state).status==='stopped')) await this.change(c,row,'reply_received',null,false);
       else {const state=latest.find(r=>r.chain_state)?.chain_state;const familyReason=state?ChainState.parse(state).reason:null;await this.change(c,row,'needs_attention',familyReason?.startsWith('task_family_')?familyReason:String(latest.find(r=>r.status!=='succeeded')?.error_code ?? 'execution_stopped'),false);}
-    }
+    }    // Work items move on once their turn's task has settled.
+    await this.store.work.advance(c,roomId);
+  }
+  /** A work item turn: one participant, started now. Caller holds the room lock. */
+  async createTurnTask(c: PoolClient, roomId: string, request: TaskInput) {
+    await this.validate(c,roomId,request);
+    const now=(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
+    return this.newTask(c,roomId,request,now,new Date(+now+86400000),null);
   }
   /** Bounded catch-up: at most one occurrence and one missed-range event per schedule. */
   async tick(at?: Date) {
@@ -440,7 +457,7 @@ export class TaskStore {
       const messages=(await c.query<Row>('SELECT * FROM messages WHERE id=ANY($1::uuid[]) ORDER BY seq',[runs.map(r=>r.result_message_id).filter(Boolean)])).rows;
       const children=(await c.query<Row>('SELECT * FROM tasks WHERE parent_task_id=$1 ORDER BY created_at,id',[id])).rows;
       const parent=task.parent_task_id ? await this.task(c,roomId,String(task.parent_task_id)) : null;
-      return {task:(await this.explainMany(c,[task]))[0]!,children:await this.explainMany(c,children),parent:parent?taskView(parent):null,attempts:attempts.map(a=>({id:String(a.id),taskId:id,chainId:String(a.chain_id),createdAt:iso(a.created_at),dueAt:a.due_at?iso(a.due_at):null,startedAt:a.started_at?iso(a.started_at):null,startDelaySeconds:a.started_at&&a.due_at?Math.max(0,(new Date(iso(a.started_at)).getTime()-new Date(iso(a.due_at)).getTime())/1000):null,runs:runs.filter(r=>r.chain_id===a.chain_id).reverse().map(runView)})),messages:await hydrateAttachments(c,messages.map(messageView)),events:page.rows.map(e=>({id:String(e.id),type:String(e.type),detail:e.detail as Record<string,unknown>,createdAt:iso(e.created_at)})),nextEventCursor:page.nextCursor,nextRunCursor:found.length>50 ? String(runs.at(-1)!.id) : null};
+      return {workItemId:await this.workItemOf(c,id),task:(await this.explainMany(c,[task]))[0]!,children:await this.explainMany(c,children),parent:parent?taskView(parent):null,attempts:attempts.map(a=>({id:String(a.id),taskId:id,chainId:String(a.chain_id),createdAt:iso(a.created_at),dueAt:a.due_at?iso(a.due_at):null,startedAt:a.started_at?iso(a.started_at):null,startDelaySeconds:a.started_at&&a.due_at?Math.max(0,(new Date(iso(a.started_at)).getTime()-new Date(iso(a.due_at)).getTime())/1000):null,runs:runs.filter(r=>r.chain_id===a.chain_id).reverse().map(runView)})),messages:await hydrateAttachments(c,messages.map(messageView)),events:page.rows.map(e=>({id:String(e.id),type:String(e.type),detail:e.detail as Record<string,unknown>,createdAt:iso(e.created_at)})),nextEventCursor:page.nextCursor,nextRunCursor:found.length>50 ? String(runs.at(-1)!.id) : null};
     });
   }
   async history(roomId: string, id: string, q: Page) {

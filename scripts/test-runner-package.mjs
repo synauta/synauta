@@ -149,10 +149,10 @@ import {join,dirname} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const installed=process.argv[2];const root=process.argv[3];const load=path=>import(pathToFileURL(join(installed,'runtime',path)).href);
 const {RunnerClient}=await load('runner/client.js');const {loadConfig}=await load('runner/main.js');
-const {ModelView,RoomLimits,CompletePost}=await load('contracts/index.js');
+const {RunnerInstance,RoomLimits,CompletePost}=await load('contracts/index.js');
 const ids=Object.fromEntries(['runner','instance','room','participant','run','message'].map(key=>[key,randomUUID()]));
 const credential='a'.repeat(64);const file=join(root,'credential');await writeFile(file,credential,{mode:0o600});
-const instance=ModelView.parse({id:ids.instance,name:'Installed model',providerRef:'local',model:'synthetic',kind:'agent',adapter:'external-agent',executionTarget:'runner:'+ids.runner,enabled:true});
+const instance=RunnerInstance.parse({id:ids.instance,name:'Installed model',providerRef:'local',model:'synthetic',kind:'agent',adapter:'external-agent',executionTarget:'runner:'+ids.runner,enabled:true});
 let claimed=false;let completed=null;let deltas=0;let providerCalls=0;let advertised;
 const control={cancellations:[],leases:[]};
 const server=createServer(async(req,res)=>{try{

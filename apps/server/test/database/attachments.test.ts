@@ -62,13 +62,15 @@ it('reserves quota across concurrent uploads and releases it after a failed stre
   await expect(limited.upload(room.id, 'bad.txt', 20, stream(Buffer.alloc(21)))).rejects.toMatchObject({code: 'attachment_size_mismatch'});
   expect(await readdir(root)).toEqual([]);
   expect((await limited.upload(room.id, 'valid.txt', 100, stream(Buffer.alloc(100)))).size).toBe(100);
+  expect(await limited.usage()).toEqual({usedBytes: 100, limitBytes: 100, files: 1});
+  expect(new AttachmentService(pool, store.ownerId, new LocalAttachmentStorage(root)).quotaBytes).toBe(2 * 1024 * 1024 * 1024);
 });
 it('checks room limits again at message commit and detects changed bytes before download', async () => {
   const room = await store.createRoom({title: 'Limits'}); const file = await upload(room.id, 'large.txt', Buffer.alloc(2 * 1024 * 1024, 65));
   await store.updateRoom(room.id, {limits: {...room.limits, maxAttachmentMb: 1}});
   await expect(store.postMessage(room.id, 'Too large now', 'limit', [file.id])).rejects.toMatchObject({status: 413});
   await expect(upload(room.id, 'oversized.bin', Buffer.alloc(1024 * 1024 + 1))).rejects.toMatchObject({status: 413});
-  const saved = await files.get(file.id); await writeFile(join(root, saved.key), 'corrupted');
+  const saved = await files.get(file.id); await writeFile(join(root, saved.file.key), 'corrupted');
   await expect(files.bytes(file.id)).rejects.toMatchObject({code: 'attachment_unavailable'});
 });
 it('authenticates upload/download and forces active content to a safe download', async () => {
@@ -99,7 +101,7 @@ it('keeps attachment references and hashes in context without copying file bytes
 });
 it('recovers unfinished uploads and expires abandoned files while preserving attached files', async () => {
   const room = await store.createRoom({title: 'Recovery'}); const attached = await upload(room.id); await store.postMessage(room.id, 'Keep', 'keep', [attached.id]);
-  const abandoned = await upload(room.id); const abandonedKey = (await files.get(abandoned.id)).key;
+  const abandoned = await upload(room.id); const abandonedKey = (await files.get(abandoned.id)).file.key;
   await pool.query("UPDATE attachments SET created_at=now()-interval '25 hours' WHERE owner_id=$1", [store.ownerId]);
   const unfinishedKey = randomUUID(); await writeFile(join(root, unfinishedKey)+'.part', 'partial');
   await pool.query("INSERT INTO attachments(owner_id,room_id,filename,media_type,size,storage_key) VALUES ($1,$2,'unfinished','application/octet-stream',7,$3)", [store.ownerId,room.id,unfinishedKey]);

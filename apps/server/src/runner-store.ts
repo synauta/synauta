@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { isSupportedAdapter } from './integrations.js';
 import { deadlineReason } from './execution.js';
 import {admissionLock} from './admission.js';
 import { RUNNER_POLICY, RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary } from '@synauta/contracts';
@@ -10,6 +11,7 @@ import type {
   CompletePost,
   EventPost,
   Heartbeat,
+  Model,
 } from '@synauta/contracts';
 import { RunnerView, RunnerWork, Capabilities, WorkFeatures } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
@@ -17,6 +19,9 @@ import type { RoomStore } from './store.js';
 import { DomainError } from './errors.js';
 import type { RunStreams } from './live.js';
 import type { AttachmentService } from './attachments.js';
+// Released connectors parse the agent strictly; send only the fields they know.
+const runnerInstance = ({retired: _retired, ...instance}: Model) => instance;
+
 
 type Row = Record<string, unknown>;
 const digest = (text: string) =>
@@ -149,7 +154,7 @@ export class RunnerStore {
       const template = instances.find((i) => i.id === advertised.id);
       if (!template) throw new DomainError('instance_not_authorized', 403);
       const caps = Capabilities.parse(advertised.capabilities);
-      if (!template.enabled || template.adapter !== 'external-agent')
+      if (!template.enabled || !isSupportedAdapter(template.adapter))
         throw new DomainError('instance_not_authorized', 403);
       // Capabilities describe the external agent. They do not grant repository
       // access or authorize tools; those policies remain in the agent's harness.
@@ -207,7 +212,7 @@ export class RunnerStore {
       runner: {...view(row, Boolean(input.software)),...(input.capacity?{capacity:await this.store.admission.capacity(row)}:{})},
       instances: instances.filter((i) =>
         input.instances.some((a) => a.id === i.id),
-      ),
+      ).map(runnerInstance),
     };
     });
   }
@@ -291,8 +296,8 @@ export class RunnerStore {
       return { cancellations, leases };
     });
   }
-  async claim(id: string, requestId: string) {
-    const claim = await this.store.claim(45, { runnerId: id, requestId });
+  async claim(id: string, requestId: string, recover = false) {
+    const claim = await this.store.claim(45, { runnerId: id, requestId, ...(recover ? {recover} : {}) });
     if (!claim) return { work: null, cancellations: [] };
     const row = (
       await this.store.pool.query<Row>('SELECT * FROM runs WHERE id=$1', [
@@ -308,13 +313,13 @@ export class RunnerStore {
     ).rows[0];
     return {
       work: RunnerWork.parse({
-        ...((row.runner_features as string[]).length ? {features:row.runner_features,task:await this.store.tasks.workContext(String(row.chain_id),String(row.id))} : {}),
+        ...((row.runner_features as string[]).length ? {features:row.runner_features,task:await this.store.tasks.workContext(String(row.chain_id),String(row.id),row.runner_features as string[])} : {}),
         lease: {
           runId: claim.run.id,
           fencingToken: claim.fence,
           expiresAt: iso(row.lease_expires_at),
         },
-        instance: claim.model,
+        instance: runnerInstance(claim.model),
         capabilities: row.runner_capabilities,
         roomId: claim.run.roomId,
         participantId: claim.run.participantId,
@@ -365,6 +370,12 @@ export class RunnerStore {
         const report=WorkReport.parse({state:input.event.state,summary:publicWorkSummary(input.event.summary)});
         await client.query('UPDATE runs SET work_report=$2,work_reported_at=clock_timestamp() WHERE id=$1',[input.runId,JSON.stringify(report)]);
         await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'work_status',$2)",[input.runId,JSON.stringify(report)]);
+      }
+      if (input.event.type === 'turn_result') {
+        if (!(row.runner_features as string[]).includes('dispatch')) throw new DomainError('feature_not_negotiated', 409);
+        if (row.cancel_requested || row.status !== 'running') throw new DomainError('work_turn_closed', 409);
+        await this.store.work.recordResult(client, row, input.event.result);
+        await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'turn_result',$2)", [input.runId, JSON.stringify({type: input.event.result.type})]);
       }
       if (input.event.type === 'tool_activity')
         await client.query(

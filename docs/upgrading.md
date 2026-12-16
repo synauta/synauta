@@ -170,6 +170,16 @@ readiness. Existing room limits and schedules are retained. Follow the release's
 Do not assume an older image can reverse a migration; restore the matched
 database/files backup when a migration rollback requires it.
 
+## Retired integrations
+
+Synauta sometimes stops supporting a way of connecting an agent, as it did for the server-run models before 0.0.5. After such a release, agents and room seats made that way are marked retired:
+
+- They disappear from a room's participants, mentions, tasks and the **Add agent** list, and cannot be enabled, added to a room or sent work.
+- Their past messages stay in the room under their name. Messages and run history are append-only and are not rewritten by an upgrade.
+- Nothing is deleted automatically. Removing retired data is a separate, explicit operator decision, made after a backup.
+
+Connect the agent again through a current connection to keep working with it.
+
 ## Release checks and privacy
 
 The server checks only the public latest stable GitHub Release. Connectors

@@ -2,7 +2,7 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { AttachmentView, ErrorResponse, IdParam } from '@synauta/contracts';
+import { AttachmentView, ErrorResponse, IdParam, StorageUsage } from '@synauta/contracts';
 import type { AttachmentService } from './attachments.js';
 import { DomainError } from './errors.js';
 
@@ -10,6 +10,7 @@ const error = {description: 'Rejected', content: {'application/json': {schema: E
 const errors = {400: error, 401: error, 403: error, 404: error, 409: error, 413: error, 429: error, 503: error};
 const security = [{ownerBearer: []}, {browserSession: []}];
 export function registerAttachments(app: OpenAPIHono, files: AttachmentService) {
+  app.openapi(createRoute({method: 'get', path: '/v1/storage', security, responses: {...errors, 200: {description: 'Stored files of this workspace against its limit', content: {'application/json': {schema: StorageUsage}}}}}), async c => c.json(await files.usage(), 200));
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/attachments', security, request: {params: IdParam}, responses: {...errors, 200: {description: 'Recover ready attachments not yet sent in a message', content: {'application/json': {schema: z.array(AttachmentView)}}}}}), async c => c.json(await files.listPending(c.req.valid('param').id), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/rooms/{id}/attachments', security, request: {params: IdParam, headers: z.object({'x-synauta-filename': z.string().min(1).max(2048), 'x-synauta-file-size': z.string().regex(/^(0|[1-9][0-9]{0,8})$/)})}, responses: {...errors, 200: {description: 'Uploaded attachment; link its id when posting a message', content: {'application/json': {schema: AttachmentView}}}}}), async c => {
     const headers = c.req.valid('header'); let filename: string;

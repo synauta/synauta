@@ -3,15 +3,15 @@
 import { createServer, type Server } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, STAGE_RESULTS, TurnResult, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
   private server: Server | undefined;
-  private active: {approval?:Completion['approval'];consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
+  private active: {approval?:Completion['approval'];submit:(result:TurnResultInput)=>Promise<string|null>;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
   url = '';
-  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false) { this.active = {work,consume,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
+  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false,submit:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable') { this.active = {work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
   finish() {const result={...(this.active?.approval?{approval:this.active.approval}:{}),decisions:this.active?.decisions ?? [],replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
   async reportProgress(report:WorkReportInput) {
     const active=this.active;if(!active||!active.work.features?.includes('work-status')||active.reportCount>=120)return false;
@@ -31,8 +31,15 @@ export class RoomTools {
         if (!active) {res.writeHead(409).end(); return;}
         const chunks: Buffer[] = []; let length = 0;
         for await (const bytes of req) { length += bytes.length; if (length > (active.work.features?.includes('artifacts')?29*1024*1024:128*1024)) throw new Error(); chunks.push(bytes); }
-        const value=z.union([z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const value=z.union([z.strictObject({type:z.literal('submit_turn_result'),turnId:EntityId,result:TurnResult}),z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         if(this.active!==active || value.turnId!==active.work.lease.runId)throw new Error();
+        if(value.type==='submit_turn_result') {
+          const turn=active.work.task?.work;
+          if(!active.work.features?.includes('dispatch')||!turn)throw new Error();
+          // Tell the agent why, within the same turn, so it can correct the result.
+          const error=!(STAGE_RESULTS[turn.stage] as string[]).includes(value.result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`:await active.submit(value.result);
+          res.writeHead(error?409:200,{'content-type':'application/json'}).end(JSON.stringify(error?{error}:{recorded:true}));return;
+        }
         if(value.type==='read_council_agenda') {
           const pages=active.work.task?.governance?.agendaPages;
           if(!active.work.features?.includes('governance-decisions')||!pages||value.page>=pages.length)throw new Error();

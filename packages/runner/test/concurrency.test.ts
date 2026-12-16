@@ -4,12 +4,12 @@ import {mkdtemp,writeFile,readFile,readdir,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {it,expect,vi} from 'vitest';
-import {ModelView,RoomLimits,type RemoteWork,type Completion} from '@synauta/contracts';
+import {RunnerInstance,RoomLimits,type RemoteWork,type Completion} from '@synauta/contracts';
 import {RunnerClient,type Executor} from '../src/client.js';
 import {requestUpgrade,clearUpgrade} from '../src/upgrade-state.js';
 const caps={imageInput:false,fileInput:false,fileOutput:false,tools:false,nativeSessions:false,streaming:true,cancellation:true,usage:false,readOnlyEnforced:false};
 function work():RemoteWork {
-  const message=randomUUID();return {features:['concurrent-execution'],lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance:ModelView.parse({id:randomUUID(),name:'Fixture',kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:`runner:${randomUUID()}`,enabled:true}),capabilities:caps,roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:false,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({}),context:{fromSeq:1,uptoSeq:1,triggerMessageId:message,roomTitle:'Fixture',messages:[{id:message,seq:1,author:'Owner',body:'Synthetic work',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
+  const message=randomUUID();return {features:['concurrent-execution'],lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance:RunnerInstance.parse({id:randomUUID(),name:'Fixture',kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:`runner:${randomUUID()}`,enabled:true}),capabilities:caps,roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:false,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({}),context:{fromSeq:1,uptoSeq:1,triggerMessageId:message,roomTitle:'Fixture',messages:[{id:message,seq:1,author:'Owner',body:'Synthetic work',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
 }
 async function fixture(fn:(root:string,config:ConstructorParameters<typeof RunnerClient>[0])=>Promise<void>) {
   const root=await mkdtemp(join(tmpdir(),'synauta-journals-')),credentialFile=join(root,'credential');await writeFile(credentialFile,'a'.repeat(64),{mode:0o600});
@@ -48,11 +48,23 @@ it('recovers uncertain executing journals without replay, and settles only work 
   await writeFile(join(root,`run-${key}.json`),JSON.stringify({phase:'claiming',requestId:key}),{mode:0o600});
   const executor:Executor={capabilities:()=>caps,execute:async()=>{throw new Error('Must never execute during recovery');}};
   const fetcher:typeof fetch=async(url,init)=>{
-    if(String(url).endsWith('/claim')){expect(JSON.parse(String(init?.body)).requestId).toBe(key);return Response.json({work:neverStarted,cancellations:[]});}
+    if(String(url).endsWith('/claim')){const body=JSON.parse(String(init?.body));expect(body.requestId).toBe(key);expect(body).not.toHaveProperty('recover');return Response.json({work:neverStarted,cancellations:[]});}
     if(String(url).endsWith('/complete')){sent.push(JSON.parse(String(init?.body)));return Response.json({});}
     throw new Error('Unexpected request');
   };
   await new RunnerClient(config,executor,fetcher).recover();expect(sent.find(c=>c.runId===uncertain.lease.runId)).toMatchObject({quiescent:false,errorCode:'runner_restarted'});expect(sent.find(c=>c.runId===neverStarted.lease.runId)).toMatchObject({quiescent:true,errorCode:'runner_restarted'});
+}));
+
+it('asks a dispatch server only for the run an interrupted claim already got',async()=>fixture(async(root,config)=>{
+  const key=randomUUID(),bodies:Record<string,unknown>[]=[];
+  await writeFile(join(root,`run-${key}.json`),JSON.stringify({phase:'claiming',requestId:key}),{mode:0o600});
+  const executor:Executor={capabilities:()=>caps,execute:async()=>{throw new Error('Must never execute during recovery');}};
+  const fetcher:typeof fetch=async(url,init)=>{
+    if(String(url).endsWith('/claim')){bodies.push(JSON.parse(String(init?.body)));return Response.json({work:null,cancellations:[]});}
+    throw new Error('Unexpected request');
+  };
+  const client=new RunnerClient(config,executor,fetcher);(client as unknown as {recoversClaims:boolean}).recoversClaims=true;
+  await client.recover();expect(bodies).toEqual([expect.objectContaining({requestId:key,recover:true})]);expect((await readdir(root)).filter(f=>/^run-.*\.json$/.test(f))).toHaveLength(0);
 }));
 
 it('continues other rooms while one result awaits acknowledgement in the background',async()=>fixture(async(root,config)=>{

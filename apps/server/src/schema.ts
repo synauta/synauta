@@ -131,7 +131,7 @@ export const participantTemplates = pgTable('participant_templates', {
 }, t => [check('template_adapter_kind', sql`(${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible') OR (${t.kind} = 'agent' AND ${t.adapter} IN ('claude-agent','codex','external-agent') AND ${t.executionTarget} <> 'server')`)]);
 export const rooms = pgTable('rooms', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
-  status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
+  status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), pinned: boolean('pinned').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
   repositoryBindingId: uuid('repository_binding_id'), contitextProject: text('contitext_project'), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
@@ -204,6 +204,20 @@ export const agentPairings = pgTable('agent_pairings', {
   check('agent_pairings_code_hash', sql`${t.codeHash} ~ '^[a-f0-9]{64}$'`),
   check('agent_pairings_credential_hash', sql`${t.credentialHash} IS NULL OR ${t.credentialHash} ~ '^[a-f0-9]{64}$'`),
   check('agent_pairings_agents', sql`jsonb_typeof(${t.agents}) = 'array' AND jsonb_array_length(${t.agents}) <= 16`)
+]);
+
+// A computer's request to connect, before any workspace owns it. Approval in a
+// signed-in browser turns it into an approved pairing with the same id.
+export const deviceRequests = pgTable('device_requests', {
+  id: uuid('id').defaultRandom().primaryKey(), credentialHash: text('credential_hash').notNull().unique(), deviceName: text('device_name').notNull(),
+  agents: jsonb('agents').notNull(), status: text('status').default('waiting').notNull(), ownerId: uuid('owner_id').references(() => owners.id),
+  // Set when an existing connection asks to add agents; approval registers them on it.
+  runnerId: uuid('runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
+  expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
+}, t => [index('device_requests_expiry').on(t.expiresAt),
+  check('device_requests_status', sql`${t.status} IN ('waiting','approved','rejected')`),
+  check('device_requests_credential_hash', sql`${t.credentialHash} ~ '^[a-f0-9]{64}$'`),
+  check('device_requests_agents', sql`jsonb_typeof(${t.agents}) = 'array' AND jsonb_array_length(${t.agents}) BETWEEN 1 AND 16`)
 ]);
 
 // Push endpoints and subscription keys are private capability data, never public API output.
@@ -301,3 +315,54 @@ export const notificationDeliveries = pgTable('notification_deliveries', {
   firstAttemptAt:timestamp('first_attempt_at',{withTimezone:true}),lastError:text('last_error'),sentAt:timestamp('sent_at',{withTimezone:true}),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[uniqueIndex('notification_event_channel').on(t.ownerId,t.eventKey,t.channel),index('notification_due').on(t.status,t.nextAttemptAt),
   check('notification_status',sql`${t.status} IN ('pending','sending','sent','failed','cancelled')`),check('notification_channel',sql`${t.channel} IN ('email','webhook')`),check('notification_attempts',sql`${t.attempts} BETWEEN 0 AND 6`)]);
+
+// v0.4 Dispatch. A work item carries one brief between roles by a built-in
+// playbook; each turn is one room task for one participant.
+export const workItems = pgTable('work_items', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), brief: text('brief').notNull(),
+  acceptance: jsonb('acceptance').default([]).notNull(), playbook: text('playbook').notNull(), playbookSnapshot: jsonb('playbook_snapshot').notNull(),
+  makerId: uuid('maker_id').references(() => roomParticipants.id), reviewerIds: jsonb('reviewer_ids').notNull(),
+  planFirst: boolean('plan_first').default(false).notNull(), finishInstruction: text('finish_instruction'),
+  references: jsonb('references').default({}).notNull(), limits: jsonb('limits').notNull(),
+  state: text('state').notNull(), stage: text('stage'), round: integer('round').default(1).notNull(), paused: boolean('paused').default(false).notNull(),
+  // The turn to start when the owner answers, resumes or extends.
+  pending: jsonb('pending'), nextTurn: jsonb('next_turn'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [index('work_items_room').on(t.roomId), index('work_items_owner_state').on(t.ownerId, t.state),
+  check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review')`),
+  check('work_items_state', sql`${t.state} IN ('queued','working','waiting_for_agent','waiting_for_you','ready_for_you','finishing','accepted','stopped','failed')`),
+  check('work_items_stage', sql`${t.stage} IS NULL OR ${t.stage} IN ('plan','make','review','finish')`)]);
+export const workTurns = pgTable('work_turns', {
+  id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
+  taskId: uuid('task_id').notNull().unique().references(() => tasks.id), round: integer('round').notNull(), stage: text('stage').notNull(), role: text('role').notNull(),
+  participantId: uuid('participant_id').notNull().references(() => roomParticipants.id), state: text('state').default('open').notNull(),
+  result: jsonb('result'), reason: text('reason'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), finishedAt: timestamp('finished_at', {withTimezone: true}),
+  // What the previous step or the owner handed to this turn.
+  carry: text('carry').default('').notNull(),
+}, t => [index('work_turns_item').on(t.workItemId),
+  // Only one turn of a work item runs at a time.
+  uniqueIndex('work_turns_one_open').on(t.workItemId).where(sql`${t.state} = 'open'`),
+  check('work_turns_state', sql`${t.state} IN ('open','done','failed','cancelled')`)]);
+export const workEvents = pgTable('work_events', {
+  id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
+  type: text('type').notNull(), detail: jsonb('detail').default({}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [index('work_events_item').on(t.workItemId)]);
+
+// v0.4: tokens for the CLI, issued by browser approval or by hand. Only a hash is stored.
+export const accessTokens = pgTable('access_tokens', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  name: text('name').notNull(), scope: text('scope').default('manage').notNull(), tokenHash: text('token_hash').notNull().unique(),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), lastUsedAt: timestamp('last_used_at', {withTimezone: true}),
+  expiresAt: timestamp('expires_at', {withTimezone: true}), revokedAt: timestamp('revoked_at', {withTimezone: true}),
+}, t => [index('access_tokens_owner').on(t.ownerId),
+  check('access_tokens_scope', sql`${t.scope} IN ('manage')`),
+  check('access_tokens_hash', sql`${t.tokenHash} ~ '^[a-f0-9]{64}$'`)]);
+// A CLI asks to sign in; a signed-in owner approves it in the browser.
+export const loginRequests = pgTable('login_requests', {
+  id: uuid('id').defaultRandom().primaryKey(), secretHash: text('secret_hash').notNull().unique(), name: text('name').notNull(),
+  status: text('status').default('waiting').notNull(), ownerId: uuid('owner_id').references(() => owners.id),
+  tokenId: uuid('token_id').references(() => accessTokens.id),
+  expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [index('login_requests_expiry').on(t.expiresAt),
+  check('login_requests_status', sql`${t.status} IN ('waiting','approved','delivered','rejected')`),
+  check('login_requests_secret_hash', sql`${t.secretHash} ~ '^[a-f0-9]{64}$'`)]);

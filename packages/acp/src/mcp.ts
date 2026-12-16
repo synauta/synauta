@@ -3,7 +3,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, ArtifactRequest, CouncilDecisionRequest, HandoffRequest, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, ArtifactRequest, CouncilDecisionRequest, HandoffRequest, TurnResult, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
 import { fileURLToPath } from 'node:url';
 
 export async function serveRoomTools() {
@@ -81,6 +81,15 @@ export async function serveRoomTools() {
     try {const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(35000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'publish_artifact'})});
       return {content:[{type:'text',text:response.ok?'Artifact queued for publication with your successful reply.':'Artifact unavailable: check turn, filename, encoding, file count and size.'}],isError:!response.ok};
     }catch{return {content:[{type:'text',text:'Room connection unavailable.'}],isError:true};}
+  });
+  if(features.includes('dispatch'))server.registerTool('submit_turn_result',{
+    description:'End a work item turn with its structured result: plan, ready_for_review, verdict, blocked or question, as the turn instructions allow. Call it once, at the end of the turn. An error explains what to correct; call it again with the corrected result. Never include secrets or credentials.',
+    inputSchema:{turnId:z.uuid(),result:TurnResult},
+  },async input=>{
+    try {const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(35000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'submit_turn_result'})});
+      const reason=response.ok?'':((await response.json().catch(()=>({}))) as {error?:string}).error ?? 'Result unavailable for this turn.';
+      return {content:[{type:'text',text:response.ok?'Result recorded. Finish your reply now.':`Result not recorded: ${reason}`}],isError:!response.ok};
+    }catch{return {content:[{type:'text',text:'Room connection unavailable. Try once more before ending the turn.'}],isError:true};}
   });
   await server.connect(new StdioServerTransport());
 }

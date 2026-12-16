@@ -8,8 +8,18 @@ import { BUILD_INFO, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@
 
 const help = `Synauta room and runner commands
 
+  login URL
+  logout
+  work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--plan-first] [--finish TEXT]
+  work start --room ROOM --playbook review --reviewer HANDLE[,HANDLE] --brief FILE [--title TITLE]
+  work list [--room ROOM]
+  work show --item ID
+  work note --item ID --text TEXT
+  work accept|send-back|answer --item ID [--text TEXT]
+  work stop --item ID
+  connect [URL] [--approvals synauta|terminal] [--foreground]
   acp connect --config FILE
-  acp check --config FILE
+  acp check --config FILE [--reply]   --reply also asks each agent for a one-word reply
   acp setup --server URL --code CODE [--approvals synauta|terminal] [--foreground]
   acp setup --resume DIRECTORY [--foreground]
   acp approvals synauta|terminal --config FILE
@@ -28,7 +38,8 @@ const help = `Synauta room and runner commands
   model list
   agent add --name NAME --runner ID
   room list
-  room create --title TITLE
+  room create --title TITLE [--mode collaborative|human-led]
+  room mode --room ID --mode collaborative|human-led   collaborative rooms let agents hand work to each other and run work items
   participant list --room ID
   participant add --room ID --model ID --handle HANDLE --name NAME [--position N]
   say --room ID --text TEXT [--request-id KEY] [--no-wait]
@@ -38,8 +49,10 @@ const help = `Synauta room and runner commands
   stop --run ID
   retry --run ID [--request-id KEY] [--no-wait]
 
-Configure SYNAUTA_URL (default http://127.0.0.1:18790) and
-SYNAUTA_OWNER_TOKEN_FILE (default .local/secrets/owner-token).
+After synauta login, commands use that server and sign-in. Otherwise configure
+SYNAUTA_URL (default http://127.0.0.1:18790) and SYNAUTA_OWNER_TOKEN_FILE
+(default .local/secrets/owner-token); setting either uses the owner key.
+ROOM is a room ID or its exact title.
 Remote URLs require HTTPS. Output is JSON except export, which writes Markdown to stdout.
 A failed request is never automatically resent.
 Persist the request key shown on stderr to safely retry a message after a lost response.`;
@@ -48,7 +61,7 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}
+    config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}
   }});
   if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
@@ -61,16 +74,24 @@ async function main() {
   if(['upgrade','runner upgrade'].includes(positionals.join(' '))){if(Object.keys(values).some(key=>key!=='yes'))throw new Error('Use synauta upgrade [--yes]');const {upgradeRunner}=await import('./upgrade.js');await upgradeRunner(Boolean(values.yes));return;}
   if(positionals.join(' ')==='runner service install'){if(Object.keys(values).some(key=>!['yes','config'].includes(key)))throw new Error('Use runner service install --config FILE [--yes]');const {installService}=await import('./upgrade.js');await installService(required('config'),Boolean(values.yes));return;}
   if(values.yes)throw new Error('--yes is only accepted for an explicit upgrade or service installation');
-  if (positionals.join(' ') === 'acp setup') {
-    if (Object.keys(values).some(key => !['server','code','resume','foreground','approvals'].includes(key)) || values.resume && (values.server || values.code || values.approvals)) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
+  // `connect URL`: this computer asks to connect, and you approve it in your signed-in browser.
+  const device = positionals[0] === 'connect' && positionals.length <= 2;
+  if (device) {
+    if (Object.keys(values).some(key => !['server','foreground','approvals'].includes(key)) || positionals[1] && values.server) throw new Error('Use connect URL [--approvals synauta|terminal] [--foreground]');
+    if (positionals[1]) values.server = positionals[1];
+  }
+  if (device || positionals.join(' ') === 'acp setup') {
+    if (!device && (Object.keys(values).some(key => !['server','code','resume','foreground','approvals'].includes(key)) || values.resume && (values.server || values.code || values.approvals))) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
     if (values.approvals !== undefined && !['synauta','terminal'].includes(values.approvals)) throw new Error('--approvals must be synauta or terminal');
     const {setupAcp, runAcp} = await import('@synauta/acp');
     const {commandName} = await import('@synauta/runner');
-    const file = await setupAcp({...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
+    const file = await setupAcp({...device ? {device:true} : {},...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
     // A background service survives closing the terminal and restarting the
     // computer. Steps an agent asks to approve in a terminal need the foreground.
-    const {serviceSupported,installService,retireReplacedServices} = await import('./upgrade.js');
+    const {serviceSupported,installService,retireReplacedServices,restartService} = await import('./upgrade.js');
     const unsupported = values.foreground ? null : serviceSupported();
+    // Agents added to an existing connection start when its service restarts.
+    if (!values.foreground && !unsupported && await restartService(file)) { console.info('Done. The connection restarted in the background with the added agents.'); return; }
     if (!values.foreground && !unsupported) {
       await installService(file, true, true);
       await retireReplacedServices(file);
@@ -97,30 +118,45 @@ async function main() {
     await controlServices(positionals[1] === 'start' ? 'start' : 'stop'); return;
   }
   if (positionals.join(' ') === 'acp connect' || positionals.join(' ') === 'acp check') {
-    if (Object.keys(values).some(key => key !== 'config')) throw new Error('ACP commands accept only --config');
+    if (Object.keys(values).some(key => key !== 'config' && !(key === 'reply' && positionals[1] === 'check'))) throw new Error('ACP commands accept only --config (and acp check --reply)');
     const {runAcp} = await import('@synauta/acp');
-    await runAcp(required('config'), positionals[1] === 'check'); return;
+    await runAcp(required('config'), positionals[1] === 'check', values.reply === true); return;
+  }
+  if (positionals[0] === 'login' || positionals.join(' ') === 'logout') {
+    if (Object.keys(values).length || positionals.length > 2 || (positionals[0] === 'login' && positionals.length !== 2)) throw new Error('Use synauta login URL, or synauta logout');
+    const {login, logout} = await import('./login.js');
+    if (positionals[0] === 'logout') await logout(); else await login(positionals[1]!);
+    return;
   }
   if(positionals.join(' ')==='runner') throw new Error('Synauta does not start agents. Connect your existing agent using the external-agent protocol.');
   if(values.check || values.server || values.config || values.code || values.resume || values.foreground || values.approvals)throw new Error('Use acp setup or acp connect to configure an existing-agent connection');
-  const url = new URL(process.env.SYNAUTA_URL ?? 'http://127.0.0.1:18790');
+  // A browser-approved sign-in (synauta login) unless the owner key is configured explicitly.
+  const {savedLogin} = await import('./login.js');
+  const saved = process.env.SYNAUTA_URL || process.env.SYNAUTA_OWNER_TOKEN_FILE ? null : await savedLogin();
+  const url = new URL(saved?.server ?? process.env.SYNAUTA_URL ?? 'http://127.0.0.1:18790');
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !loopback)) throw new Error('Use HTTPS or a loopback URL without embedded credentials');
-  const token = (await readFile(process.env.SYNAUTA_OWNER_TOKEN_FILE ?? '.local/secrets/owner-token', 'utf8')).trim();
-  if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid owner token file');
-  async function request(path: string, body?: object, key?: string, markdown = false): Promise<unknown> {
+  let token = saved?.token ?? '';
+  if (!saved) {
+    try { token = (await readFile(process.env.SYNAUTA_OWNER_TOKEN_FILE ?? '.local/secrets/owner-token', 'utf8')).trim(); }
+    catch { throw new Error('Not signed in. Run synauta login URL, or set SYNAUTA_OWNER_TOKEN_FILE.'); }
+    if (!/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid owner token file');
+  }
+  async function request(path: string, body?: object, key?: string, markdown = false, method?: 'PATCH'): Promise<unknown> {
     let response: Response;
     try {
       response = await fetch(new URL(path, url), {
-        method: body === undefined ? 'GET' : 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+        method: method ?? (body === undefined ? 'GET' : 'POST'), redirect: 'error', signal: AbortSignal.timeout(10000),
         headers: {authorization: `Bearer ${token}`, ...(body ? {'content-type': 'application/json'} : {}), ...(key ? {'idempotency-key': key} : {})},
         ...(body ? {body: JSON.stringify(body)} : {})
       });
     } catch { throw new Error('Connection failed; no automatic resend was attempted. Reuse the request key if retrying.'); }
     if (!response.ok) {
+      if (response.status === 401 && saved) throw new Error('The sign-in was revoked or expired. Run synauta login again.');
       const payload: unknown = await response.json().catch(() => null);
       const code = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string' && /^[a-z_]+$/.test(payload.error) ? payload.error : 'request_failed';
-      throw new Error(`${code} (HTTP ${response.status})`);
+      const hint = code === 'work_needs_collaborative_room' ? `. Work items need a collaborative room: ${(await import('@synauta/runner')).commandName()} room mode --room ID --mode collaborative` : '';
+      throw new Error(`${code} (HTTP ${response.status})${hint}`);
     }
     return markdown ? response.text() : response.json();
   }
@@ -134,6 +170,42 @@ async function main() {
       }
       if (Date.now() >= deadline) throw new Error('Wait expired; queued/running work may still continue. Check runs before retrying.');
       await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  }
+  /** ROOM is an ID or an exact title. */
+  async function room() {
+    const value = required('room');
+    if (EntityId.safeParse(value).success) return value;
+    const rooms = (await request('/v1/rooms')) as {id: string; title: string; status: string}[];
+    const matches = rooms.filter(r => r.title === value && r.status !== 'archived');
+    if (matches.length !== 1) throw new Error(matches.length ? 'Several rooms have that title; use its ID' : 'No room has that title');
+    return matches[0]!.id;
+  }
+  async function work(action: string): Promise<unknown> {
+    const item = () => EntityId.parse(required('item'));
+    const allowed = (...keys: string[]) => { const extra = Object.keys(values).filter(k => !keys.includes(k)); if (extra.length) throw new Error(`work ${action} does not take --${extra[0]}`); };
+    switch (action) {
+      case 'start': {
+        allowed('room', 'maker', 'reviewer', 'brief', 'title', 'playbook', 'plan-first', 'finish');
+        const playbook = (values.playbook ?? 'make-and-review').replaceAll('-', '_');
+        if (!['make_and_review', 'review'].includes(playbook)) throw new Error('--playbook must be make-and-review or review');
+        const roomId = await room();
+        const seats = (await request(`/v1/rooms/${roomId}/participants`)) as {id: string; handle: string; enabled: boolean}[];
+        const seat = (handle: string) => { const found = seats.find(s => s.handle === handle.replace(/^@/, '') && s.enabled); if (!found) throw new Error(`No enabled participant @${handle.replace(/^@/, '')} in this room`); return found.id; };
+        const brief = (await readFile(required('brief'), 'utf8')).trim();
+        if (!brief) throw new Error('The brief file is empty');
+        const title = values.title ?? brief.split('\n')[0]!.replace(/^#+\s*/, '').slice(0, 200);
+        return request(`/v1/rooms/${roomId}/work`, {title, brief, playbook, reviewerIds: required('reviewer').split(',').map(seat),
+          ...(playbook === 'make_and_review' ? {makerId: seat(required('maker')), planFirst: Boolean(values['plan-first']), finishInstruction: values.finish ?? null} : {})});
+      }
+      case 'list': allowed('room'); return request(values.room ? `/v1/rooms/${await room()}/work` : '/v1/work');
+      case 'show': allowed('item'); return request(`/v1/work/${item()}`);
+      case 'note': allowed('item', 'text'); return request(`/v1/work/${item()}/notes`, {note: required('text')});
+      case 'stop': allowed('item'); return request(`/v1/work/${item()}/stop`, {});
+      case 'accept': case 'send-back': case 'answer':
+        allowed('item', 'text');
+        return request(`/v1/work/${item()}/decision`, {decision: action.replace('-', '_'), note: values.text ?? ''});
+      default: throw new Error('Unknown work command; use --help');
     }
   }
   const command = positionals.join(' ');
@@ -153,7 +225,8 @@ async function main() {
     case 'model list': result = await request('/v1/models'); break;
     case 'agent add': result = await request('/v1/models', {name: required('name'), executionTarget: 'runner:' + id('runner')}); break;
     case 'room list': result = await request('/v1/rooms'); break;
-    case 'room create': result = await request('/v1/rooms', {title: required('title')}); break;
+    case 'room create': result = await request('/v1/rooms', {title: required('title'), ...(values.mode === undefined ? {} : {mode: roomMode(values.mode)})}); break;
+    case 'room mode': result = await request(`/v1/rooms/${id('room')}`, {mode: roomMode(required('mode'))}, undefined, false, 'PATCH'); break;
     case 'participant list': result = await request(`/v1/rooms/${id('room')}/participants`); break;
     case 'participant add': result = await request(`/v1/rooms/${id('room')}/participants`, {modelId: id('model'), handle: required('handle'), displayName: required('name'), position: Number(values.position ?? 0)}); break;
     case 'say': {
@@ -174,7 +247,10 @@ async function main() {
       const run = RunView.parse(await request(`/v1/runs/${id('run')}/retry`, {}, key));
       result = values['no-wait'] ? run : await wait([run.id]); break;
     }
-    default: throw new Error('Unknown command; use --help');
+    default: {
+      if (positionals[0] !== 'work') throw new Error('Unknown command; use --help');
+      result = await work(positionals.slice(1).join(' '));
+    }
   }
   console.info(JSON.stringify(result, null, 2));
 }
@@ -183,4 +259,11 @@ catch (error) {
   // Filesystem errors can contain personal paths; schema errors may quote private input.
   const safe = error instanceof Error && !('code' in error) && error.name !== 'ZodError' ? error.message : 'Invalid command, configuration or server response';
   console.error(safe); process.exitCode = 1;
+}
+
+/** The CLI's words for a room mode, as the web shows them. */
+export function roomMode(value: string): 'collaborative' | 'human_only' {
+  if (value === 'collaborative') return 'collaborative';
+  if (['human-led', 'human_only', 'human-only'].includes(value)) return 'human_only';
+  throw new Error('--mode must be collaborative or human-led');
 }

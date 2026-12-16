@@ -91,6 +91,13 @@ async function services(){
   for(const name of names.filter(n=>n.endsWith('.json'))){try{found.push(await privateService(join(root(),name)));}catch{/* Not a service this installation manages. */}}
   return found;
 }
+/** Restarts the background service of this connection, if it has one, so it picks up added agents. */
+export async function restartService(file:string){
+  const config=await realpath(resolve(file));
+  const service=(await services()).find(s=>s.config===config);
+  if(!service)return false;
+  await control(service,'restart');return true;
+}
 /** Starts or stops every background connection this installation manages. */
 export async function controlServices(action:'start'|'stop'){
   const all=await services();

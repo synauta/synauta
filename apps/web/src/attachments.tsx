@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { fileSize } from './format.js';
 import { useEffect, useRef, useState } from 'react';
 import type { Attachment } from '@synauta/contracts';
 import { errorText } from './api.js';
@@ -33,6 +34,6 @@ export function AttachmentList({files}: {files: Attachment[]}) {
   const [error, setError] = useState('');
   return <div className="attachment-list">{files.map(file => <div className="attachment-card" key={file.id}>
     {file.mediaType.startsWith('image/') && <ImagePreview file={file}/>}
-    <button className="text-button" onClick={() => { setError(''); void attachmentBlob(file.id).then(blob => { if (blob) saveBlob(blob, file.filename); }).catch(e => setError(errorText(e))); }}>{file.filename}</button><small>{(file.size / 1024).toFixed(1)} KB · {file.mediaType}</small>
+    <button className="text-button" onClick={() => { setError(''); void attachmentBlob(file.id).then(blob => { if (blob) saveBlob(blob, file.filename); }).catch(e => setError(errorText(e))); }}>{file.filename}</button><small>{fileSize(file.size)} · {file.mediaType}</small>
   </div>)}{error && <p className="error" role="alert">{error}</p>}</div>;
 }

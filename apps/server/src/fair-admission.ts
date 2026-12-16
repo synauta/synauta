@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { isSupportedAdapter } from './integrations.js';
 import type {PoolClient} from 'pg';
 import type {RoomStore} from './store.js';
 import {RoomLimits} from '@synauta/contracts';
@@ -53,7 +54,7 @@ export class FairAdmissionStore {
       if(chosen.has(id))continue;
       let blocked=!runner||!row.online?'agent_offline':null;
       const disabled=!row.seat_enabled||!row.model_enabled;
-      if(disabled||row.adapter!=='external-agent')blocked='participant_unavailable';
+      if(disabled||!isSupportedAdapter(row.adapter))blocked='participant_unavailable';
       // Let the locked claim path retire an executable head disabled by its owner.
       if(row.kind==='run'&&runner&&disabled)blocked=null;
       if(!blocked&&!disabled&&row.kind==='run'&&!(runner!.features as string[]).includes('action-approvals')&&(await c.query('SELECT 1 FROM approval_requests WHERE continuation_run_id=$1',[row.id])).rowCount)blocked='approval_connector_upgrade_required';

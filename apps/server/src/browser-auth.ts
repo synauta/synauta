@@ -39,6 +39,10 @@ export class RateLimit {
 // against the database) before its first use.
 export class BrowserAuth {
   private readonly sessions = new Map<string, BrowserSession>();
+  /** Requests the router authenticated with a CLI access token. Only server code can add to it; no header can. */
+  private readonly tokens = new WeakMap<Request, {ownerId: string; tokenId: string}>();
+  grantToken(request: Request, ownerId: string, tokenId: string) { this.tokens.set(request, {ownerId, tokenId}); }
+  tokenId(request: Request) { return this.tokens.get(request)?.tokenId; }
   private persistence: SessionPersistence | undefined;
   private readonly loginLimit = new RateLimit(10);
   readonly secure: boolean;
@@ -49,10 +53,10 @@ export class BrowserAuth {
     this.secure = url.protocol === 'https:';
   }
   bearer(request: Request) { return equal(request.headers.get('authorization') ?? '', `Bearer ${this.ownerToken}`); }
-  owner(request: Request) { return this.bearer(request) ? this.defaultOwnerId : this.session(request)?.ownerId; }
+  owner(request: Request) { return this.tokens.get(request)?.ownerId ?? (this.bearer(request) ? this.defaultOwnerId : this.session(request)?.ownerId); }
   changed(request: Request) {
     const csrf = request.headers.get('x-synauta-csrf'), session = this.session(request, true);
-    return !this.bearer(request) && !!csrf && !!session && !equal(csrf, session.csrf);
+    return !this.tokens.has(request) && !this.bearer(request) && !!csrf && !!session && !equal(csrf, session.csrf);
   }
   sameOrigin(request: Request) { return request.headers.get('origin') === this.origin; }
   /** Identifies the owner key without revealing it; saved sign-ins from another key are discarded. */
@@ -70,6 +74,8 @@ export class BrowserAuth {
     return value;
   }
   authorize(request: Request, ownerId?: string): 401 | 403 | null {
+    const token = this.tokens.get(request);
+    if (token) return ownerId && ownerId !== token.ownerId ? 403 : null;
     if (this.bearer(request)) return ownerId && ownerId !== this.defaultOwnerId ? 403 : null;
     const session = this.session(request);
     if (!session) return 401;

@@ -23,7 +23,7 @@ import type { z } from 'zod';
 import type { Config } from './config.js';
 import {computerName} from './computer-name.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
@@ -75,6 +75,8 @@ export interface Executor {
     report?: (report:WorkReportInput)=>Promise<void>,
     consumeApproval?: (approvalId:string,payloadHash:string)=>Promise<boolean>,
     askOwner?: (request:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,
+    /** Sends a work turn's structured result; resolves to null when accepted, or the server's reason. */
+    submitResult?: (result:TurnResultInput)=>Promise<string|null>,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -94,6 +96,7 @@ export class RunnerClient {
   private recovery=Promise.resolve();
   private concurrent=false;
   private reportsReadiness=false;
+  private recoversClaims=false;
   private acceptingWork:boolean|undefined;
   private readiness=Promise.resolve();
   private syncReadiness() {
@@ -223,7 +226,7 @@ export class RunnerClient {
     const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
     const concurrent={...modern,features:[...new Set([...modern.features,'concurrent-execution'])],capacity:{...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),connector:this.config.maximum??6,agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]}))}};
     // Negotiate only schema incompatibility. Never hide authentication or policy errors.
-    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('step-approvals')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='step-approvals')}]:[variant]).flatMap(variant=>{
+    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('dispatch')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='dispatch')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('step-approvals')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='step-approvals')}]:[variant]).flatMap(variant=>{
       if(!('features' in variant)||!Array.isArray(variant.features))return [variant];
       const withoutApproval={...variant,features:variant.features.filter(feature=>feature!=='action-approvals')};
       // A server older than this connector rejects features it does not know; retry without the newest ones.
@@ -239,6 +242,8 @@ export class RunnerClient {
     this.capacitySignature=signature;
     this.concurrent=response.features?.includes('concurrent-execution')===true;
     this.reportsReadiness=response.features?.includes('admission-readiness')===true;
+    // A server with dispatch also takes claim recovery and failure details.
+    this.recoversClaims=response.features?.includes('dispatch')===true;
     this.acceptingWork=undefined;
     if(registration.repositoryBindings.length&&!this.concurrent)throw new Error('Repository protection requires a server and connector supporting concurrent execution');
     this.capacity=this.concurrent?Math.min(this.config.maximum??6,response.runner.capacity?.connector??1):1;
@@ -286,7 +291,7 @@ export class RunnerClient {
         if(record.phase==='complete')completion=CompletePost.parse(record.completion);
         else {
           // A lost claim acknowledgement is resolved with exactly the original key.
-          const work=record.work ? RunnerWork.parse(record.work) : ClaimResponse.parse(await this.retry('/v1/runs/claim',{runnerId:this.runnerId,requestId:record.requestId,waitSeconds:0})).work;
+          const work=record.work ? RunnerWork.parse(record.work) : ClaimResponse.parse(await this.retry('/v1/runs/claim',{runnerId:this.runnerId,requestId:record.requestId,waitSeconds:0,...(this.recoversClaims?{recover:true}:{})})).work;
           if(!work){await rm(path,{force:true});continue;}
           completion=CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'failed',errorCode:'runner_restarted',...(work.features?.some(feature=>feature==='concurrent-execution'||feature==='action-approvals')?{quiescent:record.phase==='claiming'}:{})});
           await this.persist(path,{phase:'complete',requestId:record.requestId,completion});
@@ -332,18 +337,37 @@ export class RunnerClient {
       runId: work.lease.runId,
       fencingToken: work.lease.fencingToken,
     };
+    // The server holds the run until this time; each heartbeat extends it.
+    let leaseUntil = Date.parse(work.lease.expiresAt);
+    let interrupted = false;
     const apply = (response: unknown) => {
       const control = RunnerControl.parse(response);
+      for (const lease of control.leases) if (lease.runId === work.lease.runId) leaseUntil = Date.parse(lease.expiresAt);
+      if (interrupted) { interrupted = false; console.error('Connection to Synauta restored; the reply continues.'); }
       if (control.cancellations.includes(work.lease.runId)) controller.abort('server_cancelled');
+    };
+    // A short network drop (Wi-Fi reconnecting, a captive portal) must not end a reply the
+    // server still holds: keep trying until the lease runs out, then give the run up.
+    const whileLeased = async (send: () => Promise<unknown>): Promise<unknown> => {
+      for (let n = 0; ; n++) {
+        if (n > 0 && controller.signal.aborted) throw new Error('Run ended');
+        try { return await send(); }
+        catch (error) {
+          if (error instanceof ProtocolError && error.status !== 429 && error.status < 500) throw error;
+          if (controller.signal.aborted || Date.now() + 2000 >= leaseUntil) throw error;
+          if (!interrupted) { interrupted = true; console.error(`Cannot reach Synauta during a reply; retrying until ${new Date(leaseUntil).toLocaleTimeString()}.`); }
+          await new Promise(resolve => { const t = setTimeout(resolve, Math.min(2000 * (n + 1), 8000, Math.max(0, leaseUntil - Date.now() - 2000))); controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve(null); }, {once: true}); });
+        }
+      }
     };
     const heartbeat = setInterval(() => {
       if (heartbeatBusy) return;
       heartbeatBusy = true;
-      void this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
+      void whileLeased(() => this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
         runnerId: this.runnerId,
         ...(this.reportsSoftware?{software:this.software}:{}),
         leases: [fences],
-      })
+      }))
         .then(apply)
         .catch(() => controller.abort('connection_lost'))
         .finally(() => {
@@ -358,7 +382,8 @@ export class RunnerClient {
     const event=(value:z.infer<typeof RunEvent>)=> {
       const next=eventQueue.then(async()=>{
         if(eventsUnavailable)return;
-        try {apply(await this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:++sequence,event:value},controller.signal));}
+        const body={...fences,sequence:++sequence,event:value};
+        try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',body,controller.signal)));}
         catch(error){if(value.type!=='work_status')throw error;eventsUnavailable=true;}
       });
       eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next;
@@ -412,6 +437,17 @@ export class RunnerClient {
             return both.aborted?cancelled:{status:state.status,optionId:state.optionId};
           } catch {return cancelled;}
         },
+        async result=>{
+          if(!work.features?.includes('dispatch')||!work.task?.work||controller.signal.aborted)return 'work_turn_unavailable';
+          let outcome:string|null=null;
+          // A rejected result consumes no event sequence, so the agent can correct it within the turn.
+          const next=eventQueue.then(async()=>{
+            try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'turn_result',result}},controller.signal)));sequence++;}
+            catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){outcome=error.code??'turn_result_rejected';return;}throw error;}
+          });
+          eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));
+          await next;return outcome;
+        },
       );
       finished=true;
       if(!result.text)throw new Error('Agent returned no public reply');
@@ -453,11 +489,17 @@ export class RunnerClient {
         ...(work.features?.includes('action-approvals') && result.approval ? {approval:result.approval} : {}),
         attachmentIds,
       });
-    } catch {
+    } catch (error) {
+      // The local log says why; the server only records the error code.
+      const detail = controller.signal.aborted ? '' : failureText(error);
+      if (detail) console.error(`Reply ${work.lease.runId.slice(0, 8)} failed: ${detail}`);
+      // The innermost cause is the agent's own words; servers with dispatch show it in the room.
+      const shown = detail.split(' ← ').at(-1)!.replace(/\p{Cc}/gu, ' ').trim().slice(0, 300);
       completion = CompletePost.parse({
         ...fences,
         status: controller.signal.aborted && ['runner_stopped','server_cancelled'].includes(String(controller.signal.reason)) ? 'cancelled' : 'failed',
         errorCode: controller.signal.aborted ? String(controller.signal.reason) : 'adapter_failed',
+        ...(this.recoversClaims && shown ? {errorDetail: shown} : {}),
       });
     } finally {
       clearInterval(heartbeat);
@@ -525,4 +567,16 @@ export class RunnerClient {
     const outcomes=await Promise.allSettled([...Array.from({length:this.capacity},()=>worker()),maintain()]);
     const failed=outcomes.find(r=>r.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
   }
+}
+
+/** One line naming an error and its causes, without message content. */
+export function failureText(error: unknown): string {
+  const parts: string[] = [];
+  for (let current = error, depth = 0; current && depth < 4; depth++) {
+    const value = current as {message?: unknown; code?: unknown; data?: unknown; cause?: unknown};
+    const text = typeof value.message === 'string' ? value.message : String(current);
+    parts.push(text.split('\n')[0]!.slice(0, 200) + (value.code !== undefined ? ` (${String(value.code)})` : ''));
+    current = value.cause;
+  }
+  return parts.join(' ← ') || 'unknown error';
 }

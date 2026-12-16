@@ -22,7 +22,12 @@ export async function hydrateAttachments(db: Pool | PoolClient, messages: Messag
 export class AttachmentService {
   private active = 0;
   private downloads = 0;
-  constructor(private readonly pool: Pool, readonly ownerId: string, readonly storage: AttachmentStorage, private readonly quotaBytes = 1024 * 1024 * 1024) {}
+  constructor(private readonly pool: Pool, readonly ownerId: string, readonly storage: AttachmentStorage, readonly quotaBytes = 2 * 1024 * 1024 * 1024) {}
+  /** The workspace's stored files (uploads and agent files) against its limit. */
+  async usage() {
+    const row = (await this.pool.query<{bytes: string; count: string}>("SELECT COALESCE(sum(size),0)::text AS bytes,count(*)::text AS count FROM attachments WHERE owner_id=$1", [this.ownerId])).rows[0]!;
+    return {usedBytes: Number(row.bytes), limitBytes: this.quotaBytes, files: Number(row.count)};
+  }
   async upload(roomId: string, filename: string, size: number, body: ReadableStream<Uint8Array>, output?: {runId:string;uploadKey:string}) {
     if (this.active >= 2) throw new DomainError('upload_busy', 429);
     this.active++;
@@ -45,12 +50,13 @@ export class AttachmentService {
         await client.query('COMMIT'); reserved = true;
       } catch (error) { await client.query('ROLLBACK'); throw error; }
       finally { client.release(); }
-      const saved = await this.storage.put(key, body, size, name);
+      const file = {key, ownerId: this.ownerId, roomId};
+      const saved = await this.storage.put(file, body, size, name);
       const result = await this.pool.query<Row>("UPDATE attachments SET state='ready',sha256=$3,media_type=$4 WHERE id=$1 AND owner_id=$2 RETURNING *", [id, this.ownerId, saved.sha256, saved.mediaType]);
       return attachmentView(result.rows[0]!);
     } catch (error) {
       if (reserved) {
-        await this.storage.remove(key).catch(() => {});
+        await this.storage.remove({key, ownerId: this.ownerId, roomId}).catch(() => {});
         await this.pool.query('DELETE FROM attachments WHERE id=$1 AND owner_id=$2 AND message_id IS NULL', [id, this.ownerId]).catch(() => {});
       }
       throw error;
@@ -59,11 +65,11 @@ export class AttachmentService {
   async get(id: string, roomId?: string) {
     const row = (await this.pool.query<Row>("SELECT a.* FROM attachments a JOIN rooms r ON r.id=a.room_id WHERE a.id=$1 AND a.owner_id=$2 AND r.owner_id=$2 AND a.state='ready'", [id, this.ownerId])).rows[0];
     if (!row || (roomId && row.room_id !== roomId)) throw new DomainError('attachment_not_found', 404);
-    return {attachment: attachmentView(row), key: String(row.storage_key)};
+    return {attachment: attachmentView(row), file: {key: String(row.storage_key), ownerId: this.ownerId, roomId: String(row.room_id)}};
   }
   async bytes(id: string, roomId?: string) {
-    const {attachment, key} = await this.get(id, roomId);
-    try { return {attachment, bytes: await this.storage.read(key, attachment.size, attachment.sha256)}; }
+    const {attachment, file} = await this.get(id, roomId);
+    try { return {attachment, bytes: await this.storage.read(file, attachment.size, attachment.sha256)}; }
     catch { throw new DomainError('attachment_unavailable', 503); }
   }
   async listPending(roomId: string) {
@@ -98,9 +104,9 @@ export class AttachmentService {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const row = (await client.query<{storage_key: string}>("SELECT storage_key FROM attachments WHERE id=$1 AND owner_id=$2 AND message_id IS NULL AND state='ready' FOR UPDATE", [id, this.ownerId])).rows[0];
+      const row = (await client.query<{storage_key: string; room_id: string}>("SELECT storage_key,room_id FROM attachments WHERE id=$1 AND owner_id=$2 AND message_id IS NULL AND state='ready' FOR UPDATE", [id, this.ownerId])).rows[0];
       if (!row) throw new DomainError('attachment_not_removable', 409);
-      await this.storage.remove(row.storage_key);
+      await this.storage.remove({key: row.storage_key, ownerId: this.ownerId, roomId: row.room_id});
       await client.query('DELETE FROM attachments WHERE id=$1', [id]);
       await client.query('COMMIT');
     } catch (error) { await client.query('ROLLBACK'); throw error; }
@@ -108,8 +114,8 @@ export class AttachmentService {
   }
   // Called once before the single server process starts accepting uploads.
   async recover() {
-    const result = await this.pool.query<{storage_key: string}>("DELETE FROM attachments WHERE owner_id=$1 AND message_id IS NULL AND state='uploading' RETURNING storage_key", [this.ownerId]);
-    for (const row of result.rows) await this.storage.remove(row.storage_key);
+    const result = await this.pool.query<{storage_key: string; room_id: string}>("DELETE FROM attachments WHERE owner_id=$1 AND message_id IS NULL AND state='uploading' RETURNING storage_key,room_id", [this.ownerId]);
+    for (const row of result.rows) await this.storage.remove({key: row.storage_key, ownerId: this.ownerId, roomId: row.room_id});
     await this.expirePending();
   }
 }

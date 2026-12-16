@@ -20,7 +20,7 @@ export function GovernancePanel({rooms,close,openRoom,digestId=null,initialTab='
   useEffect(()=>{void refresh().catch(e=>setError(errorText(e)));},[]);
   useEffect(()=>{
     let current=true;setParticipants([]);setMapping({});
-    if(roomId)void api<RoomParticipant[]>(`/v1/rooms/${roomId}/participants`).then(rows=>{if(current)setParticipants(rows);}).catch(e=>{if(current)setError(errorText(e));});
+    if(roomId)void api<RoomParticipant[]>(`/v1/rooms/${roomId}/participants`).then(rows=>{if(current)setParticipants(rows.filter(row=>!row.retired));}).catch(e=>{if(current)setError(errorText(e));});
     return()=>{current=false;};
   },[roomId]);
   async function act(fn:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await fn();await refresh();}catch(e){setError(errorText(e));}finally{setBusy(false);}}

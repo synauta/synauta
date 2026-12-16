@@ -5,6 +5,7 @@ export * from './pairing.js';
 export * from './tasks.js';
 
 export * from './work.js';
+export * from './dispatch.js';
 export * from './version.js';
 export * from './trial-access.js';
 export * from './governance.js';
@@ -13,3 +14,4 @@ export * from './decision-records.js';
 export * from './approvals.js';
 export * from './step-approvals.js';
 export * from './notifications.js';
+export * from './access.js';

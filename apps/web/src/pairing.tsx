@@ -51,7 +51,8 @@ export function AgentPairingFlow({id, roomId, replaces = null, identify, done}: 
     {replaces ? <p>Pair <strong>{replaces.name}</strong> again. Its agents keep their places in your rooms.</p>
       : <p>Add the agents you already use on one computer: Claude Code, Codex, Hermes or another ACP program. Their accounts, tools, permissions and billing stay with them.</p>}
     {(!id || waiting) && <><h3>1. On that computer, install the connector</h3>{connector === 'synauta' ? <ConnectorInstall/> : <p>This trial server uses the candidate connector <code>{connector}</code>. Install it as described for the trial.</p>}</>}
-    {!id && <><h3>2. Get a setup command</h3><button className="primary" disabled={busy} onClick={()=>void action(create)}>Create setup command</button><p className="small-note">The command works for ten minutes.</p></>}
+    {!id && !replaces && <><h3>2. Run this command in a terminal on that computer</h3><CopyCommand command={`${connector} connect ${quote(window.location.origin)}`} label="Copy connect command"/><p className="small-note">Run it from the folder you want the agents to work in. It prints a link: open it in a browser where you are signed in, and approve the computer there. No code to copy.</p></>}
+    {!id && <><h3>{replaces ? '2. Get a setup command' : 'Or use a one-time setup command'}</h3><button className={replaces ? 'primary' : ''} disabled={busy} onClick={()=>void action(create)}>Create setup command</button><p className="small-note">The command works for ten minutes.</p></>}
     {id && waiting && <>
       <h3>2. Run this command in a terminal on that computer</h3>
       {code ? <><p>Pairing code: <strong className="mono">{code}</strong> · expires in 10 minutes</p><CopyCommand key={code} command={command} label="Copy setup command"/></> : <p>Use the code from the page that started this pairing. If you lost it, cancel this pairing and create a new code.</p>}

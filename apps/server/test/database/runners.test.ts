@@ -118,6 +118,24 @@ describe('runner protocol persisted ownership and replay protection', () => {
     ).toHaveLength(1);
     expect((await runners.claim(runner.runner.id, requestId)).work).toBeNull();
   });
+  it('shows why an agent failed in the room', async () => {
+    const { runner, room } = await setup();
+    const work = (await runners.claim(runner.runner.id, randomUUID())).work!;
+    await runners.complete(runner.runner.id, CompletePost.parse({runId: work.lease.runId, fencingToken: work.lease.fencingToken, status: 'failed', errorCode: 'adapter_failed', errorDetail: 'Authentication required (-32000)'}));
+    const last = (await store.history(room.id)).messages.at(-1)!;
+    expect(last.body).toBe('Run stopped: adapter_failed. Reason: Authentication required (-32000)');
+    expect(() => CompletePost.parse({runId: work.lease.runId, fencingToken: 1, status: 'failed', errorDetail: 'two\nlines'})).toThrow();
+  });
+  it('recovers an interrupted claim without being handed work queued since', async () => {
+    const { runner } = await setup();
+    // A claim journalled before a crash that never got a run must not take the queued one.
+    expect((await runners.claim(runner.runner.id, randomUUID(), true)).work).toBeNull();
+    const requestId = randomUUID();
+    const work = (await runners.claim(runner.runner.id, requestId)).work!;
+    expect(work).not.toBeNull();
+    // A claim that did get a run recovers that run.
+    expect((await runners.claim(runner.runner.id, requestId, true)).work!.lease.runId).toBe(work.lease.runId);
+  });
   it('deduplicates deltas, refuses event gaps and delivers Stop through heartbeats', async () => {
     const { runner, room } = await setup();
     const work = (await runners.claim(runner.runner.id, randomUUID())).work!;
@@ -716,6 +734,9 @@ it('does not start an adapter when shutdown races a successful claim response', 
 it('allows chat without repository or tool access and rejects owned-agent registration', async () => {
   const {runner,room,instance} = await setup();
   const work=(await runners.claim(runner.runner.id,randomUUID())).work!;
+  // Released 0.3.0 connectors parse the agent with a strict schema: a new key breaks every claim.
+  const released=['id','name','kind','adapter','executionTarget','available','providerRef','model','enabled','imageInput','fileInput','estimatedRunCostUsd'];
+  expect(Object.keys(work.instance).every(key=>released.includes(key))).toBe(true);
   expect(work.repositoryBindingId).toBeNull();
   expect(work.capabilities).toMatchObject({tools:false,nativeSessions:false,readOnlyEnforced:false});
   expect(work.context.messages[0]?.body).toBe('@remote Read the shared message');
@@ -737,6 +758,11 @@ it('prevents retired seats from being re-enabled, retried or admitted by @all', 
   await expect(store.postMessage(room.id,'@remote No retired dispatch','retired-direct')).rejects.toMatchObject({code:'unknown_participant_handle'});
   await expect(store.updateParticipant(room.id,seat.id,{enabled:true})).rejects.toMatchObject({code:'integration_retired'});
   await expect(store.retry(message.runs[0]!.id,'retired-retry')).rejects.toMatchObject({code:'participant_unavailable'});
+  // Clients are told plainly, so they hide the seat instead of offering Enable.
+  expect((await store.participants(room.id)).find(p=>p.id===seat.id)).toMatchObject({retired:true,enabled:false});
+  expect((await store.listModels()).find(m=>m.id===instance.id)).toMatchObject({retired:true});
+  await pool.query('UPDATE participant_templates SET enabled=true WHERE id=$1',[instance.id]);
+  await expect(store.addParticipant(room.id,{modelId:instance.id,handle:'again',displayName:'Again',position:1})).rejects.toMatchObject({code:'integration_retired'});
 });
 
 it('connects two ACP harnesses through room routing with a real scoped invitation and attachment download', async () => {
