@@ -8,6 +8,14 @@
 - Connector: a short network drop during a reply (Wi-Fi reconnecting) no longer
   ends the reply; the connector keeps trying while the server holds the run,
   about 45 seconds after its last successful contact.
+- A work item's execution time allowance is now a hard cap. Each turn may use
+  only the time left (also below a minute), no turn starts with less than a
+  second left, and a turn cut off by the allowance ends and waits at the limit;
+  **Extend** runs it again with the new allowance. Offline waiting still does
+  not count. The allowance also counts the tasks a turn hands off. A work
+  turn's task, and any task it handed off, can no longer be retried on its own
+  (`work_turn_task_retry`); Tasks says to rerun it from the work item instead of
+  offering Retry.
 - Web: Add agent refreshes which agents are online when it opens; revoking a
   sign-in or token asks first; small attachments show their size in bytes; a
   bare URL followed by Chinese punctuation links only the URL; an offline agent

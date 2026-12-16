@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { CompletePost, EventPost, HandoffRequest, TaskRequest, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -252,4 +252,99 @@ it('gives a reassigned role the turn its previous holder has not started', async
   await store.work.reassign(item.id, 'maker', maker.id);
   await turn(make!, ready);
   expect((await store.work.get(item.id)).turns[0]).toMatchObject({participantId: second.id, state: 'done'});
+});
+
+// QA06: the execution time allowance is a hard cap, also when less than a minute or a second is left.
+/** Makes a claimed run look as if it started `seconds` ago, with no deadline cutting it short. */
+const ranFor = (runId: string, seconds: number) => pool.query("UPDATE runs SET started_at=clock_timestamp()-$2*interval '1 second',deadline_at=now()+interval '1 day',lease_expires_at=now()+interval '1 day' WHERE id=$1", [runId, seconds]);
+it('caps a turn at the time left, below a minute too, and never starts one with less than a second left', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {limits: {seconds: 60}}));
+  const w1 = (await claim(a.executionTarget))!;
+  await ranFor(w1.lease.runId, 30.4); await turn(w1, ready);
+  // The review starts with about 29.6 s left: its runs get 29 s, not the former 60 s floor.
+  const w2 = (await claim(b.executionTarget))!;
+  expect(w2.limits.maxRunSeconds).toBeLessThanOrEqual(29);
+  expect((await pool.query<{l: object}>('SELECT work_limits AS l FROM tasks WHERE id=$1', [w2.task!.id])).rows[0]!.l).toMatchObject({maxRunSeconds: 29, maxChainSeconds: 29});
+  // QA06 reproduction: about 59.29 s used, 0.71 s left. No further turn starts; the item waits at the time limit.
+  await ranFor(w2.lease.runId, 28.887); await turn(w2, changes());
+  const parked = await store.work.get(item.id);
+  expect(parked.item.used.seconds).toBeGreaterThan(59); expect(parked.item.used.seconds).toBeLessThan(60);
+  expect(parked.item).toMatchObject({state: 'waiting_for_you', stage: 'review', pending: {kind: 'limit'}});
+  expect(parked.item.pending?.detail).toContain('execution time allowance (1 minute) is used up');
+  expect(parked.turns).toHaveLength(2);
+  expect(await claim(a.executionTarget)).toBeNull();
+  // A closed turn's task cannot be rerun on its own: that would run past the allowance without Extend.
+  for (const t of parked.turns) await expect(store.tasks.action(room.id, t.taskId, 'retry', randomUUID())).rejects.toMatchObject({code: 'work_turn_task_retry'});
+  expect(await claim(a.executionTarget)).toBeNull(); expect(await claim(b.executionTarget)).toBeNull();
+  expect((await store.work.get(item.id)).item.used.seconds).toBeLessThan(60);
+  // An ordinary task in the same room can still be retried.
+  const plain = await store.tasks.create(room.id, {request: TaskRequest.parse({title: 'Plain task', instructions: 'Say hi.', expectedResult: 'A greeting', participantId: maker.id})}, randomUUID());
+  await turn((await claim(a.executionTarget))!);
+  expect((await store.tasks.action(room.id, plain.id, 'retry', randomUUID())).state).toBe('waiting');
+  await turn((await claim(a.executionTarget))!);
+  // Extend continues with the new allowance minus what was used.
+  await store.work.extend(item.id, {seconds: 120});
+  const resumed = (await claim(a.executionTarget))!;
+  expect(resumed.task?.title).toContain('make 2');
+  expect(resumed.limits.maxRunSeconds).toBeGreaterThan(59); expect(resumed.limits.maxRunSeconds).toBeLessThanOrEqual(60);
+});
+it('waits at the time limit when a turn is cut off by the allowance, and Extend runs the turn again', async () => {
+  const {room, a, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {limits: {seconds: 60}}));
+  const w = (await claim(a.executionTarget))!;
+  expect(w.limits.maxRunSeconds).toBe(60);
+  // The run reaches its deadline; the heartbeat asks the connector to stop, which then reports the cancellation.
+  await pool.query("UPDATE runs SET started_at=now()-interval '60 seconds',deadline_at=now()-interval '1 millisecond' WHERE id=$1", [w.lease.runId]);
+  const runner = a.executionTarget.slice(7);
+  expect((await runners.control(runner, {runnerId: runner, leases: [{runId: w.lease.runId, fencingToken: w.lease.fencingToken}]})).cancellations).toContain(w.lease.runId);
+  await runners.complete(runner, CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'cancelled', errorCode: 'server_cancelled', text: ''}));
+  expect(await store.getRun(w.lease.runId)).toMatchObject({status: 'failed', errorCode: expect.stringMatching(/duration_limit$/)});
+  const timed = await store.work.get(item.id);
+  expect(timed.turns.map(t => [t.state, t.reason])).toEqual([['failed', 'work_time_limit']]);
+  expect(timed.item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
+  expect(timed.item.used.seconds).toBeLessThanOrEqual(60);
+  expect(await claim(a.executionTarget)).toBeNull();
+  await store.work.extend(item.id, {seconds: 180});
+  const again = (await claim(a.executionTarget))!;
+  expect(again.task?.title).toContain('make 1');
+  expect(again.limits.maxRunSeconds).toBeGreaterThanOrEqual(119);
+  expect(again.limits.maxRunSeconds).toBeLessThanOrEqual(120);
+});
+it('counts the time of tasks a turn handed off once, and keeps them from being retried on their own', async () => {
+  const {room, a, b, d, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {limits: {seconds: 60}}));
+  // The maker works 30.4 s, submits its result and hands a task to @second, which works 28.887 s.
+  const w1 = (await claim(a.executionTarget))!;
+  await ranFor(w1.lease.runId, 30.4);
+  const runner = a.executionTarget.slice(7);
+  await runners.event(runner, EventPost.parse({runId: w1.lease.runId, fencingToken: w1.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result: ready}}));
+  await runners.complete(runner, CompletePost.parse({runId: w1.lease.runId, fencingToken: w1.lease.fencingToken, status: 'succeeded', text: 'Drafted; asked @second to check prices.',
+    handoffs: [HandoffRequest.parse({requestId: randomUUID(), target: 'second', title: 'Check prices', instructions: 'Check the hotel prices.', expectedResult: 'A price list'})]}));
+  const child = (await claim(d.executionTarget))!;
+  expect((await pool.query<{p: string}>('SELECT parent_task_id AS p FROM tasks WHERE id=$1', [child.task!.id])).rows[0]!.p).toBe(w1.task!.id);
+  expect(child.limits.maxRunSeconds).toBeLessThanOrEqual(30);
+  await ranFor(child.lease.runId, 28.887); await turn(child);
+  // About 59.29 s across parent and child, each run counted once: no review starts with 0.71 s left.
+  const parked = await store.work.get(item.id);
+  expect(parked.item.used.seconds).toBeGreaterThan(59); expect(parked.item.used.seconds).toBeLessThan(60);
+  expect(parked.item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
+  expect(await claim(b.executionTarget)).toBeNull();
+  // Neither the handed-off task nor the turn can be rerun on its own; the task detail names the work item.
+  await expect(store.tasks.action(room.id, child.task!.id, 'retry', randomUUID())).rejects.toMatchObject({code: 'work_turn_task_retry'});
+  await expect(store.tasks.action(room.id, w1.task!.id, 'retry', randomUUID())).rejects.toMatchObject({code: 'work_turn_task_retry'});
+  expect((await store.tasks.detail(room.id, child.task!.id, {limit: 50})).workItemId).toBe(item.id);
+  expect(await claim(d.executionTarget)).toBeNull();
+  // An ordinary task's detail names no work item, and it still retries.
+  const plain = await store.tasks.create(room.id, {request: TaskRequest.parse({title: 'Plain task', instructions: 'Say hi.', expectedResult: 'A greeting', participantId: maker.id})}, randomUUID());
+  await turn((await claim(a.executionTarget))!);
+  expect((await store.tasks.detail(room.id, plain.id, {limit: 50})).workItemId).toBeNull();
+  expect((await store.tasks.action(room.id, plain.id, 'retry', randomUUID())).state).toBe('waiting');
+  await turn((await claim(a.executionTarget))!);
+  expect((await store.work.get(item.id)).item.used.seconds).toBeLessThan(60);
+  // Extend starts the review with the new allowance minus the time used by both tasks.
+  await store.work.extend(item.id, {seconds: 120});
+  const review = (await claim(b.executionTarget))!;
+  expect(review.task?.title).toContain('review 1');
+  expect(review.limits.maxRunSeconds).toBeGreaterThan(59); expect(review.limits.maxRunSeconds).toBeLessThanOrEqual(60);
 });
