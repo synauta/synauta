@@ -337,18 +337,37 @@ export class RunnerClient {
       runId: work.lease.runId,
       fencingToken: work.lease.fencingToken,
     };
+    // The server holds the run until this time; each heartbeat extends it.
+    let leaseUntil = Date.parse(work.lease.expiresAt);
+    let interrupted = false;
     const apply = (response: unknown) => {
       const control = RunnerControl.parse(response);
+      for (const lease of control.leases) if (lease.runId === work.lease.runId) leaseUntil = Date.parse(lease.expiresAt);
+      if (interrupted) { interrupted = false; console.error('Connection to Synauta restored; the reply continues.'); }
       if (control.cancellations.includes(work.lease.runId)) controller.abort('server_cancelled');
+    };
+    // A short network drop (Wi-Fi reconnecting, a captive portal) must not end a reply the
+    // server still holds: keep trying until the lease runs out, then give the run up.
+    const whileLeased = async (send: () => Promise<unknown>): Promise<unknown> => {
+      for (let n = 0; ; n++) {
+        if (n > 0 && controller.signal.aborted) throw new Error('Run ended');
+        try { return await send(); }
+        catch (error) {
+          if (error instanceof ProtocolError && error.status !== 429 && error.status < 500) throw error;
+          if (controller.signal.aborted || Date.now() + 2000 >= leaseUntil) throw error;
+          if (!interrupted) { interrupted = true; console.error(`Cannot reach Synauta during a reply; retrying until ${new Date(leaseUntil).toLocaleTimeString()}.`); }
+          await new Promise(resolve => { const t = setTimeout(resolve, Math.min(2000 * (n + 1), 8000, Math.max(0, leaseUntil - Date.now() - 2000))); controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve(null); }, {once: true}); });
+        }
+      }
     };
     const heartbeat = setInterval(() => {
       if (heartbeatBusy) return;
       heartbeatBusy = true;
-      void this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
+      void whileLeased(() => this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
         runnerId: this.runnerId,
         ...(this.reportsSoftware?{software:this.software}:{}),
         leases: [fences],
-      })
+      }))
         .then(apply)
         .catch(() => controller.abort('connection_lost'))
         .finally(() => {
@@ -363,7 +382,8 @@ export class RunnerClient {
     const event=(value:z.infer<typeof RunEvent>)=> {
       const next=eventQueue.then(async()=>{
         if(eventsUnavailable)return;
-        try {apply(await this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:++sequence,event:value},controller.signal));}
+        const body={...fences,sequence:++sequence,event:value};
+        try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',body,controller.signal)));}
         catch(error){if(value.type!=='work_status')throw error;eventsUnavailable=true;}
       });
       eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next;
@@ -422,7 +442,7 @@ export class RunnerClient {
           let outcome:string|null=null;
           // A rejected result consumes no event sequence, so the agent can correct it within the turn.
           const next=eventQueue.then(async()=>{
-            try {apply(await this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'turn_result',result}},controller.signal));sequence++;}
+            try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'turn_result',result}},controller.signal)));sequence++;}
             catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){outcome=error.code??'turn_result_rejected';return;}throw error;}
           });
           eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));

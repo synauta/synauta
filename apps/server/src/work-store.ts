@@ -136,6 +136,20 @@ export class WorkStore {
     await this.set(c, item, {state: next.stage === 'finish' ? 'finishing' : 'queued', stage: next.stage, round: next.round, pending: null, next_turn: null});
     await this.event(c, item, 'turn_started', {stage: next.stage, role: next.role, round: next.round, participantId: next.participantId, taskId: task.id});
   }
+  /**
+   * Takes back the open turn while its agent has not started it, so pause holds it and a
+   * reassigned role receives it. A turn that started, or waits for an approval, keeps running.
+   */
+  private async withdrawUnstarted(c: PoolClient, room: Row, item: Row): Promise<NextTurn | null> {
+    const turn = (await c.query<Row>("SELECT w.*,t.state AS task_state,t.active AS task_active FROM work_turns w JOIN tasks t ON t.id=w.task_id WHERE w.work_item_id=$1 AND w.state='open'", [item.id])).rows[0];
+    if (!turn || turn.result || !turn.task_active || !['waiting', 'running'].includes(String(turn.task_state))) return null;
+    const started = (await c.query("SELECT 1 FROM task_attempts a JOIN runs q ON q.chain_id=a.chain_id WHERE a.task_id=$1 AND (q.started_at IS NOT NULL OR q.status<>'queued')", [turn.task_id])).rowCount;
+    if (started) return null;
+    await c.query('DELETE FROM work_turns WHERE id=$1', [turn.id]);
+    await this.tasks.cancelTree(c, room, String(turn.task_id));
+    await this.event(c, item, 'turn_withdrawn', {stage: turn.stage, role: turn.role, round: turn.round, participantId: turn.participant_id, taskId: turn.task_id});
+    return {stage: turn.stage as Stage, role: turn.role as Role, participantId: String(turn.participant_id), round: Number(turn.round), carry: String(turn.carry ?? '')};
+  }
   private async wait(c: PoolClient, item: Row, pending: Pending, next: NextTurn | null) {
     await this.set(c, item, {state: 'waiting_for_you', pending, next_turn: next});
   }
@@ -324,11 +338,15 @@ export class WorkStore {
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
       await this.set(c, item, {paused});
       await this.event(c, item, paused ? 'paused' : 'resumed');
-      if (!paused && item.state === 'queued' && item.next_turn) await this.start(c, room, item, item.next_turn as NextTurn);
+      if (paused) {
+        // A turn its agent has not started yet waits for Resume; a running turn may finish.
+        const held = await this.withdrawUnstarted(c, room, item);
+        if (held) await this.set(c, item, {state: 'queued', next_turn: held, pending: null});
+      } else if (item.state === 'queued' && item.next_turn) await this.start(c, room, item, item.next_turn as NextTurn);
     });
   }
   async reassign(id: string, role: Role, participantId: string, previousId?: string) {
-    return this.locked(id, async (c, _room, item) => {
+    return this.locked(id, async (c, room, item) => {
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
       await this.participant(c, String(item.room_id), participantId);
       const reviewers = item.reviewer_ids as string[];
@@ -340,10 +358,17 @@ export class WorkStore {
         if (!reviewers.includes(replaced) || item.maker_id === participantId || reviewers.includes(participantId)) throw new DomainError('work_role_conflict', 409);
         await c.query('UPDATE work_items SET reviewer_ids=$2 WHERE id=$1', [item.id, JSON.stringify(reviewers.map(r => r === replaced ? participantId : r))]);
       }
+      await this.event(c, item, 'reassigned', {role, participantId});
       // A waiting next turn goes to the new holder.
       const next = item.next_turn as NextTurn | null;
-      if (next && next.role === role) await this.set(c, item, {next_turn: {...next, participantId}});
-      await this.event(c, item, 'reassigned', {role, participantId});
+      if (next && next.role === role && (role === 'maker' || next.participantId === (previousId ?? reviewers[0]))) await this.set(c, item, {next_turn: {...next, participantId}});
+      // So does a turn handed to the previous holder that has not started.
+      const open = (await c.query<Row>("SELECT role,participant_id FROM work_turns WHERE work_item_id=$1 AND state='open'", [item.id])).rows[0];
+      const replaced = role === 'maker' ? String(item.maker_id) : (previousId ?? reviewers[0]);
+      if (open?.role === role && String(open.participant_id) === replaced) {
+        const again = await this.withdrawUnstarted(c, room, item);
+        if (again) await this.start(c, room, await this.item(c, id), {...again, participantId});
+      }
     });
   }
   async get(id: string) {

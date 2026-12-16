@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Work items: pausing holds a turn its agent has not started, and reassigning a
+  role hands that turn to the new holder; before, both applied only from the
+  next turn.
+- Connector: a short network drop during a reply (Wi-Fi reconnecting) no longer
+  ends the reply; the connector keeps trying while the server holds the run,
+  about 45 seconds after its last successful contact.
 - Web: Add agent refreshes which agents are online when it opens; revoking a
   sign-in or token asks first; small attachments show their size in bytes; a
   bare URL followed by Chinese punctuation links only the URL; an offline agent
