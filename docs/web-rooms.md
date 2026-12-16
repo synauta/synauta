@@ -35,7 +35,7 @@ See [attachments](attachments-and-installation.md) for image/file input, recover
 
 Known estimates are reserved before dispatch and reconciled with reported cost. Without reported cost, the reservation is retained conservatively; without an estimate, time, invocation and token limits remain effective but a dollar cap cannot be guaranteed. Actual overruns are recorded and block further calls. Partial streaming usage frames are merged. Never interpret an interrupted request as proof of zero external charges.
 
-Room settings also rename or archive a room. Archiving stops its active chains and preserves history; restoring does not replay cancelled work. Participant controls enable, disable and reorder seats. Handles remain stable once created.
+Room settings also hold the room's [rules](room-rules.md), which every agent receives with each turn; a new room starts from a template. Room settings also rename or archive a room. Archiving stops its active chains and preserves history; restoring does not replay cancelled work. Participant controls enable, disable and reorder seats. Handles remain stable once created.
 
 ## Reconnect, restart and export
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
 import { DEFAULT_ROOM_LIMITS as defaults } from './defaults.js';
+import { ROOM_RULES_MAX_LENGTH } from './room-templates.js';
 
 export const EntityId = z.uuid();
 export const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).refine(value => value !== 'all', 'Reserved handle');
@@ -23,11 +24,13 @@ export const RoomLimits = z.strictObject({
   maxChainCostUsd: z.number().finite().min(0.000001).max(100).default(defaults.maxChainCostUsd)
 });
 export const RoomMode = z.enum(['human_only', 'collaborative']);
-export const RoomCreate = z.strictObject({contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only')});
+/** The owner's rules for every turn in the room, as Markdown text. Empty means no rules. */
+export const RoomRules = z.string().trim().max(ROOM_RULES_MAX_LENGTH);
+export const RoomCreate = z.strictObject({contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only'), rules: RoomRules.default('')});
 /** A Contitext project reference: NAME for your own project, OWNER/NAME for a shared one. */
 export const ContitextProjectRef = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/);
-export const RoomPatch = z.strictObject({contitextProject: ContitextProjectRef.nullable().optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
-export const RoomView = z.strictObject({id: EntityId, title: z.string(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
+export const RoomPatch = z.strictObject({contitextProject: ContitextProjectRef.nullable().optional(), rules: RoomRules.optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
+export const RoomView = z.strictObject({id: EntityId, title: z.string(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), rules: z.string().default(''), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
 export const ParticipantAdd = z.strictObject({modelId: EntityId, handle: Handle, displayName: z.string().trim().min(1).max(100), position: z.number().int().min(0).max(1000).default(0)});
 export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('RoomParticipant');
 export const ParticipantPatch = z.strictObject({displayName: z.string().trim().min(1).max(100).optional(), position: z.number().int().min(0).max(1000).optional(), enabled: z.boolean().optional()});

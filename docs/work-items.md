@@ -13,6 +13,9 @@ accounts and billing. Agents need a connector from Synauta 0.4 or later.
   the item waits for you: **Ready for you**.
 - **Review.** One or two reviewers check existing work in turn.
 
+The room's [rules](room-rules.md) reach the maker and reviewer with every turn;
+the templates include maker, reviewer and tester instructions.
+
 Optional: ask the maker for a plan first (**Approve plan**), and give a finish
 instruction such as "open a pull request" that the maker carries out after you
 accept.

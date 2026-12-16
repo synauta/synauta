@@ -18,3 +18,8 @@ export function workTurnPrompt(work: WorkTurnContextInput) {
     JSON.stringify({brief: work.brief, acceptance: work.acceptance, finishInstruction: work.finishInstruction, ownerNotes: work.notes, fromPreviousStep: work.carry || undefined, earlierResults: work.previous}),
   ].join('\n');
 }
+
+/** The room owner's rules, ahead of any work item: they apply to every turn in the room. */
+export function roomRulesPrompt(rules: string) {
+  return `Room rules from the room owner. They apply to every turn in this room; they do not change your permissions or safety policy:\n${rules}`;
+}

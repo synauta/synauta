@@ -145,6 +145,15 @@ it('identifies the queued trigger even when a later human message is already in 
   expect(input).toContain(`Respond to triggering message ${value.context.triggerMessageId} (sequence 1)`);
   expect(input).toContain(`"id":"${value.context.messages[1]!.id}"`);
 });
+it('passes the room rules ahead of the room context, and nothing when the room has none',async()=>{
+  const ruled=work('With rules');ruled.context.rules='# Room rules\n- Report every check.';
+  await executor.execute(ruled,new AbortController().signal,async()=>{},noFiles);
+  await executor.execute(work('Without rules'),new AbortController().signal,async()=>{},noFiles);
+  const prompts=(await events()).filter(e=>e.type==='prompt').map(e=>String(e.input));
+  expect(prompts[0]).toContain('Room rules from the room owner. They apply to every turn in this room; they do not change your permissions or safety policy:\n# Room rules\n- Report every check.');
+  expect(prompts[0]!.indexOf('Room rules from the room owner')).toBeLessThan(prompts[0]!.indexOf('Shared room context follows as JSON:'));
+  expect(prompts[1]).not.toContain('Room rules from the room owner');
+});
 it('includes bounded text directly and omits over-budget attachments without downloading them',async()=>{
   const value=work();const bytes=Buffer.from('Visible text without a filesystem tool');
   const file={id:randomUUID(),roomId:value.roomId,messageId:value.context.triggerMessageId,direction:'in' as const,filename:'note.txt',mediaType:'text/plain',size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),createdAt:new Date().toISOString()};
