@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { CompletePost, EventPost, TaskRequest, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -238,6 +238,15 @@ it('caps a turn at the time left, below a minute too, and never starts one with 
   expect(parked.item.pending?.detail).toContain('execution time allowance (1 minute) is used up');
   expect(parked.turns).toHaveLength(2);
   expect(await claim(a.executionTarget)).toBeNull();
+  // A closed turn's task cannot be rerun on its own: that would run past the allowance without Extend.
+  for (const t of parked.turns) await expect(store.tasks.action(room.id, t.taskId, 'retry', randomUUID())).rejects.toMatchObject({code: 'work_turn_task_retry'});
+  expect(await claim(a.executionTarget)).toBeNull(); expect(await claim(b.executionTarget)).toBeNull();
+  expect((await store.work.get(item.id)).item.used.seconds).toBeLessThan(60);
+  // An ordinary task in the same room can still be retried.
+  const plain = await store.tasks.create(room.id, {request: TaskRequest.parse({title: 'Plain task', instructions: 'Say hi.', expectedResult: 'A greeting', participantId: maker.id})}, randomUUID());
+  await turn((await claim(a.executionTarget))!);
+  expect((await store.tasks.action(room.id, plain.id, 'retry', randomUUID())).state).toBe('waiting');
+  await turn((await claim(a.executionTarget))!);
   // Extend continues with the new allowance minus what was used.
   await store.work.extend(item.id, {seconds: 120});
   const resumed = (await claim(a.executionTarget))!;

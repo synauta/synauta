@@ -258,6 +258,8 @@ export class TaskStore {
       } else if(action==='retry') {
         if(row.active || !['reply_received','needs_attention','missed','skipped','cancelled'].includes(String(row.state))) throw new DomainError('task_not_retryable',409);
         if(room.status!=='active') throw new DomainError('room_not_active',409);
+        // A work turn's task belongs to its work item: rerunning it alone would bypass the item's limits and state.
+        if((await c.query('SELECT 1 FROM work_turns WHERE task_id=$1',[id])).rowCount)throw new DomainError('work_turn_task_retry',409);
         const governed=(await c.query<{revision_id:string;active_revision_id:string}>('SELECT s.revision_id,g.active_revision_id FROM council_sessions s JOIN workspace_governance g ON g.owner_id=s.owner_id WHERE s.task_id=$1 AND s.owner_id=$2',[row.root_task_id ?? row.id,this.store.ownerId])).rows[0];
         if(!governed&&row.schedule_id&&(await c.query('SELECT 1 FROM task_schedules WHERE id=$1 AND council IS NOT NULL',[row.schedule_id])).rowCount)throw new DomainError('start_council_again',409);
         if(governed && governed.revision_id!==governed.active_revision_id)throw new DomainError('governance_revision_changed',409);
