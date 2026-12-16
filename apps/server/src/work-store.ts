@@ -58,11 +58,13 @@ export class WorkStore {
     Object.assign(item, fields);
     if (fields.state) await this.event(c, item, 'state', {state: fields.state, ...(fields.pending ? {pending: fields.pending} : {})});
   }
+  /** Turns started, and execution and cost of every turn's task and the tasks it handed off (each run once). */
   private async usage(c: PoolClient, id: unknown) {
     const row = (await c.query<{turns: string; seconds: string; cost: string}>(`SELECT (SELECT count(*) FROM work_turns WHERE work_item_id=$1)::text AS turns,
       coalesce(sum(${executionSecondsSql('q')}) FILTER (WHERE q.started_at IS NOT NULL),0)::text AS seconds,
       coalesce(sum(coalesce((q.usage->>'costUsd')::numeric,q.reserved_cost_usd,0)),0)::text AS cost
-      FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN runs q ON q.chain_id=a.chain_id WHERE w.work_item_id=$1`, [id])).rows[0]!;
+      FROM runs q WHERE q.chain_id IN (SELECT a.chain_id FROM task_attempts a WHERE a.task_id IN (
+        WITH RECURSIVE family AS (SELECT task_id AS id FROM work_turns WHERE work_item_id=$1 UNION SELECT t.id FROM tasks t JOIN family f ON t.parent_task_id=f.id) SELECT id FROM family))`, [id])).rows[0]!;
     return {turns: Number(row.turns), seconds: Number(row.seconds), costUsd: Number(row.cost)};
   }
   private async view(c: PoolClient | null, row: Row) {

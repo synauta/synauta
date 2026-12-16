@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, EventPost, TaskRequest, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { CompletePost, EventPost, HandoffRequest, TaskRequest, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -274,4 +274,41 @@ it('waits at the time limit when a turn is cut off by the allowance, and Extend 
   expect(again.task?.title).toContain('make 1');
   expect(again.limits.maxRunSeconds).toBeGreaterThanOrEqual(119);
   expect(again.limits.maxRunSeconds).toBeLessThanOrEqual(120);
+});
+it('counts the time of tasks a turn handed off once, and keeps them from being retried on their own', async () => {
+  const {room, a, b, d, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {limits: {seconds: 60}}));
+  // The maker works 30.4 s, submits its result and hands a task to @second, which works 28.887 s.
+  const w1 = (await claim(a.executionTarget))!;
+  await ranFor(w1.lease.runId, 30.4);
+  const runner = a.executionTarget.slice(7);
+  await runners.event(runner, EventPost.parse({runId: w1.lease.runId, fencingToken: w1.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result: ready}}));
+  await runners.complete(runner, CompletePost.parse({runId: w1.lease.runId, fencingToken: w1.lease.fencingToken, status: 'succeeded', text: 'Drafted; asked @second to check prices.',
+    handoffs: [HandoffRequest.parse({requestId: randomUUID(), target: 'second', title: 'Check prices', instructions: 'Check the hotel prices.', expectedResult: 'A price list'})]}));
+  const child = (await claim(d.executionTarget))!;
+  expect((await pool.query<{p: string}>('SELECT parent_task_id AS p FROM tasks WHERE id=$1', [child.task!.id])).rows[0]!.p).toBe(w1.task!.id);
+  expect(child.limits.maxRunSeconds).toBeLessThanOrEqual(30);
+  await ranFor(child.lease.runId, 28.887); await turn(child);
+  // About 59.29 s across parent and child, each run counted once: no review starts with 0.71 s left.
+  const parked = await store.work.get(item.id);
+  expect(parked.item.used.seconds).toBeGreaterThan(59); expect(parked.item.used.seconds).toBeLessThan(60);
+  expect(parked.item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
+  expect(await claim(b.executionTarget)).toBeNull();
+  // Neither the handed-off task nor the turn can be rerun on its own; the task detail names the work item.
+  await expect(store.tasks.action(room.id, child.task!.id, 'retry', randomUUID())).rejects.toMatchObject({code: 'work_turn_task_retry'});
+  await expect(store.tasks.action(room.id, w1.task!.id, 'retry', randomUUID())).rejects.toMatchObject({code: 'work_turn_task_retry'});
+  expect((await store.tasks.detail(room.id, child.task!.id, {limit: 50})).workItemId).toBe(item.id);
+  expect(await claim(d.executionTarget)).toBeNull();
+  // An ordinary task's detail names no work item, and it still retries.
+  const plain = await store.tasks.create(room.id, {request: TaskRequest.parse({title: 'Plain task', instructions: 'Say hi.', expectedResult: 'A greeting', participantId: maker.id})}, randomUUID());
+  await turn((await claim(a.executionTarget))!);
+  expect((await store.tasks.detail(room.id, plain.id, {limit: 50})).workItemId).toBeNull();
+  expect((await store.tasks.action(room.id, plain.id, 'retry', randomUUID())).state).toBe('waiting');
+  await turn((await claim(a.executionTarget))!);
+  expect((await store.work.get(item.id)).item.used.seconds).toBeLessThan(60);
+  // Extend starts the review with the new allowance minus the time used by both tasks.
+  await store.work.extend(item.id, {seconds: 120});
+  const review = (await claim(b.executionTarget))!;
+  expect(review.task?.title).toContain('review 1');
+  expect(review.limits.maxRunSeconds).toBeGreaterThan(59); expect(review.limits.maxRunSeconds).toBeLessThanOrEqual(60);
 });
