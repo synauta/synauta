@@ -24,7 +24,7 @@ a change to a codebase. Git is one possible output, not the model.
 - **The room conversation**: one message per stop, with the briefing first and a
   pointer to the work item.
 - **The Inbox**: each waiting work item shows its full briefing, above the
-  technical detail. Paused work plans are listed there too, with theirs.
+  technical detail. Work plans that need you are listed there too, with theirs.
 - **Several reviewers**: when a review has two reviewers, the briefing shows each
   reviewer's verdict and their four parts under their name. If they disagree, it
   says so first, so a risk one reviewer raised is not hidden by the other's
@@ -32,8 +32,10 @@ a change to a codebase. Git is one possible output, not the model.
   explanation of your choices. A reviewer on an older connector is shown with
   what Synauta knows. If no reviewer could send a briefing and Synauta has no
   text in the room's language, the briefing is in English and says so.
-- **A work plan**: when the plan pauses, it shows its own briefing. While it runs
-  and its current item waits for you, it shows that item's briefing.
+- **A work plan**: when the plan pauses, it shows its own briefing. While the
+  planner's proposal waits for you, it shows the planner's. While an item waits
+  for you, it shows that item's. Otherwise it shows where the plan stands: what
+  is accepted, what is blocked, what runs and what comes next.
 
 ## Who writes them
 
@@ -45,6 +47,7 @@ a change to a codebase. Git is one possible output, not the model.
   - every review verdict (an approval comes to you, and a repeated finding or a
     used-up round limit can stop the item after a request for changes)
   - the report of the finish step
+  - a planner's proposal, and a maker's proposal to split its item
 - A maker's hand-off to the reviewer needs no briefing: it does not stop for you.
 - **Synauta** builds the briefing from what it knows when the system stops the
   item or the plan itself:
@@ -54,8 +57,8 @@ a change to a codebase. Git is one possible output, not the model.
   - a turn times out or cannot start (for example because the agent holding the
     role was disabled)
   - an agent asks for your approval of an action
-  - a plan pauses because an item was stopped or failed, an item cannot start, or
-    you paused it
+  - a plan pauses because items wait for one that was stopped or failed and
+    nothing else can run, an item cannot start, or you paused it
 
   These briefings say **built by Synauta from what is known**. Synauta does not
   translate the agents' own text: that stays in the technical detail.
@@ -111,4 +114,5 @@ and enter any language tag, for example `pt-PT` or `sv`.
   (`agent` or `system`), `participantId`, `language`, `fallback`, `reason` and
   `createdAt`.
 - `briefingLanguage` on a room (`PATCH /v1/rooms/{id}`).
-- `GET /v1/plans/waiting`: the paused work plans of the workspace.
+- `GET /v1/plans/waiting`: the work plans of the workspace that need you:
+  paused, with a proposal to review, or with blocked items.

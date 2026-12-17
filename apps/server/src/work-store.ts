@@ -5,7 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -15,8 +15,8 @@ import { WorkPlanStore } from './work-plan-store.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
-type Stage = 'plan' | 'make' | 'review' | 'finish';
-type Role = 'maker' | 'reviewer';
+type Stage = 'plan' | 'make' | 'review' | 'finish' | 'planning';
+type Role = 'maker' | 'reviewer' | 'planner';
 type Pending = z.infer<typeof WorkPending>;
 /** The next turn to start. `carry` is what the previous turn or the owner hands over. */
 type NextTurn = {stage: Stage; role: Role; participantId: string; round: number; carry: string};
@@ -31,6 +31,8 @@ const allowance = (seconds: number) => seconds % 60 === 0 ? `${seconds / 60} min
 export const PLAYBOOKS = {
   make_and_review: {version: 1, label: 'Make and review', stages: ['plan', 'make', 'review', 'finish']},
   review: {version: 1, label: 'Review', stages: ['review']},
+  // P1: a work plan's planner proposes its items; the owner reviews the proposal or asks for a revision.
+  plan: {version: 1, label: 'Plan', stages: ['planning']},
 } as const;
 
 const STAGE_GUIDE: Record<Stage, string> = {
@@ -38,19 +40,23 @@ const STAGE_GUIDE: Record<Stage, string> = {
   make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is (link, branch and commit, pull request, or attached files).',
   review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round).',
   finish: 'The owner accepted the work. Carry out the finish instruction below, then end with submit_turn_result type "ready_for_review" summarizing what you did.',
+  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently.',
 };
+/** Connector features a role needs: every role needs `dispatch`; a planner also proposes items with a briefing. */
+const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning']};
 
 export class WorkStore {
   readonly plans: WorkPlanStore;
   constructor(readonly store: RoomStore) { this.plans = new WorkPlanStore(this); }
   get tasks() { return this.store.tasks; }
 
-  private async item(c: PoolClient, id: string, lock = true) {
+  /** A work item row, locked for update by default. */
+  async item(c: PoolClient, id: string, lock = true) {
     const row = (await c.query<Row>(`SELECT * FROM work_items WHERE id=$1 AND owner_id=$2${lock ? ' FOR UPDATE' : ''}`, [id, this.store.ownerId])).rows[0];
     if (!row) throw new DomainError('work_item_not_found', 404);
     return row;
   }
-  private async event(c: PoolClient, item: Row, type: string, detail: object = {}) {
+  async event(c: PoolClient, item: Row, type: string, detail: object = {}) {
     await c.query('INSERT INTO work_events(work_item_id,type,detail) VALUES ($1,$2,$3)', [item.id, type, JSON.stringify(detail)]);
   }
   private async set(c: PoolClient, item: Row, input: Partial<{state: string; stage: Stage | null; round: number; pending: Pending | null; next_turn: NextTurn | null; paused: boolean; limits: object; briefing: StoredBriefingValue | null}>) {
@@ -66,7 +72,7 @@ export class WorkStore {
     if (fields.state && ['accepted', 'stopped', 'failed'].includes(fields.state)) await this.plans.afterItem(c, item);
   }
   /** Turns started, and execution and cost of every turn's task and the tasks it handed off (each run once). */
-  private async usage(c: PoolClient, id: unknown) {
+  async usage(c: PoolClient, id: unknown) {
     const row = (await c.query<{turns: string; seconds: string; cost: string}>(`SELECT (SELECT count(*) FROM work_turns WHERE work_item_id=$1)::text AS turns,
       coalesce(sum(${executionSecondsSql('q')}) FILTER (WHERE q.started_at IS NOT NULL),0)::text AS seconds,
       coalesce(sum(coalesce((q.usage->>'costUsd')::numeric,q.reserved_cost_usd,0)),0)::text AS cost
@@ -88,12 +94,13 @@ export class WorkStore {
   }
 
   /** Validates a role holder: an enabled agent participant of this room. */
-  async participant(c: PoolClient, roomId: string, id: string) {
+  async participant(c: PoolClient, roomId: string, id: string, role: Role = 'maker') {
     const row = (await c.query<Row>(`SELECT p.*,t.kind,t.enabled AS template_enabled,r.features AS runner_features FROM room_participants p JOIN participant_templates t ON t.id=p.template_id
       LEFT JOIN runners r ON 'runner:'||r.id::text=t.execution_target AND r.owner_id=t.owner_id WHERE p.id=$1 AND p.room_id=$2`, [id, roomId])).rows[0];
     if (!row || !row.enabled || !row.template_enabled || row.kind !== 'agent') throw new DomainError('work_role_unavailable', 409);
     // Work item roles need a connector that can submit structured turn results (0.4 or later).
-    if (!(Array.isArray(row.runner_features) && row.runner_features.includes('dispatch'))) throw new DomainError('work_connector_update_required', 409);
+    // A planner proposes items (0.4.1 or later).
+    if (!ROLE_FEATURES[role].every(f => Array.isArray(row.runner_features) && row.runner_features.includes(f))) throw new DomainError('work_connector_update_required', 409);
     return row;
   }
 
@@ -113,8 +120,7 @@ export class WorkStore {
   async createIn(c: PoolClient, room: Row, input: WorkItemInput) {
     const roomId = String(room.id);
     await this.validate(c, room, input);
-    if (input.messageIds.length && (await c.query('SELECT id FROM messages WHERE room_id=$1 AND id=ANY($2::uuid[])', [roomId, input.messageIds])).rowCount !== input.messageIds.length) throw new DomainError('work_reference_unavailable', 409);
-    if (input.attachmentIds.length && (await c.query("SELECT id FROM attachments WHERE owner_id=$1 AND room_id=$2 AND message_id IS NOT NULL AND state='ready' AND id=ANY($3::uuid[])", [this.store.ownerId, roomId, input.attachmentIds])).rowCount !== input.attachmentIds.length) throw new DomainError('work_reference_unavailable', 409);
+    await this.references(c, roomId, input.messageIds, input.attachmentIds);
     const limits = WorkLimits.parse(input.limits);
     const playbook = PLAYBOOKS[input.playbook];
     // The brief is posted once; every turn reads it from the room and from its instructions.
@@ -128,6 +134,29 @@ export class WorkStore {
       : {stage: input.planFirst ? 'plan' : 'make', role: 'maker', participantId: input.makerId!, round: 1, carry: ''};
     await this.start(c, room, row, first);
     return row;
+  }
+
+  /**
+   * Creates and starts the work item that runs a plan's planning turns (P1). Its brief is the goal;
+   * its role holder is the planner. Caller holds the room lock.
+   */
+  async createPlanning(c: PoolClient, room: Row, input: {title: string; brief: string; plannerId: string; messageIds: string[]; attachmentIds: string[]; carry: string}) {
+    const roomId = String(room.id);
+    await this.participant(c, roomId, input.plannerId, 'planner');
+    await this.references(c, roomId, input.messageIds, input.attachmentIds);
+    const playbook = PLAYBOOKS.plan;
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, input.brief].join('\n\n'));
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round)
+      VALUES ($1,$2,$3,$4,'[]','plan',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(playbook), input.plannerId,
+      JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds}), JSON.stringify(WorkLimits.parse({}))])).rows[0]!;
+    await this.event(c, row, 'created', {playbook: 'plan', version: playbook.version});
+    await this.start(c, room, row, {stage: 'planning', role: 'planner', participantId: input.plannerId, round: 1, carry: input.carry});
+    return row;
+  }
+  /** Checks that referenced messages and files belong to the room. */
+  private async references(c: PoolClient, roomId: string, messageIds: string[], attachmentIds: string[]) {
+    if (messageIds.length && (await c.query('SELECT id FROM messages WHERE room_id=$1 AND id=ANY($2::uuid[])', [roomId, messageIds])).rowCount !== messageIds.length) throw new DomainError('work_reference_unavailable', 409);
+    if (attachmentIds.length && (await c.query("SELECT id FROM attachments WHERE owner_id=$1 AND room_id=$2 AND message_id IS NOT NULL AND state='ready' AND id=ANY($3::uuid[])", [this.store.ownerId, roomId, attachmentIds])).rowCount !== attachmentIds.length) throw new DomainError('work_reference_unavailable', 409);
   }
 
   /** Starts a turn, or parks the item when paused or out of allowance. Caller holds the room lock. */
@@ -246,14 +275,21 @@ export class WorkStore {
       WHERE a.chain_id=$1 AND i.owner_id=$2`, [chainId, this.store.ownerId])).rows[0];
     if (!turn) return undefined;
     const notes = (await db.query<{note: string}>("SELECT detail->>'note' AS note FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 20", [turn.work_item_id])).rows.map(r => r.note.slice(0, 4000)).reverse();
+    const planning = features.includes('work-planning');
     const previous = (await db.query<Row>("SELECT stage,role,round,result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL AND id<>$2 ORDER BY created_at DESC LIMIT 24", [turn.work_item_id, turn.id])).rows.reverse()
+      // An older connector's strict schema does not know proposals and splits.
+      .filter(r => planning || !(PLANNING_RESULTS as readonly string[]).includes((r.result as TurnResultInput).type))
       // Briefings are for the owner, in the owner's language; agents receive results without them.
       // This also keeps the context valid for older connectors, whose result schema has no briefing.
       .map(r => ({stage: r.stage, role: r.role, round: r.round, result: withoutBriefing(r.result as TurnResultInput)}));
     const language = String(turn.briefing_language ?? turn.room_briefing_language ?? 'en');
+    // A maker of a plan item may propose a split, through a connector that knows splits (P1).
+    const splits = planning && turn.stage === 'make' && await this.plans.planOf(db as unknown as PoolClient, turn.work_item_id);
+    const plan = planning && (turn.stage === 'planning' || splits) ? await this.plans.planningContext(db as unknown as PoolClient, String(turn.work_item_id), turn.stage === 'planning' ? 'planning' : 'split') : undefined;
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
-      allowedResults: STAGE_RESULTS[turn.stage as Stage], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: turn.carry,
-      ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {})});
+      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: turn.carry,
+      ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
+      ...(plan ? {planning: plan} : {})});
   }
   /** Records a turn result from the run event stream. One result per turn; a replay of the same result is accepted. */
   async recordResult(c: PoolClient, run: Row, result: TurnResultInput) {
@@ -261,8 +297,15 @@ export class WorkStore {
       WHERE a.chain_id=$1 AND i.owner_id=$2 FOR UPDATE OF w`, [run.chain_id, this.store.ownerId])).rows[0];
     if (!turn) throw new DomainError('not_a_work_turn', 409);
     if (turn.state !== 'open' || turn.participant_id !== run.participant_id) throw new DomainError('work_turn_closed', 409);
-    if (!STAGE_RESULTS[turn.stage as Stage].includes(result.type)) throw new DomainError('result_not_allowed_for_stage', 409, {allowed: STAGE_RESULTS[turn.stage as Stage]});
+    const features = (run.runner_features as string[] | null) ?? [];
+    // A split replaces a plan item, so only a maker of a plan item may propose one, through a connector that knows splits.
+    const split = result.type === 'split' && turn.stage === 'make' && features.includes('work-planning') && Boolean(await this.plans.planOf(c, turn.work_item_id));
+    if (!STAGE_RESULTS[turn.stage as Stage].includes(result.type) && !split) throw new DomainError('result_not_allowed_for_stage', 409, {allowed: STAGE_RESULTS[turn.stage as Stage]});
     const parsed = TurnResult.parse(result);
+    if (parsed.type === 'proposal' || parsed.type === 'split') {
+      if (!parsed.briefing || !features.includes('work-planning')) throw new DomainError(parsed.briefing ? 'result_not_allowed_for_stage' : 'briefing_required', 409);
+      await this.plans.checkProposal(c, String(turn.work_item_id), parsed);
+    }
     // A connector that can send briefings must send one with every result that can stop for the owner (P6).
     // The error reaches the agent within its turn, so it can add the briefing and submit again.
     if (!parsed.briefing && briefingRequired(turn.stage as Stage, parsed.type) && (run.runner_features as string[] | null)?.includes('owner-briefing'))
@@ -337,6 +380,17 @@ export class WorkStore {
       await this.announce(c, item, 'done', briefing);
       return;
     }
+    if (result.type === 'proposal') {
+      await this.plans.applyProposal(c, item, result);
+      await this.wait(c, item, {kind: 'review_proposal', detail: 'Review the proposed items in the work plan: edit, select and start them, or ask the planner to revise the list with a note. Accept to end planning.'},
+        {stage: 'planning', role: 'planner', participantId: String(item.maker_id), round: round + 1, carry: ''}, await this.resultBriefing(c, item, turn, result, 'plan'));
+      return;
+    }
+    if (result.type === 'split') {
+      await this.wait(c, item, {kind: 'approve_split', detail: [`The maker proposes to split this item into ${result.items.length}: ${result.reason}`, ...result.items.map((i, n) => `${n + 1}. ${i.title}`), 'Accept to replace this item with them in the plan, or send it back with a note to continue the item as it is.'].join('\n').slice(0, 4000)},
+        {stage: 'make', role: 'maker', participantId: String(item.maker_id), round, carry: ''}, await this.resultBriefing(c, item, turn, result, 'plan'));
+      return;
+    }
     if (result.type === 'plan') { await this.wait(c, item, {kind: 'approve_plan', detail: 'Approve the plan, or send it back with a note.'}, {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: 1, carry: `Approved plan:\n${result.plan}`.slice(0, 3000)}, await this.resultBriefing(c, item, turn, result, 'plan')); return; }
     if (result.type === 'ready_for_review') {
       const reviewer = (item.reviewer_ids as string[])[0]!;
@@ -369,7 +423,11 @@ export class WorkStore {
 
   /** Owner decisions at a gate or while the item waits for them. */
   async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string) {
-    return this.locked(id, async (c, room, item) => {
+    return this.locked(id, (c, room, item) => this.decideIn(c, room, item, decision, note));
+  }
+  /** An owner decision. Caller holds the room lock and the item row. */
+  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string) {
+    {
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
       const pending = item.pending as Pending | null;
       if (note) await this.postNote(c, item, note);
@@ -393,10 +451,20 @@ export class WorkStore {
         else await this.start(c, room, item, {stage: 'plan', role: 'maker', participantId: String(item.maker_id), round: 1, carry});
         return;
       }
+      if (pending.kind === 'approve_split' && decision === 'accept') {
+        // The split items take this item's place in the plan; it ends without holding its dependants.
+        const turn = (await c.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND state='done' ORDER BY created_at DESC LIMIT 1", [item.id])).rows[0];
+        const result = TurnResult.parse(turn?.result);
+        if (result.type !== 'split') throw new DomainError('work_decision_not_allowed', 409);
+        const added = await this.plans.applySplit(c, item, result);
+        await this.event(c, item, 'split', {items: added});
+        await this.set(c, item, {state: 'stopped', stage: null, pending: null, next_turn: null});
+        return;
+      }
       if (decision === 'accept') { await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null}); return; }
       if (!next) throw new DomainError('work_decision_not_allowed', 409);
       await this.start(c, room, item, {...next, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
-    });
+    }
   }
   private async stop(c: PoolClient, room: Row, item: Row, note: string) {
     if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
@@ -455,23 +523,26 @@ export class WorkStore {
   async reassign(id: string, role: Role, participantId: string, previousId?: string) {
     return this.locked(id, async (c, room, item) => {
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
-      await this.participant(c, String(item.room_id), participantId);
+      await this.participant(c, String(item.room_id), participantId, role);
       const reviewers = item.reviewer_ids as string[];
-      if (role === 'maker') {
-        if (item.playbook !== 'make_and_review' || reviewers.includes(participantId)) throw new DomainError('work_role_conflict', 409);
+      // The planner of a planning item is held like a maker.
+      if (role === 'planner' && item.playbook !== 'plan' || role === 'maker' && item.playbook !== 'make_and_review') throw new DomainError('work_role_conflict', 409);
+      if (role === 'maker' || role === 'planner') {
+        if (reviewers.includes(participantId)) throw new DomainError('work_role_conflict', 409);
         await c.query('UPDATE work_items SET maker_id=$2 WHERE id=$1', [item.id, participantId]);
       } else {
         const replaced = previousId ?? reviewers[0]!;
         if (!reviewers.includes(replaced) || item.maker_id === participantId || reviewers.includes(participantId)) throw new DomainError('work_role_conflict', 409);
         await c.query('UPDATE work_items SET reviewer_ids=$2 WHERE id=$1', [item.id, JSON.stringify(reviewers.map(r => r === replaced ? participantId : r))]);
       }
+      if (role === 'planner') await c.query('UPDATE work_plans SET planner_id=$2 WHERE planning_item_id=$1', [item.id, participantId]);
       await this.event(c, item, 'reassigned', {role, participantId});
       // A waiting next turn goes to the new holder.
       const next = item.next_turn as NextTurn | null;
-      if (next && next.role === role && (role === 'maker' || next.participantId === (previousId ?? reviewers[0]))) await this.set(c, item, {next_turn: {...next, participantId}});
+      if (next && next.role === role && (role !== 'reviewer' || next.participantId === (previousId ?? reviewers[0]))) await this.set(c, item, {next_turn: {...next, participantId}});
       // So does a turn handed to the previous holder that has not started.
       const open = (await c.query<Row>("SELECT role,participant_id FROM work_turns WHERE work_item_id=$1 AND state='open'", [item.id])).rows[0];
-      const replaced = role === 'maker' ? String(item.maker_id) : (previousId ?? reviewers[0]);
+      const replaced = role !== 'reviewer' ? String(item.maker_id) : (previousId ?? reviewers[0]);
       if (open?.role === role && String(open.participant_id) === replaced) {
         const again = await this.withdrawUnstarted(c, room, item);
         if (again) await this.start(c, room, await this.item(c, id), {...again, participantId});

@@ -331,9 +331,9 @@ export const workItems = pgTable('work_items', {
   // The latest briefing for the owner (P6): written by an agent, or by the system from what is known.
   briefing: jsonb('briefing'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
 }, t => [index('work_items_room').on(t.roomId), index('work_items_owner_state').on(t.ownerId, t.state),
-  check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review')`),
+  check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review','plan')`),
   check('work_items_state', sql`${t.state} IN ('queued','working','waiting_for_agent','waiting_for_you','ready_for_you','finishing','accepted','stopped','failed')`),
-  check('work_items_stage', sql`${t.stage} IS NULL OR ${t.stage} IN ('plan','make','review','finish')`)]);
+  check('work_items_stage', sql`${t.stage} IS NULL OR ${t.stage} IN ('plan','make','review','finish','planning')`)]);
 export const workTurns = pgTable('work_turns', {
   id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
   taskId: uuid('task_id').notNull().unique().references(() => tasks.id), round: integer('round').notNull(), stage: text('stage').notNull(), role: text('role').notNull(),
@@ -353,13 +353,20 @@ export const workPlans = pgTable('work_plans', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), goal: text('goal').default('').notNull(),
   state: text('state').default('draft').notNull(), pending: text('pending'), briefing: jsonb('briefing'),
+  // P1 planning: the agent that proposes the items, its current planning work item, and the plan document the agents can read.
+  plannerId: uuid('planner_id').references(() => roomParticipants.id), planningItemId: uuid('planning_item_id').references(() => workItems.id),
+  references: jsonb('references').default({}).notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
 }, t => [index('work_plans_room').on(t.roomId), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','stopped')`)]);
 export const workPlanItems = pgTable('work_plan_items', {
   id: uuid('id').defaultRandom().primaryKey(), planId: uuid('plan_id').notNull().references(() => workPlans.id),
   position: integer('position').notNull(), spec: jsonb('spec').notNull(), selected: boolean('selected').default(false).notNull(),
   workItemId: uuid('work_item_id').unique().references(() => workItems.id), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
-}, t => [index('work_plan_items_plan').on(t.planId, t.position)]);
+  // P1: plan items this one waits for (ids), whether it may run beside the one-at-a-time chain, who proposed it,
+  // whether the owner changed it, and whether the owner let its dependants go on without it after it ended unaccepted.
+  dependsOn: jsonb('depends_on').default([]).notNull(), independent: boolean('independent').default(false).notNull(),
+  origin: text('origin').default('owner').notNull(), edited: boolean('edited').default(false).notNull(), waived: boolean('waived').default(false).notNull(),
+}, t => [index('work_plan_items_plan').on(t.planId, t.position), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split')`)]);
 export const workEvents = pgTable('work_events', {
   id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
   type: text('type').notNull(), detail: jsonb('detail').default({}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),

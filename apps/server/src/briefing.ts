@@ -11,7 +11,7 @@ import type { z } from '@hono/zod-openapi';
 export type StoredBriefingValue = z.infer<typeof StoredBriefing>;
 type Parts = z.infer<typeof Briefing>;
 type Lang = 'en' | 'zh';
-type Role = 'maker' | 'reviewer';
+type Role = 'maker' | 'reviewer' | 'planner';
 
 /** Why the system made a briefing, with the facts it is built from. */
 export type SystemStop =
@@ -22,7 +22,11 @@ export type SystemStop =
   | {reason: 'legacy_connector'; result: 'plan' | 'question' | 'blocked' | 'approve' | 'reviews_in' | 'finished' | 'repeated_finding'}
   | {reason: 'plan_item_ended'; item: string; state: 'stopped' | 'failed'}
   | {reason: 'plan_item_cannot_start'; item: string; number: number; code: string}
-  | {reason: 'plan_paused'};
+  | {reason: 'plan_paused'}
+  /** Nothing can start: items ended without being accepted, and the items that depend on them wait. */
+  | {reason: 'plan_blocked'; ended: {title: string; state: string}[]; blocked: string[]}
+  /** Where a plan stands, when nothing else waits for the owner. */
+  | {reason: 'plan_status'; state: string; accepted: string[]; running: string[]; blocked: string[]; next: string[]; left: number};
 
 /** Built-in text for a language tag; see builtInBriefingLanguage. */
 export const builtInLanguage = builtInBriefingLanguage;
@@ -41,7 +45,7 @@ export function failureKind(code: string): Failure {
 }
 
 const EN = {
-  role: (r: Role) => r === 'maker' ? 'the maker' : 'the reviewer',
+  role: (r: Role) => r === 'maker' ? 'the maker' : r === 'planner' ? 'the planner' : 'the reviewer',
   limit: {rounds: 'round limit', turns: 'turn limit', time: 'execution time allowance', cost: 'cost allowance'},
   failure: {
     no_result: 'The agent ended its turn without a complete result. A result that stops for you needs a briefing, so a result without one is not accepted.',
@@ -118,11 +122,25 @@ function en(stop: SystemStop, title: string): Parts {
       decision: 'Resume the plan when you want the next item to start, or stop it.',
       next: 'When you resume, the next selected item starts after the current one is accepted.',
     };
+    case 'plan_blocked': return {
+      done: `${list(stop.ended.map(e => `"${e.title}" ended as ${e.state}`), 'en')}, so the items that depend on ${stop.ended.length === 1 ? 'it' : 'them'} cannot start. Nothing else can run now, so the plan paused.`,
+      problems: `Waiting: ${list(stop.blocked.map(t => `"${t}"`), 'en')}. The ended work was not accepted.`,
+      decision: 'Resume to let the waiting items go on without the ended work, change their dependencies first, or stop the plan.',
+      next: 'If you resume, the waiting items start in order. If you stop, nothing else starts.',
+    };
+    case 'plan_status': return {
+      done: stop.accepted.length ? `Accepted: ${list(stop.accepted.map(t => `"${t}"`), 'en')}.` : 'No item has been accepted yet.',
+      problems: stop.blocked.length ? `Blocked: ${list(stop.blocked.map(t => `"${t}"`), 'en')}. They wait for an item that ended without being accepted.` : 'Nothing is blocked.',
+      decision: stop.blocked.length ? 'Decide whether the blocked items should go on without the ended work (resume), with other dependencies, or not at all.'
+        : stop.left ? `${stop.left} proposed item${stop.left === 1 ? ' is' : 's are'} not selected. Select ${stop.left === 1 ? 'it' : 'them'} to run ${stop.left === 1 ? 'it' : 'them'}.` : 'Nothing right now.',
+      next: stop.running.length ? `Running: ${list(stop.running.map(t => `"${t}"`), 'en')}.${stop.next.length ? ` Then: ${list(stop.next.map(t => `"${t}"`), 'en')}.` : ''}`
+        : stop.next.length ? `Next: ${list(stop.next.map(t => `"${t}"`), 'en')}.` : stop.state === 'done' ? 'All selected items have ended.' : 'Nothing is scheduled.',
+    };
   }
 }
 
 const ZH = {
-  role: (r: Role) => r === 'maker' ? '执行者' : '评审者',
+  role: (r: Role) => r === 'maker' ? '执行者' : r === 'planner' ? '规划者' : '评审者',
   limit: {rounds: '轮数上限', turns: '回合上限', time: '执行时间额度', cost: '费用额度'},
   failure: {
     no_result: '代理结束了这一回合，但没有提交完整的结果。停下来等你的结果必须附带简报，没有简报的结果不会被接受。',
@@ -199,7 +217,27 @@ function zh(stop: SystemStop, title: string): Parts {
       decision: '想让下一项开始时，恢复计划；或者停止计划。',
       next: '恢复后，当前项目被验收时，下一个已选的项目就会开始。',
     };
+    case 'plan_blocked': return {
+      done: `${list(stop.ended.map(e => `"${e.title}" ${e.state === 'failed' ? '失败了' : '已被停止'}`), 'zh')}，依赖它的项目无法开始。现在没有别的项目可以运行，所以计划暂停了。`,
+      problems: `正在等待的项目：${list(stop.blocked.map(t => `"${t}"`), 'zh')}。结束的那一项没有被验收。`,
+      decision: '恢复计划，让等待的项目不依赖它继续；或者先修改它们的依赖；或者停止计划。',
+      next: '恢复后，等待的项目会按顺序开始；停止后，不会再开始任何项目。',
+    };
+    case 'plan_status': return {
+      done: stop.accepted.length ? `已验收：${list(stop.accepted.map(t => `"${t}"`), 'zh')}。` : '还没有项目被验收。',
+      problems: stop.blocked.length ? `受阻：${list(stop.blocked.map(t => `"${t}"`), 'zh')}。它们依赖的项目没有被验收就结束了。` : '没有受阻的项目。',
+      decision: stop.blocked.length ? '请决定受阻的项目是否不依赖结束的那一项继续（恢复计划）、改用别的依赖，还是不做了。'
+        : stop.left ? `还有 ${stop.left} 个提议的项目没有选中，选中后才会运行。` : '现在不需要你做什么。',
+      next: stop.running.length ? `正在进行：${list(stop.running.map(t => `"${t}"`), 'zh')}。${stop.next.length ? `之后：${list(stop.next.map(t => `"${t}"`), 'zh')}。` : ''}`
+        : stop.next.length ? `下一步：${list(stop.next.map(t => `"${t}"`), 'zh')}。` : stop.state === 'done' ? '所有已选的项目都已结束。' : '目前没有安排。',
+    };
   }
+}
+
+/** A short list in words: at most five names, then how many more. */
+function list(names: string[], lang: Lang): string {
+  const shown = names.slice(0, 5), more = names.length - shown.length;
+  return lang === 'zh' ? shown.join('、') + (more ? ` 等另外 ${more} 项` : '') : shown.join(', ') + (more ? ` and ${more} more` : '');
 }
 
 /** A briefing built by the system from what is known, in the room's briefing language where Synauta has text for it. */

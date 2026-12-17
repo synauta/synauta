@@ -95,10 +95,12 @@ it('pauses for the owner when an item is stopped, and resumes with the next item
   const paused = await store.work.plans.get(plan.id);
   expect(paused).toMatchObject({state: 'paused'});
   expect(paused.pending).toContain('ended as stopped');
-  expect(paused.items[1]!.status).toBe('selected');
+  // The next item waits for the stopped one (the one-at-a-time order).
+  expect(paused.items[1]).toMatchObject({status: 'blocked', blockedBy: '"Choose a venue" ended as stopped'});
   const resumed = await store.work.plans.control(plan.id, 'resume');
   expect(resumed).toMatchObject({state: 'running', pending: null});
   expect(resumed.items[1]!.status).toBe('queued');
+  expect(resumed.items[0]!.waived).toBe(true);
   expect(await claim(a.executionTarget)).not.toBeNull();
 });
 

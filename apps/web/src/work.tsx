@@ -15,8 +15,9 @@ const STATE: Record<WorkItem['state'], string> = {
 const PENDING: Record<string, string> = {
   approve_plan: 'Approve plan', ready: 'Ready for you', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
+  review_proposal: 'Proposed items to review', approve_split: 'Split to approve',
 };
-const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review'} as const;
+const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review', plan: 'Planning'} as const;
 /** The server's work item limits when an item leaves them out (WORK_LIMIT_DEFAULTS). */
 const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600} as const;
 const waits = (item: WorkItem) => item.state === 'waiting_for_you' || item.state === 'ready_for_you';
@@ -107,16 +108,17 @@ export function WorkInbox({openWork, openRoom}: {openWork: (id: string) => void;
     {plans.length > 0 && <section className="inbox-section"><h2>Work plans</h2>{plans.map(plan => <PlanInboxItem key={plan.id} plan={plan} {...openRoom ? {openRoom} : {}}/>)}</section>}
   </>;
 }
-/** A paused work plan in the Inbox: its briefing first, then why it paused. */
+/** A work plan that needs the owner, in the Inbox: its briefing first, then why it waits. */
 export function PlanInboxItem({plan, openRoom}: {plan: WorkPlan; openRoom?: (id: string) => void}) {
-  return <div className="inbox-item"><div><strong>{plan.title}</strong> <span className="work-state paused">{PLAN_STATE[plan.state]}</span>
+  return <div className="inbox-item"><div><strong>{plan.title}</strong> <span className="work-state paused">{planNeeds(plan)}</span>
     {plan.briefing && <BriefingCard briefing={plan.briefing}/>}
     {plan.pending && (plan.briefing ? <TechnicalDetail><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}
-    <small className="muted">Paused since {ago(plan.updatedAt)}</small></div>{openRoom && <button onClick={() => openRoom(plan.roomId)}>Open room</button>}</div>;
+    <small className="muted">{plan.state === 'paused' ? 'Paused' : 'Updated'} {ago(plan.updatedAt)}</small></div>{openRoom && <button onClick={() => openRoom(plan.roomId)}>Open room</button>}</div>;
 }
 export async function workWaitingCount() {
   const [items, plans] = await Promise.all([api<WorkItem[]>('/v1/work').catch(() => []), api<WorkPlan[]>('/v1/plans/waiting').catch(() => [])]);
-  return items.filter(waits).length + plans.length;
+  // A planning item that waits is counted once, with its plan.
+  return items.filter(i => waits(i) && i.playbook !== 'plan').length + plans.length;
 }
 
 function NewWork({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
@@ -171,7 +173,15 @@ function ItemForm({participants, initial, cancel, submit, submitLabel, busyLabel
 }
 
 const PLAN_STATE: Record<WorkPlan['state'], string> = {draft: 'Not started', running: 'Running', paused: 'Paused', done: 'Done', stopped: 'Stopped'};
-const ITEM_STATUS = (status: WorkPlan['items'][number]['status']) => status === 'proposed' ? 'Proposed' : status === 'selected' ? 'Selected, waiting its turn' : STATE[status];
+const ITEM_STATUS = (status: WorkPlan['items'][number]['status']) => status === 'proposed' ? 'Proposed' : status === 'selected' ? 'Selected, waiting its turn' : status === 'blocked' ? 'Blocked' : STATE[status];
+/** Why a plan is in the Inbox. */
+export function planNeeds(plan: WorkPlan) {
+  return plan.state === 'paused' ? 'Paused' : plan.items.some(i => i.status === 'blocked') ? 'Items blocked' : plan.planningItemId && plan.state === 'draft' ? 'Proposal to review' : PLAN_STATE[plan.state];
+}
+/** Turns, time and cost across a plan's work items. */
+export function planTotals(plan: WorkPlan) {
+  return `${plan.totals.turns} turn${plan.totals.turns === 1 ? '' : 's'}, ${minutes(plan.totals.seconds)}${plan.totals.costUsd ? `, $${plan.totals.costUsd.toFixed(2)}` : ''}`;
+}
 
 /** A room's work plans: proposed items the owner selects; selected items run one after another. */
 function RoomPlans({room, participants, openItem}: {room: Room; participants: RoomParticipant[]; openItem: (id: string) => void}) {
@@ -179,7 +189,7 @@ function RoomPlans({room, participants, openItem}: {room: Room; participants: Ro
   const [view, setView] = useState<'list' | 'new' | string>('list');
   const load = useCallback(async () => setPlans(await api<WorkPlan[]>(`/v1/rooms/${room.id}/plans`)), [room.id]);
   useEffect(() => { void load().catch(() => setPlans([])); const t = setInterval(() => void load().catch(() => {}), 5000); return () => clearInterval(t); }, [load]);
-  if (view === 'new') return <NewPlan room={room} cancel={() => setView('list')} created={id => { void load(); setView(id); }}/>;
+  if (view === 'new') return <NewPlan room={room} participants={participants} cancel={() => setView('list')} created={id => { void load(); setView(id); }}/>;
   if (view !== 'list') return <PlanDetail id={view} participants={participants} back={() => { void load(); setView('list'); }} openItem={openItem}/>;
   return <>
     <div className="work-panel-head"><p className="muted">A goal with proposed work items. You choose which to run; selected items run one after another, each starting when you accept the one before.</p>
@@ -192,12 +202,17 @@ function RoomPlans({room, participants, openItem}: {room: Room; participants: Ro
   </>;
 }
 
-function NewPlan({room, cancel, created}: {room: Room; cancel: () => void; created: (id: string) => void}) {
-  const [title, setTitle] = useState(''), [goal, setGoal] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  return <form className="settings-form work-form" onSubmit={e => { e.preventDefault(); setBusy(true); setError(''); void api<WorkPlan>(`/v1/rooms/${room.id}/plans`, 'POST', {title, goal}).then(p => created(p.id), x => setError(errorText(x))).finally(() => setBusy(false)); }}>
+function NewPlan({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
+  const [title, setTitle] = useState(''), [goal, setGoal] = useState(''), [planner, setPlanner] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const agents = participants.filter(p => p.enabled);
+  return <form className="settings-form work-form" onSubmit={e => { e.preventDefault(); setBusy(true); setError(''); void api<WorkPlan>(`/v1/rooms/${room.id}/plans`, 'POST', {title, goal, ...planner ? {planner: {participantId: planner}} : {}}).then(p => created(p.id), x => setError(errorText(x))).finally(() => setBusy(false)); }}>
     <label>Title<input value={title} onChange={e => setTitle(e.target.value)} maxLength={200} required placeholder="What this plan achieves"/></label>
-    <label>Goal<textarea value={goal} onChange={e => setGoal(e.target.value)} maxLength={20000} rows={6} placeholder="The goal in your words, or where the plan document is"/></label>
-    <p className="muted">Add work items to the plan next. Nothing starts until you select items and start them.</p>
+    <label>Goal or plan document<textarea value={goal} onChange={e => setGoal(e.target.value)} maxLength={20000} rows={8} required={Boolean(planner)} placeholder="The goal in your words, or paste the plan document"/></label>
+    <label>Load a plan document from a text file<input type="file" accept=".md,.txt,text/plain,text/markdown" onChange={e => { const file = e.target.files?.[0]; if (file) void file.text().then(text => setGoal(text.slice(0, 20000))); }}/></label>
+    <label>Planner<select value={planner} onChange={e => setPlanner(e.target.value)}>
+      <option value="">No planner: I add the items myself</option>
+      {agents.map(p => <option key={p.id} value={p.id}>{p.displayName} (@{p.handle})</option>)}</select></label>
+    <p className="muted">{planner ? 'The planner reads the goal and proposes the work items, with a briefing for you. You then edit, select and start them, or ask for a revision. Planning is a turn with the same limits as other work.' : 'Add work items to the plan next.'} Nothing starts until you select items and start them.</p>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="form-actions"><button type="button" onClick={cancel}>Cancel</button><button className="primary" disabled={busy}>Create plan</button></div>
   </form>;
@@ -207,7 +222,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
   const [plan, setPlan] = useState<WorkPlan | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<'new' | string | null>(null), [open, setOpen] = useState<string | null>(null);
-  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [revision, setRevision] = useState('');
   const load = useCallback(async () => setPlan(await api<WorkPlan>(`/v1/plans/${id}`)), [id]);
   useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load]);
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
@@ -223,12 +238,17 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
   return <div className="work-detail">
     <div className="work-detail-head"><button className="text-button" onClick={back}>← Plans</button></div>
     <h2>{plan.title}</h2>
-    <p className="muted">{PLAN_STATE[plan.state]} · {plan.items.filter(i => i.status === 'accepted').length} of {plan.items.filter(i => i.selected).length} selected items accepted · {plan.items.length} in total</p>
+    <p className="muted">{PLAN_STATE[plan.state]} · {plan.items.filter(i => i.status === 'accepted').length} of {plan.items.filter(i => i.selected).length} selected items accepted · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
     {plan.goal && <details className="work-brief"><summary>Goal</summary><p className="pre">{plan.goal}</p></details>}
-    {(plan.pending || plan.briefing) && <div className="work-gate"><strong>{plan.state === 'paused' ? 'Waiting for you' : 'An item is waiting for you'}</strong>
+    {(plan.pending || plan.briefing) && <div className="work-gate"><strong>{plan.state === 'paused' ? 'Waiting for you' : plan.briefing?.reason === 'plan_status' ? 'Where the plan stands' : plan.state === 'draft' && plan.planningItemId ? 'Proposed items' : 'An item is waiting for you'}</strong>
       {plan.briefing && <BriefingCard briefing={plan.briefing} name={name}/>}
       {plan.pending && (plan.briefing ? <TechnicalDetail open><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}</div>}
     {error && <p className="error" role="alert">{error}</p>}
+    {plan.plannerId && editable && <form className="work-note" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision})).then(() => setRevision('')); }}>
+      <textarea value={revision} onChange={e => setRevision(e.target.value)} rows={2} maxLength={6000} placeholder="What the planner should change. Items you edited, selected or started are kept."/>
+      <button disabled={busy || !revision.trim()}>Ask for a revision</button>
+      {plan.planningItemId && <button type="button" className="text-button" onClick={() => openItem(plan.planningItemId!)}>Open planning</button>}
+    </form>}
     <div className="work-actions">
       {editable && <button className="primary" disabled={busy || !startable.length} onClick={() => void act(async () => { await api(`/v1/plans/${id}/start`, 'POST', {itemIds: startable.map(i => i.id)}); setChecked(new Set()); })}>Start selected{startable.length ? ` (${startable.length})` : ''}</button>}
       {editable && <button disabled={busy} onClick={() => setEditing('new')}>Add item</button>}
@@ -242,11 +262,13 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
         <button className="text-button plan-item-title" onClick={() => setOpen(open === i.id ? null : i.id)}><strong>{i.position}. {i.spec.title}</strong></button>
         <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span>
       </div>
-      <small className="muted">{i.spec.playbook === 'review' ? 'Review' : `Maker ${name(i.spec.makerId)}`} · Reviewer {i.spec.reviewerIds.map(name).join(', ')}{i.spec.planFirst ? ' · plan first' : ''}</small>
+      <small className="muted">{i.spec.playbook === 'review' ? 'Review' : `Maker ${name(i.spec.makerId)}`} · Reviewer {i.spec.reviewerIds.map(name).join(', ')}{i.spec.planFirst ? ' · plan first' : ''}{dependencies(plan, i)}{i.independent ? ' · runs independently' : ''}{i.origin === 'planner' ? ' · proposed by the planner' : i.origin === 'split' ? ' · from a split' : ''}{i.waived ? ' · others go on without it' : ''}</small>
+      {i.blockedBy && <small className="muted plan-item-blocked">Waiting: {i.blockedBy}</small>}
       {open === i.id && <div className="plan-item-body"><p className="pre">{i.spec.brief}</p>
         {i.spec.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{i.spec.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
         {i.spec.finishInstruction && <p><strong>Finish instruction:</strong> {i.spec.finishInstruction}</p>}
         <p className="muted">Limits: {i.spec.limits.rounds ?? WORK_LIMIT_DEFAULTS.rounds} rounds, {i.spec.limits.turns ?? WORK_LIMIT_DEFAULTS.turns} turns, {minutes(i.spec.limits.seconds ?? WORK_LIMIT_DEFAULTS.seconds)}</p>
+        {!i.workItemId && editable && <DependencyFields plan={plan} item={i} busy={busy} save={change => act(() => api(`/v1/plans/${id}/items/${i.id}`, 'PATCH', change))}/>}
         <div className="form-actions">
           {i.workItemId && <button onClick={() => openItem(i.workItemId!)}>Open work item</button>}
           {!i.workItemId && editable && <button disabled={busy} onClick={() => setEditing(i.id)}>Edit</button>}
@@ -258,6 +280,28 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
   </div>;
 }
 
+type PlanItem = WorkPlan['items'][number];
+/** "Depends on 1, 3": the plan positions of an item's dependencies. */
+export function dependencies(plan: WorkPlan, item: PlanItem) {
+  const positions = item.dependsOn.map(d => plan.items.find(i => i.id === d)?.position).filter((n): n is number => n !== undefined).sort((a, b) => a - b);
+  return positions.length ? ` · depends on ${positions.join(', ')}` : '';
+}
+/** Which items must be accepted first, and whether the item may run beside the one-at-a-time order. */
+function DependencyFields({plan, item, busy, save}: {plan: WorkPlan; item: PlanItem; busy: boolean; save: (change: {dependsOn?: string[]; independent?: boolean}) => Promise<void>}) {
+  const [deps, setDeps] = useState<string[]>(item.dependsOn);
+  const others = plan.items.filter(i => i.id !== item.id);
+  return <fieldset className="plan-dependencies"><legend>Depends on</legend>
+    {others.length === 0 ? <p className="muted">No other items.</p> : others.map(o => <label key={o.id} className="check"><input type="checkbox" checked={deps.includes(o.id)} onChange={e => setDeps(e.target.checked ? [...deps, o.id] : deps.filter(d => d !== o.id))}/> {o.position}. {o.spec.title}</label>)}
+    <label className="check"><input type="checkbox" checked={item.independent} disabled={busy} onChange={e => void save({independent: e.target.checked})}/> Can run independently: start as soon as its dependencies are accepted, without waiting for the item before it</label>
+    <button type="button" disabled={busy || JSON.stringify([...deps].sort()) === JSON.stringify([...item.dependsOn].sort())} onClick={() => void save({dependsOn: deps})}>Save dependencies</button>
+  </fieldset>;
+}
+
+/** Items proposed by a planner or a split, as technical detail. */
+function ProposedList({items}: {items: Extract<TurnResultInput, {type: 'proposal'}>['items']}) {
+  return <ol>{items.map(i => <li key={i.key}><strong>{i.title}</strong> <small className="muted">{i.maker ? `@${i.maker} makes` : 'review'}, {i.reviewers.map(r => `@${r}`).join(', ')} review{i.planFirst ? ', plan first' : ''}{i.dependsOn.length ? `, after ${i.dependsOn.join(', ')}` : ''}{i.independent ? ', independent' : ''}</small><p className="pre">{i.brief}</p></li>)}</ol>;
+}
+
 function ResultView({result}: {result: TurnResultInput}) {
   switch (result.type) {
     case 'plan': return <div className="work-result"><strong>Plan</strong><p className="pre">{result.plan}</p></div>;
@@ -266,6 +310,8 @@ function ResultView({result}: {result: TurnResultInput}) {
       {result.findings.length > 0 && <ul className="findings">{result.findings.map((f, i) => <li key={i}><span className={`severity ${f.severity}`}>{f.severity}</span>{f.location && <code>{f.location}</code>} {f.description}{f.repeated && <em> (repeated)</em>}</li>)}</ul>}<Outputs outputs={result.outputs}/></div>;
     case 'blocked': return <div className="work-result"><strong>Blocked</strong><p className="pre">{result.reason}</p><p className="muted pre">Needed: {result.needed}</p></div>;
     case 'question': return <div className="work-result"><strong>Question</strong><p className="pre">{result.question}</p>{result.options.length > 0 && <ol>{result.options.map(o => <li key={o}>{o}</li>)}</ol>}</div>;
+    case 'proposal': return <div className="work-result"><strong>Proposed items</strong>{result.summary && <p className="pre">{result.summary}</p>}<ProposedList items={result.items}/></div>;
+    case 'split': return <div className="work-result"><strong>Proposed split</strong><p className="pre">{result.reason}</p><ProposedList items={result.items}/></div>;
   }
 }
 function Outputs({outputs}: {outputs: Extract<TurnResultInput, {type: 'ready_for_review'}>['outputs']}) {
@@ -277,7 +323,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
   const [detail, setDetail] = useState<Detail | null>(null);
   const [note, setNote] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [extend, setExtend] = useState<{rounds: number; turns: number; hours: number} | null>(null);
-  const [reassign, setReassign] = useState<{role: 'maker' | 'reviewer'; participantId: string; previousId?: string} | null>(null);
+  const [reassign, setReassign] = useState<{role: 'maker' | 'reviewer' | 'planner'; participantId: string; previousId?: string} | null>(null);
   const load = useCallback(async () => setDetail(await api<Detail>(`/v1/work/${id}`)), [id]);
   useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load]);
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); setNote(''); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
@@ -294,7 +340,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
     <div className="work-detail-head"><button className="text-button" onClick={back}>← Work items</button>{openRoom && <button className="text-button" onClick={openRoom}>Open room</button>}</div>
     <h2>{item.title}</h2>
     <p className="muted">{PLAYBOOK[item.playbook]} · {STATE[item.state]}{item.paused ? ' · paused' : ''}{item.stage ? ` · ${item.stage}, round ${item.round}` : ''}{item.currentParticipantId ? ` · ${name(item.currentParticipantId)}` : ''}</p>
-    <p className="muted">Maker {name(item.makerId) || '—'} · Reviewer{item.reviewerIds.length > 1 ? 's' : ''} {item.reviewerIds.map(name).join(', ')} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{item.used.costUsd ? `, $${item.used.costUsd.toFixed(2)}` : ''}</p>
+    <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : `Maker ${name(item.makerId) || '—'} · Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{item.used.costUsd ? `, $${item.used.costUsd.toFixed(2)}` : ''}</p>
     {error && <p className="error" role="alert">{error}</p>}
     {(pending || item.state === 'ready_for_you') && <div className="work-gate">
       <strong>{pending ? PENDING[pending.kind] : 'Ready for you'}</strong>
@@ -304,6 +350,8 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
         <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>
         <div className="form-actions">
           {pending?.kind === 'approve_plan' ? <><button className="primary" disabled={busy} onClick={() => void decide('accept')}>Approve plan</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>
+            : pending?.kind === 'approve_split' ? <><button className="primary" disabled={busy} onClick={() => void decide('accept')}>Approve split</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>
+            : pending?.kind === 'review_proposal' ? <><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Ask for a revision</button><button className="primary" disabled={busy} onClick={() => void decide('accept')}>End planning</button></>
             : item.state === 'ready_for_you' ? <><button className="primary" disabled={busy} onClick={() => void decide('accept')}>Accept{item.finishInstruction ? ' and finish' : ''}</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>
             : pending?.kind === 'limit' ? <><button className="primary" disabled={busy} onClick={() => setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)})}>Extend…</button><button disabled={busy} onClick={() => void decide('accept')}>Accept as is</button></>
             : <><button className="primary" disabled={busy} onClick={() => void decide('answer')}>{pending?.kind === 'turn_failed' ? 'Run the turn again' : 'Answer and continue'}</button><button disabled={busy} onClick={() => void decide('accept')}>Accept as is</button></>}
@@ -326,8 +374,8 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
     {open && !extend && !reassign && <div className="work-actions">
       <button disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/control`, 'POST', {paused: !item.paused}))}>{item.paused ? 'Resume' : 'Pause'}</button>
       <button disabled={busy} onClick={() => setExtend({rounds: item.limits.rounds, turns: item.limits.turns, hours: item.limits.seconds / 3600})}>Extend</button>
-      {free && item.makerId && <button disabled={busy} onClick={() => { const free = participants.find(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id)); setReassign({role: 'maker', participantId: free?.id ?? ''}); }}>Reassign maker</button>}
-      {free && <button disabled={busy} onClick={() => { const free = participants.find(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id)); setReassign({role: 'reviewer', participantId: free?.id ?? '', previousId: item.reviewerIds[0]!}); }}>Reassign reviewer</button>}
+      {free && item.makerId && <button disabled={busy} onClick={() => { const free = participants.find(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id)); setReassign({role: item.playbook === 'plan' ? 'planner' : 'maker', participantId: free?.id ?? ''}); }}>Reassign {item.playbook === 'plan' ? 'planner' : 'maker'}</button>}
+      {free && item.reviewerIds.length > 0 && <button disabled={busy} onClick={() => { const free = participants.find(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id)); setReassign({role: 'reviewer', participantId: free?.id ?? '', previousId: item.reviewerIds[0]!}); }}>Reassign reviewer</button>}
       {!(pending || item.state === 'ready_for_you') && <button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop</button>}
     </div>}
     {open && !(pending || item.state === 'ready_for_you') && <form className="work-note" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/notes`, 'POST', {note})); }}>

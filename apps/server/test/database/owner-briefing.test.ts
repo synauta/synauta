@@ -153,7 +153,9 @@ it('briefs the owner when a plan pauses, and shows a waiting item\'s briefing in
   const steps = ['Book the park', 'Recruit volunteers', 'Arrange waste collection'].map(t => cleanUp(maker.id, reviewer.id, {title: t}));
   const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', items: steps});
   let view = await store.work.plans.start(plan.id, plan.items.map(i => i.id));
-  expect(view).toMatchObject({state: 'running', briefing: null});
+  // Nothing waits for the owner: the plan briefs where it stands (P1).
+  expect(view).toMatchObject({state: 'running', briefing: {source: 'system', reason: 'plan_status'}});
+  expect(view.briefing!.next).toContain('Running: "Book the park"');
   // Item 1 waits for the owner: the plan shows the item's own briefing.
   await turn((await claim(a.executionTarget))!, {type: 'ready_for_review', summary: 'Park booked.', checks: '', outputs: []});
   await turn((await claim(b.executionTarget))!, {type: 'verdict', verdict: 'approve', summary: 'Booked.', findings: [], outputs: [], briefing: {done: 'The park is booked.', problems: 'None.', decision: 'Accept.', next: 'Volunteers are recruited next.'}});
@@ -165,10 +167,11 @@ it('briefs the owner when a plan pauses, and shows a waiting item\'s briefing in
   expect((await store.work.plans.waiting()).map(p => p.id)).toEqual([plan.id]);
   view = await store.work.plans.control(plan.id, 'resume');
   expect(view.state).toBe('running');
-  // Item 1 is stopped: the plan pauses with a briefing.
+  // Item 1 is stopped: the items after it wait for it, nothing else can run, so the plan pauses with a briefing.
   await store.work.decide(view.items[0]!.workItemId!, 'stop', '');
   view = await store.work.plans.get(plan.id);
-  expect(view).toMatchObject({state: 'paused', briefing: {source: 'system', reason: 'plan_item_ended'}});
+  expect(view).toMatchObject({state: 'paused', briefing: {source: 'system', reason: 'plan_blocked'}});
+  expect(view.briefing!.problems).toContain('"Recruit volunteers"');
   expect(view.briefing!.done).toContain('"Book the park" ended as stopped');
   expect((await messages(room.id)).at(-1)!.body.startsWith('Work plan "Clean-up day" is paused for you. (built by Synauta from what is known)')).toBe(true);
   // Item 2 cannot start: its reviewer was disabled.

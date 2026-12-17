@@ -2,7 +2,7 @@
 // v0.4 Dispatch: work item API. Only the owner creates and steers work items.
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { EntityId, ErrorResponse, IdParam, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanItemUpdate, WorkPlanStart, WorkPlanView, WorkReassign } from '@synauta/contracts';
+import { EntityId, ErrorResponse, IdParam, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanView, WorkReassign } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
 
 const security = [{ownerBearer: []}, {browserSession: []}];
@@ -39,7 +39,7 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => c.json(await plans.create(c.req.valid('param').id, WorkPlanCreate.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/plans', security, request: {params: IdParam}, responses: {...errors, 200: json(z.array(WorkPlanView), 'Work plans of the room')}}),
     async c => { await store.getRoom(c.req.valid('param').id); return c.json(await plans.list(c.req.valid('param').id), 200); });
-  app.openapi(createRoute({method: 'get', path: '/v1/plans/waiting', security, responses: {...errors, 200: json(z.array(WorkPlanView), 'Paused work plans of the workspace, for the Inbox')}}),
+  app.openapi(createRoute({method: 'get', path: '/v1/plans/waiting', security, responses: {...errors, 200: json(z.array(WorkPlanView), 'Work plans that need the owner, for the Inbox: paused, with a proposal to review, or with blocked items')}}),
     async c => c.json(await plans.waiting(), 200));
   app.openapi(createRoute({method: 'get', path: '/v1/plans/{id}', security, request: {params: IdParam}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.get(c.req.valid('param').id), 200));
@@ -51,6 +51,8 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => { const p = c.req.valid('param'); return c.json(await plans.removeItem(p.id, p.itemId), 200); });
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/start', security, request: {params: IdParam, body: body(WorkPlanStart)}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.start(c.req.valid('param').id, WorkPlanStart.parse(await c.req.json()).itemIds), 200));
+  app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/revise', security, request: {params: IdParam, body: body(WorkPlanRevise)}, responses: {...errors, 200: plan()}}),
+    async c => c.json(await plans.revise(c.req.valid('param').id, WorkPlanRevise.parse(await c.req.json()).note), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/control', security, request: {params: IdParam, body: body(WorkPlanControl)}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.control(c.req.valid('param').id, WorkPlanControl.parse(await c.req.json()).action), 200));
 }

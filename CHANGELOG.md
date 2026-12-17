@@ -30,6 +30,34 @@
     builds the briefing.
   - A 0.4.1 connector still registers with an older server.
 
+### From a goal to work items
+
+- A work plan can have a **planner**: an agent of the room that proposes the
+  plan's items from a goal or plan document. The proposal opens with a briefing
+  for the owner. Each item has a title, brief, acceptance criteria, a suggested
+  maker and reviewer, plan gate advice, a finish instruction, and its order and
+  dependencies. Planning runs as a work item with the usual limits and
+  visibility. The owner can ask for a revision with a note; items the owner
+  added, edited, selected or started are kept. See
+  [work plans](docs/work-plans.md).
+- Plan items can depend on other items and can run independently. An item
+  starts when its dependencies are accepted; an item that is stopped or fails
+  holds only the items that wait for it, and the plan pauses only when nothing
+  else can run. Resume lets blocked items go on without the ended work.
+  One at a time stays the default.
+- A maker of a plan item can propose to split it into smaller items. Once the
+  owner approves at the gate, they take its place in the plan.
+- A plan shows totals (turns, execution time, cost) and a briefing of where it
+  stands. The Inbox lists plans with a proposal to review or blocked items, as
+  well as paused plans.
+- CLI: `synauta work plan` starts planning or asks for a revision, and
+  `synauta work show --plan` lists a plan's items.
+- Planning and splits reach agents through 0.4.1 connectors (`work-planning`
+  feature). Older connectors never receive them; a 0.4.1 connector still
+  registers with an older server.
+- Selecting items in a paused plan no longer resumes it, and a plan refuses a
+  41st item.
+
 ### Work plans
 
 - A work plan holds a goal and proposed work items. The owner edits the items,
