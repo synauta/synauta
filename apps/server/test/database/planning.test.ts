@@ -193,3 +193,100 @@ it('does not offer a split outside a plan, or to a connector that cannot split',
   await expect(submit(w, {type: 'split', reason: 'Large.', briefing: briefing('Split.'), items: [item('a', 'Part A'), item('b', 'Part B')]} as never)).rejects.toMatchObject({code: 'result_not_allowed_for_stage'});
   void solo;
 });
+
+// Review round 1 regressions.
+
+it('never reports a plan done while selected items wait for each other in a circle', async () => {
+  const {room, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  const [park, volunteers] = plan.items;
+  // The park depends on the volunteers, but in the default order the volunteers wait for the park.
+  await store.work.plans.updateItem(plan.id, park!.id, {dependsOn: [volunteers!.id]});
+  await expect(store.work.plans.start(plan.id, [park!.id, volunteers!.id])).rejects.toMatchObject({code: 'work_plan_dependency_cycle'});
+  // Selecting them one at a time is refused at the second as well.
+  await store.work.plans.updateItem(plan.id, park!.id, {selected: true});
+  await expect(store.work.plans.updateItem(plan.id, volunteers!.id, {selected: true})).rejects.toMatchObject({code: 'work_plan_dependency_cycle'});
+  const view = await store.work.plans.get(plan.id);
+  expect(view.state).not.toBe('done');
+  expect(view.items.map(i => i.status)).toEqual(['blocked', 'proposed']);
+});
+
+it('pauses instead of finishing when items are left waiting in a circle', async () => {
+  const {room, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  const [park, volunteers] = plan.items;
+  await store.work.plans.updateItem(plan.id, park!.id, {dependsOn: [volunteers!.id]});
+  // Written straight to the database, as an older server could have left it.
+  await pool.query('UPDATE work_plan_items SET selected=true WHERE plan_id=$1', [plan.id]);
+  await pool.query("UPDATE work_plans SET state='paused' WHERE id=$1", [plan.id]);
+  const resumed = await store.work.plans.control(plan.id, 'resume');
+  expect(resumed).toMatchObject({state: 'paused', briefing: {reason: 'plan_blocked'}});
+  expect(resumed.briefing!.done).toContain('in a circle');
+  expect(resumed.items.map(i => i.blockedBy)).toEqual(['it waits in a circle of dependencies and order', 'it waits in a circle of dependencies and order']);
+});
+
+it('keeps a kept item\'s prerequisite through a revision: replaced by the same key, or kept', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, PROPOSAL);
+  let view = await store.work.plans.get(plan.id);
+  const [park, volunteers, tools] = view.items;
+  // The owner makes the volunteers independent, still after the park, and edits the tools (kept).
+  await store.work.plans.updateItem(plan.id, volunteers!.id, {independent: true});
+  await store.work.plans.updateItem(plan.id, tools!.id, {dependsOn: [view.items[3]!.id]});
+  await store.work.plans.revise(plan.id, 'Book the park for 12 April.');
+  const w = (await claim(a.executionTarget))!;
+  expect(w.task?.work?.planning?.items.find(i => i.id === park!.id)).toMatchObject({key: 'park', kept: false});
+  // The new park replaces the old one by key; the waste item is not proposed again, so it stays for the tools.
+  await turn(w, {type: 'proposal', summary: '', briefing: briefing('The park is booked for 12 April.'), items: [item('park', 'Book the park for 12 April')]} as never);
+  view = await store.work.plans.get(plan.id);
+  expect(view.items.map(i => i.spec.title)).toEqual(['Recruit volunteers', 'Borrow tools', 'Arrange waste collection', 'Book the park for 12 April']);
+  const newPark = view.items[3]!;
+  expect(view.items[0]!.dependsOn).toEqual([newPark.id]);
+  expect(view.items[2]!.dependsOn).toEqual([newPark.id]);
+  // Starting the volunteers alone does not run them before the new park.
+  view = await store.work.plans.start(plan.id, [view.items[0]!.id]);
+  expect(view.items[0]!.status).toBe('blocked');
+  expect(view.items[0]!.blockedBy).toBe('"Book the park for 12 April" is not selected');
+});
+
+it('keeps one item at a time across selections made while one runs', async () => {
+  const {room, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  await store.work.plans.start(plan.id, [plan.items[1]!.id]);
+  const view = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  expect(view.items.map(i => i.status)).toEqual(['selected', 'queued']);
+});
+
+it('holds the next item until every part of a split is accepted, and refuses a split that does not fit', async () => {
+  const {room, a, b, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Organise the day', 'Thank the volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  await turn((await claim(a.executionTarget))!, {type: 'split', reason: 'Two separate jobs.', briefing: briefing('Split.'),
+    items: [item('park', 'Book the park', {independent: true}), item('volunteers', 'Recruit volunteers', {independent: true})]} as never);
+  const id = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
+  // The split waits for the owner: the plan is in the Inbox for it.
+  expect((await store.work.plans.waiting()).map(p => [p.id, p.waitingFor])).toEqual([[plan.id, 'split']]);
+  await store.work.decide(id, 'accept', '');
+  let view = await store.work.plans.get(plan.id);
+  expect(view.items.map(i => i.status)).toEqual(['stopped', 'queued', 'queued', 'selected']);
+  expect(view.items[0]!.replacedBy).toEqual([view.items[1]!.id, view.items[2]!.id]);
+  expect(await store.work.plans.waiting()).toEqual([]);
+  // The room runs one turn at a time: both parts are made, then both are reviewed.
+  for (let n = 0; n < 2; n++) await turn((await claim(a.executionTarget))!, {type: 'ready_for_review', summary: 'Done.', checks: '', outputs: []});
+  for (let n = 0; n < 2; n++) await turn((await claim(b.executionTarget))!, {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: [], briefing: briefing('Approved.')});
+  // One part accepted: the thank-you still waits for the other.
+  await store.work.decide(view.items[1]!.workItemId!, 'accept', '');
+  view = await store.work.plans.get(plan.id);
+  expect(view.items[3]!.status).toBe('selected');
+  await store.work.decide(view.items[2]!.workItemId!, 'accept', '');
+  expect((await store.work.plans.get(plan.id)).items[3]!.status).toBe('queued');
+
+  // A 39-item plan has room for one more item, not the two parts of a split.
+  const other = await setup();
+  const full = await store.work.plans.create(other.room.id, {title: 'Big', items: Array.from({length: 39}, (_, n) => spec(other.organiser.id, other.checker.id, `Task ${n + 1}`))});
+  await store.work.plans.start(full.id, [full.items[0]!.id]);
+  const w = (await claim(other.a.executionTarget))!;
+  expect(w.task?.work?.planning?.room).toBe(1);
+  await expect(submit(w, {type: 'split', reason: 'Big.', briefing: briefing('Split.'), items: [item('x', 'Part X'), item('y', 'Part Y')]} as never)).rejects.toMatchObject({code: 'proposal_invalid'});
+});

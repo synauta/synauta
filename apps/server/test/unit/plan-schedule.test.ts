@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, it } from 'vitest';
-import { schedule, type ScheduleItem } from '../../src/plan-schedule.js';
+import { CIRCLE, schedule, scheduleCycle, type ScheduleItem } from '../../src/plan-schedule.js';
 
 const at = (id: string, extra: Partial<ScheduleItem> = {}): ScheduleItem => ({id, title: id, selected: true, started: false, state: null, dependsOn: [], independent: false, waived: false, ...extra});
 
@@ -30,4 +30,31 @@ it('blocks an item that depends on an item that is not selected', () => {
   const s = schedule([at('a', {selected: false}), at('b', {independent: true, dependsOn: ['a']})]);
   expect(s.startable).toEqual([]);
   expect(s.blocked.get('b')).toBe('"a" is not selected');
+});
+
+it('runs one item that is not independent at a time, even when an earlier one is selected later', () => {
+  expect(schedule([at('a'), at('b', {started: true, state: 'queued'})]).startable).toEqual([]);
+  expect(schedule([at('a'), at('b', {started: true, state: 'accepted'})]).startable).toEqual(['a']);
+  expect(schedule([at('a'), at('b', {independent: true}), at('c', {started: true, state: 'working'})]).startable).toEqual(['b']);
+});
+
+it('makes an item replaced by a split stand for all of its parts', () => {
+  const items = [at('a', {started: true, state: 'stopped', waived: true, replacedBy: ['a1', 'a2']}), at('a1', {independent: true}), at('a2', {independent: true}), at('b')];
+  expect(schedule(items).startable).toEqual(['a1', 'a2']);
+  items[1] = at('a1', {independent: true, started: true, state: 'accepted'});
+  items[2] = at('a2', {independent: true, started: true, state: 'working'});
+  expect(schedule(items).startable).toEqual([]);
+  items[2] = at('a2', {independent: true, started: true, state: 'accepted'});
+  expect(schedule(items).startable).toEqual(['b']);
+  // Parts that are not independent run in order after the item before the original.
+  expect(schedule([at('a', {started: true, state: 'stopped', waived: true, replacedBy: ['a1', 'a2']}), at('a1'), at('a2'), at('b')]).startable).toEqual(['a1']);
+});
+
+it('finds circles through dependencies and order, and blocks what is left in one', () => {
+  expect(scheduleCycle([at('a', {dependsOn: ['b']}), at('b')])).toEqual(['a', 'b', 'a']);
+  expect(scheduleCycle([at('a', {dependsOn: ['b']}), at('b', {selected: false})])).toBeNull();
+  expect(scheduleCycle([at('a'), at('b')])).toBeNull();
+  const s = schedule([at('a', {dependsOn: ['b']}), at('b')]);
+  expect(s.startable).toEqual([]);
+  expect(Object.fromEntries(s.blocked)).toEqual({a: CIRCLE, b: CIRCLE});
 });

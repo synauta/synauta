@@ -40,11 +40,11 @@ export function briefingPrompt(work: WorkTurnContextInput) {
 export function planningPrompt(work: WorkTurnContextInput) {
   const plan = work.planning!;
   const people = plan.participants.filter(p => p.canWork).map(p => `@${p.handle} (${p.name})`).join(', ') || 'none';
-  const items = plan.items.map(i => `- ${i.id}: ${i.title} [${i.status}${i.kept ? ', kept' : ''}]${i.dependsOn.length ? ` depends on ${i.dependsOn.join(', ')}` : ''}`).join('\n');
+  const items = plan.items.map(i => `- ${i.id}${i.key ? ` (key ${i.key})` : ''}: ${i.title} [${i.status}${i.kept ? ', kept' : ''}]${i.dependsOn.length ? ` depends on ${i.dependsOn.join(', ')}` : ''}`).join('\n');
   const fields = 'Each item has: "key" (a short name, unique in the list), "title", "brief", "acceptance" (criteria), "maker" (a handle, or null for a review-only item) and "reviewers" (one handle with a maker, or one or two without), "planFirst" (true when the owner should approve a plan before the work), "finishInstruction" (or null), "dependsOn" (keys of other items, or ids of the plan\'s existing items, that must be accepted first) and "independent" (true when it need not wait for the item before it). The maker cannot also be a reviewer. The work need not be software; write briefs and criteria in terms of the goal.';
   return work.stage === 'planning' ? [
     `Participants who can take roles: ${people}. Use only these handles.`,
-    plan.items.length ? `The plan's items so far. Kept items stay as they are; propose the others again, and do not repeat kept items:\n${items}` : 'The plan has no items yet.',
+    plan.items.length ? `The plan's items so far. Kept items stay as they are; do not repeat them. The others are replaced by your proposal: give an item the same key as the one it replaces, so items that depended on the old one depend on yours. An item that a kept item or one of yours depends on, and that you do not replace, stays:\n${items}` : 'The plan has no items yet.',
     `Propose at most ${plan.room} items. ${fields}`,
     'The proposal needs a "briefing" for the owner: what it covers, what it leaves out, and what to decide.',
   ].join('\n') : [

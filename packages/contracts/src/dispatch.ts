@@ -204,8 +204,11 @@ export const WorkTurnContext = z.strictObject({
   planning: z.strictObject({
     goal: z.string().max(20000).default(''),
     participants: z.array(PlanningParticipant).max(64),
-    /** The plan's items. Kept items stay; a revision proposes the others again. Their ids can be used in `dependsOn`. */
-    items: z.array(z.strictObject({id: z.string().max(64), title: z.string().max(200), status: z.string().max(40), kept: z.boolean(), dependsOn: z.array(z.string().max(64)).max(40)})).max(40).default([]),
+    /**
+     * The plan's items. Kept items stay; a revision proposes the others again, and a new item with the same
+     * key replaces one. Their ids can be used in `dependsOn`; an item a kept or new item depends on stays.
+     */
+    items: z.array(z.strictObject({id: z.string().max(64), key: z.string().max(40).optional(), title: z.string().max(200), status: z.string().max(40), kept: z.boolean(), dependsOn: z.array(z.string().max(64)).max(40)})).max(40).default([]),
     /** How many more items the plan can take. */
     room: z.number().int().min(0).max(40),
   }).optional(),
@@ -239,6 +242,8 @@ export const WorkItemView = z.strictObject({
   currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
   /** The latest briefing for the owner, shown above the technical detail. */
   briefing: StoredBriefing.nullable().default(null),
+  /** The work plan the item belongs to, or plans for. */
+  planId: EntityId.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');
 export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});

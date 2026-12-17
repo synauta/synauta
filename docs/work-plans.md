@@ -49,7 +49,9 @@ you, the plan is in the **Inbox**.
 
 - **Ask for a revision**: write a note and the planner proposes again. Items you
   added, edited, selected or started are kept; the planner's other proposed items
-  are replaced.
+  are replaced. A new item with the same key as an old one takes its place, so
+  items that depended on the old one depend on the new one. An old item that a
+  kept or new item depends on, and that nothing replaces, stays.
 - **End planning** on the planning work item when you no longer need the
   planner. You can still ask for a revision later; that starts a new planning
   work item.
@@ -63,14 +65,18 @@ Tick the items to run and select **Start selected**. Every selected item whose
 turn has come starts now:
 
 - By default, items run **one at a time** in the plan's order: each waits until
-  you accept the selected item before it.
+  you accept the selected item before it, and never starts while another such
+  item is open, even when you select an earlier item later.
 - An item marked **Can run independently** does not wait for the item before it.
   It starts as soon as its dependencies are accepted, beside other work.
 - An item with **dependencies** (**Depends on**) waits until every item it depends
   on is accepted.
 
 Change an item's dependencies and whether it runs independently in its details,
-before it starts. Synauta refuses a dependency that would make a cycle.
+before it starts. Synauta refuses a change or a selection that would leave items
+waiting for each other in a circle, counting both dependencies and the
+one-at-a-time order. If items still end up in a circle, they show as blocked
+and the plan pauses for you; it is never done while selected items are left.
 
 ### When an item ends without being accepted
 
@@ -99,14 +105,20 @@ doing the work: two to ten items that replace it, with the reason and a
 briefing. The item then waits for you at its gate:
 
 - **Approve split**: the new items take the original's place in the plan's order
-  and inherit its dependencies; items that depended on the original now depend
-  on all of the new items. The original item ends as stopped, marked as split,
-  and holds nothing back. The new items are selected when the original was, so
-  a running plan goes on with them.
+  and inherit its dependencies. The original item ends as stopped, marked as
+  split, and stands for all of its parts: items that depended on it, or came
+  after it in the one-at-a-time order, wait until every part is accepted. The new
+  items are selected when the original was, so a running plan goes on with them.
+  The original stays in the plan, so the parts need room of their own within the
+  40-item limit; Synauta checks this when the maker proposes and again when you
+  approve.
 - **Send back** with a note: the maker continues the original item.
 
 Only a maker of an item that belongs to a plan can propose a split, through a
-0.4.1 connector. Items outside plans never receive the option.
+0.4.1 connector. Items outside plans never receive the option. While a split
+waits for you, the plan is in the **Inbox**. The gate shows every proposed item
+in full (brief, acceptance criteria, finish instruction, roles and dependencies
+by title) before you approve.
 
 ## Totals and briefing
 
@@ -146,9 +158,10 @@ API.
   (work item fields), or with `planner` (`participantId`, and `messageIds` and
   `attachmentIds` for a plan document) to have the planner propose the items.
 - `GET /v1/plans/{id}` returns the plan with each item's status, `dependsOn`,
-  `independent`, `origin` (`owner`, `planner` or `split`), `edited`, `waived`
-  and `blockedBy`, and the plan's `plannerId`, `planningItemId`, `briefing` and
-  `totals`.
+  `independent`, `origin` (`owner`, `planner` or `split`), `edited`, `waived`,
+  `replacedBy` and `blockedBy`, and the plan's `plannerId`, `planningItemId`,
+  `briefing`, `totals` and `waitingFor` (`paused`, `proposal`, `split`,
+  `blocked` or null).
 - Change items with `POST /v1/plans/{id}/items`,
   `PATCH /v1/plans/{id}/items/{itemId}` (`spec`, `selected`, `dependsOn`,
   `independent`) and `DELETE /v1/plans/{id}/items/{itemId}` before they start.
@@ -157,7 +170,7 @@ API.
 - `POST /v1/plans/{id}/start` (`itemIds`) selects items and runs the plan.
 - `POST /v1/plans/{id}/control` (`action`: `pause`, `resume`, `stop`).
 - `GET /v1/plans/waiting` lists the workspace's plans that need the owner:
-  paused, with a proposal to review, or with blocked items.
+  paused, with a proposal or a split to review, or with blocked items.
 
 Connectors with `work-planning` receive `planning` in the work turn: the goal,
 the participants who can take roles, the plan's items (kept or not) and how

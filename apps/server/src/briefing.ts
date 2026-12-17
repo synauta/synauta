@@ -24,7 +24,7 @@ export type SystemStop =
   | {reason: 'plan_item_cannot_start'; item: string; number: number; code: string}
   | {reason: 'plan_paused'}
   /** Nothing can start: items ended without being accepted, and the items that depend on them wait. */
-  | {reason: 'plan_blocked'; ended: {title: string; state: string}[]; blocked: string[]}
+  | {reason: 'plan_blocked'; ended: {title: string; state: string}[]; blocked: string[]; circle?: boolean}
   /** Where a plan stands, when nothing else waits for the owner. */
   | {reason: 'plan_status'; state: string; accepted: string[]; running: string[]; blocked: string[]; next: string[]; left: number};
 
@@ -123,9 +123,10 @@ function en(stop: SystemStop, title: string): Parts {
       next: 'When you resume, the next selected item starts after the current one is accepted.',
     };
     case 'plan_blocked': return {
-      done: `${list(stop.ended.map(e => `"${e.title}" ended as ${e.state}`), 'en')}, so the items that depend on ${stop.ended.length === 1 ? 'it' : 'them'} cannot start. Nothing else can run now, so the plan paused.`,
+      done: stop.ended.length ? `${list(stop.ended.map(e => `"${e.title}" ended as ${e.state}`), 'en')}, so the items that depend on ${stop.ended.length === 1 ? 'it' : 'them'} cannot start. Nothing else can run now, so the plan paused.${stop.circle ? ' Some items also wait for each other in a circle.' : ''}`
+        : 'Selected items wait for each other in a circle, through their dependencies and the plan\'s order, so none can start. The plan paused.',
       problems: `Waiting: ${list(stop.blocked.map(t => `"${t}"`), 'en')}. The ended work was not accepted.`,
-      decision: 'Resume to let the waiting items go on without the ended work, change their dependencies first, or stop the plan.',
+      decision: stop.ended.length ? 'Resume to let the waiting items go on without the ended work, change their dependencies first, or stop the plan.' : 'Change the dependencies or order of the waiting items, or unselect one, then resume. You can also stop the plan.',
       next: 'If you resume, the waiting items start in order. If you stop, nothing else starts.',
     };
     case 'plan_status': return {
@@ -218,9 +219,10 @@ function zh(stop: SystemStop, title: string): Parts {
       next: '恢复后，当前项目被验收时，下一个已选的项目就会开始。',
     };
     case 'plan_blocked': return {
-      done: `${list(stop.ended.map(e => `"${e.title}" ${e.state === 'failed' ? '失败了' : '已被停止'}`), 'zh')}，依赖它的项目无法开始。现在没有别的项目可以运行，所以计划暂停了。`,
+      done: stop.ended.length ? `${list(stop.ended.map(e => `"${e.title}" ${e.state === 'failed' ? '失败了' : '已被停止'}`), 'zh')}，依赖它的项目无法开始。现在没有别的项目可以运行，所以计划暂停了。${stop.circle ? '还有一些项目在互相等待，形成了循环。' : ''}`
+        : '已选的项目通过依赖关系和计划顺序互相等待，形成了循环，没有一项能开始，所以计划暂停了。',
       problems: `正在等待的项目：${list(stop.blocked.map(t => `"${t}"`), 'zh')}。结束的那一项没有被验收。`,
-      decision: '恢复计划，让等待的项目不依赖它继续；或者先修改它们的依赖；或者停止计划。',
+      decision: stop.ended.length ? '恢复计划，让等待的项目不依赖它继续；或者先修改它们的依赖；或者停止计划。' : '请修改等待项目的依赖或顺序，或者取消选中其中一项，然后恢复计划。也可以停止计划。',
       next: '恢复后，等待的项目会按顺序开始；停止后，不会再开始任何项目。',
     };
     case 'plan_status': return {

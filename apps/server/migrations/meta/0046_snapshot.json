@@ -1,5 +1,5 @@
 {
-  "id": "eeaf0015-ee33-4084-acd0-3209eafc5a04",
+  "id": "af839c5e-f18d-4429-ba2f-f86410a40231",
   "prevId": "661e0b92-121e-4ed2-a47a-a2eb42d6f1cc",
   "version": "7",
   "dialect": "postgresql",
@@ -6519,6 +6519,19 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "replaced_by": {
+          "name": "replaced_by",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
         }
       },
       "indexes": {

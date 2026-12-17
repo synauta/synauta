@@ -9,12 +9,12 @@
 // place. Each started item is an ordinary work item, so turns, gates, limits and
 // accounting are the work item's own; planning runs as a work item too.
 import type { PoolClient } from 'pg';
-import { StoredBriefing, WORK_PLAN_MAX_ITEMS, WorkItemCreate, WorkPlanCreate, WorkPlanView, dependencyCycle, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
+import { StoredBriefing, WORK_PLAN_MAX_ITEMS, WorkItemCreate, WorkPlanCreate, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import type { WorkStore } from './work-store.js';
 import { briefingMessage, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
-import { schedule, type ScheduleItem } from './plan-schedule.js';
+import { CIRCLE, schedule, scheduleCycle, type ScheduleItem } from './plan-schedule.js';
 
 type Row = Record<string, unknown>;
 type Proposed = z.infer<typeof ProposedItem>;
@@ -38,8 +38,11 @@ export class WorkPlanStore {
       WHERE pi.plan_id=$1 ORDER BY pi.position,pi.created_at`, [planId])).rows;
   }
   private scheduleOf(items: Row[]) {
-    return schedule(items.map((i): ScheduleItem => ({id: String(i.id), title: String((i.spec as {title: string}).title), selected: Boolean(i.selected), started: Boolean(i.work_item_id),
-      state: i.work_item_id ? String(i.item_state) : null, dependsOn: (i.depends_on as string[] | null) ?? [], independent: Boolean(i.independent), waived: Boolean(i.waived)})));
+    return schedule(items.map(asSchedule));
+  }
+  /** Refuses a change that leaves items waiting for each other in a circle. Caller rolls back. */
+  private async checkCycle(c: PoolClient, plan: Row) {
+    if (scheduleCycle((await this.items(c, plan.id)).map(asSchedule))) throw new DomainError('work_plan_dependency_cycle', 409);
   }
   private async view(c: PoolClient | null, row: Row) {
     const db = (c ?? this.store.pool) as PoolClient;
@@ -47,6 +50,11 @@ export class WorkPlanStore {
     const {blocked} = this.scheduleOf(items);
     const status = (i: Row) => i.work_item_id ? String(i.item_state) : !i.selected ? 'proposed' : blocked.has(String(i.id)) ? 'blocked' : 'selected';
     const planning = row.planning_item_id ? (await db.query<Row>('SELECT state,briefing FROM work_items WHERE id=$1', [row.planning_item_id])).rows[0] : undefined;
+    const splits = items.filter(i => i.work_item_id && i.item_state === 'waiting_for_you').length
+      ? (await db.query('SELECT 1 FROM work_items WHERE id=ANY($1::uuid[]) AND state=\'waiting_for_you\' AND pending->>\'kind\'=\'approve_split\'', [items.map(i => i.work_item_id).filter(Boolean)])).rowCount ?? 0 : 0;
+    // What the plan needs from the owner, for the Inbox.
+    const waitingFor = row.state === 'stopped' ? null : row.state === 'paused' ? 'paused' : planning && WAITING.includes(String(planning.state)) ? 'proposal'
+      : splits ? 'split' : items.some(i => status(i) === 'blocked') ? 'blocked' : null;
     // The briefing the owner needs first: the plan's own when it is paused; the planner's while its proposal
     // waits; the current item's while that item waits; otherwise where the plan stands.
     const waiting = items.find(i => i.work_item_id && WAITING.includes(String(i.item_state)) && i.item_briefing);
@@ -67,8 +75,8 @@ export class WorkPlanStore {
     }
     return WorkPlanView.parse({id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null, briefing: briefing ? StoredBriefing.parse(briefing) : null,
       items: items.map(i => ({id: i.id, position: i.position, spec: i.spec, selected: i.selected, workItemId: i.work_item_id ?? null, status: status(i),
-        dependsOn: i.depends_on ?? [], independent: i.independent, origin: i.origin, edited: i.edited, waived: i.waived, blockedBy: blocked.get(String(i.id)) ?? null})),
-      plannerId: row.planner_id ?? null, planningItemId: row.planning_item_id ?? null, totals,
+        dependsOn: i.depends_on ?? [], independent: i.independent, origin: i.origin, edited: i.edited, waived: i.waived, replacedBy: i.replaced_by ?? [], blockedBy: blocked.get(String(i.id)) ?? null})),
+      plannerId: row.planner_id ?? null, planningItemId: row.planning_item_id ?? null, totals, waitingFor,
       createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
   private async set(c: PoolClient, plan: Row, state: string, pending: string | null = null, briefing: StoredBriefingValue | null = null) {
@@ -145,17 +153,13 @@ export class WorkPlanStore {
     return Promise.all(rows.map(r => this.view(null, r)));
   }
   /**
-   * Plans of the workspace that need the owner: paused, with a proposal to review, or running with
+   * Plans of the workspace that need the owner: paused, with a proposal or a split to review, or with
    * items blocked by an item that ended without being accepted.
    */
   async waiting() {
     const rows = (await this.store.pool.query<Row>(`SELECT p.* FROM work_plans p LEFT JOIN work_items w ON w.id=p.planning_item_id WHERE p.owner_id=$1
       AND (p.state IN ('paused','running') OR w.state IN ('waiting_for_you','ready_for_you')) ORDER BY p.updated_at DESC LIMIT 100`, [this.store.ownerId])).rows;
-    const views = await Promise.all(rows.map(async r => ({row: r, view: await this.view(null, r)})));
-    const planningWaits = async (r: Row) => Boolean(r.planning_item_id) && (await this.store.pool.query("SELECT 1 FROM work_items WHERE id=$1 AND state IN ('waiting_for_you','ready_for_you')", [r.planning_item_id])).rowCount! > 0;
-    const out = [];
-    for (const {row, view} of views) if (view.state === 'paused' || view.items.some(i => i.status === 'blocked') || await planningWaits(row)) out.push(view);
-    return out.slice(0, 50);
+    return (await Promise.all(rows.map(r => this.view(null, r)))).filter(v => v.waitingFor).slice(0, 50);
   }
   async get(id: string) {
     const row = (await this.store.pool.query<Row>('SELECT * FROM work_plans WHERE id=$1 AND owner_id=$2', [id, this.store.ownerId])).rows[0];
@@ -182,11 +186,12 @@ export class WorkPlanStore {
       if (change.dependsOn) {
         const items = await this.items(c, plan.id);
         if (change.dependsOn.some(d => d === item.id || !items.some(i => i.id === d))) throw new DomainError('work_plan_dependency_invalid', 409);
-        if (dependencyCycle(items.map(i => ({id: String(i.id), dependsOn: i.id === item.id ? change.dependsOn! : (i.depends_on as string[])})))) throw new DomainError('work_plan_dependency_cycle', 409);
         await c.query('UPDATE work_plan_items SET depends_on=$2,edited=true WHERE id=$1', [item.id, JSON.stringify(change.dependsOn)]);
       }
       if (change.independent !== undefined) await c.query('UPDATE work_plan_items SET independent=$2,edited=true WHERE id=$1', [item.id, change.independent]);
       if (change.selected !== undefined) await c.query('UPDATE work_plan_items SET selected=$2 WHERE id=$1', [item.id, change.selected]);
+      // Dependencies, order and selection together must leave no item waiting in a circle.
+      await this.checkCycle(c, plan);
       await this.advance(c, room, plan);
     });
   }
@@ -217,6 +222,7 @@ export class WorkPlanStore {
         const item = await this.item(c, plan, itemId);
         if (!item.work_item_id) await c.query('UPDATE work_plan_items SET selected=true WHERE id=$1', [item.id]);
       }
+      await this.checkCycle(c, plan);
       const selected = (await this.items(c, plan.id)).filter(i => i.selected && !i.work_item_id).length;
       if (plan.state === 'paused') { await this.say(c, plan, `the owner selected ${selected} item${selected === 1 ? '' : 's'}. The plan is paused; they start when it is resumed.`); return; }
       await this.say(c, plan, `the owner selected ${selected} item${selected === 1 ? '' : 's'} to run. Each starts when the owner accepts the one before, or as soon as its dependencies are accepted when it can run independently.`);
@@ -270,9 +276,9 @@ export class WorkPlanStore {
         if (selected.some(i => blocked.has(String(i.id)))) {
           const ended = items.filter(i => i.work_item_id && ['stopped', 'failed'].includes(String(i.item_state)) && !i.waived);
           const titles = selected.filter(i => blocked.has(String(i.id))).map(i => String((i.spec as {title: string}).title));
-          const first = ended[0];
-          await this.pause(c, plan, `${first ? `"${first.item_title}" ended as ${first.item_state}. ` : ''}${titles.length} item${titles.length === 1 ? '' : 's'} cannot start: ${titles.slice(0, 5).map(t => `"${t}"`).join(', ')}. Resume to let ${titles.length === 1 ? 'it' : 'them'} go on without the ended work, change ${titles.length === 1 ? 'its' : 'their'} dependencies, or stop the plan.`,
-            {reason: 'plan_blocked', ended: ended.map(i => ({title: String(i.item_title), state: String(i.item_state)})), blocked: titles});
+          const first = ended[0], circle = selected.some(i => blocked.get(String(i.id)) === CIRCLE);
+          await this.pause(c, plan, `${first ? `"${first.item_title}" ended as ${first.item_state}. ` : ''}${titles.length} item${titles.length === 1 ? '' : 's'} cannot start: ${titles.slice(0, 5).map(t => `"${t}"`).join(', ')}. ${circle ? 'Some wait for each other in a circle: change their dependencies or order, or unselect one. ' : ''}Resume to let ${titles.length === 1 ? 'it' : 'them'} go on without the ended work, change ${titles.length === 1 ? 'its' : 'their'} dependencies, or stop the plan.`,
+            {reason: 'plan_blocked', ended: ended.map(i => ({title: String(i.item_title), state: String(i.item_state)})), blocked: titles, circle});
           return;
         }
         await this.set(c, plan, 'done');
@@ -329,7 +335,37 @@ export class WorkPlanStore {
   }
   /** Items a revision keeps: the owner's, edited, selected or started. */
   private kept(i: Row) {
-    return i.origin === 'owner' || Boolean(i.edited) || Boolean(i.selected) || Boolean(i.work_item_id);
+    return i.origin !== 'planner' || Boolean(i.edited) || Boolean(i.selected) || Boolean(i.work_item_id);
+  }
+  /**
+   * What a revision does to the plan's items. Proposed items the owner has not changed, selected or
+   * started are replaced, except where a kept or newly proposed item depends on one: a new item with
+   * the same key takes its place, otherwise it stays.
+   */
+  private revision(rows: Row[], proposed: Proposed[]) {
+    const byId = new Map(rows.map(r => [String(r.id), r])), keys = new Set(proposed.map(p => p.key));
+    const removable = new Set(rows.filter(r => !this.kept(r)).map(r => String(r.id)));
+    const remap = new Map<string, string>(), preserve = new Set<string>();
+    const queue: string[][] = [...rows.filter(r => !removable.has(String(r.id))).map(r => (r.depends_on as string[]) ?? []), ...proposed.map(p => p.dependsOn)];
+    while (queue.length) for (const dep of queue.pop()!) {
+      if (!removable.has(dep) || remap.has(dep) || preserve.has(dep)) continue;
+      const key = byId.get(dep)!.key as string | null;
+      if (key && keys.has(key)) remap.set(dep, key);
+      else { preserve.add(dep); queue.push((byId.get(dep)!.depends_on as string[]) ?? []); }
+    }
+    return {remove: [...removable].filter(id => !preserve.has(id)), remap};
+  }
+  /** The plan's items after a revision or a split, for checking before anything changes. New items are `new:<key>`. */
+  private simulate(rows: Row[], proposed: Proposed[], change: {remove?: string[]; remap?: Map<string, string>; split?: {original: Row}}) {
+    const id = (dep: string) => change.remap?.has(dep) ? `new:${change.remap.get(dep)}` : proposed.some(p => p.key === dep) ? `new:${dep}` : dep;
+    const remove = new Set(change.remove ?? []), original = change.split?.original;
+    const items = rows.filter(r => !remove.has(String(r.id))).map(r => ({...asSchedule(r), dependsOn: asSchedule(r).dependsOn.map(id),
+      ...original && r.id === original.id ? {replacedBy: proposed.map(p => `new:${p.key}`)} : {}}));
+    const added = proposed.map((p): ScheduleItem => ({id: `new:${p.key}`, title: p.title, selected: original ? Boolean(original.selected) : false, started: false, state: null,
+      dependsOn: [...original ? (original.depends_on as string[]) ?? [] : [], ...p.dependsOn.map(id)], independent: p.independent || Boolean(original?.independent), waived: false}));
+    // A split's parts take the original's place in the order.
+    const at = original ? items.findIndex(i => i.id === original.id) + 1 : items.length;
+    return [...items.slice(0, at), ...added, ...items.slice(at)];
   }
   /** The plan a planning or split turn works on, with the room's participants (P1). */
   async planningContext(c: PoolClient, workItemId: string, kind: 'planning' | 'split') {
@@ -341,16 +377,21 @@ export class WorkPlanStore {
     const participants = (await this.participants(c, plan.room_id)).map(({id: _id, ...p}) => { void _id; return p; });
     const kept = kind === 'planning' ? items.filter(i => this.kept(i)) : items;
     return {goal: String(plan.goal).slice(0, 20000), participants: participants.slice(0, 64),
-      items: items.slice(0, WORK_PLAN_MAX_ITEMS).map(i => ({id: String(i.id), title: String((i.spec as {title: string}).title).slice(0, 200),
+      items: items.slice(0, WORK_PLAN_MAX_ITEMS).map(i => ({id: String(i.id), ...i.key ? {key: String(i.key)} : {}, title: String((i.spec as {title: string}).title).slice(0, 200),
         status: i.work_item_id ? String(i.item_state) : !i.selected ? 'proposed' : blocked.has(String(i.id)) ? 'blocked' : 'selected', kept: kind === 'split' || this.kept(i), dependsOn: (i.depends_on as string[]) ?? []})),
-      room: Math.max(0, WORK_PLAN_MAX_ITEMS - kept.length + (kind === 'split' ? 1 : 0))};
+      // A split keeps the original item in the plan, so its parts need room of their own.
+      room: Math.max(0, WORK_PLAN_MAX_ITEMS - kept.length)};
   }
   /** Checks a proposal or split against the room and the plan; the agent can correct it within its turn. */
   async checkProposal(c: PoolClient, workItemId: string, result: Extract<TurnResultInput, {type: 'proposal' | 'split'}>) {
     const context = await this.planningContext(c, workItemId, result.type === 'proposal' ? 'planning' : 'split');
     if (!context) throw new DomainError('not_a_work_plan_turn', 409);
-    const problem = proposalProblem(result.items, {participants: context.participants, existing: context.items.filter(i => i.kept).map(i => i.id), room: context.room});
-    if (problem) throw new DomainError('proposal_invalid', 409);
+    // New items may depend on any item of the plan; a revision keeps the ones they need.
+    if (proposalProblem(result.items, {participants: context.participants, existing: context.items.map(i => i.id), room: WORK_PLAN_MAX_ITEMS})) throw new DomainError('proposal_invalid', 409);
+    const rows = await this.items(c, (await c.query<Row>(result.type === 'proposal' ? 'SELECT id AS plan_id FROM work_plans WHERE planning_item_id=$1' : 'SELECT plan_id FROM work_plan_items WHERE work_item_id=$1', [workItemId])).rows[0]!.plan_id);
+    const after = result.type === 'proposal' ? this.simulate(rows, result.items, this.revision(rows, result.items))
+      : this.simulate(rows, result.items, {split: {original: rows.find(r => r.work_item_id === workItemId)!}});
+    if (after.length > WORK_PLAN_MAX_ITEMS || scheduleCycle(after)) throw new DomainError('proposal_invalid', 409);
   }
   /** Proposed items as plan item specs; an item whose roles are no longer available is left out. */
   private async specs(c: PoolClient, roomId: unknown, items: Proposed[]) {
@@ -366,40 +407,51 @@ export class WorkPlanStore {
     return {out, skipped};
   }
   /** Inserts proposed items at a position and resolves their dependencies; returns their ids by key. */
-  private async insert(c: PoolClient, plan: Row, list: {item: Proposed; spec: WorkItemInput}[], position: number, origin: 'planner' | 'split', extra: {selected?: boolean; dependsOn?: string[]; independent?: boolean} = {}) {
+  private async insert(c: PoolClient, plan: Row, list: {item: Proposed; spec: WorkItemInput}[], position: number, origin: 'planner' | 'split', extra: {selected?: boolean; dependsOn?: string[]; independent?: boolean; remap?: Map<string, string>} = {}) {
     const ids = new Map<string, string>();
     for (const [n, {item, spec}] of list.entries()) {
-      const row = (await c.query<{id: string}>('INSERT INTO work_plan_items(plan_id,position,spec,selected,independent,origin) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id',
-        [plan.id, position + n, JSON.stringify(spec), extra.selected ?? false, item.independent || Boolean(extra.independent), origin])).rows[0]!;
+      const row = (await c.query<{id: string}>('INSERT INTO work_plan_items(plan_id,position,spec,selected,independent,origin,key) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
+        [plan.id, position + n, JSON.stringify(spec), extra.selected ?? false, item.independent || Boolean(extra.independent), origin, item.key])).rows[0]!;
       ids.set(item.key, row.id);
     }
+    const resolve = (d: string) => ids.get(d) ?? (extra.remap?.has(d) ? ids.get(extra.remap.get(d)!) : undefined) ?? d;
     for (const {item} of list) {
-      const deps = [...new Set([...extra.dependsOn ?? [], ...item.dependsOn.map(d => ids.get(d) ?? d)])];
+      const deps = [...new Set([...extra.dependsOn ?? [], ...item.dependsOn.map(resolve)])];
       const known = (await c.query<{id: string}>('SELECT id::text FROM work_plan_items WHERE plan_id=$1 AND id::text=ANY($2::text[])', [plan.id, deps])).rows.map(r => r.id);
       await c.query('UPDATE work_plan_items SET depends_on=$2 WHERE id=$1', [ids.get(item.key), JSON.stringify(deps.filter(d => known.includes(d)))]);
     }
     return ids;
   }
+  /** Points dependencies on one item at others instead. */
+  private async rewire(c: PoolClient, plan: Row, from: string, to: string[]) {
+    await c.query(`UPDATE work_plan_items SET depends_on=(SELECT coalesce(jsonb_agg(DISTINCT d),'[]'::jsonb) FROM (SELECT d FROM jsonb_array_elements(depends_on) d WHERE d #>> '{}' <> $2 UNION ALL SELECT to_jsonb(x) FROM unnest($3::text[]) x) s)
+      WHERE plan_id=$1 AND depends_on ? $2`, [plan.id, from, to]);
+  }
   /**
    * Writes a planner's proposal into its plan. Proposed items the owner has not changed, selected or
-   * started are replaced; everything else is kept. Caller holds the room lock.
+   * started are replaced, except those that kept or new items depend on (see revision). Caller holds the room lock.
    */
   async applyProposal(c: PoolClient, planning: Row, result: Extract<TurnResultInput, {type: 'proposal'}>) {
     const plan = (await c.query<Row>('SELECT * FROM work_plans WHERE planning_item_id=$1 FOR UPDATE', [planning.id])).rows[0];
     if (!plan || plan.state === 'stopped') return;
-    const removed = (await c.query<{id: string}>("DELETE FROM work_plan_items WHERE plan_id=$1 AND origin='planner' AND NOT edited AND NOT selected AND work_item_id IS NULL RETURNING id::text", [plan.id])).rows.map(r => r.id);
-    await this.forget(c, plan, removed);
-    const room = WORK_PLAN_MAX_ITEMS - await this.count(c, plan);
+    const rows = await this.items(c, plan.id);
+    const {remove, remap} = this.revision(rows, result.items);
+    const room = WORK_PLAN_MAX_ITEMS - (rows.length - remove.length);
     const {out, skipped} = await this.specs(c, plan.room_id, result.items.slice(0, Math.max(0, room)));
     const position = Number((await c.query<{n: number}>('SELECT coalesce(max(position),0)+1 AS n FROM work_plan_items WHERE plan_id=$1', [plan.id])).rows[0]!.n);
-    await this.insert(c, plan, out, position, 'planner');
+    const ids = await this.insert(c, plan, out, position, 'planner', {remap});
+    // Items that depended on a replaced item depend on its replacement; one without a replacement stays (see revision).
+    for (const [old, key] of remap) { const now = ids.get(key); if (now) await this.rewire(c, plan, old, [now]); else remove.splice(remove.indexOf(old), 1); }
+    if (remove.length) await c.query('DELETE FROM work_plan_items WHERE id=ANY($1::uuid[])', [remove]);
+    await this.forget(c, plan, remove);
     await c.query('UPDATE work_plans SET updated_at=now() WHERE id=$1', [plan.id]);
-    const kept = await this.count(c, plan) - out.length;
-    await this.say(c, plan, `the planner proposed ${out.length} item${out.length === 1 ? '' : 's'}${kept ? `; ${kept} existing item${kept === 1 ? ' is' : 's are'} kept` : ''}.${skipped.length ? ` Left out because their roles are no longer available: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''} Review them, then select and start the ones to run.`);
+    const kept = rows.length - remove.length;
+    await this.say(c, plan, `the planner proposed ${out.length} item${out.length === 1 ? '' : 's'}${kept ? `; ${kept} existing item${kept === 1 ? ' is' : 's are'} kept` : ''}.${skipped.length ? ` Left out because their roles are no longer available or the plan is full: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''} Review them, then select and start the ones to run.`);
   }
   /**
    * Replaces a plan item with the items of an approved split. They take its place in the order and its
-   * dependencies; items that depended on it depend on all of them. Caller holds the room lock.
+   * dependencies; the original stands for all of them, so items that waited for it wait for every part.
+   * Caller holds the room lock.
    */
   async applySplit(c: PoolClient, workItem: Row, result: Extract<TurnResultInput, {type: 'split'}>) {
     const original = (await c.query<Row>('SELECT * FROM work_plan_items WHERE work_item_id=$1 FOR UPDATE', [workItem.id])).rows[0];
@@ -407,15 +459,24 @@ export class WorkPlanStore {
     const plan = (await c.query<Row>('SELECT * FROM work_plans WHERE id=$1 FOR UPDATE', [original.plan_id])).rows[0]!;
     const {out, skipped} = await this.specs(c, plan.room_id, result.items);
     if (!out.length) throw new DomainError('proposal_invalid', 409);
+    // The original stays in the plan: the parts need room beside everything there now, owner additions included.
+    if (await this.count(c, plan) + out.length > WORK_PLAN_MAX_ITEMS) throw new DomainError('work_plan_full', 409);
     const position = Number(original.position);
     await c.query('UPDATE work_plan_items SET position=position+$3 WHERE plan_id=$1 AND position>$2', [plan.id, position, out.length]);
     const ids = await this.insert(c, plan, out, position + 1, 'split', {selected: Boolean(original.selected), dependsOn: (original.depends_on as string[]) ?? [], independent: Boolean(original.independent)});
     const added = [...ids.values()];
-    // Dependants of the original wait for all of its parts; the original no longer holds anything.
-    await c.query(`UPDATE work_plan_items SET depends_on=(SELECT coalesce(jsonb_agg(DISTINCT d),'[]'::jsonb) FROM (SELECT d FROM jsonb_array_elements(depends_on) d WHERE d #>> '{}' <> $2 UNION ALL SELECT to_jsonb(x) FROM unnest($3::text[]) x) s)
-      WHERE plan_id=$1 AND depends_on ? $2`, [plan.id, String(original.id), added]);
-    await c.query('UPDATE work_plan_items SET waived=true WHERE id=$1', [original.id]);
+    await this.rewire(c, plan, String(original.id), added);
+    await c.query('UPDATE work_plan_items SET waived=true,replaced_by=$2 WHERE id=$1', [original.id, JSON.stringify(added)]);
+    // The parts' dependencies may have changed since the maker proposed them.
+    await this.checkCycle(c, plan);
     await this.say(c, plan, `the owner approved splitting "${workItem.title}" into ${out.length} items: ${out.map(o => `"${o.item.title}"`).join(', ')}.${skipped.length ? ` Left out because their roles are no longer available: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''}`);
     return added;
   }
+}
+
+/** A plan item row as the scheduler sees it. */
+function asSchedule(i: Row): ScheduleItem {
+  return {id: String(i.id), title: String((i.spec as {title: string}).title), selected: Boolean(i.selected), started: Boolean(i.work_item_id),
+    state: i.work_item_id ? String(i.item_state) : null, dependsOn: (i.depends_on as string[] | null) ?? [], independent: Boolean(i.independent), waived: Boolean(i.waived),
+    replacedBy: (i.replaced_by as string[] | null) ?? []};
 }

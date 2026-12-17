@@ -5,6 +5,8 @@ ALTER TABLE "work_plan_items" ADD COLUMN "independent" boolean DEFAULT false NOT
 ALTER TABLE "work_plan_items" ADD COLUMN "origin" text DEFAULT 'owner' NOT NULL;--> statement-breakpoint
 ALTER TABLE "work_plan_items" ADD COLUMN "edited" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "work_plan_items" ADD COLUMN "waived" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "work_plan_items" ADD COLUMN "key" text;--> statement-breakpoint
+ALTER TABLE "work_plan_items" ADD COLUMN "replaced_by" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
 ALTER TABLE "work_plans" ADD COLUMN "planner_id" uuid;--> statement-breakpoint
 ALTER TABLE "work_plans" ADD COLUMN "planning_item_id" uuid;--> statement-breakpoint
 ALTER TABLE "work_plans" ADD COLUMN "references" jsonb DEFAULT '{}'::jsonb NOT NULL;--> statement-breakpoint

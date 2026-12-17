@@ -52,6 +52,8 @@ export const WorkPlanItemView = z.strictObject({
   edited: z.boolean().default(false),
   /** The item ended without being accepted, and the owner let its dependants go on without it. */
   waived: z.boolean().default(false),
+  /** The items an approved split replaced this one with; it is met when all of them are. */
+  replacedBy: z.array(EntityId).default([]),
   /** Why a blocked item cannot start. */
   blockedBy: z.string().nullable().default(null),
 });
@@ -67,6 +69,8 @@ export const WorkPlanView = z.strictObject({
   items: z.array(WorkPlanItemView),
   /** The planner, and the work item that runs its planning turns (P1). */
   plannerId: EntityId.nullable().default(null), planningItemId: EntityId.nullable().default(null),
+  /** What the plan needs from the owner, for the Inbox: null when nothing. */
+  waitingFor: z.enum(['paused', 'proposal', 'split', 'blocked']).nullable().default(null),
   /** Turns, execution time and cost across the plan's work items, planning included. */
   totals: WorkUsage.default({turns: 0, seconds: 0, costUsd: 0}),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),

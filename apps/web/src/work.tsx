@@ -176,7 +176,7 @@ const PLAN_STATE: Record<WorkPlan['state'], string> = {draft: 'Not started', run
 const ITEM_STATUS = (status: WorkPlan['items'][number]['status']) => status === 'proposed' ? 'Proposed' : status === 'selected' ? 'Selected, waiting its turn' : status === 'blocked' ? 'Blocked' : STATE[status];
 /** Why a plan is in the Inbox. */
 export function planNeeds(plan: WorkPlan) {
-  return plan.state === 'paused' ? 'Paused' : plan.items.some(i => i.status === 'blocked') ? 'Items blocked' : plan.planningItemId && plan.state === 'draft' ? 'Proposal to review' : PLAN_STATE[plan.state];
+  return plan.waitingFor ? {paused: 'Paused', proposal: 'Proposal to review', split: 'Split to approve', blocked: 'Items blocked'}[plan.waitingFor] : PLAN_STATE[plan.state];
 }
 /** Turns, time and cost across a plan's work items. */
 export function planTotals(plan: WorkPlan) {
@@ -297,12 +297,20 @@ function DependencyFields({plan, item, busy, save}: {plan: WorkPlan; item: PlanI
   </fieldset>;
 }
 
-/** Items proposed by a planner or a split, as technical detail. */
-function ProposedList({items}: {items: Extract<TurnResultInput, {type: 'proposal'}>['items']}) {
-  return <ol>{items.map(i => <li key={i.key}><strong>{i.title}</strong> <small className="muted">{i.maker ? `@${i.maker} makes` : 'review'}, {i.reviewers.map(r => `@${r}`).join(', ')} review{i.planFirst ? ', plan first' : ''}{i.dependsOn.length ? `, after ${i.dependsOn.join(', ')}` : ''}{i.independent ? ', independent' : ''}</small><p className="pre">{i.brief}</p></li>)}</ol>;
+/**
+ * Items proposed by a planner or a split, in full: approving them can start work with exactly these
+ * instructions. Dependencies are named by title, from the proposal or from the plan.
+ */
+export function ProposedList({items, plan}: {items: Extract<TurnResultInput, {type: 'proposal'}>['items']; plan?: WorkPlan | null | undefined}) {
+  const named = (dep: string) => items.find(i => i.key === dep)?.title ?? plan?.items.find(i => i.id === dep)?.spec.title ?? 'an item of the plan';
+  return <ol className="proposed-items">{items.map(i => <li key={i.key}><strong>{i.title}</strong> <small className="muted">{i.maker ? `@${i.maker} makes` : 'review'}, {i.reviewers.map(r => `@${r}`).join(', ')} review{i.planFirst ? ', plan first' : ''}{i.independent ? ', can run independently' : ''}</small>
+    <p className="pre">{i.brief}</p>
+    {i.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{i.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
+    {i.finishInstruction && <p><strong>Finish instruction:</strong> {i.finishInstruction}</p>}
+    {i.dependsOn.length > 0 && <p><strong>Depends on:</strong> {i.dependsOn.map(named).map(t => `"${t}"`).join(', ')}</p>}</li>)}</ol>;
 }
 
-function ResultView({result}: {result: TurnResultInput}) {
+function ResultView({result, plan}: {result: TurnResultInput; plan?: WorkPlan | null | undefined}) {
   switch (result.type) {
     case 'plan': return <div className="work-result"><strong>Plan</strong><p className="pre">{result.plan}</p></div>;
     case 'ready_for_review': return <div className="work-result"><strong>Ready for review</strong><p className="pre">{result.summary}</p>{result.checks && <p className="muted pre">Checked: {result.checks}</p>}<Outputs outputs={result.outputs}/></div>;
@@ -310,8 +318,8 @@ function ResultView({result}: {result: TurnResultInput}) {
       {result.findings.length > 0 && <ul className="findings">{result.findings.map((f, i) => <li key={i}><span className={`severity ${f.severity}`}>{f.severity}</span>{f.location && <code>{f.location}</code>} {f.description}{f.repeated && <em> (repeated)</em>}</li>)}</ul>}<Outputs outputs={result.outputs}/></div>;
     case 'blocked': return <div className="work-result"><strong>Blocked</strong><p className="pre">{result.reason}</p><p className="muted pre">Needed: {result.needed}</p></div>;
     case 'question': return <div className="work-result"><strong>Question</strong><p className="pre">{result.question}</p>{result.options.length > 0 && <ol>{result.options.map(o => <li key={o}>{o}</li>)}</ol>}</div>;
-    case 'proposal': return <div className="work-result"><strong>Proposed items</strong>{result.summary && <p className="pre">{result.summary}</p>}<ProposedList items={result.items}/></div>;
-    case 'split': return <div className="work-result"><strong>Proposed split</strong><p className="pre">{result.reason}</p><ProposedList items={result.items}/></div>;
+    case 'proposal': return <div className="work-result"><strong>Proposed items</strong>{result.summary && <p className="pre">{result.summary}</p>}<ProposedList items={result.items} plan={plan}/></div>;
+    case 'split': return <div className="work-result"><strong>Proposed split</strong><p className="pre">{result.reason}</p><ProposedList items={result.items} plan={plan}/></div>;
   }
 }
 function Outputs({outputs}: {outputs: Extract<TurnResultInput, {type: 'ready_for_review'}>['outputs']}) {
@@ -324,7 +332,8 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
   const [note, setNote] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [extend, setExtend] = useState<{rounds: number; turns: number; hours: number} | null>(null);
   const [reassign, setReassign] = useState<{role: 'maker' | 'reviewer' | 'planner'; participantId: string; previousId?: string} | null>(null);
-  const load = useCallback(async () => setDetail(await api<Detail>(`/v1/work/${id}`)), [id]);
+  const [plan, setPlan] = useState<WorkPlan | null>(null);
+  const load = useCallback(async () => { const value = await api<Detail>(`/v1/work/${id}`); setDetail(value); if (value.item.planId) setPlan(await api<WorkPlan>(`/v1/plans/${value.item.planId}`).catch(() => null)); }, [id]);
   useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load]);
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); setNote(''); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
   if (!detail) return <div className="work-detail"><button className="text-button" onClick={back}>← Work items</button>{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
@@ -346,6 +355,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
       <strong>{pending ? PENDING[pending.kind] : 'Ready for you'}</strong>
       {item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
       {pending && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
+      {(pending?.kind === 'approve_split' || pending?.kind === 'review_proposal') && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
       {pending?.kind === 'approval_pending' ? <p className="muted">Answer it in the Inbox; the turn continues afterwards.</p> : <>
         <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>
         <div className="form-actions">
@@ -387,7 +397,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
     {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}</small></p>)}</div>}
     <ol className="work-timeline">{turns.slice().reverse().map(turn => <li key={turn.id} className={turn.state}>
       <div className="work-turn-head"><strong>{turn.stage} · round {turn.round}</strong><span>{name(turn.participantId)} ({turn.role})</span><span className="muted">{turn.state === 'open' ? 'in progress' : turn.state}{turn.reason ? `: ${turn.reason.replaceAll('_', ' ')}` : ''}{turn.finishedAt ? ` · ${minutes((Date.parse(turn.finishedAt) - Date.parse(turn.createdAt)) / 1000)}` : ''}</span></div>
-      {turn.result && <ResultView result={turn.result}/>}
+      {turn.result && <ResultView result={turn.result} plan={plan}/>}
     </li>)}</ol>
   </div>;
 }

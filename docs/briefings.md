@@ -115,4 +115,4 @@ and enter any language tag, for example `pt-PT` or `sv`.
   `createdAt`.
 - `briefingLanguage` on a room (`PATCH /v1/rooms/{id}`).
 - `GET /v1/plans/waiting`: the work plans of the workspace that need you:
-  paused, with a proposal to review, or with blocked items.
+  paused, with a proposal or a split to review, or with blocked items.

@@ -4,27 +4,50 @@
 // - every item it depends on, and
 // - unless it is independent, the previous selected item that is not independent
 //   (the one-at-a-time order: each starts when the owner accepts the one before).
+// An item that is not independent also waits while another such item is open, so
+// selecting an earlier item later never runs two of them at once.
 // A prerequisite is met when its work item is accepted, or when the owner let the
-// plan go on without it (waived). An item is blocked when a prerequisite ended
-// without being accepted, is itself blocked, or will never run because it is not
-// selected. Only an item's dependants are held; unrelated items go on.
+// plan go on without it (waived). An item replaced by an approved split stands for
+// its replacements: it is met when all of them are. An item is blocked when a
+// prerequisite ended without being accepted, is itself blocked, or will never run
+// because it is not selected. Only an item's dependants are held; unrelated items
+// go on. When nothing is open and nothing can start, the items left wait in a circle
+// and are blocked too, so a plan is never done with selected work left undone.
+import { dependencyCycle } from '@synauta/contracts';
 
-export type ScheduleItem = {id: string; title: string; selected: boolean; started: boolean; state: string | null; dependsOn: string[]; independent: boolean; waived: boolean};
+export type ScheduleItem = {id: string; title: string; selected: boolean; started: boolean; state: string | null; dependsOn: string[]; independent: boolean; waived: boolean; replacedBy?: string[]};
 export type Schedule = {startable: string[]; blocked: Map<string, string>};
 
-const ENDED_UNACCEPTED = ['stopped', 'failed'];
+const ENDED = ['accepted', 'stopped', 'failed'];
+const UNACCEPTED = ['stopped', 'failed'];
+export const CIRCLE = 'it waits in a circle of dependencies and order';
+
+function graph(items: ScheduleItem[]) {
+  const byId = new Map(items.map(i => [i.id, i])), ordered = items.filter(i => i.selected || i.started);
+  /** An item replaced by a split stands for its replacements. */
+  const expand = (id: string, seen = new Set<string>()): string[] => {
+    const item = byId.get(id);
+    if (!item) return [];
+    if (!item.replacedBy?.length || seen.has(id)) return [id];
+    seen.add(id);
+    return item.replacedBy.flatMap(r => expand(r, seen));
+  };
+  /** What an item that has not started waits for, with the selection given. */
+  const prerequisites = (item: ScheduleItem) => {
+    const ids = [...item.dependsOn];
+    if (!item.independent && (item.selected || item.started)) {
+      // The previous item in the order that is not independent; a split item's parts skip the item they replace.
+      const before = ordered.slice(0, Math.max(0, ordered.indexOf(item))).filter(i => !i.independent).reverse().find(i => !expand(i.id).includes(item.id));
+      if (before) ids.push(before.id);
+    }
+    return [...new Set(ids.flatMap(id => expand(id)))].filter(id => id !== item.id);
+  };
+  return {byId, prerequisites};
+}
 
 export function schedule(items: ScheduleItem[]): Schedule {
-  const byId = new Map(items.map(i => [i.id, i])), selected = items.filter(i => i.selected || i.started);
-  const prerequisites = (item: ScheduleItem) => {
-    const ids = item.dependsOn.filter(id => byId.has(id));
-    if (!item.independent) {
-      const before = selected.slice(0, selected.indexOf(item)).filter(i => !i.independent);
-      if (before.length) ids.push(before[before.length - 1]!.id);
-    }
-    return [...new Set(ids)];
-  };
-  const met = (i: ScheduleItem) => i.state === 'accepted' || i.waived;
+  const {byId, prerequisites} = graph(items);
+  const met = (i: ScheduleItem) => !i.replacedBy?.length && (i.state === 'accepted' || i.waived);
   const blocked = new Map<string, string>(), visiting = new Set<string>();
   /** Why an item that has not started cannot run, or null. */
   const blocker = (item: ScheduleItem): string | null => {
@@ -35,7 +58,7 @@ export function schedule(items: ScheduleItem[]): Schedule {
     for (const id of prerequisites(item)) {
       const p = byId.get(id)!;
       if (met(p)) continue;
-      if (p.started && ENDED_UNACCEPTED.includes(String(p.state))) reason = `"${p.title}" ended as ${p.state}`;
+      if (p.started && UNACCEPTED.includes(String(p.state))) reason = `"${p.title}" ended as ${p.state}`;
       else if (!p.started && !p.selected) reason = `"${p.title}" is not selected`;
       else if (!p.started && blocker(p)) reason = `"${p.title}" is blocked`;
       if (reason) break;
@@ -44,11 +67,27 @@ export function schedule(items: ScheduleItem[]): Schedule {
     if (reason) blocked.set(item.id, reason);
     return reason;
   };
+  const open = items.filter(i => i.started && !ENDED.includes(String(i.state)));
   const startable: string[] = [];
   for (const item of items) {
-    if (!item.selected || item.started) continue;
-    if (blocker(item)) continue;
-    if (prerequisites(item).every(id => met(byId.get(id)!))) startable.push(item.id);
+    if (!item.selected || item.started || blocker(item)) continue;
+    if (!prerequisites(item).every(id => met(byId.get(id)!))) continue;
+    // One at a time: an item that is not independent waits while another such item is open,
+    // or one picked to start before it in this pass.
+    if (!item.independent && (open.some(o => !o.independent) || startable.some(id => !byId.get(id)!.independent))) continue;
+    startable.push(item.id);
   }
+  // Nothing runs and nothing can start: what is left waits in a circle.
+  if (!startable.length && !open.length) for (const item of items) if (item.selected && !item.started && !blocked.has(item.id)) blocked.set(item.id, CIRCLE);
   return {startable, blocked};
+}
+
+/**
+ * A circle among items that have not started, counting dependencies, the one-at-a-time order of
+ * selected items and split replacements, as the ids along it; null when there is none.
+ */
+export function scheduleCycle(items: ScheduleItem[]): string[] | null {
+  const {byId, prerequisites} = graph(items);
+  const waiting = items.filter(i => !i.started);
+  return dependencyCycle(waiting.map(i => ({id: i.id, dependsOn: prerequisites(i).filter(id => !byId.get(id)?.started)})));
 }

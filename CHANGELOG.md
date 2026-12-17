@@ -48,8 +48,8 @@
 - A maker of a plan item can propose to split it into smaller items. Once the
   owner approves at the gate, they take its place in the plan.
 - A plan shows totals (turns, execution time, cost) and a briefing of where it
-  stands. The Inbox lists plans with a proposal to review or blocked items, as
-  well as paused plans.
+  stands. The Inbox lists plans with a proposal or a split to review, or with
+  blocked items, as well as paused plans.
 - CLI: `synauta work plan` starts planning or asks for a revision, and
   `synauta work show --plan` lists a plan's items.
 - Planning and splits reach agents through 0.4.1 connectors (`work-planning`

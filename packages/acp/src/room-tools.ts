@@ -41,7 +41,7 @@ export class RoomTools {
           // A result that can stop for the owner needs a briefing (P6). Without the feature the server cannot take one.
           const result=briefings?value.result:withoutBriefing(value.result) as typeof value.result;
           // A planner's proposal or a maker's split is checked here too, so the agent learns what to correct (P1).
-          const proposal=(result.type==='proposal'||result.type==='split')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.filter(i=>i.kept).map(i=>i.id),room:turn.planning.room}):null;
+          const proposal=(result.type==='proposal'||result.type==='split')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.map(i=>i.id),room:turn.planning.room}):null;
           const error=!turn.allowedResults.includes(result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`
             :briefings&&!result.briefing&&briefingRequired(turn.stage,result.type)?`briefing_required: add "briefing" with done, problems, decision and next, written for the owner in ${turn.briefingLanguage!.name}, then submit again`
             :proposal?`proposal_invalid: ${proposal}. Correct the items and submit again`
