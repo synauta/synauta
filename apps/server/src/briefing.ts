@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Briefings for the owner (P6). When an agent stops a work item for the owner, it writes
+// the briefing itself. When the system stops an item or a plan (a limit, a failure, a lost
+// connector, an item that cannot start), or an older connector could not send one, Synauta
+// builds a briefing here from what it knows. Built-in text exists for English and
+// Simplified Chinese; other languages get English, marked as a fallback. Agent text (reasons,
+// questions, findings) is not translated: it stays in the technical detail below the briefing.
+import { StoredBriefing, briefingHeadings, builtInBriefingLanguage, type Briefing } from '@synauta/contracts';
+import type { z } from '@hono/zod-openapi';
+
+export type StoredBriefingValue = z.infer<typeof StoredBriefing>;
+type Parts = z.infer<typeof Briefing>;
+type Lang = 'en' | 'zh';
+type Role = 'maker' | 'reviewer';
+
+/** Why the system made a briefing, with the facts it is built from. */
+export type SystemStop =
+  | {reason: 'limit'; limit: 'rounds' | 'turns' | 'time' | 'cost'; value: string; duringTurn?: boolean}
+  | {reason: 'turn_failed'; code: string; role: Role}
+  | {reason: 'cannot_start'; code: string; role: Role}
+  | {reason: 'approval_pending'}
+  | {reason: 'legacy_connector'; result: 'plan' | 'question' | 'blocked' | 'approve' | 'reviews_in' | 'finished' | 'repeated_finding'}
+  | {reason: 'plan_item_ended'; item: string; state: 'stopped' | 'failed'}
+  | {reason: 'plan_item_cannot_start'; item: string; number: number; code: string}
+  | {reason: 'plan_paused'};
+
+/** Built-in text for a language tag; see builtInBriefingLanguage. */
+export const builtInLanguage = builtInBriefingLanguage;
+
+/** Codes that mean the agent holding the role cannot take the turn in this room. */
+const UNAVAILABLE = ['work_role_unavailable', 'task_target_unavailable'];
+
+type Failure = 'no_result' | 'time' | 'connector' | 'cancelled' | 'other';
+/** Groups a turn's end code into what it means for the owner. */
+export function failureKind(code: string): Failure {
+  if (code === 'no_result') return 'no_result';
+  if (['run_timeout', 'chain_duration_limit', 'task_family_duration_limit', 'work_time_limit'].includes(code)) return 'time';
+  if (['connection_lost', 'lease_expired', 'runner_stopped', 'runner_cancelled', 'runner_upgrade_required', 'runner_offline', 'runner_revoked'].includes(code)) return 'connector';
+  if (['cancelled', 'owner_stopped', 'server_cancelled', 'limits_tightened'].includes(code)) return 'cancelled';
+  return 'other';
+}
+
+const EN = {
+  role: (r: Role) => r === 'maker' ? 'the maker' : 'the reviewer',
+  limit: {rounds: 'round limit', turns: 'turn limit', time: 'execution time allowance', cost: 'cost allowance'},
+  failure: {
+    no_result: 'The agent ended its turn without a complete result. A result that stops for you needs a briefing, so a result without one is not accepted.',
+    time: 'The turn ran out of time before the agent finished.',
+    connector: 'The connection to the agent\'s computer was lost or stopped during the turn. The agent may have done part of the work.',
+    cancelled: 'The turn was cancelled before it finished.',
+    other: 'The turn ended without a result.',
+  } satisfies Record<Failure, string>,
+  legacy: {
+    plan: 'The maker proposed a plan. It is shown below under technical detail.',
+    question: 'The agent asked you a question. It is shown below under technical detail.',
+    blocked: 'The agent cannot continue and says what it needs. This is shown below under technical detail.',
+    approve: 'The reviewer approved the work. The review is shown below under technical detail.',
+    reviews_in: 'All reviews are in. They are shown below under technical detail.',
+    finished: 'The maker carried out the finish instruction. The report is shown below under technical detail.',
+    repeated_finding: 'The reviewer raised the same finding in two rounds in a row. The review is shown below under technical detail.',
+  },
+};
+
+function en(stop: SystemStop, title: string): Parts {
+  switch (stop.reason) {
+    case 'limit': return {
+      done: `Work on "${title}" stopped because its ${EN.limit[stop.limit]} (${stop.value}) is ${stop.duringTurn ? 'used up during a turn' : 'reached'}. What was done so far is kept.`,
+      problems: stop.duringTurn ? 'The last turn was cut off, so its work may be incomplete and was not reviewed.' : 'Nothing is lost, but the remaining steps have not run and were not checked.',
+      decision: 'Choose one: extend the limits to continue, accept the work as it is, or stop it.',
+      next: 'If you extend, the next step starts at once. If you accept or stop, the work item ends.',
+    };
+    case 'turn_failed': return {
+      done: `A turn of ${EN.role(stop.role)} on "${title}" did not finish. ${EN.failure[failureKind(stop.code)]}`,
+      problems: `Nothing from this turn was reviewed. Technical reason: ${stop.code}.`,
+      decision: failureKind(stop.code) === 'connector'
+        ? 'Check that the agent\'s connector is running, then run the turn again. You can also give the role to another agent, or stop the work.'
+        : 'Choose one: run the turn again, give the role to another agent, accept the work as it is, or stop it.',
+      next: 'If you run it again, the same step starts over with the same instructions and your note.',
+    };
+    case 'cannot_start': return {
+      done: `The next turn of "${title}" could not start, because ${stop.code === 'work_connector_update_required' ? `the connector of ${EN.role(stop.role)} must be updated` : UNAVAILABLE.includes(stop.code) ? `${EN.role(stop.role)} is no longer available in this room` : `of an error (${stop.code})`}.`,
+      problems: 'No work was done in this step.',
+      decision: 'Reconnect or update the agent, or give the role to another agent, then answer to try again. You can also stop the work.',
+      next: 'When you answer, the step starts again.',
+    };
+    case 'approval_pending': return {
+      done: `An agent working on "${title}" asked for your approval before an action.`,
+      problems: 'The turn is waiting and does nothing until you answer.',
+      decision: 'Approve or reject the action in the Inbox.',
+      next: 'The turn continues after your answer.',
+    };
+    case 'legacy_connector': return {
+      done: `${EN.legacy[stop.result]} This summary was made by Synauta: the agent's connector is older and cannot send a briefing.`,
+      problems: 'Synauta cannot say what was or was not checked. Read the technical detail below. Update the agent\'s connector to get briefings from it.',
+      decision: stop.result === 'plan' ? 'Approve the plan, or send it back with a note.'
+        : stop.result === 'question' ? 'Answer the question.'
+          : stop.result === 'blocked' ? 'Give the agent what it needs and answer, accept the work as it is, or stop it.'
+            : stop.result === 'finished' ? 'Nothing is needed. Check the result if you want to.'
+              : stop.result === 'repeated_finding' ? 'Give guidance to continue, accept the work as it is, or stop it.'
+                : 'Accept the work, send it back with a note, or stop it.',
+      next: stop.result === 'finished' ? 'The work item is complete.' : 'The work continues or ends according to your choice.',
+    };
+    case 'plan_item_ended': return {
+      done: `The plan's item "${stop.item}" ended as ${stop.state === 'stopped' ? 'stopped' : 'failed'}, so the plan paused. No further items start.`,
+      problems: 'The ended item\'s result was not accepted. Later items may depend on it.',
+      decision: 'Resume the plan to continue with the next selected item, or stop the plan.',
+      next: 'If you resume, the next selected item starts. If you stop, nothing else starts.',
+    };
+    case 'plan_item_cannot_start': return {
+      done: `Item ${stop.number}, "${stop.item}", could not start (${stop.code}), so the plan paused.`,
+      problems: 'No work was done on this item. An agent may be missing, disabled or need an update.',
+      decision: 'Check the item\'s roles and agents, then resume the plan. You can also stop the plan.',
+      next: 'When you resume, the item is tried again.',
+    };
+    case 'plan_paused': return {
+      done: 'You paused the plan. The current item continues; no further items start.',
+      problems: 'None.',
+      decision: 'Resume the plan when you want the next item to start, or stop it.',
+      next: 'When you resume, the next selected item starts after the current one is accepted.',
+    };
+  }
+}
+
+const ZH = {
+  role: (r: Role) => r === 'maker' ? '执行者' : '评审者',
+  limit: {rounds: '轮数上限', turns: '回合上限', time: '执行时间额度', cost: '费用额度'},
+  failure: {
+    no_result: '代理结束了这一回合，但没有提交完整的结果。停下来等你的结果必须附带简报，没有简报的结果不会被接受。',
+    time: '这一回合在代理完成之前就用完了时间。',
+    connector: '这一回合中，与代理所在电脑的连接断开或被停止了。代理可能只完成了一部分工作。',
+    cancelled: '这一回合在完成之前被取消了。',
+    other: '这一回合没有产生结果就结束了。',
+  } satisfies Record<Failure, string>,
+  legacy: {
+    plan: '执行者提出了一份计划，内容在下方的技术细节里。',
+    question: '代理向你提了一个问题，内容在下方的技术细节里。',
+    blocked: '代理无法继续，并说明了它需要什么，内容在下方的技术细节里。',
+    approve: '评审者通过了这项工作，评审内容在下方的技术细节里。',
+    reviews_in: '所有评审都已完成，内容在下方的技术细节里。',
+    finished: '执行者已经完成了收尾指令，报告在下方的技术细节里。',
+    repeated_finding: '评审者连续两轮提出了同一个问题，评审内容在下方的技术细节里。',
+  },
+};
+
+function zh(stop: SystemStop, title: string): Parts {
+  switch (stop.reason) {
+    case 'limit': return {
+      done: `"${title}" 已停止，因为${ZH.limit[stop.limit]}（${stop.value}）${stop.duringTurn ? '在一个回合中用完了' : '已经达到'}。目前完成的工作都保留着。`,
+      problems: stop.duringTurn ? '最后一个回合被中断，它的工作可能不完整，也没有经过评审。' : '没有丢失任何内容，但剩下的步骤还没有执行，也没有检查。',
+      decision: '请选择：提高限额继续、按现状验收，或者停止这项工作。',
+      next: '如果提高限额，下一步会立即开始；如果验收或停止，这个工作项就结束了。',
+    };
+    case 'turn_failed': return {
+      done: `"${title}" 中${ZH.role(stop.role)}的一个回合没有完成。${ZH.failure[failureKind(stop.code)]}`,
+      problems: `这一回合的内容没有经过评审。技术原因：${stop.code}。`,
+      decision: failureKind(stop.code) === 'connector'
+        ? '请先确认代理的连接器正在运行，然后重新运行这一回合。也可以把这个角色交给另一个代理，或者停止这项工作。'
+        : '请选择：重新运行这一回合、把这个角色交给另一个代理、按现状验收，或者停止这项工作。',
+      next: '如果重新运行，同一步骤会带着原来的指令和你的备注重新开始。',
+    };
+    case 'cannot_start': return {
+      done: `"${title}" 的下一个回合无法开始，原因是${stop.code === 'work_connector_update_required' ? `${ZH.role(stop.role)}的连接器需要更新` : UNAVAILABLE.includes(stop.code) ? `${ZH.role(stop.role)}在这个房间里已经不可用` : `出现了错误（${stop.code}）`}。`,
+      problems: '这一步还没有做任何工作。',
+      decision: '请重新连接或更新这个代理，或者把角色交给另一个代理，然后回复以重试。也可以停止这项工作。',
+      next: '你回复之后，这一步会重新开始。',
+    };
+    case 'approval_pending': return {
+      done: `处理 "${title}" 的代理在执行某个操作之前请求你的批准。`,
+      problems: '在你答复之前，这一回合会一直等待。',
+      decision: '请在收件箱里批准或拒绝这个操作。',
+      next: '你答复之后，这一回合会继续。',
+    };
+    case 'legacy_connector': return {
+      done: `${ZH.legacy[stop.result]}这份简报由 Synauta 生成：代理的连接器版本较旧，无法发送简报。`,
+      problems: 'Synauta 无法判断哪些内容检查过、哪些没有。请阅读下方的技术细节。更新代理的连接器后，就能收到它写的简报。',
+      decision: stop.result === 'plan' ? '批准这份计划，或者附上备注退回。'
+        : stop.result === 'question' ? '请回答这个问题。'
+          : stop.result === 'blocked' ? '请提供代理需要的东西并回复，或者按现状验收，或者停止这项工作。'
+            : stop.result === 'finished' ? '不需要你做什么。需要的话可以查看结果。'
+              : stop.result === 'repeated_finding' ? '请给出继续的指导意见，或者按现状验收，或者停止这项工作。'
+                : '验收这项工作、附上备注退回，或者停止。',
+      next: stop.result === 'finished' ? '这个工作项已经完成。' : '工作会按你的选择继续或结束。',
+    };
+    case 'plan_item_ended': return {
+      done: `计划中的 "${stop.item}" ${stop.state === 'stopped' ? '已被停止' : '失败了'}，所以计划暂停，后面的项目不会开始。`,
+      problems: '这一项的结果没有被验收，后面的项目可能依赖它。',
+      decision: '恢复计划，继续下一个已选的项目；或者停止计划。',
+      next: '恢复后，下一个已选的项目会开始；停止后，不会再开始任何项目。',
+    };
+    case 'plan_item_cannot_start': return {
+      done: `第 ${stop.number} 项 "${stop.item}" 无法开始（${stop.code}），所以计划暂停了。`,
+      problems: '这一项还没有做任何工作。可能有代理缺失、被停用或需要更新。',
+      decision: '请检查这一项的角色和代理，然后恢复计划。也可以停止计划。',
+      next: '恢复后，会再次尝试开始这一项。',
+    };
+    case 'plan_paused': return {
+      done: '你暂停了这个计划。当前项目会继续，后面的项目不会开始。',
+      problems: '无。',
+      decision: '想让下一项开始时，恢复计划；或者停止计划。',
+      next: '恢复后，当前项目被验收时，下一个已选的项目就会开始。',
+    };
+  }
+}
+
+/** A briefing built by the system from what is known, in the room's briefing language where Synauta has text for it. */
+export function systemBriefing(stop: SystemStop, title: string, language: string, now = new Date()): StoredBriefingValue {
+  const {lang, fallback} = builtInLanguage(language);
+  const parts = lang === 'zh' ? zh(stop, title) : en(stop, title);
+  return StoredBriefing.parse({...parts, source: 'system', participantId: null, language, fallback, reason: stop.reason, createdAt: now.toISOString()});
+}
+
+/** An agent's briefing, as stored. */
+export function agentBriefing(parts: Parts, participantId: string, language: string, now = new Date()): StoredBriefingValue {
+  return StoredBriefing.parse({...parts, source: 'agent', participantId, language, fallback: false, reason: null, createdAt: now.toISOString()});
+}
+
+const COLON: Record<Lang, string> = {en: ': ', zh: '：'};
+/** The briefing as Markdown, with the four parts in order. */
+export function briefingMarkdown(b: Pick<StoredBriefingValue, 'done' | 'problems' | 'decision' | 'next' | 'language'>): string {
+  const h = briefingHeadings(b.language), sep = COLON[builtInLanguage(b.language).lang];
+  return [`**${h.done}**${sep}${b.done}`, `**${h.problems}**${sep}${b.problems}`, `**${h.decision}**${sep}${b.decision}`, `**${h.next}**${sep}${b.next}`].join('\n\n');
+}
+const MESSAGE = {
+  en: {item: (t: string) => `Work item "${t}" needs you.`, done: (t: string) => `Work item "${t}" is complete.`, plan: (t: string) => `Work plan "${t}" is paused for you.`,
+    detail: 'Technical detail (results, files, checks) is in the work item.', planDetail: 'Technical detail is in the work plan and its items.'},
+  zh: {item: (t: string) => `工作项 "${t}" 需要你处理。`, done: (t: string) => `工作项 "${t}" 已完成。`, plan: (t: string) => `工作计划 "${t}" 已暂停，等你处理。`,
+    detail: '技术细节（结果、文件、检查）在工作项里。', planDetail: '技术细节在工作计划及其各项里。'},
+};
+/** A room message that puts the briefing first and points to the technical detail. */
+export function briefingMessage(kind: 'item' | 'done' | 'plan', title: string, b: StoredBriefingValue): string {
+  const m = MESSAGE[builtInLanguage(b.language).lang];
+  const by = b.source === 'system' ? (builtInLanguage(b.language).lang === 'zh' ? '（Synauta 根据已知信息生成）' : ' (built by Synauta from what is known)') : '';
+  return [`${m[kind](title)}${by}`, briefingMarkdown(b), kind === 'plan' ? m.planDetail : m.detail].join('\n\n');
+}

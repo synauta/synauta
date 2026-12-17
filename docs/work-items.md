@@ -33,6 +33,12 @@ Pause holds the next turn; a turn an agent is already working on may finish.
 Reassigning a role hands it the next turn, including one the previous holder has
 not started yet.
 
+Whenever an item stops for you, it shows a [briefing](briefings.md) first, in
+the room's briefing language: what was done and what it means, problems and what
+was not checked, what you need to decide, and what happens next. The technical
+detail stays below it. The agent writes the briefing with the result that stops
+for you; when the system stops the item, Synauta builds one from what it knows.
+
 An item comes to you when the reviewer approves, an agent asks a question or is
 blocked, a turn ends without a result, the same finding comes back two rounds in
 a row, or a limit is reached (rounds 4, turns 12, three hours of execution by

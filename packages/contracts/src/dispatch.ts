@@ -52,14 +52,57 @@ export const Finding = z.strictObject({
   /** Marked by the reviewer when the same finding was raised in the previous round. */
   repeated: z.boolean().default(false),
 });
+/**
+ * A briefing for the owner (P6), in the room's briefing language and in terms of the brief,
+ * not files and code. Technical detail stays in the rest of the result.
+ */
+export const Briefing = z.strictObject({
+  /** What was done and what it means for the owner. */
+  done: text(2000),
+  /** Problems, risks and what was not checked. */
+  problems: text(2000),
+  /** What the owner needs to do now, with the choices available. */
+  decision: text(2000),
+  /** What happens after that decision. */
+  next: text(2000),
+});
+const briefing = Briefing.optional();
 export const TurnResult = z.discriminatedUnion('type', [
-  z.strictObject({type: z.literal('plan'), plan: text(20000)}),
-  z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([])}),
-  z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([])})
+  z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
+  z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]), briefing}),
+  z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]), briefing})
     .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
-  z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000)}),
-  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([])}),
+  z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000), briefing}),
+  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing}),
 ]);
+/**
+ * Whether a result needs a briefing: every result that can stop the item for the owner.
+ * A maker's `ready_for_review` in the make stage goes to the reviewer and does not.
+ * Every verdict does: an approval goes to the owner, and a repeated finding or a used-up
+ * round limit can also stop the item after a request for changes.
+ */
+export function briefingRequired(stage: z.infer<typeof WorkStage>, type: z.infer<typeof TurnResult>['type']): boolean {
+  return type !== 'ready_for_review' || stage === 'finish';
+}
+/** A turn result without its briefing: what agents receive as earlier results. */
+export function withoutBriefing<T extends {briefing?: unknown}>(result: T): Omit<T, 'briefing'> {
+  const {briefing: _briefing, ...rest} = result; void _briefing;
+  return rest;
+}
+/** A briefing as stored and shown: who wrote it, and in which language. */
+export const StoredBriefing = Briefing.extend({
+  done: z.string().max(4000), problems: z.string().max(4000), decision: z.string().max(4000), next: z.string().max(4000),
+  /** `agent`: written by the maker or reviewer. `system`: built by Synauta from what is known. */
+  source: z.enum(['agent', 'system']),
+  participantId: EntityId.nullable().default(null),
+  /** The room's briefing language when the briefing was made. */
+  language: z.string().max(40),
+  /** True when Synauta has no built-in text for that language and wrote this system briefing in English. */
+  fallback: z.boolean().default(false),
+  /** Why the system made it, for example `limit`, `turn_failed` or `legacy_connector`. Null for agent briefings. */
+  reason: z.string().max(60).nullable().default(null),
+  createdAt: z.iso.datetime(),
+});
 /** Which results a turn may return at each stage. */
 /** What a connector that negotiated `dispatch` receives with a work item turn, in full. */
 export const WorkTurnContext = z.strictObject({
@@ -70,6 +113,8 @@ export const WorkTurnContext = z.strictObject({
   notes: z.array(z.string().max(4000)).max(20),
   previous: z.array(z.strictObject({stage: WorkStage, role: WorkRole, round: z.number().int(), result: z.lazy(() => TurnResult)})).max(24),
   carry: z.string().max(8000),
+  /** The room's briefing language, for connectors that negotiated `owner-briefing`. */
+  briefingLanguage: z.strictObject({tag: z.string().max(40), name: z.string().max(100)}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;
@@ -97,6 +142,8 @@ export const WorkItemView = z.strictObject({
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: z.strictObject({turns: z.number().int(), seconds: z.number(), costUsd: z.number()}),
   currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
+  /** The latest briefing for the owner, shown above the technical detail. */
+  briefing: StoredBriefing.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');
 export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});

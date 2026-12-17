@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Briefings for the owner (P6): shown first wherever work stops for the owner, above the technical detail.
+import { useState, type ReactNode } from 'react';
+import type { WorkItem } from '@synauta/contracts';
+import { BRIEFING_LANGUAGES, BRIEFING_LANGUAGE_PATTERN, briefingHeadings } from '@synauta/contracts/briefing-language';
+
+export type BriefingValue = NonNullable<WorkItem['briefing']>;
+
+/** Who wrote the briefing, in product language. */
+export function briefingSource(briefing: BriefingValue, name: (participantId: string) => string): string {
+  if (briefing.source === 'agent') return `Briefing from ${briefing.participantId ? name(briefing.participantId) : 'the agent'}`;
+  return `Briefing built by Synauta from what is known${briefing.fallback ? ` (no built-in ${briefing.language} text, shown in English)` : ''}`;
+}
+
+/** The four parts of a briefing. `compact` shows only what was done and what to decide, for lists such as the Inbox. */
+export function BriefingCard({briefing, name = () => 'the agent', compact = false}: {briefing: BriefingValue; name?: (participantId: string) => string; compact?: boolean}) {
+  const h = briefingHeadings(briefing.language);
+  const part = (heading: string, text: string) => <div className="briefing-part"><strong>{heading}</strong><p className="pre">{text}</p></div>;
+  return <section className={`briefing ${briefing.source}`} aria-label="Briefing" lang={briefing.language}>
+    <small className="muted briefing-source">{briefingSource(briefing, name)}</small>
+    {part(h.done, briefing.done)}
+    {!compact && part(h.problems, briefing.problems)}
+    {part(h.decision, briefing.decision)}
+    {!compact && part(h.next, briefing.next)}
+  </section>;
+}
+
+/** Technical detail kept available below a briefing. */
+export function TechnicalDetail({children, open = false}: {children: ReactNode; open?: boolean}) {
+  return <details className="technical-detail" open={open}><summary>Technical detail</summary>{children}</details>;
+}
+
+/** The room's briefing language, in room settings and when creating a room. */
+export function BriefingLanguageField({value, onChange}: {value: string; onChange: (tag: string) => void}) {
+  const known = BRIEFING_LANGUAGES.some(l => l.tag === value);
+  const [other, setOther] = useState(!known);
+  const valid = BRIEFING_LANGUAGE_PATTERN.test(value);
+  return <div className="briefing-language">
+    <label>Briefing language
+      <select value={other ? 'other' : value} onChange={e => { if (e.target.value === 'other') setOther(true); else { setOther(false); onChange(e.target.value); } }}>
+        {BRIEFING_LANGUAGES.map(l => <option key={l.tag} value={l.tag}>{l.name}</option>)}
+        <option value="other">Other (language tag)…</option>
+      </select></label>
+    {other && <label>Language tag<input value={value} onChange={e => onChange(e.target.value.trim())} required pattern={BRIEFING_LANGUAGE_PATTERN.source} placeholder="for example pt-PT or sv" aria-invalid={!valid}/></label>}
+    <p className="small-note">When work stops for you, agents write a short briefing in this language: what was done, problems and what was not checked, what you need to decide, and what happens next. Code, commits, documentation and handoffs between agents keep the project's language.</p>
+  </div>;
+}

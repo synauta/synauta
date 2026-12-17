@@ -39,6 +39,8 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => c.json(await plans.create(c.req.valid('param').id, WorkPlanCreate.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/plans', security, request: {params: IdParam}, responses: {...errors, 200: json(z.array(WorkPlanView), 'Work plans of the room')}}),
     async c => { await store.getRoom(c.req.valid('param').id); return c.json(await plans.list(c.req.valid('param').id), 200); });
+  app.openapi(createRoute({method: 'get', path: '/v1/plans/waiting', security, responses: {...errors, 200: json(z.array(WorkPlanView), 'Paused work plans of the workspace, for the Inbox')}}),
+    async c => c.json(await plans.waiting(), 200));
   app.openapi(createRoute({method: 'get', path: '/v1/plans/{id}', security, request: {params: IdParam}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.get(c.req.valid('param').id), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/items', security, request: {params: IdParam, body: body(WorkItemCreate)}, responses: {...errors, 200: plan()}}),

@@ -30,8 +30,14 @@ finish but starts nothing after it. **Stop plan** starts no further items; an it
 already running continues until you accept or stop it. When every selected item
 has ended, the plan is **Done**; selecting more items runs it again.
 
-The room shows a short message whenever the plan is proposed, started, paused,
-resumed or stopped, and when each item starts.
+When the plan pauses, it shows a [briefing](briefings.md) first: what happened,
+what is at risk, what you can do, and what happens after. The briefing also
+appears in the room and in the **Inbox**, where paused plans are listed. While
+the plan runs and its current item waits for you, the plan shows that item's
+briefing.
+
+The room shows a short message whenever the plan is proposed, started, resumed
+or stopped, and when each item starts.
 
 ## API
 
@@ -41,7 +47,8 @@ status. Change items with `POST /v1/plans/{id}/items`,
 `PATCH /v1/plans/{id}/items/{itemId}` (`spec` or `selected`) and
 `DELETE /v1/plans/{id}/items/{itemId}` before they start. Start items with
 `POST /v1/plans/{id}/start` (`itemIds`), and pause, resume or stop with
-`POST /v1/plans/{id}/control` (`action`).
+`POST /v1/plans/{id}/control` (`action`). `GET /v1/plans/waiting` lists the
+workspace's paused plans.
 
 ## Not yet
 

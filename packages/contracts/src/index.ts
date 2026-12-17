@@ -2,6 +2,7 @@
 export * from './adapter.js';
 export * from './runner.js';
 export * from './room-templates.js';
+export * from './briefing-language.js';
 export * from './pairing.js';
 export * from './tasks.js';
 

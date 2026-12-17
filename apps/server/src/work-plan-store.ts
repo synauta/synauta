@@ -5,10 +5,11 @@
 // or cannot start, pauses the plan for the owner. Each started item is an ordinary
 // work item, so turns, gates, limits and accounting are the work item's own.
 import type { PoolClient } from 'pg';
-import { WorkItemCreate, WorkPlanCreate, WorkPlanView, type WorkItemInput } from '@synauta/contracts';
+import { StoredBriefing, WorkItemCreate, WorkPlanCreate, WorkPlanView, type WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import type { WorkStore } from './work-store.js';
+import { briefingMessage, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
@@ -25,19 +26,28 @@ export class WorkPlanStore {
     return row;
   }
   private async items(c: PoolClient | null, planId: unknown) {
-    return (await (c ?? this.store.pool).query<Row>(`SELECT pi.*,w.state AS item_state,w.title AS item_title FROM work_plan_items pi LEFT JOIN work_items w ON w.id=pi.work_item_id
+    return (await (c ?? this.store.pool).query<Row>(`SELECT pi.*,w.state AS item_state,w.title AS item_title,w.briefing AS item_briefing FROM work_plan_items pi LEFT JOIN work_items w ON w.id=pi.work_item_id
       WHERE pi.plan_id=$1 ORDER BY pi.position,pi.created_at`, [planId])).rows;
   }
   private async view(c: PoolClient | null, row: Row) {
     const items = await this.items(c, row.id);
-    return WorkPlanView.parse({id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null,
+    // The plan's own briefing when it is paused; otherwise that of its current item while the item waits for the owner.
+    const waiting = items.find(i => i.work_item_id && ['waiting_for_you', 'ready_for_you'].includes(String(i.item_state)) && i.item_briefing);
+    const briefing = row.state === 'paused' && row.briefing ? row.briefing : ['running', 'paused'].includes(String(row.state)) && waiting ? waiting.item_briefing : null;
+    return WorkPlanView.parse({id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null, briefing: briefing ? StoredBriefing.parse(briefing) : null,
       items: items.map(i => ({id: i.id, position: i.position, spec: i.spec, selected: i.selected, workItemId: i.work_item_id ?? null,
         status: i.work_item_id ? i.item_state : i.selected ? 'selected' : 'proposed'})),
       createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
-  private async set(c: PoolClient, plan: Row, state: string, pending: string | null = null) {
-    await c.query('UPDATE work_plans SET state=$2,pending=$3,updated_at=now() WHERE id=$1', [plan.id, state, pending]);
-    Object.assign(plan, {state, pending});
+  private async set(c: PoolClient, plan: Row, state: string, pending: string | null = null, briefing: StoredBriefingValue | null = null) {
+    await c.query('UPDATE work_plans SET state=$2,pending=$3,briefing=$4,updated_at=now() WHERE id=$1', [plan.id, state, pending, briefing ? JSON.stringify(briefing) : null]);
+    Object.assign(plan, {state, pending, briefing});
+  }
+  /** Pauses the plan for the owner with a briefing built from what is known, posted to the room first. */
+  private async pause(c: PoolClient, plan: Row, pending: string, stop: SystemStop) {
+    const briefing = systemBriefing(stop, String(plan.title), await this.work.language(c, plan.room_id));
+    await this.set(c, plan, 'paused', pending, briefing);
+    await this.store.append(c, String(plan.room_id), 'system', 'Work plan', briefingMessage('plan', String(plan.title), briefing));
   }
   private async say(c: PoolClient, plan: Row, text: string) {
     await this.store.append(c, String(plan.room_id), 'system', 'Work plan', `Work plan "${plan.title}": ${text}`);
@@ -76,6 +86,11 @@ export class WorkPlanStore {
   }
   async list(roomId: string) {
     const rows = (await this.store.pool.query<Row>('SELECT * FROM work_plans WHERE owner_id=$1 AND room_id=$2 ORDER BY created_at DESC LIMIT 50', [this.store.ownerId, roomId])).rows;
+    return Promise.all(rows.map(r => this.view(null, r)));
+  }
+  /** Paused plans of the workspace: each waits for the owner to resume or stop it. */
+  async waiting() {
+    const rows = (await this.store.pool.query<Row>("SELECT * FROM work_plans WHERE owner_id=$1 AND state='paused' ORDER BY updated_at DESC LIMIT 50", [this.store.ownerId])).rows;
     return Promise.all(rows.map(r => this.view(null, r)));
   }
   async get(id: string) {
@@ -132,8 +147,7 @@ export class WorkPlanStore {
         await this.say(c, plan, 'stopped by the owner. No further items start; an item already running continues until the owner stops or accepts it.');
       } else if (action === 'pause') {
         if (plan.state !== 'running') throw new DomainError('work_plan_not_running', 409);
-        await this.set(c, plan, 'paused', 'Paused by the owner. Resume to start the next selected item when the current one is accepted.');
-        await this.say(c, plan, 'paused by the owner. The current item continues; no further items start.');
+        await this.pause(c, plan, 'Paused by the owner. Resume to start the next selected item when the current one is accepted.', {reason: 'plan_paused'});
       } else {
         if (plan.state !== 'paused') throw new DomainError('work_plan_not_paused', 409);
         await this.set(c, plan, 'running');
@@ -165,8 +179,7 @@ export class WorkPlanStore {
     catch (error) {
       if (!(error instanceof DomainError)) throw error;
       await c.query('ROLLBACK TO SAVEPOINT work_plan_item');
-      await this.set(c, plan, 'paused', `Item ${number} "${spec.title}" could not start (${error.code}). Check its roles and agents, then resume the plan.`);
-      await this.say(c, plan, `item ${number} "${spec.title}" could not start (${error.code}). The plan is paused for the owner.`);
+      await this.pause(c, plan, `Item ${number} "${spec.title}" could not start (${error.code}). Check its roles and agents, then resume the plan.`, {reason: 'plan_item_cannot_start', item: spec.title, number, code: error.code});
       return;
     }
     await c.query('RELEASE SAVEPOINT work_plan_item');
@@ -180,7 +193,6 @@ export class WorkPlanStore {
     const plan = await this.plan(c, String(link.plan_id));
     if (plan.state !== 'running') return;
     if (item.state === 'accepted') { await this.advance(c, await this.store.room(c, String(plan.room_id)), plan); return; }
-    await this.set(c, plan, 'paused', `"${item.title}" ended as ${item.state}. Resume to continue with the next selected item, or stop the plan.`);
-    await this.say(c, plan, `"${item.title}" ended as ${item.state}. The plan is paused for the owner.`);
+    await this.pause(c, plan, `"${item.title}" ended as ${item.state}. Resume to continue with the next selected item, or stop the plan.`, {reason: 'plan_item_ended', item: String(item.title), state: item.state === 'failed' ? 'failed' : 'stopped'});
   }
 }

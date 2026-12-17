@@ -4,7 +4,7 @@
 // accepts the previous one.
 import { z } from '@hono/zod-openapi';
 import { EntityId } from './rooms.js';
-import { WorkItemCreate, WorkState } from './dispatch.js';
+import { StoredBriefing, WorkItemCreate, WorkState } from './dispatch.js';
 
 export const WORK_PLAN_MAX_ITEMS = 40;
 export const WorkPlanState = z.enum(['draft', 'running', 'paused', 'done', 'stopped']);
@@ -31,6 +31,11 @@ export const WorkPlanView = z.strictObject({
   id: EntityId, roomId: EntityId, title: z.string(), goal: z.string(), state: WorkPlanState,
   /** Why the plan waits for the owner, when it is paused. */
   pending: z.string().nullable(),
+  /**
+   * A briefing for the owner: the plan's own when it is paused, otherwise the briefing of
+   * its current item while that item waits for the owner.
+   */
+  briefing: StoredBriefing.nullable().default(null),
   items: z.array(WorkPlanItemView),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkPlan');

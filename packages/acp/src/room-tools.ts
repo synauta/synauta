@@ -3,7 +3,7 @@
 import { createServer, type Server } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, STAGE_RESULTS, TurnResult, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, STAGE_RESULTS, TurnResult, briefingRequired, withoutBriefing, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
@@ -37,7 +37,12 @@ export class RoomTools {
           const turn=active.work.task?.work;
           if(!active.work.features?.includes('dispatch')||!turn)throw new Error();
           // Tell the agent why, within the same turn, so it can correct the result.
-          const error=!(STAGE_RESULTS[turn.stage] as string[]).includes(value.result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`:await active.submit(value.result);
+          const briefings=active.work.features?.includes('owner-briefing')&&Boolean(turn.briefingLanguage);
+          // A result that can stop for the owner needs a briefing (P6). Without the feature the server cannot take one.
+          const result=briefings?value.result:withoutBriefing(value.result) as typeof value.result;
+          const error=!(STAGE_RESULTS[turn.stage] as string[]).includes(result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`
+            :briefings&&!result.briefing&&briefingRequired(turn.stage,result.type)?`briefing_required: add "briefing" with done, problems, decision and next, written for the owner in ${turn.briefingLanguage!.name}, then submit again`
+            :await active.submit(result);
           res.writeHead(error?409:200,{'content-type':'application/json'}).end(JSON.stringify(error?{error}:{recorded:true}));return;
         }
         if(value.type==='read_council_agenda') {

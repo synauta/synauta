@@ -58,6 +58,14 @@ rules, an agent sees less history. If the room's input token limit cannot hold
 the rules and the message, the turn fails with `room_rules_exceed_context_budget`:
 shorten the rules or raise the limit under **Conversation limits**.
 
+## Briefing language
+
+Room settings also set the **Briefing language**: the language agents use for
+the [briefings](briefings.md) they write for you when work stops for you. Code,
+commits, documentation and hand-offs between agents keep the project's
+language, whatever the rules or the briefing language say. Over the API, set
+`briefingLanguage` to a language tag such as `en` or `zh-CN`.
+
 ## Connectors
 
 Rules reach agents through connectors from Synauta 0.4.1 on. An older connector

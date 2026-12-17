@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Room, RoomParticipant, TurnResultInput, WorkItem, WorkItemInput, WorkPlan, WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
+import { BriefingCard, TechnicalDetail } from './briefing.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; createdAt: string};
 type Detail = {item: WorkItem; turns: WorkTurn[]; events: WorkEvent[]};
@@ -81,17 +82,41 @@ export function WorkPage({rooms, close, openRoom, initialId = null}: {rooms: Roo
   </section>;
 }
 
-/** Work items waiting for the owner, for the Inbox. */
-export function WorkInbox({openWork}: {openWork: (id: string) => void}) {
+/** One work item waiting for the owner in the Inbox: its briefing first, the technical detail below. */
+export function WorkInboxItem({item, openWork}: {item: WorkItem; openWork: (id: string) => void}) {
+  const status = item.pending ? PENDING[item.pending.kind] : STATE[item.state];
+  return <div className="inbox-item"><div><strong>{item.title}</strong> <span className={`work-state ${item.state}`}>{status}</span>
+    {item.briefing && <BriefingCard briefing={item.briefing} compact/>}
+    {item.briefing ? item.pending?.detail && <TechnicalDetail><p className="pre">{item.pending.detail}</p></TechnicalDetail> : <p>{item.pending ? item.pending.detail : status}</p>}
+    <small className="muted">Waiting since {ago(item.updatedAt)}</small></div><button onClick={() => openWork(item.id)}>Open</button></div>;
+}
+/** Work items and work plans waiting for the owner, for the Inbox. */
+export function WorkInbox({openWork, openRoom}: {openWork: (id: string) => void; openRoom?: (id: string) => void}) {
   const [items] = useWork('/v1/work', 15000);
+  const [plans, setPlans] = useState<WorkPlan[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const read = () => api<WorkPlan[]>('/v1/plans/waiting').then(value => { if (alive) setPlans(value); }, () => {});
+    void read(); const timer = setInterval(read, 15000);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
   const waiting = (items ?? []).filter(waits);
-  if (!waiting.length) return null;
-  return <section className="inbox-section"><h2>Work items</h2>
-    {waiting.map(item => <div className="inbox-item" key={item.id}><div><strong>{item.title}</strong><p>{item.pending ? `${PENDING[item.pending.kind]}: ${item.pending.detail}` : STATE[item.state]}</p><small className="muted">Waiting since {ago(item.updatedAt)}</small></div><button onClick={() => openWork(item.id)}>Open</button></div>)}
-  </section>;
+  if (!waiting.length && !plans.length) return null;
+  return <>
+    {waiting.length > 0 && <section className="inbox-section"><h2>Work items</h2>{waiting.map(item => <WorkInboxItem key={item.id} item={item} openWork={openWork}/>)}</section>}
+    {plans.length > 0 && <section className="inbox-section"><h2>Work plans</h2>{plans.map(plan => <PlanInboxItem key={plan.id} plan={plan} {...openRoom ? {openRoom} : {}}/>)}</section>}
+  </>;
+}
+/** A paused work plan in the Inbox: its briefing first, then why it paused. */
+export function PlanInboxItem({plan, openRoom}: {plan: WorkPlan; openRoom?: (id: string) => void}) {
+  return <div className="inbox-item"><div><strong>{plan.title}</strong> <span className="work-state paused">{PLAN_STATE[plan.state]}</span>
+    {plan.briefing && <BriefingCard briefing={plan.briefing} compact/>}
+    {plan.pending && (plan.briefing ? <TechnicalDetail><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}
+    <small className="muted">Paused since {ago(plan.updatedAt)}</small></div>{openRoom && <button onClick={() => openRoom(plan.roomId)}>Open room</button>}</div>;
 }
 export async function workWaitingCount() {
-  return (await api<WorkItem[]>('/v1/work').catch(() => [])).filter(waits).length;
+  const [items, plans] = await Promise.all([api<WorkItem[]>('/v1/work').catch(() => []), api<WorkPlan[]>('/v1/plans/waiting').catch(() => [])]);
+  return items.filter(waits).length + plans.length;
 }
 
 function NewWork({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
@@ -200,7 +225,9 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
     <h2>{plan.title}</h2>
     <p className="muted">{PLAN_STATE[plan.state]} · {plan.items.filter(i => i.status === 'accepted').length} of {plan.items.filter(i => i.selected).length} selected items accepted · {plan.items.length} in total</p>
     {plan.goal && <details className="work-brief"><summary>Goal</summary><p className="pre">{plan.goal}</p></details>}
-    {plan.pending && <div className="work-gate"><strong>Waiting for you</strong><p className="pre">{plan.pending}</p></div>}
+    {(plan.pending || plan.briefing) && <div className="work-gate"><strong>{plan.state === 'paused' ? 'Waiting for you' : 'An item is waiting for you'}</strong>
+      {plan.briefing && <BriefingCard briefing={plan.briefing} name={name}/>}
+      {plan.pending && (plan.briefing ? <TechnicalDetail open><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}</div>}
     {error && <p className="error" role="alert">{error}</p>}
     <div className="work-actions">
       {editable && <button className="primary" disabled={busy || !startable.length} onClick={() => void act(async () => { await api(`/v1/plans/${id}/start`, 'POST', {itemIds: startable.map(i => i.id)}); setChecked(new Set()); })}>Start selected{startable.length ? ` (${startable.length})` : ''}</button>}
@@ -270,7 +297,9 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
     <p className="muted">Maker {name(item.makerId) || '—'} · Reviewer{item.reviewerIds.length > 1 ? 's' : ''} {item.reviewerIds.map(name).join(', ')} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{item.used.costUsd ? `, $${item.used.costUsd.toFixed(2)}` : ''}</p>
     {error && <p className="error" role="alert">{error}</p>}
     {(pending || item.state === 'ready_for_you') && <div className="work-gate">
-      <strong>{pending ? PENDING[pending.kind] : 'Ready for you'}</strong>{pending && <p className="pre">{pending.detail}</p>}
+      <strong>{pending ? PENDING[pending.kind] : 'Ready for you'}</strong>
+      {item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
+      {pending && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
       {pending?.kind === 'approval_pending' ? <p className="muted">Answer it in the Inbox; the turn continues afterwards.</p> : <>
         <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>
         <div className="form-actions">
@@ -281,6 +310,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
           <button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop</button>
         </div></>}
     </div>}
+    {!open && item.briefing && <div className="work-gate done"><BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></div>}
     {extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600)})).then(() => setExtend(null)); }}>
       <strong>Extend limits</strong>
       <div className="work-limits"><label>Rounds<input type="number" min={1} max={12} value={extend.rounds} onChange={e => setExtend({...extend, rounds: Number(e.target.value)})}/></label>

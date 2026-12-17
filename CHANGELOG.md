@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Briefings for the owner
+
+- Whenever a work item or a work plan stops for the owner, the room shows a
+  short briefing first, in four parts:
+  - what was done and what it means for the owner
+  - problems and what was not checked
+  - what the owner needs to decide now
+  - what happens next
+
+  Technical detail stays below it. Briefings appear in the work item, the room
+  conversation, the Inbox (which now lists paused plans) and the work plan.
+  See [briefings](docs/briefings.md).
+- The maker or reviewer writes the briefing with every result that stops for
+  the owner. A result without one is rejected with `briefing_required`, and the
+  agent can correct it within the turn.
+- When the system stops an item or a plan, Synauta builds the briefing from
+  what it knows. This covers a limit, a failed or timed-out turn, a lost
+  connection, an item that cannot start, an action waiting for approval, and a
+  paused plan.
+- Room settings get a **Briefing language** (English by default). Code,
+  commits, documentation and hand-offs between agents keep the project's
+  language. Synauta's own briefings are in English or Simplified Chinese, and in
+  English for other languages.
+- Briefings reach agents through 0.4.1 connectors (`owner-briefing` feature).
+  - Older connectors keep working: their results are accepted, and Synauta
+    builds the briefing.
+  - A 0.4.1 connector still registers with an older server.
+
 ### Work plans
 
 - A work plan holds a goal and proposed work items. The owner edits the items,
