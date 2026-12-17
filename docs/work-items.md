@@ -58,14 +58,19 @@ short reason:
 A reviewer cannot approve while a criterion is not met; it requests changes
 instead, and the maker's next turn lists the criteria not met yet. The item's
 page shows each criterion with its latest status and reason. With two reviewers,
-a criterion is met only when both found it met, and not met when either did not.
+a criterion is met only when both found it met, and not met when either found it
+not met; while a reviewer has not given a verdict, it is not checked. When the
+maker hands in changed work, the criteria show as not checked again, with the
+last verdict in the reason, until a reviewer checks them.
 
 When you accept an item while some criteria are not met or not checked, the
 page lists them first. Accepting marks them as met by you, and keeps what the
 reviewer reported in the reason.
 
-Criteria statuses need 0.4.1 connectors (`criteria-status` feature). A verdict
-from an older connector is accepted, and its criteria show as not checked.
+Criteria statuses need a 0.4.1 connector and server (`criteria-status`
+feature). A verdict from an older connector is accepted, and its criteria show as
+not checked. A newer connector working with an older server does not ask for
+criteria, and leaves them out of what it sends.
 
 ## Outcomes
 
@@ -91,8 +96,9 @@ Results point to what the work produced, whatever it is:
 - a link;
 - for software, a branch, a commit or a pull request.
 
-The item's page lists the outputs of the latest results under **Outputs**, as
-links where they can be. An item that ended without any shows "No output
+The item's page lists the outputs of the maker's latest result, the finish
+result and each reviewer's latest verdict under **Outputs**, as links where they
+can be. An item that ended without any shows "No output
 linked". Files and branches as outputs need 0.4.1 connectors; older connectors
 can report links, commits, pull requests and attached files.
 

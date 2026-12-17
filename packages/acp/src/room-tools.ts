@@ -3,7 +3,7 @@
 import { createServer, type Server } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, briefingRequired, criteriaProblem, proposalProblem, withoutBriefing, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, briefingRequired, criteriaProblem, proposalProblem, withoutBriefing, withoutOutcomes, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
@@ -39,7 +39,9 @@ export class RoomTools {
           // Tell the agent why, within the same turn, so it can correct the result.
           const briefings=active.work.features?.includes('owner-briefing')&&Boolean(turn.briefingLanguage);
           // A result that can stop for the owner needs a briefing (P6). Without the feature the server cannot take one.
-          const result=briefings?value.result:withoutBriefing(value.result) as typeof value.result;
+          const briefed=briefings?value.result:withoutBriefing(value.result) as typeof value.result;
+          // Criteria and the newer output kinds reach only a server that negotiated them (P2); compatible outputs stay.
+          const result=active.work.features?.includes('criteria-status')?briefed:withoutOutcomes(briefed);
           // A planner's proposal or a maker's split is checked here too, so the agent learns what to correct (P1).
           const proposal=(result.type==='proposal'||result.type==='split')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.map(i=>i.id),room:turn.planning.room}):null;
           // A verdict gives every acceptance criterion a status and reason (P2).

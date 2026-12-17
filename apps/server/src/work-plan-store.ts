@@ -220,6 +220,11 @@ export class WorkPlanStore {
       if (change.selected !== undefined) await c.query('UPDATE work_plan_items SET selected=$2 WHERE id=$1', [item.id, change.selected]);
       // Dependencies, order and selection together must leave no item waiting in a circle.
       await this.checkCycle(c, plan);
+      // Selecting an item in a done or completed plan reopens it: it runs again and needs a fresh acceptance (P2).
+      if (change.selected && ['done', 'completed'].includes(String(plan.state))) {
+        await this.say(c, plan, `the owner selected "${(item.spec as {title: string}).title}". The plan runs again and completes once every selected item is completed and the owner accepts it.`);
+        await this.set(c, plan, 'running');
+      }
       await this.advance(c, room, plan);
     });
   }
@@ -252,6 +257,8 @@ export class WorkPlanStore {
       }
       await this.checkCycle(c, plan);
       const selected = (await this.items(c, plan.id)).filter(i => i.selected && !i.work_item_id).length;
+      // A completed plan stays completed unless something new is selected.
+      if (plan.state === 'completed' && !selected) return;
       if (plan.state === 'paused') { await this.say(c, plan, `the owner selected ${selected} item${selected === 1 ? '' : 's'}. The plan is paused; they start when it is resumed.`); return; }
       await this.say(c, plan, `the owner selected ${selected} item${selected === 1 ? '' : 's'} to run. Each starts when the owner accepts the one before, or as soon as its dependencies are accepted when it can run independently.`);
       await this.set(c, plan, 'running');

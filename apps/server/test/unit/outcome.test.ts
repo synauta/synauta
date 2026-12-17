@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P2: a work item's outcome, and where its acceptance criteria stand.
 import { expect, it } from 'vitest';
-import { acceptedCriteria, combinedOutcome, itemOutcome, uncheckedCriteria, verdictCriteria } from '../../src/outcome.js';
+import { acceptedCriteria, combinedOutcome, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from '../../src/outcome.js';
 
 it('derives one of the four outcomes from the state and what the item waits for', () => {
   expect(itemOutcome('accepted', null)).toBe('completed');
@@ -39,4 +39,14 @@ it('combines outcomes for a plan or a split item', () => {
   expect(combinedOutcome(['ended_unmet', 'needs_you'])).toBe('needs_you');
   expect(combinedOutcome(['completed', 'ended_unmet'])).toBe('ended_unmet');
   expect(combinedOutcome(['blocked', 'ended_unmet'])).toBe('blocked');
+});
+
+it('counts an assigned reviewer without a verdict as not checked, and changed work as not checked again', () => {
+  const met = [{criterion: 1, status: 'met' as const, reason: 'Yes.'}];
+  expect(verdictCriteria(['Permit'], [{handle: 'a', criteria: met}, {handle: 'b', missing: true}])[0]).toEqual({criterion: 'Permit', status: 'not_checked', reason: '@a: met. Yes. @b: no verdict yet.', by: 'reviewer'});
+  expect(verdictCriteria(['Permit'], [{handle: 'a', criteria: [{criterion: 1, status: 'not_met', reason: 'Expired.'}]}, {handle: 'b', missing: true}])[0]!.status).toBe('not_met');
+  expect(verdictCriteria(['Permit'], [{handle: 'a', missing: true}])[0]).toMatchObject({status: 'not_checked', by: 'synauta', reason: 'No review has reported on it yet.'});
+  const again = recheckCriteria([{criterion: 'Permit', status: 'met', reason: 'Yes.', by: 'reviewer'}, ...uncheckedCriteria(['Hall'])]);
+  expect(again[0]).toEqual({criterion: 'Permit', status: 'not_checked', reason: 'Not checked again since the maker\'s latest changes. The last verdict: met. Yes.', by: 'synauta'});
+  expect(again[1]).toEqual(uncheckedCriteria(['Hall'])[0]);
 });

@@ -30,17 +30,24 @@ export function uncheckedCriteria(acceptance: string[]): Criterion[] {
 /**
  * Criteria from one round's verdicts, one per reviewer. A criterion is met when every reviewer found
  * it met, not met when any reviewer found it not met, and otherwise not checked. A verdict without
- * criteria (an older connector) counts as not checked.
+ * criteria (an older connector), or an assigned reviewer without a verdict yet, counts as not checked.
  */
-export function verdictCriteria(acceptance: string[], verdicts: {handle: string; criteria?: Check[] | undefined}[]): Criterion[] {
+export function verdictCriteria(acceptance: string[], verdicts: {handle: string; criteria?: Check[] | undefined; missing?: boolean}[]): Criterion[] {
   return acceptance.map((criterion, i) => {
-    const found = verdicts.map(v => ({handle: v.handle, check: v.criteria?.find(c => c.criterion === i + 1)}));
-    if (found.every(f => !f.check)) return {criterion, status: 'not_checked', reason: 'The reviewer\'s connector does not report criteria.', by: 'synauta'};
+    const found = verdicts.map(v => ({handle: v.handle, missing: Boolean(v.missing), check: v.criteria?.find(c => c.criterion === i + 1)}));
+    if (found.every(f => !f.check)) return {criterion, status: 'not_checked', by: 'synauta',
+      reason: found.every(f => f.missing) ? 'No review has reported on it yet.' : found.some(f => f.missing) ? found.map(f => `@${f.handle}: ${f.missing ? 'no verdict yet.' : 'the connector does not report criteria.'}`).join(' ') : 'The reviewer\'s connector does not report criteria.'};
     const status = found.some(f => f.check?.status === 'not_met') ? 'not_met' : found.every(f => f.check?.status === 'met') ? 'met' : 'not_checked';
     const reason = found.length === 1 ? found[0]!.check!.reason
-      : found.map(f => `@${f.handle}: ${f.check ? `${f.check.status.replace('_', ' ')}. ${f.check.reason}` : 'not reported.'}`).join(' ');
+      : found.map(f => `@${f.handle}: ${f.check ? `${f.check.status.replace('_', ' ')}. ${f.check.reason}` : f.missing ? 'no verdict yet.' : 'not reported.'}`).join(' ');
     return {criterion, status, reason: reason.slice(0, 4000), by: 'reviewer'};
   });
+}
+
+/** Criteria once the maker hands in changed work: not checked again yet, keeping what the last verdict said. */
+export function recheckCriteria(criteria: Criterion[]): Criterion[] {
+  return criteria.map(c => c.by === 'synauta' && c.status === 'not_checked' ? c : {criterion: c.criterion, status: 'not_checked', by: 'synauta',
+    reason: `Not checked again since the maker's latest changes. The last verdict: ${c.status.replace('_', ' ')}. ${c.reason}`.slice(0, 4000)});
 }
 
 /** Criteria once the owner accepts the work: those not met or not checked are met by the owner's judgement. */

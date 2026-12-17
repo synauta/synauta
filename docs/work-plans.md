@@ -114,7 +114,8 @@ the plan:
 - When an item ended unmet, the plan ends as **Ended unmet** and cannot be
   accepted. Add and select items for the work left, or stop the plan.
 
-Selecting more items in a completed plan runs it again.
+Selecting more items in a done or completed plan runs it again, and it needs your
+acceptance again once those items are completed.
 
 ## Splitting an item
 

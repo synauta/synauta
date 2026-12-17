@@ -157,3 +157,76 @@ it('keeps older connectors working: criteria count as not checked, and earlier r
   await store.work.decide(item.id, 'accept', '');
   expect(await outcomeOf(item.id)).toMatchObject({outcome: 'completed', criteria: [{status: 'met', by: 'owner'}, {status: 'met', by: 'owner'}]});
 });
+
+it('reopens a done or completed plan when an item is selected, and needs a fresh acceptance', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Neighbourhood fair', items: [hall(maker.id, reviewer.id), flyers(maker.id, reviewer.id)]});
+  const done = async (title: string) => {
+    await turn(await claim(a.executionTarget), ready());
+    await turn(await claim(b.executionTarget), verdict('approve', title === 'hall' ? [{criterion: 1, status: 'met', reason: 'Booked.'}] : [{criterion: 1, status: 'met', reason: 'Yes.'}, {criterion: 2, status: 'met', reason: 'Yes.'}]));
+  };
+  // Only the hall is selected; it completes and the owner accepts the plan.
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await done('hall');
+  await store.work.decide((await store.work.plans.get(plan.id)).items[0]!.workItemId!, 'accept', '');
+  let view = await store.work.plans.control(plan.id, 'accept');
+  expect(view).toMatchObject({state: 'completed', outcome: 'completed'});
+  // A replayed start with nothing new keeps it completed.
+  view = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  expect(view).toMatchObject({state: 'completed', outcome: 'completed'});
+  // Selecting the flyers reopens it: the item starts, and the plan is no longer completed.
+  view = await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {selected: true});
+  expect(view).toMatchObject({state: 'running', outcome: null, waitingFor: null});
+  expect(view.items[1]!.workItemId).toEqual(expect.any(String));
+  await expect(store.work.plans.control(plan.id, 'accept')).rejects.toMatchObject({code: 'work_plan_not_complete'});
+  await done('flyers');
+  await store.work.decide(view.items[1]!.workItemId!, 'accept', '');
+  expect(await store.work.plans.get(plan.id)).toMatchObject({state: 'done', waitingFor: 'acceptance', outcome: 'needs_you'});
+  expect(await store.work.plans.control(plan.id, 'accept')).toMatchObject({state: 'completed'});
+
+  // A done plan reopens the same way.
+  const other = await store.work.plans.create(room.id, {title: 'Second fair', items: [hall(maker.id, reviewer.id), flyers(maker.id, reviewer.id)]});
+  await store.work.plans.start(other.id, [other.items[0]!.id]);
+  await store.work.decide((await store.work.plans.get(other.id)).items[0]!.workItemId!, 'stop', '');
+  expect(await store.work.plans.get(other.id)).toMatchObject({state: 'done', outcome: 'ended_unmet'});
+  // It runs again; the flyers wait for the stopped hall in order, so the plan pauses for the owner instead of staying done.
+  expect(await store.work.plans.updateItem(other.id, other.items[1]!.id, {selected: true})).toMatchObject({state: 'paused', waitingFor: 'paused', outcome: 'needs_you'});
+});
+
+it('counts every assigned reviewer: a criterion one found met and the other did not check is not met yet, and outputs come from both', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const review = WorkItemCreate.parse({title: 'Check the permit', brief: 'Check the street permit for the fair.', acceptance: ['The permit covers the fair day'], playbook: 'review', reviewerIds: [maker.id, reviewer.id]});
+  let item = await store.work.create(room.id, review);
+  await turn(await claim(a.executionTarget), {...verdict('approve', [{criterion: 1, status: 'met', reason: 'Dates match.'}]), outputs: [{kind: 'file', path: '/workspace/first.pdf'}]} as TurnResultInput);
+  // The second reviewer has not given a verdict: the criterion is not met yet.
+  let view = await outcomeOf(item.id);
+  expect(view.criteria[0]).toMatchObject({status: 'not_checked', reason: '@organiser: met. Dates match. @checker: no verdict yet.'});
+  await turn(await claim(b.executionTarget), {type: 'blocked', reason: 'The permit office site is down.', needed: 'A copy of the permit.'});
+  view = await outcomeOf(item.id);
+  expect(view).toMatchObject({outcome: 'blocked', criteria: [{status: 'not_checked'}]});
+  // The first reviewer's output stays, though the last result was a blocker.
+  expect(view.outputs).toEqual([{kind: 'file', path: '/workspace/first.pdf'}]);
+  // Accepting now records the owner's judgement.
+  await store.work.decide(item.id, 'accept', '');
+  view = await outcomeOf(item.id);
+  expect(view).toMatchObject({outcome: 'completed', criteria: [{status: 'met', by: 'owner'}]});
+  expect(view.outputs).toEqual([{kind: 'file', path: '/workspace/first.pdf'}]);
+
+  // Both reviewers' outputs are listed when both give a verdict.
+  item = await store.work.create(room.id, review);
+  await turn(await claim(a.executionTarget), {...verdict('approve', [{criterion: 1, status: 'met', reason: 'Dates match.'}]), outputs: [{kind: 'file', path: '/workspace/first.pdf'}]} as TurnResultInput);
+  await turn(await claim(b.executionTarget), {...verdict('approve', [{criterion: 1, status: 'met', reason: 'Stamp present.'}]), outputs: [{kind: 'file', path: '/workspace/second.pdf'}]} as TurnResultInput);
+  view = await outcomeOf(item.id);
+  expect(view.criteria[0]).toMatchObject({status: 'met', by: 'reviewer'});
+  expect(view.outputs).toEqual(expect.arrayContaining([{kind: 'file', path: '/workspace/first.pdf'}, {kind: 'file', path: '/workspace/second.pdf'}]));
+  expect(view.outputs).toHaveLength(2);
+});
+
+it('marks criteria not checked again once the maker hands in changed work', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, hall(maker.id, reviewer.id));
+  await turn(await claim(a.executionTarget), ready());
+  await turn(await claim(b.executionTarget), verdict('changes_requested', [{criterion: 1, status: 'met', reason: 'Booked for the morning.'}], [{severity: 'low', description: 'Book the afternoon too.'}]));
+  await turn(await claim(a.executionTarget), ready());
+  expect((await outcomeOf(item.id)).criteria[0]).toMatchObject({status: 'not_checked', by: 'synauta', reason: 'Not checked again since the maker\'s latest changes. The last verdict: met. Booked for the morning.'});
+});

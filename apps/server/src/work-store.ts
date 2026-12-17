@@ -12,7 +12,7 @@ import { DomainError } from './errors.js';
 import { executionSecondsSql } from './execution.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore } from './work-plan-store.js';
-import { acceptedCriteria, itemOutcome, uncheckedCriteria, verdictCriteria } from './outcome.js';
+import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
@@ -103,9 +103,15 @@ export class WorkStore {
    * newest first, each once.
    */
   private async outputs(c: PoolClient, id: unknown) {
-    const rows = (await c.query<Row>(`SELECT DISTINCT ON (stage) stage,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish') ORDER BY stage,created_at DESC`, [id])).rows;
-    const order = ['finish', 'make', 'review'];
-    rows.sort((x, y) => order.indexOf(String(x.stage)) - order.indexOf(String(y.stage)));
+    // Only results that carry outputs: a later question or blocker does not hide them.
+    const all = (await c.query<Row>(`SELECT stage,participant_id,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
+      AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at DESC`, [id])).rows;
+    // The latest finish and make results, and every reviewer's latest verdict.
+    const picked = new Set<string>(), rows: Row[] = [];
+    for (const stage of ['finish', 'make', 'review']) for (const r of all) {
+      const key = stage === 'review' ? `review:${r.participant_id}` : stage;
+      if (r.stage === stage && !picked.has(key)) { picked.add(key); rows.push(r); }
+    }
     const seen = new Set<string>(), list: z.infer<typeof OutputReference>[] = [];
     for (const r of rows) {
       const result = TurnResult.safeParse(r.result);
@@ -425,6 +431,8 @@ export class WorkStore {
     if (result.type === 'plan') { await this.wait(c, item, {kind: 'approve_plan', detail: 'Approve the plan, or send it back with a note.'}, {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: 1, carry: `Approved plan:\n${result.plan}`.slice(0, 3000)}, await this.resultBriefing(c, item, turn, result, 'plan')); return; }
     if (result.type === 'ready_for_review') {
       const reviewer = (item.reviewer_ids as string[])[0]!;
+      // Changed work: the last verdict's statuses no longer hold until a reviewer checks it again (P2).
+      if ((item.criteria as unknown[] | undefined)?.length) await this.set(c, item, {criteria: recheckCriteria(item.criteria as ReturnType<typeof uncheckedCriteria>)});
       await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: reviewer, round, carry: `The maker reports:\n${result.summary}${result.checks ? `\n\nChecks: ${result.checks}` : ''}${result.outputs.length ? `\n\nOutputs:\n${outputs(result.outputs)}` : ''}`.slice(0, 3000)});
       return;
     }
@@ -456,9 +464,15 @@ export class WorkStore {
 
   /** Where the criteria stand after a round's verdicts (P2). */
   private async roundCriteria(c: PoolClient, item: Row, round: number) {
-    const rows = (await c.query<Row>(`SELECT DISTINCT ON (w.participant_id) w.participant_id,w.result,p.handle FROM work_turns w JOIN room_participants p ON p.id=w.participant_id
-      WHERE w.work_item_id=$1 AND w.round=$2 AND w.state='done' AND w.stage='review' ORDER BY w.participant_id,w.created_at DESC`, [item.id, round])).rows;
-    const verdicts = rows.flatMap(r => { const result = TurnResult.parse(r.result); return result.type === 'verdict' ? [{handle: String(r.handle), criteria: result.criteria}] : []; });
+    const rows = (await c.query<Row>(`SELECT DISTINCT ON (w.participant_id) w.participant_id,w.result FROM work_turns w
+      WHERE w.work_item_id=$1 AND w.round=$2 AND w.state='done' AND w.stage='review' AND w.result->>'type'='verdict' ORDER BY w.participant_id,w.created_at DESC`, [item.id, round])).rows;
+    // Every assigned reviewer counts: one without a verdict this round has not checked anything yet.
+    const reviewers = item.reviewer_ids as string[];
+    const handles = new Map((await c.query<Row>('SELECT id,handle FROM room_participants WHERE id=ANY($1::uuid[])', [reviewers])).rows.map(r => [String(r.id), String(r.handle)]));
+    const verdicts = reviewers.map(id => {
+      const row = rows.find(r => String(r.participant_id) === id), result = row ? TurnResult.parse(row.result) : null;
+      return {handle: handles.get(id) ?? 'reviewer', ...result?.type === 'verdict' ? {criteria: result.criteria} : {missing: true}};
+    });
     return verdictCriteria(item.acceptance as string[], verdicts);
   }
   /** The owner accepts the work: criteria not met or not checked are met by the owner's judgement (P2). */
