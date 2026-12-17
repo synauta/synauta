@@ -91,7 +91,8 @@ export function withoutBriefing<T extends {briefing?: unknown}>(result: T): Omit
 }
 /** A briefing as stored and shown: who wrote it, and in which language. */
 export const StoredBriefing = Briefing.extend({
-  done: z.string().max(4000), problems: z.string().max(4000), decision: z.string().max(4000), next: z.string().max(4000),
+  // Stored parts may combine several reviewers' briefings, so they can be longer than one agent's.
+  done: z.string().max(12000), problems: z.string().max(12000), decision: z.string().max(12000), next: z.string().max(12000),
   /** `agent`: written by the maker or reviewer. `system`: built by Synauta from what is known. */
   source: z.enum(['agent', 'system']),
   participantId: EntityId.nullable().default(null),

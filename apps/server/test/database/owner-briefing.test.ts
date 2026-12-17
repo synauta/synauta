@@ -187,3 +187,41 @@ it('sets the briefing language in room settings', async () => {
   expect((await store.updateRoom(room.id, {briefingLanguage: 'ja'})).briefingLanguage).toBe('ja');
   expect((await store.getRoom(room.id)).briefingLanguage).toBe('ja');
 });
+
+it('shows every reviewer\'s risk when two reviewers disagree, also when the last reviewer\'s connector is older', async () => {
+  for (const lastFeatures of [MODERN, LEGACY]) {
+    const {room, a, b, reviewer} = await setup('en', {maker: MODERN, reviewer: MODERN});
+    const c = await store.createModel({name: 'Second checker', providerRef: 'mock', model: 'c'});
+    const second = await store.addParticipant(room.id, {modelId: c.id, handle: 'second', displayName: 'Second', position: 2});
+    await runners.register(c.executionTarget.slice(7), {protocol: 'v1', features: lastFeatures, instances: [{id: c.id, capabilities: chatCapabilities}], repositoryBindings: []});
+    const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Check the clean-up plan', brief: 'Check the clean-up day plan.', playbook: 'review', reviewerIds: [reviewer.id, second.id]}));
+    await turn((await claim(b.executionTarget))!, {type: 'verdict', verdict: 'changes_requested', summary: 'Permit missing.', findings: [{severity: 'high', location: 'Permits', description: 'No park permit.', repeated: false}], outputs: [],
+      briefing: {done: 'The route is safe.', problems: 'The park permit is missing.', decision: 'Send it back.', next: 'The organiser applies for the permit.'}});
+    const approve: TurnResultInput = {type: 'verdict', verdict: 'approve', summary: 'Venue fine.', findings: [], outputs: []};
+    await turn((await claim(c.executionTarget))!, lastFeatures === MODERN ? {...approve, briefing: {done: 'The venue is fine.', problems: 'None.', decision: 'Accept.', next: 'Invitations go out.'}} : approve);
+    const view = (await store.work.get(item.id)).item;
+    expect(view.state).toBe('ready_for_you');
+    expect(view.briefing).toMatchObject({reason: 'reviews', source: lastFeatures === MODERN ? 'agent' : 'system'});
+    expect(view.briefing!.problems.split('\n')[0]).toBe('The reviewers disagree: @checker requested changes, @second approved.');
+    expect(view.briefing!.problems).toContain('The park permit is missing.');
+    expect((await messages(room.id)).at(-1)!.body).toContain('The park permit is missing.');
+    void a;
+  }
+});
+
+it('keeps the briefing language a turn was given when the room changes it during the turn', async () => {
+  const {room, a, maker, reviewer} = await setup('zh-CN');
+  const item = await store.work.create(room.id, cleanUp(maker.id, reviewer.id, {planFirst: true}));
+  const w = (await claim(a.executionTarget))!;
+  expect(w.task?.work?.briefingLanguage?.tag).toBe('zh-CN');
+  await store.updateRoom(room.id, {briefingLanguage: 'en'});
+  await turn(w, {type: 'plan', plan: 'Steps', briefing: zh('定好了日期。')});
+  expect((await store.work.get(item.id)).item.briefing).toMatchObject({language: 'zh-CN', done: '定好了日期。'});
+  expect((await messages(room.id)).at(-1)!.body).toContain('**做了什么**：定好了日期。');
+  // The next turn uses the room's new language.
+  await store.work.decide(item.id, 'send_back', 'Add a rain date.');
+  const next = (await claim(a.executionTarget))!;
+  expect(next.task?.work?.briefingLanguage?.tag).toBe('en');
+  await turn(next, {type: 'plan', plan: 'Steps with a rain date', briefing: {done: 'Added a rain date.', problems: 'None.', decision: 'Approve.', next: 'Recruiting starts.'}});
+  expect((await store.work.get(item.id)).item.briefing).toMatchObject({language: 'en'});
+});

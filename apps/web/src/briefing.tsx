@@ -2,26 +2,27 @@
 // Briefings for the owner (P6): shown first wherever work stops for the owner, above the technical detail.
 import { useState, type ReactNode } from 'react';
 import type { WorkItem } from '@synauta/contracts';
-import { BRIEFING_LANGUAGES, BRIEFING_LANGUAGE_PATTERN, briefingHeadings } from '@synauta/contracts/briefing-language';
+import { BRIEFING_LANGUAGES, BRIEFING_LANGUAGE_PATTERN, briefingHeadings, renderedBriefingLanguage } from '@synauta/contracts/briefing-language';
 
 export type BriefingValue = NonNullable<WorkItem['briefing']>;
 
 /** Who wrote the briefing, in product language. */
 export function briefingSource(briefing: BriefingValue, name: (participantId: string) => string): string {
+  if (briefing.reason === 'reviews') return `Briefing from the reviewers${briefing.source === 'system' ? ', completed by Synauta for a reviewer whose connector cannot send one' : ''}`;
   if (briefing.source === 'agent') return `Briefing from ${briefing.participantId ? name(briefing.participantId) : 'the agent'}`;
   return `Briefing built by Synauta from what is known${briefing.fallback ? ` (no built-in ${briefing.language} text, shown in English)` : ''}`;
 }
 
-/** The four parts of a briefing. `compact` shows only what was done and what to decide, for lists such as the Inbox. */
-export function BriefingCard({briefing, name = () => 'the agent', compact = false}: {briefing: BriefingValue; name?: (participantId: string) => string; compact?: boolean}) {
-  const h = briefingHeadings(briefing.language);
+/** The four parts of a briefing, in order, marked with the language they are written in. */
+export function BriefingCard({briefing, name = () => 'the agent'}: {briefing: BriefingValue; name?: (participantId: string) => string}) {
+  const language = renderedBriefingLanguage(briefing), h = briefingHeadings(language);
   const part = (heading: string, text: string) => <div className="briefing-part"><strong>{heading}</strong><p className="pre">{text}</p></div>;
-  return <section className={`briefing ${briefing.source}`} aria-label="Briefing" lang={briefing.language}>
-    <small className="muted briefing-source">{briefingSource(briefing, name)}</small>
+  return <section className={`briefing ${briefing.source}`} aria-label="Briefing" lang={language}>
+    <small className="muted briefing-source" lang="en">{briefingSource(briefing, name)}</small>
     {part(h.done, briefing.done)}
-    {!compact && part(h.problems, briefing.problems)}
+    {part(h.problems, briefing.problems)}
     {part(h.decision, briefing.decision)}
-    {!compact && part(h.next, briefing.next)}
+    {part(h.next, briefing.next)}
   </section>;
 }
 

@@ -1,5 +1,5 @@
 {
-  "id": "cc82201b-bc8f-4626-9020-5e8519faedab",
+  "id": "661e0b92-121e-4ed2-a47a-a2eb42d6f1cc",
   "prevId": "51151230-cba5-404b-a8a9-f52080764eef",
   "version": "7",
   "dialect": "postgresql",
@@ -6762,6 +6762,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "''"
+        },
+        "briefing_language": {
+          "name": "briefing_language",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {

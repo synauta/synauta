@@ -25,12 +25,18 @@ it('puts the briefing above the technical detail in the Inbox, for work items an
   expect(html.indexOf('志愿者已招满。')).toBeGreaterThan(0);
   expect(html.indexOf('志愿者已招满。')).toBeLessThan(html.indexOf('Technical detail'));
   expect(html.indexOf('Technical detail')).toBeLessThan(html.indexOf('The reviewer approved.'));
-  // Compact in the Inbox: what was done and what to decide.
-  expect(html).toContain('你需要决定什么');
-  expect(html).not.toContain('雨天方案未确认。');
+  // All four parts, in order, above the technical detail.
+  const parts = ['志愿者已招满。', '雨天方案未确认。', '批准，或附上意见退回。', '批准后发提醒。', 'Technical detail'].map(text => html.indexOf(text));
+  expect(parts.every(i => i > 0)).toBe(true);
+  expect([...parts].sort((a, b) => a - b)).toEqual(parts);
   const plan = {id: 'p1', roomId: 'r1', title: 'Clean-up day', state: 'paused', pending: 'Paused by the owner.', briefing: system, updatedAt: now} as unknown as WorkPlan;
   const planHtml = renderToStaticMarkup(createElement(PlanInboxItem, {plan}));
-  expect(planHtml.indexOf('You paused the plan.')).toBeLessThan(planHtml.indexOf('Paused by the owner.'));
+  const planParts = ['You paused the plan.', 'None.', 'Resume or stop.', 'The next item starts.', 'Technical detail', 'Paused by the owner.'].map(text => planHtml.indexOf(text));
+  expect(planParts.every(i => i > 0)).toBe(true);
+  expect([...planParts].sort((a, b) => a - b)).toEqual(planParts);
+  // An English fallback briefing is marked as English, not as the room's language.
+  expect(planHtml).toContain('lang="en"');
+  expect(planHtml).not.toContain('lang="de"');
   // Without a briefing (an item from before briefings), the detail is shown as before.
   const old = renderToStaticMarkup(createElement(WorkInboxItem, {item: {...item, briefing: null}, openWork: () => {}}));
   expect(old).toContain('The reviewer approved.');

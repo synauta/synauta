@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, it } from 'vitest';
-import { agentBriefing, briefingMarkdown, briefingMessage, failureKind, systemBriefing, type SystemStop } from '../../src/briefing.js';
+import { agentBriefing, briefingMarkdown, briefingMessage, failureKind, reviewsBriefing, systemBriefing, type SystemStop } from '../../src/briefing.js';
 
 const STOPS: SystemStop[] = [
   {reason: 'limit', limit: 'rounds', value: '4'},
@@ -58,4 +58,28 @@ it('puts the briefing first in the room message and points to the technical deta
   const system = briefingMessage('plan', 'Plan', systemBriefing({reason: 'plan_paused'}, 'Plan', 'en'));
   expect(system).toContain('(built by Synauta from what is known)');
   expect(briefingMarkdown(systemBriefing({reason: 'plan_paused'}, 'Plan', 'en'))).toMatch(/^\*\*What was done\*\*: /);
+});
+
+it('says in the room when a system briefing falls back to English', () => {
+  const b = systemBriefing({reason: 'limit', limit: 'turns', value: '12'}, 'Fête', 'fr');
+  const message = briefingMessage('item', 'Fête', b);
+  expect(message.split('\n\n')[0]).toBe('Work item "Fête" needs you. (built by Synauta from what is known; Synauta has no built-in text in fr, so it is in English)');
+  expect(message).toContain('**What was done**: ');
+});
+
+it('keeps every reviewer\'s risk when reviewers disagree, also for a reviewer on an older connector', () => {
+  const permit = {done: 'The route is safe.', problems: 'The park permit is missing.', decision: 'Send it back.', next: 'The organiser applies for the permit.'};
+  const venue = {done: 'The venue is fine.', problems: 'None.', decision: 'Accept.', next: 'Invitations go out.'};
+  const both = reviewsBriefing([{handle: 'first', verdict: 'changes_requested', briefing: permit}, {handle: 'second', verdict: 'approve', briefing: venue}], 'Clean-up day', 'en');
+  expect(both.problems.split('\n')[0]).toBe('The reviewers disagree: @first requested changes, @second approved.');
+  expect(both.problems).toContain('@first requested changes: The park permit is missing.');
+  expect(both.decision.startsWith('Read every reviewer\'s view before you decide.')).toBe(true);
+  expect(both).toMatchObject({source: 'agent', reason: 'reviews'});
+  const legacy = reviewsBriefing([{handle: 'first', verdict: 'changes_requested', briefing: permit}, {handle: 'second', verdict: 'approve', briefing: null}], 'Clean-up day', 'zh-CN');
+  expect(legacy.problems).toContain('评审者意见不一致：@first 要求修改，@second 通过。');
+  expect(legacy.problems).toContain('The park permit is missing.');
+  expect(legacy.done).toContain('@second 通过：它的连接器版本较旧');
+  expect(legacy.source).toBe('system');
+  const agree = reviewsBriefing([{handle: 'a', verdict: 'approve', briefing: venue}, {handle: 'b', verdict: 'approve', briefing: venue}], 'T', 'en');
+  expect(agree.problems).not.toContain('disagree');
 });

@@ -45,3 +45,8 @@ export function briefingHeadings(tag: string): {done: string; problems: string; 
     ? {done: '做了什么', problems: '问题和未检查的内容', decision: '你需要决定什么', next: '接下来会怎样'}
     : {done: 'What was done', problems: 'Problems and what was not checked', decision: 'What you need to decide', next: 'What happens next'};
 }
+
+/** The language a stored briefing is actually written in: English when Synauta had no built-in text for the room's language. */
+export function renderedBriefingLanguage(b: {language: string; fallback?: boolean}): string {
+  return b.fallback ? 'en' : b.language;
+}

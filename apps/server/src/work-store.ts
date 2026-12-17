@@ -12,7 +12,7 @@ import { DomainError } from './errors.js';
 import { executionSecondsSql } from './execution.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore } from './work-plan-store.js';
-import { agentBriefing, briefingMessage, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
+import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
 type Stage = 'plan' | 'make' | 'review' | 'finish';
@@ -158,7 +158,8 @@ export class WorkStore {
     const remaining = Math.max(1, Math.floor(limits.seconds - used.seconds));
     const taskLimits = RoomLimits.parse(task.work_limits);
     await c.query('UPDATE tasks SET work_limits=$2 WHERE id=$1', [task.id, JSON.stringify({...taskLimits, maxChainSeconds: Math.min(taskLimits.maxChainSeconds, remaining), maxRunSeconds: Math.min(taskLimits.maxRunSeconds, remaining)})]);
-    await c.query('INSERT INTO work_turns(work_item_id,task_id,round,stage,role,participant_id,carry) VALUES ($1,$2,$3,$4,$5,$6,$7)', [item.id, task.id, next.round, next.stage, next.role, next.participantId, next.carry.slice(0, 8000)]);
+    // The turn keeps the briefing language it was given; a later room change applies to later turns.
+    await c.query('INSERT INTO work_turns(work_item_id,task_id,round,stage,role,participant_id,carry,briefing_language) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [item.id, task.id, next.round, next.stage, next.role, next.participantId, next.carry.slice(0, 8000), String(room.briefing_language ?? 'en')]);
     await this.set(c, item, {state: next.stage === 'finish' ? 'finishing' : 'queued', stage: next.stage, round: next.round, pending: null, next_turn: null});
     await this.event(c, item, 'turn_started', {stage: next.stage, role: next.role, round: next.round, participantId: next.participantId, taskId: task.id});
   }
@@ -193,12 +194,30 @@ export class WorkStore {
   async language(c: PoolClient, roomId: unknown) {
     return String((await c.query<{briefing_language: string}>('SELECT briefing_language FROM rooms WHERE id=$1', [roomId])).rows[0]?.briefing_language ?? 'en');
   }
+  /** The language an agent was asked to brief in for a turn: the room's at the time the turn started. */
+  private async turnLanguage(c: PoolClient, item: Row, turn: Row) {
+    return turn.briefing_language ? String(turn.briefing_language) : this.language(c, item.room_id);
+  }
+  /**
+   * The briefing for a review with several reviewers: every reviewer's verdict and briefing, so a risk
+   * one reviewer raised is not hidden behind another's approval. A reviewer on an older connector is
+   * represented by what Synauta knows of its verdict.
+   */
+  private async reviewsBriefing(c: PoolClient, item: Row, round: number) {
+    const rows = (await c.query<Row>(`SELECT DISTINCT ON (w.participant_id) w.participant_id,w.result,w.briefing_language,p.handle FROM work_turns w JOIN room_participants p ON p.id=w.participant_id
+      WHERE w.work_item_id=$1 AND w.round=$2 AND w.state='done' AND w.stage='review' ORDER BY w.participant_id,w.created_at DESC`, [item.id, round])).rows;
+    const order = item.reviewer_ids as string[];
+    rows.sort((x, y) => order.indexOf(String(x.participant_id)) - order.indexOf(String(y.participant_id)));
+    const language = rows.find(r => r.briefing_language)?.briefing_language as string | undefined ?? await this.language(c, item.room_id);
+    const reviews = rows.flatMap(r => { const result = TurnResult.parse(r.result); return result.type === 'verdict' ? [{handle: String(r.handle), verdict: result.verdict, briefing: result.briefing ?? null}] : []; });
+    return reviewsBriefing(reviews, String(item.title), language);
+  }
   private async system(c: PoolClient, item: Row, stop: SystemStop) {
     return systemBriefing(stop, String(item.title), await this.language(c, item.room_id));
   }
   /** The briefing a turn result brought, or one Synauta builds when an older connector could not send it. */
   private async resultBriefing(c: PoolClient, item: Row, turn: Row, result: TurnResultInput, legacy: Extract<SystemStop, {reason: 'legacy_connector'}>['result']) {
-    const language = await this.language(c, item.room_id);
+    const language = await this.turnLanguage(c, item, turn);
     return result.briefing ? agentBriefing(result.briefing, String(turn.participant_id), language) : systemBriefing({reason: 'legacy_connector', result: legacy}, String(item.title), language);
   }
 
@@ -223,7 +242,7 @@ export class WorkStore {
   /** The full context of a work turn, for connectors that negotiated `dispatch`. */
   async context(chainId: string, features: string[] = []): Promise<WorkTurnContextInput | undefined> {
     const db = this.store.pool;
-    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i.acceptance,i.finish_instruction,i.playbook,r.briefing_language FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
+    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i.acceptance,i.finish_instruction,i.playbook,r.briefing_language AS room_briefing_language FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
       WHERE a.chain_id=$1 AND i.owner_id=$2`, [chainId, this.store.ownerId])).rows[0];
     if (!turn) return undefined;
     const notes = (await db.query<{note: string}>("SELECT detail->>'note' AS note FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 20", [turn.work_item_id])).rows.map(r => r.note.slice(0, 4000)).reverse();
@@ -231,7 +250,7 @@ export class WorkStore {
       // Briefings are for the owner, in the owner's language; agents receive results without them.
       // This also keeps the context valid for older connectors, whose result schema has no briefing.
       .map(r => ({stage: r.stage, role: r.role, round: r.round, result: withoutBriefing(r.result as TurnResultInput)}));
-    const language = String(turn.briefing_language ?? 'en');
+    const language = String(turn.briefing_language ?? turn.room_briefing_language ?? 'en');
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       allowedResults: STAGE_RESULTS[turn.stage as Stage], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: turn.carry,
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {})});
@@ -247,7 +266,7 @@ export class WorkStore {
     // A connector that can send briefings must send one with every result that can stop for the owner (P6).
     // The error reaches the agent within its turn, so it can add the briefing and submit again.
     if (!parsed.briefing && briefingRequired(turn.stage as Stage, parsed.type) && (run.runner_features as string[] | null)?.includes('owner-briefing'))
-      throw new DomainError('briefing_required', 409, {parts: ['done', 'problems', 'decision', 'next']});
+      throw new DomainError('briefing_required', 409);
     // A connector without the feature never sends one; a briefing it could not have negotiated is not stored.
     if (parsed.briefing && !(run.runner_features as string[] | null)?.includes('owner-briefing')) delete parsed.briefing;
     if (turn.result) { if (JSON.stringify(turn.result) === JSON.stringify(parsed)) return; throw new DomainError('turn_result_already_recorded', 409); }
@@ -330,7 +349,8 @@ export class WorkStore {
       const done = (await c.query<{participant_id: string}>("SELECT DISTINCT participant_id FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review'", [item.id, round])).rows.map(r => r.participant_id);
       const remaining = reviewers.find(id => !done.includes(id));
       if (remaining) { await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: remaining, round, carry: ''}); return; }
-      await this.ready(c, item, 'The reviews are in. Accept, send back for another round with a note, or stop.', await this.resultBriefing(c, item, turn, result, 'reviews_in'));
+      const briefing = reviewers.length > 1 ? await this.reviewsBriefing(c, item, round) : await this.resultBriefing(c, item, turn, result, 'reviews_in');
+      await this.ready(c, item, 'The reviews are in. Accept, send back for another round with a note, or stop.', briefing);
       return;
     }
     if (result.verdict === 'approve') {

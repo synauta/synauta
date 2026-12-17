@@ -23,8 +23,12 @@ a change to a codebase. Git is one possible output, not the model.
   its final briefing.
 - **The room conversation**: one message per stop, with the briefing first and a
   pointer to the work item.
-- **The Inbox**: each waiting work item shows what was done and what you need to
-  decide. Paused work plans are listed there too.
+- **The Inbox**: each waiting work item shows its full briefing, above the
+  technical detail. Paused work plans are listed there too, with theirs.
+- **Several reviewers**: when a review has two reviewers, the briefing shows each
+  reviewer's verdict and their four parts under their name. If they disagree, it
+  says so first, so a risk one reviewer raised is not hidden by the other's
+  approval. A reviewer on an older connector is shown with what Synauta knows.
 - **A work plan**: when the plan pauses, it shows its own briefing. While it runs
   and its current item waits for you, it shows that item's briefing.
 
@@ -77,7 +81,10 @@ and enter any language tag, for example `pt-PT` or `sv`.
   briefings.
 - Briefings built by Synauta are written in English or Simplified Chinese
   (`zh`, `zh-CN`, `zh-Hans`). For any other language they are in English and say
-  so.
+  so, both in the room and in the work item.
+- A turn keeps the briefing language it started with. If you change the language
+  while an agent is working, its briefing is still labelled with the language it
+  was asked for, and the next turn uses the new one.
 
 ## Connectors
 

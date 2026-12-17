@@ -86,7 +86,7 @@ export function WorkPage({rooms, close, openRoom, initialId = null}: {rooms: Roo
 export function WorkInboxItem({item, openWork}: {item: WorkItem; openWork: (id: string) => void}) {
   const status = item.pending ? PENDING[item.pending.kind] : STATE[item.state];
   return <div className="inbox-item"><div><strong>{item.title}</strong> <span className={`work-state ${item.state}`}>{status}</span>
-    {item.briefing && <BriefingCard briefing={item.briefing} compact/>}
+    {item.briefing && <BriefingCard briefing={item.briefing}/>}
     {item.briefing ? item.pending?.detail && <TechnicalDetail><p className="pre">{item.pending.detail}</p></TechnicalDetail> : <p>{item.pending ? item.pending.detail : status}</p>}
     <small className="muted">Waiting since {ago(item.updatedAt)}</small></div><button onClick={() => openWork(item.id)}>Open</button></div>;
 }
@@ -110,7 +110,7 @@ export function WorkInbox({openWork, openRoom}: {openWork: (id: string) => void;
 /** A paused work plan in the Inbox: its briefing first, then why it paused. */
 export function PlanInboxItem({plan, openRoom}: {plan: WorkPlan; openRoom?: (id: string) => void}) {
   return <div className="inbox-item"><div><strong>{plan.title}</strong> <span className="work-state paused">{PLAN_STATE[plan.state]}</span>
-    {plan.briefing && <BriefingCard briefing={plan.briefing} compact/>}
+    {plan.briefing && <BriefingCard briefing={plan.briefing}/>}
     {plan.pending && (plan.briefing ? <TechnicalDetail><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}
     <small className="muted">Paused since {ago(plan.updatedAt)}</small></div>{openRoom && <button onClick={() => openRoom(plan.roomId)}>Open room</button>}</div>;
 }

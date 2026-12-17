@@ -341,6 +341,8 @@ export const workTurns = pgTable('work_turns', {
   result: jsonb('result'), reason: text('reason'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), finishedAt: timestamp('finished_at', {withTimezone: true}),
   // What the previous step or the owner handed to this turn.
   carry: text('carry').default('').notNull(),
+  // The briefing language given to the agent for this turn (P6); later room changes apply to later turns.
+  briefingLanguage: text('briefing_language'),
 }, t => [index('work_turns_item').on(t.workItemId),
   // Only one turn of a work item runs at a time.
   uniqueIndex('work_turns_one_open').on(t.workItemId).where(sql`${t.state} = 'open'`),

@@ -5,7 +5,7 @@
 // builds a briefing here from what it knows. Built-in text exists for English and
 // Simplified Chinese; other languages get English, marked as a fallback. Agent text (reasons,
 // questions, findings) is not translated: it stays in the technical detail below the briefing.
-import { StoredBriefing, briefingHeadings, builtInBriefingLanguage, type Briefing } from '@synauta/contracts';
+import { StoredBriefing, briefingHeadings, builtInBriefingLanguage, renderedBriefingLanguage, type Briefing } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 
 export type StoredBriefingValue = z.infer<typeof StoredBriefing>;
@@ -216,8 +216,9 @@ export function agentBriefing(parts: Parts, participantId: string, language: str
 
 const COLON: Record<Lang, string> = {en: ': ', zh: '：'};
 /** The briefing as Markdown, with the four parts in order. */
-export function briefingMarkdown(b: Pick<StoredBriefingValue, 'done' | 'problems' | 'decision' | 'next' | 'language'>): string {
-  const h = briefingHeadings(b.language), sep = COLON[builtInLanguage(b.language).lang];
+export function briefingMarkdown(b: Pick<StoredBriefingValue, 'done' | 'problems' | 'decision' | 'next' | 'language'> & {fallback?: boolean}): string {
+  const shown = renderedBriefingLanguage(b);
+  const h = briefingHeadings(shown), sep = COLON[builtInLanguage(shown).lang];
   return [`**${h.done}**${sep}${b.done}`, `**${h.problems}**${sep}${b.problems}`, `**${h.decision}**${sep}${b.decision}`, `**${h.next}**${sep}${b.next}`].join('\n\n');
 }
 const MESSAGE = {
@@ -228,7 +229,43 @@ const MESSAGE = {
 };
 /** A room message that puts the briefing first and points to the technical detail. */
 export function briefingMessage(kind: 'item' | 'done' | 'plan', title: string, b: StoredBriefingValue): string {
-  const m = MESSAGE[builtInLanguage(b.language).lang];
-  const by = b.source === 'system' ? (builtInLanguage(b.language).lang === 'zh' ? '（Synauta 根据已知信息生成）' : ' (built by Synauta from what is known)') : '';
+  const lang = builtInLanguage(renderedBriefingLanguage(b)).lang, m = MESSAGE[lang];
+  const fallback = b.fallback ? `; Synauta has no built-in text in ${b.language}, so it is in English` : '';
+  const by = b.source === 'system' && b.reason !== 'reviews' ? (lang === 'zh' ? '（Synauta 根据已知信息生成）' : ` (built by Synauta from what is known${fallback})`) : '';
   return [`${m[kind](title)}${by}`, briefingMarkdown(b), kind === 'plan' ? m.planDetail : m.detail].join('\n\n');
+}
+
+type Review = {handle: string; verdict: 'approve' | 'changes_requested'; briefing: Parts | null};
+const REVIEWS = {
+  en: {verdict: (r: Review) => `@${r.handle} ${r.verdict === 'approve' ? 'approved' : 'requested changes'}`, sep: ': ',
+    legacy: 'its connector is older and sent no briefing; its review is in the technical detail below.',
+    disagree: (changes: string[], approved: string[]) => `The reviewers disagree: ${changes.join(', ')} requested changes, ${approved.join(', ')} approved.`,
+    readAll: 'Read every reviewer\'s view before you decide. ',
+    choices: 'Accept the work, send it back for another round with a note, or stop it.',
+    next: 'If you accept, the work item is complete. If you send it back, the reviewers check it again with your note.'},
+  zh: {verdict: (r: Review) => `@${r.handle} ${r.verdict === 'approve' ? '通过' : '要求修改'}`, sep: '：',
+    legacy: '它的连接器版本较旧，没有发送简报；它的评审在下方的技术细节里。',
+    disagree: (changes: string[], approved: string[]) => `评审者意见不一致：${changes.join('、')} 要求修改，${approved.join('、')} 通过。`,
+    readAll: '请先看完每位评审者的意见再决定。',
+    choices: '验收这项工作、附上备注退回再评审一轮，或者停止。',
+    next: '验收后，这个工作项就完成了；退回的话，评审者会带着你的备注再检查一次。'},
+};
+/**
+ * One briefing from several reviewers' verdicts: each reviewer's parts under their name, and the
+ * disagreement first when they disagree, so one reviewer's risk is not hidden by another's approval.
+ */
+export function reviewsBriefing(reviews: Review[], title: string, language: string, now = new Date()): StoredBriefingValue {
+  void title;
+  const {lang} = builtInLanguage(language), t = REVIEWS[lang];
+  const each = (part: keyof Parts) => reviews.map(r => `${t.verdict(r)}${t.sep}${r.briefing ? r.briefing[part] : t.legacy}`).join('\n');
+  const changes = reviews.filter(r => r.verdict === 'changes_requested').map(r => `@${r.handle}`), approved = reviews.filter(r => r.verdict === 'approve').map(r => `@${r.handle}`);
+  const disagree = changes.length > 0 && approved.length > 0;
+  return StoredBriefing.parse({
+    done: each('done'),
+    problems: [disagree ? t.disagree(changes, approved) : '', each('problems')].filter(Boolean).join('\n'),
+    decision: [`${disagree ? t.readAll : ''}${t.choices}`, each('decision')].join('\n'),
+    next: t.next,
+    // Agent text when every reviewer wrote a briefing; otherwise Synauta filled in for an older connector.
+    source: reviews.every(r => r.briefing) ? 'agent' : 'system', participantId: null, language, fallback: false, reason: 'reviews', createdAt: now.toISOString(),
+  });
 }
