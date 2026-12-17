@@ -83,7 +83,7 @@ export async function serveRoomTools() {
     }catch{return {content:[{type:'text',text:'Room connection unavailable.'}],isError:true};}
   });
   if(features.includes('dispatch'))server.registerTool('submit_turn_result',{
-    description:'End a work item turn with its structured result: plan, ready_for_review, verdict, blocked, question, proposal or split, as the turn instructions allow. Call it once, at the end of the turn. When the turn instructions ask for a briefing, include "briefing" with its four parts, written for the owner. An error explains what to correct; call it again with the corrected result. Never include secrets or credentials.',
+    description:'End a work item turn with its structured result: plan, ready_for_review, verdict, blocked, question, proposal or split, as the turn instructions allow. Call it once, at the end of the turn. When the turn instructions ask for a briefing, include "briefing" with its four parts, written for the owner. A verdict gives every acceptance criterion, by number, a status and reason in "criteria". List every output of the work in "outputs". An error explains what to correct; call it again with the corrected result. Never include secrets or credentials.',
     inputSchema:{turnId:z.uuid(),result:TurnResult},
   },async input=>{
     try {const response=await fetch(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(35000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'submit_turn_result'})});

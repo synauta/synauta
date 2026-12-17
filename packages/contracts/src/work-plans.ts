@@ -5,12 +5,16 @@
 // when they are accepted, and an item that ends unaccepted holds only its dependants.
 import { z } from '@hono/zod-openapi';
 import { EntityId } from './rooms.js';
-import { StoredBriefing, WorkItemCreate, WorkState } from './dispatch.js';
+import { StoredBriefing, WorkItemCreate, WorkOutcome, WorkState } from './dispatch.js';
 
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
 
 export const WORK_PLAN_MAX_ITEMS = 40;
-export const WorkPlanState = z.enum(['draft', 'running', 'paused', 'done', 'stopped']);
+/**
+ * done: every selected item has ended. completed: the owner accepted the plan once every selected item
+ * was completed (P2).
+ */
+export const WorkPlanState = z.enum(['draft', 'running', 'paused', 'done', 'completed', 'stopped']);
 export const WorkPlanCreate = z.strictObject({
   title: z.string().trim().min(1).max(200),
   /** The goal or plan the items come from, in the owner's words. */
@@ -35,7 +39,8 @@ export const WorkPlanItemUpdate = z.strictObject({
   /** Runs beside the one-at-a-time order, as soon as its dependencies are accepted. */
   independent: z.boolean().optional(),
 }).refine(v => v.spec !== undefined || v.selected !== undefined || v.dependsOn !== undefined || v.independent !== undefined, 'Change the item or its selection');
-export const WorkPlanControl = z.strictObject({action: z.enum(['pause', 'resume', 'stop'])});
+/** `accept` completes a plan whose selected items have all completed (P2). */
+export const WorkPlanControl = z.strictObject({action: z.enum(['pause', 'resume', 'stop', 'accept'])});
 /**
  * A proposed item is not selected; a selected item waits for its turn; a blocked item waits for an
  * item that ended without being accepted; a started item has its work item's state.
@@ -56,6 +61,8 @@ export const WorkPlanItemView = z.strictObject({
   replacedBy: z.array(EntityId).default([]),
   /** Why a blocked item cannot start. */
   blockedBy: z.string().nullable().default(null),
+  /** The item's outcome; for an item replaced by a split, its parts' (P2). */
+  outcome: WorkOutcome.nullable().default(null),
 });
 export const WorkPlanView = z.strictObject({
   id: EntityId, roomId: EntityId, title: z.string(), goal: z.string(), state: WorkPlanState,
@@ -70,7 +77,9 @@ export const WorkPlanView = z.strictObject({
   /** The planner, and the work item that runs its planning turns (P1). */
   plannerId: EntityId.nullable().default(null), planningItemId: EntityId.nullable().default(null),
   /** What the plan needs from the owner, for the Inbox: null when nothing. */
-  waitingFor: z.enum(['paused', 'proposal', 'split', 'blocked']).nullable().default(null),
+  waitingFor: z.enum(['paused', 'proposal', 'split', 'blocked', 'acceptance']).nullable().default(null),
+  /** How the plan stands for the owner, as for a work item (P2). */
+  outcome: WorkOutcome.nullable().default(null),
   /** Turns, execution time and cost across the plan's work items, planning included. */
   totals: WorkUsage.default({turns: 0, seconds: 0, costUsd: 0}),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),

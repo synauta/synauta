@@ -46,7 +46,38 @@ export const OutputReference = z.discriminatedUnion('kind', [
   z.strictObject({kind: z.literal('commit'), repository: z.string().trim().min(1).max(300), branch: z.string().trim().max(300).optional(), commit: z.string().trim().regex(/^[0-9a-f]{7,64}$/i)}),
   z.strictObject({kind: z.literal('pull_request'), url: z.url().max(2000), label: z.string().trim().max(200).optional()}),
   z.strictObject({kind: z.literal('attachment'), attachmentId: EntityId}),
+  /** A document or file the agent produced where the owner can reach it, by path or name (P2). */
+  z.strictObject({kind: z.literal('file'), path: z.string().trim().min(1).max(1000), label: z.string().trim().max(200).optional()}),
+  /** A branch of a repository, when there is no single commit to point to (P2). */
+  z.strictObject({kind: z.literal('branch'), repository: z.string().trim().min(1).max(300), branch: z.string().trim().min(1).max(300)}),
 ]);
+/** Output kinds that only connectors with the `criteria-status` feature know (P2). */
+export const OUTCOME_OUTPUT_KINDS = ['file', 'branch'] as const;
+/** How a reviewer judged one acceptance criterion (P2). */
+export const CriterionStatus = z.enum(['met', 'not_met', 'not_checked']);
+export const CriterionCheck = z.strictObject({
+  /** The criterion's number in the item's list, starting at 1. */
+  criterion: z.number().int().min(1).max(20),
+  status: CriterionStatus,
+  /** A short reason: what was checked and what was found, or why it was not checked. */
+  reason: text(1000),
+});
+/**
+ * Why a verdict's criteria do not fit the item, or null: every criterion once, each with a reason,
+ * and no approval with a criterion not met. Shared by the connector and the server.
+ */
+export function criteriaProblem(criteria: z.infer<typeof CriterionCheck>[], count: number, verdict: 'approve' | 'changes_requested'): string | null {
+  const seen = new Set<number>();
+  for (const c of criteria) {
+    if (c.criterion > count) return `criterion ${c.criterion} does not exist: the item has ${count} acceptance criteri${count === 1 ? 'on' : 'a'}`;
+    if (seen.has(c.criterion)) return `criterion ${c.criterion} is listed twice`;
+    seen.add(c.criterion);
+  }
+  const missing = Array.from({length: count}, (_, i) => i + 1).filter(n => !seen.has(n));
+  if (missing.length) return `give a status and reason for criteri${missing.length === 1 ? 'on' : 'a'} ${missing.join(', ')}`;
+  if (verdict === 'approve' && criteria.some(c => c.status === 'not_met')) return 'an approval cannot have a criterion that is not met: request changes instead';
+  return null;
+}
 export const Finding = z.strictObject({
   severity: z.enum(['high', 'medium', 'low']),
   location: z.string().trim().max(500).default(''),
@@ -94,7 +125,9 @@ export const ProposedItem = z.strictObject({
 export const TurnResult = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
   z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]), briefing}),
-  z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]), briefing})
+  z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]),
+    /** A status and reason for every acceptance criterion, from connectors with `criteria-status` (P2). */
+    criteria: z.array(CriterionCheck).max(20).optional(), briefing})
     .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
   z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000), briefing}),
   z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing}),
@@ -170,6 +203,17 @@ export function withoutBriefing<T extends {briefing?: unknown}>(result: T): Omit
   const {briefing: _briefing, ...rest} = result; void _briefing;
   return rest;
 }
+/**
+ * A result as an agent whose connector lacks `criteria-status` can read it (P2): an older connector's strict
+ * schema knows neither criteria nor the newer output kinds.
+ */
+export function withoutOutcomes(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
+  if (result.type !== 'verdict' && result.type !== 'ready_for_review') return result;
+  const outputs = result.outputs.filter(o => !(OUTCOME_OUTPUT_KINDS as readonly string[]).includes(o.kind));
+  if (result.type === 'ready_for_review') return {...result, outputs};
+  const {criteria: _criteria, ...rest} = result; void _criteria;
+  return {...rest, outputs};
+}
 /** A briefing as stored and shown: who wrote it, and in which language. */
 export const StoredBriefing = Briefing.extend({
   // Stored parts may combine several reviewers' briefings, so they can be longer than one agent's.
@@ -233,6 +277,20 @@ export const WorkTurnView = z.strictObject({
   state: z.enum(['open', 'done', 'failed', 'cancelled']), result: TurnResult.nullable(), reason: z.string().nullable(),
   createdAt: z.iso.datetime(), finishedAt: z.iso.datetime().nullable(),
 });
+/**
+ * How a work item stands for the owner (P2). Null while the work goes on normally.
+ * - completed: accepted by the owner, with every acceptance criterion met;
+ * - blocked: an agent reported a blocker, or the item waits for plan work that ended without being accepted;
+ * - needs_you: it waits for the owner's decision;
+ * - ended_unmet: stopped, failed or at a limit with criteria unmet.
+ */
+export const WorkOutcome = z.enum(['completed', 'blocked', 'needs_you', 'ended_unmet']);
+/** Where an acceptance criterion stands: from the last verdict, or from the owner's acceptance. */
+export const CriterionView = z.strictObject({
+  criterion: z.string(), status: CriterionStatus, reason: z.string(),
+  /** reviewer: the last verdict; owner: the owner accepted the work with it unmet or unchecked; synauta: no verdict reported it. */
+  by: z.enum(['reviewer', 'owner', 'synauta']),
+});
 export const WorkItemView = z.strictObject({
   id: EntityId, roomId: EntityId, title: z.string(), brief: z.string(), acceptance: z.array(z.string()),
   playbook: WorkPlaybook, playbookVersion: z.number().int(), makerId: EntityId.nullable(), reviewerIds: z.array(EntityId),
@@ -244,6 +302,12 @@ export const WorkItemView = z.strictObject({
   briefing: StoredBriefing.nullable().default(null),
   /** The work plan the item belongs to, or plans for. */
   planId: EntityId.nullable().default(null),
+  /** How the item stands for the owner (P2). */
+  outcome: WorkOutcome.nullable().default(null),
+  /** Each acceptance criterion's status, in order (P2). */
+  criteria: z.array(CriterionView).default([]),
+  /** What the work produced: the outputs of the latest results, newest first (P2). */
+  outputs: z.array(OutputReference).default([]),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');
 export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});

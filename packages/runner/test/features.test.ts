@@ -91,6 +91,17 @@ it('retries registration without work planning on a 0.4.1 server before it, keep
   }finally{await rm(directory,{recursive:true,force:true});}
 });
 
+it('falls back without criteria-status on a server that does not know it',async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'synauta-feature-test-'));const file=join(directory,'credential');await writeFile(file,'a'.repeat(64),{mode:0o600});
+  try {
+    const calls:{features?:string[]}[]=[];
+    const fetcher:typeof fetch=async(_input,init)=>{const body=JSON.parse(String(init?.body)) as {features?:string[]};calls.push(body);return body.features?.includes('criteria-status')?new Response('{}',{status:400}):Response.json({runner:{id:randomUUID(),name:'Fixture',status:'active',online:true,lastHeartbeat:null,rotatedAt:new Date().toISOString()},instances:[]});};
+    const executor:Executor={features:()=>['task-handoff','dispatch','room-rules','owner-briefing','work-planning','criteria-status'],capabilities:()=>{throw new Error('No instances');},execute:async()=>{throw new Error('Must not execute');}};
+    const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:file,stateDirectory:directory,instances:[]},executor,fetcher);
+    await client.register();expect(calls[0]?.features).toContain('criteria-status');expect(calls.at(-1)?.features).toEqual(['task-handoff','dispatch','room-rules','owner-briefing','work-planning','execution-timing']);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});
+
 it('names a failure and its causes on one line', () => {
   const inner = Object.assign(new Error('Authentication required\nmore'), {code: -32000});
   expect(failureText(new Error('ACP turn failed', {cause: inner}))).toBe('ACP turn failed ← Authentication required (-32000)');

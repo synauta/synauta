@@ -26,7 +26,9 @@ export type SystemStop =
   /** Nothing can start: items ended without being accepted, and the items that depend on them wait. */
   | {reason: 'plan_blocked'; ended: {title: string; state: string}[]; blocked: string[]; circle?: boolean}
   /** Where a plan stands, when nothing else waits for the owner. */
-  | {reason: 'plan_status'; state: string; accepted: string[]; running: string[]; blocked: string[]; next: string[]; left: number};
+  | {reason: 'plan_status'; state: string; accepted: string[]; running: string[]; blocked: string[]; next: string[]; left: number;
+    /** P2: whether every selected item is completed, and the started items that ended unmet. */
+    complete?: boolean; unmet?: string[]};
 
 /** Built-in text for a language tag; see builtInBriefingLanguage. */
 export const builtInLanguage = builtInBriefingLanguage;
@@ -129,7 +131,17 @@ function en(stop: SystemStop, title: string): Parts {
       decision: stop.ended.length ? 'Resume to let the waiting items go on without the ended work, change their dependencies first, or stop the plan.' : 'Change the dependencies or order of the waiting items, or unselect one, then resume. You can also stop the plan.',
       next: 'If you resume, the waiting items start in order. If you stop, nothing else starts.',
     };
-    case 'plan_status': return {
+    case 'plan_status': if (stop.state === 'completed') return {
+      done: `The owner accepted the plan: every selected item is completed (${list(stop.accepted.map(t => `"${t}"`), 'en')}).`,
+      problems: 'None reported.', decision: stop.left ? `${stop.left} proposed item${stop.left === 1 ? ' is' : 's are'} not selected. Select ${stop.left === 1 ? 'it' : 'them'} to reopen the plan.` : 'Nothing.', next: 'The plan is completed.',
+    };
+    if (stop.state === 'done') return {
+      done: `All selected items have ended. ${stop.accepted.length ? `Accepted: ${list(stop.accepted.map(t => `"${t}"`), 'en')}.` : 'None was accepted.'}`,
+      problems: stop.unmet?.length ? `Ended unmet: ${list(stop.unmet.map(t => `"${t}"`), 'en')}. The plan cannot complete with them.` : 'None: every selected item is completed.',
+      decision: stop.complete ? 'Accept the plan to complete it, or select more items first.' : 'Add and select items for the work left, or stop the plan.',
+      next: stop.complete ? 'Once you accept it, the plan is completed.' : 'The plan stays open until its selected items are completed and you accept it.',
+    };
+    return {
       done: stop.accepted.length ? `Accepted: ${list(stop.accepted.map(t => `"${t}"`), 'en')}.` : 'No item has been accepted yet.',
       problems: stop.blocked.length ? `Blocked: ${list(stop.blocked.map(t => `"${t}"`), 'en')}. They wait for an item that ended without being accepted.` : 'Nothing is blocked.',
       decision: stop.blocked.length ? 'Decide whether the blocked items should go on without the ended work (resume), with other dependencies, or not at all.'
@@ -225,7 +237,17 @@ function zh(stop: SystemStop, title: string): Parts {
       decision: stop.ended.length ? '恢复计划，让等待的项目不依赖它继续；或者先修改它们的依赖；或者停止计划。' : '请修改等待项目的依赖或顺序，或者取消选中其中一项，然后恢复计划。也可以停止计划。',
       next: '恢复后，等待的项目会按顺序开始；停止后，不会再开始任何项目。',
     };
-    case 'plan_status': return {
+    case 'plan_status': if (stop.state === 'completed') return {
+      done: `你已验收这个计划：所有选中的项目都已完成（${list(stop.accepted.map(t => `"${t}"`), 'zh')}）。`,
+      problems: '没有报告问题。', decision: stop.left ? `还有 ${stop.left} 个提议的项目没有选中，选中后计划会重新打开。` : '不需要做什么。', next: '计划已完成。',
+    };
+    if (stop.state === 'done') return {
+      done: `所有选中的项目都已结束。${stop.accepted.length ? `已验收：${list(stop.accepted.map(t => `"${t}"`), 'zh')}。` : '没有项目被验收。'}`,
+      problems: stop.unmet?.length ? `未达成就结束：${list(stop.unmet.map(t => `"${t}"`), 'zh')}。有这些项目在，计划无法完成。` : '没有：所有选中的项目都已完成。',
+      decision: stop.complete ? '验收计划使其完成，或者先选中更多项目。' : '为剩下的工作添加并选中新项目，或者停止计划。',
+      next: stop.complete ? '你验收后，计划即完成。' : '在选中的项目都完成并经你验收之前，计划保持未完成。',
+    };
+    return {
       done: stop.accepted.length ? `已验收：${list(stop.accepted.map(t => `"${t}"`), 'zh')}。` : '还没有项目被验收。',
       problems: stop.blocked.length ? `受阻：${list(stop.blocked.map(t => `"${t}"`), 'zh')}。它们依赖的项目没有被验收就结束了。` : '没有受阻的项目。',
       decision: stop.blocked.length ? '请决定受阻的项目是否不依赖结束的那一项继续（恢复计划）、改用别的依赖，还是不做了。'

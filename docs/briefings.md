@@ -35,7 +35,9 @@ a change to a codebase. Git is one possible output, not the model.
 - **A work plan**: when the plan pauses, it shows its own briefing. While the
   planner's proposal waits for you, it shows the planner's. While an item waits
   for you, it shows that item's. Otherwise it shows where the plan stands: what
-  is accepted, what is blocked, what runs and what comes next.
+  is accepted, what is blocked, what runs and what comes next. When every
+  selected item has ended, it says whether the plan is ready for you to accept
+  or which items ended unmet; once you accept, that the plan is completed.
 
 ## Who writes them
 
@@ -115,4 +117,5 @@ and enter any language tag, for example `pt-PT` or `sv`.
   `createdAt`.
 - `briefingLanguage` on a room (`PATCH /v1/rooms/{id}`).
 - `GET /v1/plans/waiting`: the work plans of the workspace that need you:
-  paused, with a proposal or a split to review, or with blocked items.
+  paused, with a proposal or a split to review, with blocked items, or ready to
+  accept.

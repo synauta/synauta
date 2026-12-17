@@ -185,6 +185,12 @@
 .work-state{font-size:13px;font-weight:600}
 .work-state.waiting_for_you,.work-state.ready_for_you{color:#a4610b}
 .work-state.accepted{color:#2f7d4f}.work-state.stopped,.work-state.failed{color:#8a3b3b}
+.work-outcome{display:inline-block;font-size:11px;font-weight:600;border-radius:6px;padding:0 6px;background:#eef4f4;color:#2c4a52}
+.work-outcome.completed{background:#e3f1e8;color:#2f7d4f}.work-outcome.blocked,.work-outcome.ended_unmet{background:#f6dede;color:#8a3b3b}.work-outcome.needs_you{background:#fdf0d9;color:#a4610b}
+.work-section{margin:12px 0;display:grid;gap:6px}
+.work-criteria{border-collapse:collapse;width:100%;font-size:13px}.work-criteria th,.work-criteria td{border-bottom:1px solid #e3ecee;padding:4px 6px;text-align:left;vertical-align:top}
+.criterion{font-weight:600}.criterion.met{color:#2f7d4f}.criterion.not_met{color:#8a3b3b}.criterion.not_checked{color:#a4610b}
+.work-unmet ul{margin:4px 0;padding-left:18px}
 .work-form fieldset{border:1px solid #d3e1e3;border-radius:10px;padding:10px 12px;display:grid;gap:6px}
 .work-limits,.work-form fieldset.work-limits{display:flex;gap:12px;flex-wrap:wrap}.work-limits label{flex:1;min-width:110px}
 .work-detail h2{margin:8px 0 4px}

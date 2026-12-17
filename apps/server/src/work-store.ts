@@ -5,13 +5,14 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, type OutputReference, criteriaProblem, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import { executionSecondsSql } from './execution.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore } from './work-plan-store.js';
+import { acceptedCriteria, itemOutcome, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
@@ -37,8 +38,8 @@ export const PLAYBOOKS = {
 
 const STAGE_GUIDE: Record<Stage, string> = {
   plan: 'Propose a plan for the brief. Do not start the work yet. End with submit_turn_result type "plan".',
-  make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is (link, branch and commit, pull request, or attached files).',
-  review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round).',
+  make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is: list every output in "outputs" (a file or document by path, an attached file, a link, or a branch, commit or pull request).',
+  review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round). Give every acceptance criterion, by number, a status (met, not_met or not_checked) and a short reason in "criteria". Approve only when no criterion is not met.',
   finish: 'The owner accepted the work. Carry out the finish instruction below, then end with submit_turn_result type "ready_for_review" summarizing what you did.',
   planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently.',
 };
@@ -59,17 +60,19 @@ export class WorkStore {
   async event(c: PoolClient, item: Row, type: string, detail: object = {}) {
     await c.query('INSERT INTO work_events(work_item_id,type,detail) VALUES ($1,$2,$3)', [item.id, type, JSON.stringify(detail)]);
   }
-  private async set(c: PoolClient, item: Row, input: Partial<{state: string; stage: Stage | null; round: number; pending: Pending | null; next_turn: NextTurn | null; paused: boolean; limits: object; briefing: StoredBriefingValue | null}>) {
+  private async set(c: PoolClient, item: Row, input: Partial<{state: string; stage: Stage | null; round: number; pending: Pending | null; next_turn: NextTurn | null; paused: boolean; limits: object; briefing: StoredBriefingValue | null; criteria: object[]}>) {
     // A briefing belongs to the stop it was made for: a state change without one clears it.
-    const fields = input.state && input.briefing === undefined ? {...input, briefing: null} : input;
+    let fields: Record<string, unknown> = input.state && input.briefing === undefined ? {...input, briefing: null} : input;
+    // The outcome follows the state and what the item waits for (P2).
+    if (input.state || input.pending !== undefined) fields = {...fields, outcome: itemOutcome(String(input.state ?? item.state), (input.pending !== undefined ? input.pending : item.pending) as Pending | null)};
     const entries = Object.entries(fields);
     if (!entries.length) return;
-    const json = new Set(['pending', 'next_turn', 'limits', 'briefing']);
+    const json = new Set(['pending', 'next_turn', 'limits', 'briefing', 'criteria']);
     await c.query(`UPDATE work_items SET ${entries.map(([k], i) => `${k}=$${i + 2}`).join(',')},updated_at=now() WHERE id=$1`, [item.id, ...entries.map(([k, v]) => json.has(k) && v !== null ? JSON.stringify(v) : v)]);
     Object.assign(item, fields);
-    if (fields.state) await this.event(c, item, 'state', {state: fields.state, ...(fields.pending ? {pending: fields.pending} : {})});
+    if (fields.state) await this.event(c, item, 'state', {state: fields.state, ...(fields.pending ? {pending: fields.pending} : {}), ...(fields.outcome ? {outcome: fields.outcome} : {})});
     // A plan moves on when one of its items ends.
-    if (fields.state && ['accepted', 'stopped', 'failed'].includes(fields.state)) await this.plans.afterItem(c, item);
+    if (fields.state && ['accepted', 'stopped', 'failed'].includes(String(fields.state))) await this.plans.afterItem(c, item);
   }
   /** Turns started, and execution and cost of every turn's task and the tasks it handed off (each run once). */
   async usage(c: PoolClient, id: unknown) {
@@ -87,11 +90,29 @@ export class WorkStore {
     const last = (await db.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL ORDER BY created_at DESC LIMIT 1", [row.id])).rows[0];
     const result = last?.result as TurnResultInput | undefined;
     const plan = (await db.query<{id: string}>('SELECT plan_id AS id FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
+    const criteria = (row.criteria as unknown[] | undefined)?.length ? row.criteria : uncheckedCriteria(row.acceptance as string[]);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, outputs: await this.outputs(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
+  }
+
+  /**
+   * What the work produced (P2): the outputs of the latest finish, ready_for_review and verdict results,
+   * newest first, each once.
+   */
+  private async outputs(c: PoolClient, id: unknown) {
+    const rows = (await c.query<Row>(`SELECT DISTINCT ON (stage) stage,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish') ORDER BY stage,created_at DESC`, [id])).rows;
+    const order = ['finish', 'make', 'review'];
+    rows.sort((x, y) => order.indexOf(String(x.stage)) - order.indexOf(String(y.stage)));
+    const seen = new Set<string>(), list: z.infer<typeof OutputReference>[] = [];
+    for (const r of rows) {
+      const result = TurnResult.safeParse(r.result);
+      if (!result.success || (result.data.type !== 'ready_for_review' && result.data.type !== 'verdict')) continue;
+      for (const o of result.data.outputs) { const key = JSON.stringify(o); if (!seen.has(key)) { seen.add(key); list.push(o); } }
+    }
+    return list.slice(0, 24);
   }
 
   /** Validates a role holder: an enabled agent participant of this room. */
@@ -261,7 +282,7 @@ export class WorkStore {
       STAGE_GUIDE[next.stage], 'If you cannot continue, end with submit_turn_result type "blocked" (reason, what is needed) or "question" (the question for the owner). Exactly one result ends the turn.',
       next.stage === 'finish' && item.finish_instruction ? `Finish instruction: ${item.finish_instruction}` : '',
       next.carry ? `From the previous step:\n${next.carry}` : ''].filter(Boolean).join('\n\n');
-    const brief = [`Brief:\n${item.brief}`, acceptance.length ? 'Acceptance criteria:\n' + acceptance.map(a => `- ${a}`).join('\n') : ''].filter(Boolean).join('\n\n');
+    const brief = [`Brief:\n${item.brief}`, acceptance.length ? 'Acceptance criteria:\n' + acceptance.map((a, i) => `${i + 1}. ${a}`).join('\n') : ''].filter(Boolean).join('\n\n');
     const room = 'The full brief, notes and earlier results are in this room\'s conversation.';
     let instructions = `${header}\n\n${brief}`;
     if (instructions.length > 5900) instructions = `${header.slice(0, 4500)}\n\n${brief.slice(0, Math.max(0, 5800 - Math.min(header.length, 4500)))}…\n\n${room}`;
@@ -282,7 +303,8 @@ export class WorkStore {
       .filter(r => planning || !(PLANNING_RESULTS as readonly string[]).includes((r.result as TurnResultInput).type))
       // Briefings are for the owner, in the owner's language; agents receive results without them.
       // This also keeps the context valid for older connectors, whose result schema has no briefing.
-      .map(r => ({stage: r.stage, role: r.role, round: r.round, result: withoutBriefing(r.result as TurnResultInput)}));
+      // An older connector knows neither criteria nor the newer output kinds (P2).
+      .map(r => ({stage: r.stage, role: r.role, round: r.round, result: withoutBriefing(features.includes('criteria-status') ? r.result as TurnResultInput : withoutOutcomes(TurnResult.parse(r.result)))}));
     const language = String(turn.briefing_language ?? turn.room_briefing_language ?? 'en');
     // A maker of a plan item may propose a split, through a connector that knows splits (P1).
     const splits = planning && turn.stage === 'make' && await this.plans.planOf(db as unknown as PoolClient, turn.work_item_id);
@@ -294,7 +316,7 @@ export class WorkStore {
   }
   /** Records a turn result from the run event stream. One result per turn; a replay of the same result is accepted. */
   async recordResult(c: PoolClient, run: Row, result: TurnResultInput) {
-    const turn = (await c.query<Row>(`SELECT w.*,i.state AS item_state FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id
+    const turn = (await c.query<Row>(`SELECT w.*,i.state AS item_state,i.acceptance FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id
       WHERE a.chain_id=$1 AND i.owner_id=$2 FOR UPDATE OF w`, [run.chain_id, this.store.ownerId])).rows[0];
     if (!turn) throw new DomainError('not_a_work_turn', 409);
     if (turn.state !== 'open' || turn.participant_id !== run.participant_id) throw new DomainError('work_turn_closed', 409);
@@ -306,6 +328,14 @@ export class WorkStore {
     if (parsed.type === 'proposal' || parsed.type === 'split') {
       if (!parsed.briefing || !features.includes('work-planning')) throw new DomainError(parsed.briefing ? 'result_not_allowed_for_stage' : 'briefing_required', 409);
       await this.plans.checkProposal(c, String(turn.work_item_id), parsed);
+    }
+    // A connector that reports criteria must give every acceptance criterion a status and reason (P2).
+    if (parsed.type === 'verdict') {
+      if (!features.includes('criteria-status')) delete parsed.criteria;
+      else {
+        const problem = criteriaProblem(parsed.criteria ?? [], (turn.acceptance as string[]).length, parsed.verdict);
+        if (problem) throw new DomainError('criteria_invalid', 409);
+      }
     }
     // A connector that can send briefings must send one with every result that can stop for the owner (P6).
     // The error reaches the agent within its turn, so it can add the briefing and submit again.
@@ -399,6 +429,7 @@ export class WorkStore {
       return;
     }
     if (result.type !== 'verdict') return;
+    await this.set(c, item, {criteria: await this.roundCriteria(c, item, round)});
     if (item.playbook === 'review') {
       const reviewers = item.reviewer_ids as string[];
       const done = (await c.query<{participant_id: string}>("SELECT DISTINCT participant_id FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review'", [item.id, round])).rows.map(r => r.participant_id);
@@ -413,13 +444,27 @@ export class WorkStore {
       return;
     }
     const findings = result.findings.map((f, i) => `${i + 1}. [${f.severity}]${f.location ? ` ${f.location}:` : ''} ${f.description}${f.repeated ? ' (repeated)' : ''}`).join('\n');
-    const next: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: round + 1, carry: `The reviewer requested changes:\n${result.summary}\n\nFindings:\n${findings}`.slice(0, 3000)};
+    const unmet = (result.criteria ?? []).filter(k => k.status !== 'met').map(k => `${k.criterion}. ${k.status === 'not_met' ? 'Not met' : 'Not checked'}: ${k.reason}`).join('\n');
+    const next: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: round + 1, carry: `The reviewer requested changes:\n${result.summary}\n\nFindings:\n${findings}${unmet ? `\n\nCriteria not met yet:\n${unmet}` : ''}`.slice(0, 3000)};
     // The same finding in two consecutive rounds goes to the owner.
     if (result.findings.some(f => f.repeated) && round > 1) {
       const prior = (await c.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND stage='review' AND state='done' ORDER BY created_at DESC LIMIT 1", [item.id, round - 1])).rows[0];
       if ((prior?.result as TurnResultInput | undefined)?.type === 'verdict') { await this.wait(c, item, {kind: 'repeated_finding', detail: 'The reviewer raised the same finding in two consecutive rounds. Answer with guidance to continue, accept, or stop.'}, next, await this.resultBriefing(c, item, turn, result, 'repeated_finding')); return; }
     }
     await this.start(c, room, item, next);
+  }
+
+  /** Where the criteria stand after a round's verdicts (P2). */
+  private async roundCriteria(c: PoolClient, item: Row, round: number) {
+    const rows = (await c.query<Row>(`SELECT DISTINCT ON (w.participant_id) w.participant_id,w.result,p.handle FROM work_turns w JOIN room_participants p ON p.id=w.participant_id
+      WHERE w.work_item_id=$1 AND w.round=$2 AND w.state='done' AND w.stage='review' ORDER BY w.participant_id,w.created_at DESC`, [item.id, round])).rows;
+    const verdicts = rows.flatMap(r => { const result = TurnResult.parse(r.result); return result.type === 'verdict' ? [{handle: String(r.handle), criteria: result.criteria}] : []; });
+    return verdictCriteria(item.acceptance as string[], verdicts);
+  }
+  /** The owner accepts the work: criteria not met or not checked are met by the owner's judgement (P2). */
+  private async acceptCriteria(c: PoolClient, item: Row) {
+    const current = (item.criteria as unknown[] | undefined)?.length ? item.criteria as ReturnType<typeof uncheckedCriteria> : uncheckedCriteria(item.acceptance as string[]);
+    await this.set(c, item, {criteria: acceptedCriteria(current)});
   }
 
   /** Owner decisions at a gate or while the item waits for them. */
@@ -435,6 +480,7 @@ export class WorkStore {
       const carry = note ? `The owner says:\n${note}` : '';
       if (item.state === 'ready_for_you') {
         if (decision === 'accept') {
+          await this.acceptCriteria(c, item);
           if (item.finish_instruction && item.maker_id) await this.start(c, room, item, {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry});
           else await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
           return;
@@ -462,7 +508,7 @@ export class WorkStore {
         await this.set(c, item, {state: 'stopped', stage: null, pending: null, next_turn: null});
         return;
       }
-      if (decision === 'accept') { await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null}); return; }
+      if (decision === 'accept') { await this.acceptCriteria(c, item); await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null}); return; }
       if (!next) throw new DomainError('work_decision_not_allowed', 409);
       await this.start(c, room, item, {...next, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
     }
@@ -567,5 +613,6 @@ export class WorkStore {
 }
 
 function outputs(list: Extract<TurnResultInput, {type: 'ready_for_review'}>['outputs']) {
-  return list.map(o => o.kind === 'commit' ? `- ${o.repository}${o.branch ? ` ${o.branch}` : ''} @ ${o.commit}` : o.kind === 'attachment' ? `- attachment ${o.attachmentId}` : `- ${o.label ? o.label + ': ' : ''}${o.url}`).join('\n');
+  return list.map(o => o.kind === 'commit' ? `- ${o.repository}${o.branch ? ` ${o.branch}` : ''} @ ${o.commit}` : o.kind === 'attachment' ? `- attachment ${o.attachmentId}`
+    : o.kind === 'file' ? `- file ${o.label ? `${o.label}: ` : ''}${o.path}` : o.kind === 'branch' ? `- ${o.repository} branch ${o.branch}` : `- ${o.label ? o.label + ': ' : ''}${o.url}`).join('\n');
 }

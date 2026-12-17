@@ -11,13 +11,14 @@ it('builds a planning request from a goal file, titled by its first line', () =>
   expect(() => seatId(seats, 'away')).toThrow('No enabled participant @away');
 });
 
-it('lists a plan\'s items with handles and dependencies by position', () => {
-  const plan = {id: 'x', title: 'Clean-up day', state: 'running', pending: null, briefing: null, totals: {turns: 2, seconds: 60, costUsd: 0}, planningItemId: null, items: [
-    {id: 'a', position: 1, spec: {title: 'Book the park', makerId: 'p1', reviewerIds: ['p2']}, status: 'stopped', dependsOn: [], independent: false, origin: 'planner', blockedBy: null, workItemId: 'w1'},
-    {id: 'b', position: 2, spec: {title: 'Recruit volunteers', makerId: 'p1', reviewerIds: ['p2']}, status: 'blocked', dependsOn: ['a'], independent: true, origin: 'planner', blockedBy: '"Book the park" ended as stopped', workItemId: null},
+it('lists a plan\'s items with outcomes, handles and dependencies by position', () => {
+  const plan = {id: 'x', title: 'Clean-up day', state: 'running', outcome: 'blocked', waitingFor: 'blocked', pending: null, briefing: null, totals: {turns: 2, seconds: 60, costUsd: 0}, planningItemId: null, items: [
+    {id: 'a', position: 1, spec: {title: 'Book the park', makerId: 'p1', reviewerIds: ['p2']}, status: 'stopped', dependsOn: [], independent: false, origin: 'planner', blockedBy: null, workItemId: 'w1', outcome: 'ended_unmet'},
+    {id: 'b', position: 2, spec: {title: 'Recruit volunteers', makerId: 'p1', reviewerIds: ['p2']}, status: 'blocked', dependsOn: ['a'], independent: true, origin: 'planner', blockedBy: '"Book the park" ended as stopped', workItemId: null, outcome: 'blocked'},
   ]};
   expect(planSummary(plan, seats).items).toEqual([
-    {position: 1, id: 'a', title: 'Book the park', status: 'stopped', maker: '@organiser', reviewers: ['@checker'], dependsOn: [], independent: false, origin: 'planner', workItemId: 'w1'},
-    {position: 2, id: 'b', title: 'Recruit volunteers', status: 'blocked', maker: '@organiser', reviewers: ['@checker'], dependsOn: [1], independent: true, origin: 'planner', blockedBy: '"Book the park" ended as stopped', workItemId: null},
+    {position: 1, id: 'a', title: 'Book the park', status: 'stopped', outcome: 'ended_unmet', maker: '@organiser', reviewers: ['@checker'], dependsOn: [], independent: false, origin: 'planner', workItemId: 'w1'},
+    {position: 2, id: 'b', title: 'Recruit volunteers', status: 'blocked', outcome: 'blocked', maker: '@organiser', reviewers: ['@checker'], dependsOn: [1], independent: true, origin: 'planner', blockedBy: '"Book the park" ended as stopped', workItemId: null},
   ]);
+  expect(planSummary(plan, seats)).toMatchObject({state: 'running', outcome: 'blocked', waitingFor: 'blocked'});
 });

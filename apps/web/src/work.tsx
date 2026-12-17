@@ -18,6 +18,17 @@ const PENDING: Record<string, string> = {
   review_proposal: 'Proposed items to review', approve_split: 'Split to approve',
 };
 const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review', plan: 'Planning'} as const;
+type Outcome = NonNullable<WorkItem['outcome']>;
+/** How a work item or plan stands for the owner (P2). */
+export const OUTCOME: Record<Outcome, string> = {completed: 'Completed', blocked: 'Blocked', needs_you: 'Needs you', ended_unmet: 'Ended unmet'};
+function OutcomeBadge({outcome}: {outcome: Outcome | null}) {
+  return outcome ? <span className={`work-outcome ${outcome}`}>{OUTCOME[outcome]}</span> : null;
+}
+/** The criteria an owner's acceptance would mark as met by their judgement: not met or not checked. */
+export function unmetCriteria(item: Pick<WorkItem, 'criteria'>) {
+  return item.criteria.filter(c => c.status !== 'met');
+}
+const CRITERION: Record<WorkItem['criteria'][number]['status'], string> = {met: 'Met', not_met: 'Not met', not_checked: 'Not checked'};
 /** The server's work item limits when an item leaves them out (WORK_LIMIT_DEFAULTS). */
 const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600} as const;
 const waits = (item: WorkItem) => item.state === 'waiting_for_you' || item.state === 'ready_for_you';
@@ -40,7 +51,7 @@ function WorkRow({item, names, open}: {item: WorkItem; names: Map<string, string
   const holder = item.currentParticipantId ? names.get(item.currentParticipantId) : null;
   return <button className={`work-row ${waits(item) ? 'waiting' : ''}`} onClick={open}>
     <span className="work-row-title"><strong>{item.title}</strong><small>{PLAYBOOK[item.playbook]}{item.stage ? ` · ${item.stage}` : ''} · round {item.round}{holder ? ` · ${holder}` : ''}</small></span>
-    <span className="work-row-meta"><span className={`work-state ${item.state}`}>{item.pending ? PENDING[item.pending.kind] : STATE[item.state]}{item.paused ? ' · paused' : ''}</span>
+    <span className="work-row-meta"><span><OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{item.pending ? PENDING[item.pending.kind] : STATE[item.state]}{item.paused ? ' · paused' : ''}</span></span>
       <small>{item.lastResult ?? 'No result yet'} · {minutes(item.used.seconds)}{item.used.costUsd ? ` · $${item.used.costUsd.toFixed(2)}` : ''}</small></span>
   </button>;
 }
@@ -86,7 +97,7 @@ export function WorkPage({rooms, close, openRoom, initialId = null}: {rooms: Roo
 /** One work item waiting for the owner in the Inbox: its briefing first, the technical detail below. */
 export function WorkInboxItem({item, openWork}: {item: WorkItem; openWork: (id: string) => void}) {
   const status = item.pending ? PENDING[item.pending.kind] : STATE[item.state];
-  return <div className="inbox-item"><div><strong>{item.title}</strong> <span className={`work-state ${item.state}`}>{status}</span>
+  return <div className="inbox-item"><div><strong>{item.title}</strong> <OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{status}</span>
     {item.briefing && <BriefingCard briefing={item.briefing}/>}
     {item.briefing ? item.pending?.detail && <TechnicalDetail><p className="pre">{item.pending.detail}</p></TechnicalDetail> : <p>{item.pending ? item.pending.detail : status}</p>}
     <small className="muted">Waiting since {ago(item.updatedAt)}</small></div><button onClick={() => openWork(item.id)}>Open</button></div>;
@@ -110,7 +121,7 @@ export function WorkInbox({openWork, openRoom}: {openWork: (id: string) => void;
 }
 /** A work plan that needs the owner, in the Inbox: its briefing first, then why it waits. */
 export function PlanInboxItem({plan, openRoom}: {plan: WorkPlan; openRoom?: (id: string) => void}) {
-  return <div className="inbox-item"><div><strong>{plan.title}</strong> <span className="work-state paused">{planNeeds(plan)}</span>
+  return <div className="inbox-item"><div><strong>{plan.title}</strong> <OutcomeBadge outcome={plan.outcome}/> <span className="work-state paused">{planNeeds(plan)}</span>
     {plan.briefing && <BriefingCard briefing={plan.briefing}/>}
     {plan.pending && (plan.briefing ? <TechnicalDetail><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}
     <small className="muted">{plan.state === 'paused' ? 'Paused' : 'Updated'} {ago(plan.updatedAt)}</small></div>{openRoom && <button onClick={() => openRoom(plan.roomId)}>Open room</button>}</div>;
@@ -172,11 +183,11 @@ function ItemForm({participants, initial, cancel, submit, submitLabel, busyLabel
   </form>;
 }
 
-const PLAN_STATE: Record<WorkPlan['state'], string> = {draft: 'Not started', running: 'Running', paused: 'Paused', done: 'Done', stopped: 'Stopped'};
+const PLAN_STATE: Record<WorkPlan['state'], string> = {draft: 'Not started', running: 'Running', paused: 'Paused', done: 'Done', completed: 'Completed', stopped: 'Stopped'};
 const ITEM_STATUS = (status: WorkPlan['items'][number]['status']) => status === 'proposed' ? 'Proposed' : status === 'selected' ? 'Selected, waiting its turn' : status === 'blocked' ? 'Blocked' : STATE[status];
 /** Why a plan is in the Inbox. */
 export function planNeeds(plan: WorkPlan) {
-  return plan.waitingFor ? {paused: 'Paused', proposal: 'Proposal to review', split: 'Split to approve', blocked: 'Items blocked'}[plan.waitingFor] : PLAN_STATE[plan.state];
+  return plan.waitingFor ? {paused: 'Paused', proposal: 'Proposal to review', split: 'Split to approve', blocked: 'Items blocked', acceptance: 'Ready to accept'}[plan.waitingFor] : PLAN_STATE[plan.state];
 }
 /** Turns, time and cost across a plan's work items. */
 export function planTotals(plan: WorkPlan) {
@@ -198,7 +209,7 @@ function RoomPlans({room, participants, openItem}: {room: Room; participants: Ro
       : <div className="work-list">{plans.map(plan => { const done = plan.items.filter(i => i.status === 'accepted').length, selected = plan.items.filter(i => i.selected).length;
         return <button key={plan.id} className={`work-row ${plan.state === 'paused' ? 'waiting' : ''}`} onClick={() => setView(plan.id)}>
           <span className="work-row-title"><strong>{plan.title}</strong><small>{plan.items.length} item{plan.items.length === 1 ? '' : 's'} · {selected} selected · {done} accepted</small></span>
-          <span className="work-row-meta"><span className="work-state">{PLAN_STATE[plan.state]}</span></span></button>; })}</div>}
+          <span className="work-row-meta"><span><OutcomeBadge outcome={plan.outcome}/> <span className="work-state">{PLAN_STATE[plan.state]}</span></span></span></button>; })}</div>}
   </>;
 }
 
@@ -238,7 +249,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
   return <div className="work-detail">
     <div className="work-detail-head"><button className="text-button" onClick={back}>← Plans</button></div>
     <h2>{plan.title}</h2>
-    <p className="muted">{PLAN_STATE[plan.state]} · {plan.items.filter(i => i.status === 'accepted').length} of {plan.items.filter(i => i.selected).length} selected items accepted · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
+    <p className="muted"><OutcomeBadge outcome={plan.outcome}/> {PLAN_STATE[plan.state]} · {plan.items.filter(i => i.outcome === 'completed' && !i.replacedBy.length).length} of {plan.items.filter(i => i.selected && !i.replacedBy.length).length} selected items completed · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
     {plan.goal && <details className="work-brief"><summary>Goal</summary><p className="pre">{plan.goal}</p></details>}
     {(plan.pending || plan.briefing) && <div className="work-gate"><strong>{plan.state === 'paused' ? 'Waiting for you' : plan.briefing?.reason === 'plan_status' ? 'Where the plan stands' : plan.state === 'draft' && plan.planningItemId ? 'Proposed items' : 'An item is waiting for you'}</strong>
       {plan.briefing && <BriefingCard briefing={plan.briefing} name={name}/>}
@@ -254,13 +265,14 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
       {editable && <button disabled={busy} onClick={() => setEditing('new')}>Add item</button>}
       {plan.state === 'running' && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'pause'}))}>Pause</button>}
       {plan.state === 'paused' && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'resume'}))}>Resume</button>}
+      {plan.waitingFor === 'acceptance' && <button className="primary" disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'accept'}))}>Accept plan</button>}
       {editable && plan.state !== 'draft' && <button className="danger-outline" disabled={busy} onClick={() => { if (window.confirm('Stop this plan? No further items start. An item already running continues until you accept or stop it.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop'})); }}>Stop plan</button>}
     </div>
     <ol className="plan-items">{plan.items.map(i => <li key={i.id} className={`plan-item ${i.status}`}>
       <div className="plan-item-head">
         {!i.workItemId && !i.selected && editable ? <input type="checkbox" aria-label={`Select ${i.spec.title}`} checked={checked.has(i.id)} onChange={() => toggle(i.id)}/> : <span className="plan-item-mark" aria-hidden="true">{i.status === 'accepted' ? '✓' : i.workItemId ? '•' : i.selected ? '○' : ''}</span>}
         <button className="text-button plan-item-title" onClick={() => setOpen(open === i.id ? null : i.id)}><strong>{i.position}. {i.spec.title}</strong></button>
-        <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span>
+        <span><OutcomeBadge outcome={i.outcome}/> <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span></span>
       </div>
       <small className="muted">{i.spec.playbook === 'review' ? 'Review' : `Maker ${name(i.spec.makerId)}`} · Reviewer {i.spec.reviewerIds.map(name).join(', ')}{i.spec.planFirst ? ' · plan first' : ''}{dependencies(plan, i)}{i.independent ? ' · runs independently' : ''}{i.origin === 'planner' ? ' · proposed by the planner' : i.origin === 'split' ? ' · from a split' : ''}{i.waived ? ' · others go on without it' : ''}</small>
       {i.blockedBy && <small className="muted plan-item-blocked">Waiting: {i.blockedBy}</small>}
@@ -310,21 +322,36 @@ export function ProposedList({items, plan}: {items: Extract<TurnResultInput, {ty
     {i.dependsOn.length > 0 && <p><strong>Depends on:</strong> {i.dependsOn.map(named).map(t => `"${t}"`).join(', ')}</p>}</li>)}</ol>;
 }
 
-function ResultView({result, plan}: {result: TurnResultInput; plan?: WorkPlan | null | undefined}) {
+function ResultView({result, plan, acceptance = []}: {result: TurnResultInput; plan?: WorkPlan | null | undefined; acceptance?: string[]}) {
   switch (result.type) {
     case 'plan': return <div className="work-result"><strong>Plan</strong><p className="pre">{result.plan}</p></div>;
     case 'ready_for_review': return <div className="work-result"><strong>Ready for review</strong><p className="pre">{result.summary}</p>{result.checks && <p className="muted pre">Checked: {result.checks}</p>}<Outputs outputs={result.outputs}/></div>;
     case 'verdict': return <div className="work-result"><strong>{result.verdict === 'approve' ? 'Approved' : 'Changes requested'}</strong><p className="pre">{result.summary}</p>
-      {result.findings.length > 0 && <ul className="findings">{result.findings.map((f, i) => <li key={i}><span className={`severity ${f.severity}`}>{f.severity}</span>{f.location && <code>{f.location}</code>} {f.description}{f.repeated && <em> (repeated)</em>}</li>)}</ul>}<Outputs outputs={result.outputs}/></div>;
+      {result.findings.length > 0 && <ul className="findings">{result.findings.map((f, i) => <li key={i}><span className={`severity ${f.severity}`}>{f.severity}</span>{f.location && <code>{f.location}</code>} {f.description}{f.repeated && <em> (repeated)</em>}</li>)}</ul>}
+      {result.criteria && result.criteria.length > 0 && <Criteria criteria={result.criteria.map(c => ({criterion: acceptance[c.criterion - 1] ?? `Criterion ${c.criterion}`, status: c.status, reason: c.reason}))}/>}<Outputs outputs={result.outputs}/></div>;
     case 'blocked': return <div className="work-result"><strong>Blocked</strong><p className="pre">{result.reason}</p><p className="muted pre">Needed: {result.needed}</p></div>;
     case 'question': return <div className="work-result"><strong>Question</strong><p className="pre">{result.question}</p>{result.options.length > 0 && <ol>{result.options.map(o => <li key={o}>{o}</li>)}</ol>}</div>;
     case 'proposal': return <div className="work-result"><strong>Proposed items</strong>{result.summary && <p className="pre">{result.summary}</p>}<ProposedList items={result.items} plan={plan}/></div>;
     case 'split': return <div className="work-result"><strong>Proposed split</strong><p className="pre">{result.reason}</p><ProposedList items={result.items} plan={plan}/></div>;
   }
 }
-function Outputs({outputs}: {outputs: Extract<TurnResultInput, {type: 'ready_for_review'}>['outputs']}) {
+/** Each acceptance criterion with its status and reason (P2). */
+export function Criteria({criteria}: {criteria: {criterion: string; status: WorkItem['criteria'][number]['status']; reason: string; by?: string}[]}) {
+  return <table className="work-criteria"><thead><tr><th>Criterion</th><th>Status</th><th>Reason</th></tr></thead><tbody>
+    {criteria.map((c, i) => <tr key={i}><td>{c.criterion}</td><td><span className={`criterion ${c.status}`}>{CRITERION[c.status]}</span>{c.by === 'owner' ? <small className="muted"> by you</small> : null}</td><td className="pre">{c.reason}</td></tr>)}
+  </tbody></table>;
+}
+type Output = WorkItem['outputs'][number];
+/** An output in words, for one that cannot be a link: a file path, a branch or a commit. */
+export function outputText(o: Output) {
+  return o.kind === 'commit' ? `${o.repository}${o.branch ? ` ${o.branch}` : ''} @ ${o.commit.slice(0, 12)}` : o.kind === 'branch' ? `${o.repository} · branch ${o.branch}`
+    : o.kind === 'file' ? `${o.label ? `${o.label}: ` : ''}${o.path}` : o.kind === 'attachment' ? 'Attached file' : o.label ?? o.url;
+}
+export function Outputs({outputs}: {outputs: Output[]}) {
   if (!outputs.length) return null;
-  return <ul className="outputs">{outputs.map((o, i) => <li key={i}>{o.kind === 'commit' ? <><code>{o.repository}</code>{o.branch ? ` ${o.branch}` : ''} @ <code>{o.commit.slice(0, 12)}</code></> : o.kind === 'attachment' ? <a href={`/v1/attachments/${o.attachmentId}`}>Attached file</a> : <a href={o.url} target="_blank" rel="noopener noreferrer">{o.label ?? o.url}</a>}</li>)}</ul>;
+  return <ul className="outputs">{outputs.map((o, i) => <li key={i}>{o.kind === 'attachment' ? <a href={`/v1/attachments/${o.attachmentId}`}>Attached file</a>
+    : o.kind === 'link' || o.kind === 'pull_request' ? <a href={o.url} target="_blank" rel="noopener noreferrer">{o.kind === 'pull_request' && !o.label ? `Pull request ${o.url}` : outputText(o)}</a>
+      : <><small className="muted">{o.kind === 'file' ? 'File' : o.kind === 'branch' ? 'Branch' : 'Commit'}</small> <code>{outputText(o)}</code></>}</li>)}</ul>;
 }
 
 export function WorkItemDetail({id, participants, back, openRoom}: {id: string; participants: RoomParticipant[]; back: () => void; openRoom?: () => void}) {
@@ -348,7 +375,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
   return <div className="work-detail">
     <div className="work-detail-head"><button className="text-button" onClick={back}>← Work items</button>{openRoom && <button className="text-button" onClick={openRoom}>Open room</button>}</div>
     <h2>{item.title}</h2>
-    <p className="muted">{PLAYBOOK[item.playbook]} · {STATE[item.state]}{item.paused ? ' · paused' : ''}{item.stage ? ` · ${item.stage}, round ${item.round}` : ''}{item.currentParticipantId ? ` · ${name(item.currentParticipantId)}` : ''}</p>
+    <p className="muted"><OutcomeBadge outcome={item.outcome}/> {PLAYBOOK[item.playbook]} · {STATE[item.state]}{item.paused ? ' · paused' : ''}{item.stage ? ` · ${item.stage}, round ${item.round}` : ''}{item.currentParticipantId ? ` · ${name(item.currentParticipantId)}` : ''}</p>
     <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : `Maker ${name(item.makerId) || '—'} · Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{item.used.costUsd ? `, $${item.used.costUsd.toFixed(2)}` : ''}</p>
     {error && <p className="error" role="alert">{error}</p>}
     {(pending || item.state === 'ready_for_you') && <div className="work-gate">
@@ -356,6 +383,9 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
       {item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
       {pending && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
       {(pending?.kind === 'approve_split' || pending?.kind === 'review_proposal') && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
+      {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && unmetCriteria(item).length > 0 && <div className="work-unmet">
+        <strong>If you accept now, you mark these criteria as met yourself:</strong>
+        <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
       {pending?.kind === 'approval_pending' ? <p className="muted">Answer it in the Inbox; the turn continues afterwards.</p> : <>
         <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>
         <div className="form-actions">
@@ -394,10 +424,12 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
     <details className="work-brief" open={turns.length === 0}><summary>Brief</summary><p className="pre">{item.brief}</p>
       {item.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{item.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
       {item.finishInstruction && <p><strong>Finish instruction:</strong> {item.finishInstruction}</p>}</details>
+    {item.criteria.length > 0 && <div className="work-section"><strong>Acceptance criteria</strong><Criteria criteria={item.criteria}/></div>}
+    {(item.outputs.length > 0 || !open) && item.playbook !== 'plan' && <div className="work-section"><strong>Outputs</strong>{item.outputs.length ? <Outputs outputs={item.outputs}/> : <p className="muted">No output linked.</p>}</div>}
     {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}</small></p>)}</div>}
     <ol className="work-timeline">{turns.slice().reverse().map(turn => <li key={turn.id} className={turn.state}>
       <div className="work-turn-head"><strong>{turn.stage} · round {turn.round}</strong><span>{name(turn.participantId)} ({turn.role})</span><span className="muted">{turn.state === 'open' ? 'in progress' : turn.state}{turn.reason ? `: ${turn.reason.replaceAll('_', ' ')}` : ''}{turn.finishedAt ? ` · ${minutes((Date.parse(turn.finishedAt) - Date.parse(turn.createdAt)) / 1000)}` : ''}</span></div>
-      {turn.result && <ResultView result={turn.result} plan={plan}/>}
+      {turn.result && <ResultView result={turn.result} plan={plan} acceptance={item.acceptance}/>}
     </li>)}</ol>
   </div>;
 }

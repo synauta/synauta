@@ -14,7 +14,7 @@ const help = `Synauta room and runner commands
   work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--plan-first] [--finish TEXT]
   work start --room ROOM --playbook review --reviewer HANDLE[,HANDLE] --brief FILE [--title TITLE]
   work list [--room ROOM]
-  work show --item ID | --plan ID   a work item, or a plan's items with status, roles and dependencies
+  work show --item ID | --plan ID   a work item, or a plan's items with status, outcome, roles and dependencies
   work plan --room ROOM --planner HANDLE --goal FILE [--title TITLE]   a planner agent proposes the items for a goal or plan document
   work plan --plan ID --text NOTE   ask the planner to revise the proposed items
   work note --item ID --text TEXT

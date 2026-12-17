@@ -9,15 +9,17 @@
 // place. Each started item is an ordinary work item, so turns, gates, limits and
 // accounting are the work item's own; planning runs as a work item too.
 import type { PoolClient } from 'pg';
-import { StoredBriefing, WORK_PLAN_MAX_ITEMS, WorkItemCreate, WorkPlanCreate, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
+import { StoredBriefing, WORK_PLAN_MAX_ITEMS, type WorkOutcome, WorkItemCreate, WorkPlanCreate, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import type { WorkStore } from './work-store.js';
 import { briefingMessage, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
+import { combinedOutcome } from './outcome.js';
 import { CIRCLE, schedule, scheduleCycle, type ScheduleItem } from './plan-schedule.js';
 
 type Row = Record<string, unknown>;
 type Proposed = z.infer<typeof ProposedItem>;
+type Outcome = z.infer<typeof WorkOutcome>;
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 /** Work item states in which the item still needs a turn or the owner. */
 const OPEN = ['queued', 'working', 'waiting_for_agent', 'finishing', 'waiting_for_you', 'ready_for_you'];
@@ -34,11 +36,31 @@ export class WorkPlanStore {
     return row;
   }
   private async items(c: PoolClient | null, planId: unknown) {
-    return (await (c ?? this.store.pool).query<Row>(`SELECT pi.*,w.state AS item_state,w.title AS item_title,w.briefing AS item_briefing FROM work_plan_items pi LEFT JOIN work_items w ON w.id=pi.work_item_id
+    return (await (c ?? this.store.pool).query<Row>(`SELECT pi.*,w.state AS item_state,w.title AS item_title,w.briefing AS item_briefing,w.outcome AS item_outcome FROM work_plan_items pi LEFT JOIN work_items w ON w.id=pi.work_item_id
       WHERE pi.plan_id=$1 ORDER BY pi.position,pi.created_at`, [planId])).rows;
   }
   private scheduleOf(items: Row[]) {
     return schedule(items.map(asSchedule));
+  }
+  /**
+   * Each item's outcome (P2): its work item's; blocked while it cannot start; for an item replaced by a
+   * split, its parts' together.
+   */
+  private outcomes(items: Row[], blocked: Map<string, string>) {
+    const byId = new Map(items.map(i => [String(i.id), i])), result = new Map<string, Outcome | null>();
+    const of = (i: Row, seen: Set<string>): Outcome | null => {
+      const id = String(i.id), parts = (i.replaced_by as string[] | null) ?? [];
+      if (parts.length && !seen.has(id)) return combinedOutcome(parts.map(p => byId.get(p)).filter(Boolean).map(p => of(p!, new Set([...seen, id]))));
+      if (i.work_item_id) return (i.item_outcome as Outcome | null) ?? null;
+      return i.selected && blocked.has(id) ? 'blocked' : null;
+    };
+    for (const i of items) result.set(String(i.id), of(i, new Set()));
+    return result;
+  }
+  /** Whether every selected item is completed, counting an item replaced by a split as its parts (P2). */
+  private complete(items: Row[], outcomes: Map<string, Outcome | null>) {
+    const selected = items.filter(i => (i.selected || i.work_item_id) && !((i.replaced_by as string[] | null) ?? []).length);
+    return selected.length > 0 && selected.every(i => outcomes.get(String(i.id)) === 'completed');
   }
   /** Refuses a change that leaves items waiting for each other in a circle. Caller rolls back. */
   private async checkCycle(c: PoolClient, plan: Row) {
@@ -52,9 +74,14 @@ export class WorkPlanStore {
     const planning = row.planning_item_id ? (await db.query<Row>('SELECT state,briefing FROM work_items WHERE id=$1', [row.planning_item_id])).rows[0] : undefined;
     const splits = items.filter(i => i.work_item_id && i.item_state === 'waiting_for_you').length
       ? (await db.query('SELECT 1 FROM work_items WHERE id=ANY($1::uuid[]) AND state=\'waiting_for_you\' AND pending->>\'kind\'=\'approve_split\'', [items.map(i => i.work_item_id).filter(Boolean)])).rowCount ?? 0 : 0;
+    const outcomes = this.outcomes(items, blocked), complete = this.complete(items, outcomes);
     // What the plan needs from the owner, for the Inbox.
-    const waitingFor = row.state === 'stopped' ? null : row.state === 'paused' ? 'paused' : planning && WAITING.includes(String(planning.state)) ? 'proposal'
-      : splits ? 'split' : items.some(i => status(i) === 'blocked') ? 'blocked' : null;
+    const waitingFor = ['stopped', 'completed'].includes(String(row.state)) ? null : row.state === 'paused' ? 'paused' : planning && WAITING.includes(String(planning.state)) ? 'proposal'
+      : splits ? 'split' : items.some(i => status(i) === 'blocked') ? 'blocked' : row.state === 'done' && complete ? 'acceptance' : null;
+    // How the plan stands (P2): completed once the owner accepts it; ended unmet when it ended with selected work not completed.
+    const live = [...outcomes.values()];
+    const outcome = row.state === 'completed' ? 'completed' : row.state === 'stopped' || (row.state === 'done' && !complete) ? 'ended_unmet'
+      : waitingFor && waitingFor !== 'blocked' ? 'needs_you' : live.includes('needs_you') ? 'needs_you' : waitingFor === 'blocked' || live.includes('blocked') ? 'blocked' : null;
     // The briefing the owner needs first: the plan's own when it is paused; the planner's while its proposal
     // waits; the current item's while that item waits; otherwise where the plan stands.
     const waiting = items.find(i => i.work_item_id && WAITING.includes(String(i.item_state)) && i.item_briefing);
@@ -62,8 +89,9 @@ export class WorkPlanStore {
       : planning && WAITING.includes(String(planning.state)) && planning.briefing ? planning.briefing
         : ['running', 'paused'].includes(String(row.state)) && waiting ? waiting.item_briefing : null;
     const title = (i: Row) => String((i.spec as {title: string}).title);
-    if (!briefing && ['running', 'done', 'paused'].includes(String(row.state)) && items.some(i => i.selected)) {
-      briefing = systemBriefing({reason: 'plan_status', state: String(row.state), accepted: items.filter(i => i.item_state === 'accepted').map(title),
+    if (!briefing && ['running', 'done', 'paused', 'completed'].includes(String(row.state)) && items.some(i => i.selected)) {
+      const unmet = items.filter(i => i.work_item_id && !((i.replaced_by as string[] | null) ?? []).length && outcomes.get(String(i.id)) === 'ended_unmet').map(title);
+      briefing = systemBriefing({reason: 'plan_status', state: String(row.state), complete, unmet, accepted: items.filter(i => i.item_state === 'accepted').map(title),
         running: items.filter(i => i.work_item_id && OPEN.includes(String(i.item_state))).map(title), blocked: items.filter(i => status(i) === 'blocked').map(title),
         next: items.filter(i => status(i) === 'selected').map(title), left: items.filter(i => !i.selected && !i.work_item_id).length}, String(row.title), await this.work.language(db, row.room_id), new Date(iso(row.updated_at)));
     }
@@ -75,8 +103,8 @@ export class WorkPlanStore {
     }
     return WorkPlanView.parse({id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null, briefing: briefing ? StoredBriefing.parse(briefing) : null,
       items: items.map(i => ({id: i.id, position: i.position, spec: i.spec, selected: i.selected, workItemId: i.work_item_id ?? null, status: status(i),
-        dependsOn: i.depends_on ?? [], independent: i.independent, origin: i.origin, edited: i.edited, waived: i.waived, replacedBy: i.replaced_by ?? [], blockedBy: blocked.get(String(i.id)) ?? null})),
-      plannerId: row.planner_id ?? null, planningItemId: row.planning_item_id ?? null, totals, waitingFor,
+        dependsOn: i.depends_on ?? [], independent: i.independent, origin: i.origin, edited: i.edited, waived: i.waived, replacedBy: i.replaced_by ?? [], blockedBy: blocked.get(String(i.id)) ?? null, outcome: outcomes.get(String(i.id)) ?? null})),
+      plannerId: row.planner_id ?? null, planningItemId: row.planning_item_id ?? null, totals, waitingFor, outcome,
       createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
   private async set(c: PoolClient, plan: Row, state: string, pending: string | null = null, briefing: StoredBriefingValue | null = null) {
@@ -158,7 +186,7 @@ export class WorkPlanStore {
    */
   async waiting() {
     const rows = (await this.store.pool.query<Row>(`SELECT p.* FROM work_plans p LEFT JOIN work_items w ON w.id=p.planning_item_id WHERE p.owner_id=$1
-      AND (p.state IN ('paused','running') OR w.state IN ('waiting_for_you','ready_for_you')) ORDER BY p.updated_at DESC LIMIT 100`, [this.store.ownerId])).rows;
+      AND (p.state IN ('paused','running','done') OR w.state IN ('waiting_for_you','ready_for_you')) ORDER BY p.updated_at DESC LIMIT 100`, [this.store.ownerId])).rows;
     return (await Promise.all(rows.map(r => this.view(null, r)))).filter(v => v.waitingFor).slice(0, 50);
   }
   async get(id: string) {
@@ -230,10 +258,16 @@ export class WorkPlanStore {
       await this.advance(c, room, plan);
     });
   }
-  async control(id: string, action: 'pause' | 'resume' | 'stop') {
+  async control(id: string, action: 'pause' | 'resume' | 'stop' | 'accept') {
     return this.locked(id, async (c, room, plan) => {
       this.open(plan);
-      if (action === 'stop') {
+      if (action === 'accept') {
+        // A plan completes only when every selected item is completed and the owner accepts it (P2).
+        const items = await this.items(c, plan.id);
+        if (plan.state !== 'done' || !this.complete(items, this.outcomes(items, this.scheduleOf(items).blocked))) throw new DomainError('work_plan_not_complete', 409);
+        await this.set(c, plan, 'completed');
+        await this.say(c, plan, 'accepted by the owner. The plan is completed.');
+      } else if (action === 'stop') {
         await this.set(c, plan, 'stopped');
         await this.say(c, plan, 'stopped by the owner. No further items start; items already running continue until the owner stops or accepts them.');
       } else if (action === 'pause') {
@@ -283,7 +317,9 @@ export class WorkPlanStore {
         }
         await this.set(c, plan, 'done');
         const left = items.filter(i => !i.selected && !i.work_item_id).length;
-        await this.say(c, plan, `all selected items have ended.${left ? ` ${left} proposed item${left === 1 ? ' is' : 's are'} not selected; select ${left === 1 ? 'it' : 'them'} to continue.` : ''}`);
+        const outcomes = this.outcomes(items, blocked);
+        const unmet = items.filter(i => i.work_item_id && !((i.replaced_by as string[] | null) ?? []).length && outcomes.get(String(i.id)) !== 'completed').map(i => `"${i.item_title}"`);
+        await this.say(c, plan, `all selected items have ended. ${unmet.length ? `${unmet.length} ended unmet: ${unmet.slice(0, 5).join(', ')}${unmet.length > 5 ? ', …' : ''}. The plan cannot complete with them; add items for what is left, or stop the plan.` : 'Every one is completed: accept the plan to complete it.'}${left ? ` ${left} proposed item${left === 1 ? ' is' : 's are'} not selected; select ${left === 1 ? 'it' : 'them'} to continue.` : ''}`);
         return;
       }
       const next = items.find(i => i.id === startable[0])!;

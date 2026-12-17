@@ -30,6 +30,26 @@
     builds the briefing.
   - A 0.4.1 connector still registers with an older server.
 
+### Acceptance criteria and outcomes
+
+- In each verdict, the reviewer gives every acceptance criterion a status (met,
+  not met or not checked) with a short reason. A reviewer cannot approve with a
+  criterion not met. The item's page shows each criterion's latest status, and
+  the maker's next turn lists the criteria not met yet.
+- Accepting an item with criteria not met or not checked lists them first, and
+  marks them as met by the owner.
+- Every item shows an outcome in the item, its plan and the Inbox: completed,
+  blocked, needs you or ended unmet. See [work items](docs/work-items.md#outcomes).
+- A plan completes only when every selected item is completed and the owner
+  accepts it (**Accept plan**, or the `accept` control action). A plan with an
+  item that ended unmet cannot be accepted.
+- Results can point to a document or file by path and to a branch, besides
+  links, commits, pull requests and attached files. The item lists its outputs,
+  or "No output linked".
+- `synauta work show` shows outcomes.
+- Criteria and the new output kinds need 0.4.1 connectors (`criteria-status`
+  feature). Older connectors keep working: their verdicts count as not checked.
+
 ### From a goal to work items
 
 - A work plan can have a **planner**: an agent of the room that proposes the

@@ -330,7 +330,10 @@ export const workItems = pgTable('work_items', {
   pending: jsonb('pending'), nextTurn: jsonb('next_turn'),
   // The latest briefing for the owner (P6): written by an agent, or by the system from what is known.
   briefing: jsonb('briefing'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
+  // P2: how the item stands for the owner, and each acceptance criterion's status from the last verdict or the owner's acceptance.
+  outcome: text('outcome'), criteria: jsonb('criteria').default([]).notNull(),
 }, t => [index('work_items_room').on(t.roomId), index('work_items_owner_state').on(t.ownerId, t.state),
+  check('work_items_outcome', sql`${t.outcome} IS NULL OR ${t.outcome} IN ('completed','blocked','needs_you','ended_unmet')`),
   check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review','plan')`),
   check('work_items_state', sql`${t.state} IN ('queued','working','waiting_for_agent','waiting_for_you','ready_for_you','finishing','accepted','stopped','failed')`),
   check('work_items_stage', sql`${t.stage} IS NULL OR ${t.stage} IN ('plan','make','review','finish','planning')`)]);
@@ -357,7 +360,7 @@ export const workPlans = pgTable('work_plans', {
   plannerId: uuid('planner_id').references(() => roomParticipants.id), planningItemId: uuid('planning_item_id').references(() => workItems.id),
   references: jsonb('references').default({}).notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
-}, t => [index('work_plans_room').on(t.roomId), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','stopped')`)]);
+}, t => [index('work_plans_room').on(t.roomId), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`)]);
 export const workPlanItems = pgTable('work_plan_items', {
   id: uuid('id').defaultRandom().primaryKey(), planId: uuid('plan_id').notNull().references(() => workPlans.id),
   position: integer('position').notNull(), spec: jsonb('spec').notNull(), selected: boolean('selected').default(false).notNull(),

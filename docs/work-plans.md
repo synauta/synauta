@@ -98,6 +98,24 @@ starts no further items; items already running continue until you accept or stop
 them. When every selected item has ended, the plan is **Done**; selecting more
 items runs it again.
 
+## Outcomes and completing a plan
+
+Each item in the plan shows its [outcome](work-items.md#outcomes): completed,
+blocked, needs you or ended unmet. An item that has not started is blocked while
+it waits for work that ended without being accepted. An item replaced by a
+split shows its parts' outcome together. The plan shows an outcome too.
+
+A plan **completes** only when every selected item is completed and you accept
+the plan:
+
+- When every selected item has ended and all are completed, the plan is in the
+  **Inbox** as **Ready to accept**, with a briefing. Select **Accept plan** to
+  complete it.
+- When an item ended unmet, the plan ends as **Ended unmet** and cannot be
+  accepted. Add and select items for the work left, or stop the plan.
+
+Selecting more items in a completed plan runs it again.
+
 ## Splitting an item
 
 A maker that finds its plan item too large can propose a **split** instead of
@@ -148,8 +166,8 @@ synauta work show --plan ID
 `work plan` creates a plan whose planner proposes the items for the goal or
 plan document in `FILE`; the title defaults to its first line. With `--plan` and
 `--text` it asks the planner for a revision. `work show --plan` lists the plan's
-items in order, with status, maker and reviewers, dependencies by position, and
-the plan's briefing and totals. Select and start items in the web app or the
+items in order, with status, outcome, maker and reviewers, dependencies by
+position, and the plan's outcome, briefing and totals. Select and start items in the web app or the
 API.
 
 ## API
@@ -159,18 +177,21 @@ API.
   `attachmentIds` for a plan document) to have the planner propose the items.
 - `GET /v1/plans/{id}` returns the plan with each item's status, `dependsOn`,
   `independent`, `origin` (`owner`, `planner` or `split`), `edited`, `waived`,
-  `replacedBy` and `blockedBy`, and the plan's `plannerId`, `planningItemId`,
-  `briefing`, `totals` and `waitingFor` (`paused`, `proposal`, `split`,
-  `blocked` or null).
+  `replacedBy`, `blockedBy` and `outcome`, and the plan's `plannerId`,
+  `planningItemId`, `briefing`, `totals`, `outcome` and `waitingFor` (`paused`,
+  `proposal`, `split`, `blocked`, `acceptance` or null).
 - Change items with `POST /v1/plans/{id}/items`,
   `PATCH /v1/plans/{id}/items/{itemId}` (`spec`, `selected`, `dependsOn`,
   `independent`) and `DELETE /v1/plans/{id}/items/{itemId}` before they start.
   A plan holds at most 40 items.
 - `POST /v1/plans/{id}/revise` (`note`) asks the planner for a revision.
 - `POST /v1/plans/{id}/start` (`itemIds`) selects items and runs the plan.
-- `POST /v1/plans/{id}/control` (`action`: `pause`, `resume`, `stop`).
+- `POST /v1/plans/{id}/control` (`action`: `pause`, `resume`, `stop`, or
+  `accept` to complete a plan whose selected items are all completed; otherwise
+  `work_plan_not_complete`).
 - `GET /v1/plans/waiting` lists the workspace's plans that need the owner:
-  paused, with a proposal or a split to review, or with blocked items.
+  paused, with a proposal or a split to review, with blocked items, or ready to
+  accept.
 
 Connectors with `work-planning` receive `planning` in the work turn: the goal,
 the participants who can take roles, the plan's items (kept or not) and how
