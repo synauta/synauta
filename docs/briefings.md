@@ -28,7 +28,10 @@ a change to a codebase. Git is one possible output, not the model.
 - **Several reviewers**: when a review has two reviewers, the briefing shows each
   reviewer's verdict and their four parts under their name. If they disagree, it
   says so first, so a risk one reviewer raised is not hidden by the other's
-  approval. A reviewer on an older connector is shown with what Synauta knows.
+  approval. "What happens next" keeps each reviewer's own next steps after the
+  explanation of your choices. A reviewer on an older connector is shown with
+  what Synauta knows. If no reviewer could send a briefing and Synauta has no
+  text in the room's language, the briefing is in English and says so.
 - **A work plan**: when the plan pauses, it shows its own briefing. While it runs
   and its current item waits for you, it shows that item's briefing.
 

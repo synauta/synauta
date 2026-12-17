@@ -196,7 +196,7 @@ it('shows every reviewer\'s risk when two reviewers disagree, also when the last
     await runners.register(c.executionTarget.slice(7), {protocol: 'v1', features: lastFeatures, instances: [{id: c.id, capabilities: chatCapabilities}], repositoryBindings: []});
     const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Check the clean-up plan', brief: 'Check the clean-up day plan.', playbook: 'review', reviewerIds: [reviewer.id, second.id]}));
     await turn((await claim(b.executionTarget))!, {type: 'verdict', verdict: 'changes_requested', summary: 'Permit missing.', findings: [{severity: 'high', location: 'Permits', description: 'No park permit.', repeated: false}], outputs: [],
-      briefing: {done: 'The route is safe.', problems: 'The park permit is missing.', decision: 'Send it back.', next: 'The organiser applies for the permit.'}});
+      briefing: {done: 'The route is safe.', problems: 'The park permit is missing.', decision: 'Send it back.', next: 'Wait for the permit approval before inviting anyone.'}});
     const approve: TurnResultInput = {type: 'verdict', verdict: 'approve', summary: 'Venue fine.', findings: [], outputs: []};
     await turn((await claim(c.executionTarget))!, lastFeatures === MODERN ? {...approve, briefing: {done: 'The venue is fine.', problems: 'None.', decision: 'Accept.', next: 'Invitations go out.'}} : approve);
     const view = (await store.work.get(item.id)).item;
@@ -204,7 +204,15 @@ it('shows every reviewer\'s risk when two reviewers disagree, also when the last
     expect(view.briefing).toMatchObject({reason: 'reviews', source: lastFeatures === MODERN ? 'agent' : 'system'});
     expect(view.briefing!.problems.split('\n')[0]).toBe('The reviewers disagree: @checker requested changes, @second approved.');
     expect(view.briefing!.problems).toContain('The park permit is missing.');
-    expect((await messages(room.id)).at(-1)!.body).toContain('The park permit is missing.');
+    const posted = (await messages(room.id)).at(-1)!.body;
+    expect(posted).toContain('The park permit is missing.');
+    // Each reviewer's own next step is kept, not only the workflow text.
+    expect(view.briefing!.next).toContain('@checker requested changes: Wait for the permit approval before inviting anyone.');
+    expect(posted).toContain('@checker requested changes: Wait for the permit approval before inviting anyone.');
+    if (lastFeatures === MODERN) {
+      expect(view.briefing!.next).toContain('@second approved: Invitations go out.');
+      expect(posted).toContain('@second approved: Invitations go out.');
+    }
     void a;
   }
 });
@@ -224,4 +232,17 @@ it('keeps the briefing language a turn was given when the room changes it during
   expect(next.task?.work?.briefingLanguage?.tag).toBe('en');
   await turn(next, {type: 'plan', plan: 'Steps with a rain date', briefing: {done: 'Added a rain date.', problems: 'None.', decision: 'Approve.', next: 'Recruiting starts.'}});
   expect((await store.work.get(item.id)).item.briefing).toMatchObject({language: 'en'});
+});
+
+it('marks a combined review from two older connectors in a French room as English, with the notice', async () => {
+  const {room, b, reviewer} = await setup('fr', {maker: MODERN, reviewer: LEGACY});
+  const c = await store.createModel({name: 'Second checker', providerRef: 'mock', model: 'c'});
+  const second = await store.addParticipant(room.id, {modelId: c.id, handle: 'second', displayName: 'Second', position: 2});
+  await runners.register(c.executionTarget.slice(7), {protocol: 'v1', features: LEGACY, instances: [{id: c.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Vérifier la fête', brief: 'Check the neighbourhood party plan.', playbook: 'review', reviewerIds: [reviewer.id, second.id]}));
+  await turn((await claim(b.executionTarget))!, {type: 'verdict', verdict: 'changes_requested', summary: 'Permit missing.', findings: [{severity: 'high', location: 'Permits', description: 'No permit.', repeated: false}], outputs: []});
+  await turn((await claim(c.executionTarget))!, {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: []});
+  const view = (await store.work.get(item.id)).item;
+  expect(view.briefing).toMatchObject({reason: 'reviews', source: 'system', language: 'fr', fallback: true});
+  expect((await messages(room.id)).at(-1)!.body.split('\n\n')[0]).toBe('Work item "Vérifier la fête" needs you. (built by Synauta from what is known; Synauta has no built-in text in fr, so it is in English)');
 });

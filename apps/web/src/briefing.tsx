@@ -2,13 +2,13 @@
 // Briefings for the owner (P6): shown first wherever work stops for the owner, above the technical detail.
 import { useState, type ReactNode } from 'react';
 import type { WorkItem } from '@synauta/contracts';
-import { BRIEFING_LANGUAGES, BRIEFING_LANGUAGE_PATTERN, briefingHeadings, renderedBriefingLanguage } from '@synauta/contracts/briefing-language';
+import { BRIEFING_LANGUAGES, BRIEFING_LANGUAGE_PATTERN, briefingHeadings, builtInBriefingLanguage, renderedBriefingLanguage } from '@synauta/contracts/briefing-language';
 
 export type BriefingValue = NonNullable<WorkItem['briefing']>;
 
 /** Who wrote the briefing, in product language. */
 export function briefingSource(briefing: BriefingValue, name: (participantId: string) => string): string {
-  if (briefing.reason === 'reviews') return `Briefing from the reviewers${briefing.source === 'system' ? ', completed by Synauta for a reviewer whose connector cannot send one' : ''}`;
+  if (briefing.reason === 'reviews' && !briefing.fallback) return `Briefing from the reviewers${briefing.source === 'system' ? `, completed by Synauta for a reviewer whose connector cannot send one${builtInBriefingLanguage(briefing.language).fallback ? ` (Synauta's own parts are in English: no built-in ${briefing.language} text)` : ''}` : ''}`;
   if (briefing.source === 'agent') return `Briefing from ${briefing.participantId ? name(briefing.participantId) : 'the agent'}`;
   return `Briefing built by Synauta from what is known${briefing.fallback ? ` (no built-in ${briefing.language} text, shown in English)` : ''}`;
 }

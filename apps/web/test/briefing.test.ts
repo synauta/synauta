@@ -52,3 +52,13 @@ it('offers common briefing languages and any other language tag in room settings
   expect(other).toContain('Language tag');
   expect(other).toContain('value="sv"');
 });
+
+it('marks a combined review written by Synauta in English as English, and keeps reviewers\' text in its language', () => {
+  const reviews: BriefingValue = {...system, reason: 'reviews', language: 'fr', fallback: true};
+  const html = renderToStaticMarkup(createElement(BriefingCard, {briefing: reviews}));
+  expect(html).toContain('<section class="briefing system" aria-label="Briefing" lang="en">');
+  expect(html).toContain('Briefing built by Synauta from what is known (no built-in fr text, shown in English)');
+  const mixed = renderToStaticMarkup(createElement(BriefingCard, {briefing: {...reviews, fallback: false}}));
+  expect(mixed).toContain('lang="fr"');
+  expect(mixed).toContain("Synauta&#x27;s own parts are in English");
+});

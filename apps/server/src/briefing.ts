@@ -231,7 +231,10 @@ const MESSAGE = {
 export function briefingMessage(kind: 'item' | 'done' | 'plan', title: string, b: StoredBriefingValue): string {
   const lang = builtInLanguage(renderedBriefingLanguage(b)).lang, m = MESSAGE[lang];
   const fallback = b.fallback ? `; Synauta has no built-in text in ${b.language}, so it is in English` : '';
-  const by = b.source === 'system' && b.reason !== 'reviews' ? (lang === 'zh' ? '（Synauta 根据已知信息生成）' : ` (built by Synauta from what is known${fallback})`) : '';
+  // A combined review that mixes reviewers' text with Synauta's: say which part is Synauta's English.
+  const mixed = b.reason === 'reviews' && b.source === 'system' && !b.fallback && builtInLanguage(b.language).fallback
+    ? ` (from the reviewers, completed by Synauta; Synauta has no built-in text in ${b.language}, so its own parts are in English)` : '';
+  const by = b.source === 'system' && (b.reason !== 'reviews' || b.fallback) ? (lang === 'zh' ? '（Synauta 根据已知信息生成）' : ` (built by Synauta from what is known${fallback})`) : mixed;
   return [`${m[kind](title)}${by}`, briefingMarkdown(b), kind === 'plan' ? m.planDetail : m.detail].join('\n\n');
 }
 
@@ -256,7 +259,9 @@ const REVIEWS = {
  */
 export function reviewsBriefing(reviews: Review[], title: string, language: string, now = new Date()): StoredBriefingValue {
   void title;
-  const {lang} = builtInLanguage(language), t = REVIEWS[lang];
+  const {lang, fallback} = builtInLanguage(language), t = REVIEWS[lang];
+  // With no reviewer briefing the whole text is Synauta's; in a language without built-in text that is English.
+  const allSystem = reviews.every(r => !r.briefing);
   const each = (part: keyof Parts) => reviews.map(r => `${t.verdict(r)}${t.sep}${r.briefing ? r.briefing[part] : t.legacy}`).join('\n');
   const changes = reviews.filter(r => r.verdict === 'changes_requested').map(r => `@${r.handle}`), approved = reviews.filter(r => r.verdict === 'approve').map(r => `@${r.handle}`);
   const disagree = changes.length > 0 && approved.length > 0;
@@ -264,8 +269,9 @@ export function reviewsBriefing(reviews: Review[], title: string, language: stri
     done: each('done'),
     problems: [disagree ? t.disagree(changes, approved) : '', each('problems')].filter(Boolean).join('\n'),
     decision: [`${disagree ? t.readAll : ''}${t.choices}`, each('decision')].join('\n'),
-    next: t.next,
+    // The workflow after the owner's choice, then what each reviewer expects to happen.
+    next: [t.next, each('next')].join('\n'),
     // Agent text when every reviewer wrote a briefing; otherwise Synauta filled in for an older connector.
-    source: reviews.every(r => r.briefing) ? 'agent' : 'system', participantId: null, language, fallback: false, reason: 'reviews', createdAt: now.toISOString(),
+    source: reviews.every(r => r.briefing) ? 'agent' : 'system', participantId: null, language, fallback: fallback && allSystem, reason: 'reviews', createdAt: now.toISOString(),
   });
 }

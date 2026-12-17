@@ -83,3 +83,25 @@ it('keeps every reviewer\'s risk when reviewers disagree, also for a reviewer on
   const agree = reviewsBriefing([{handle: 'a', verdict: 'approve', briefing: venue}, {handle: 'b', verdict: 'approve', briefing: venue}], 'T', 'en');
   expect(agree.problems).not.toContain('disagree');
 });
+
+it('keeps each reviewer\'s next steps after the explanation of the owner\'s choices', () => {
+  const b = reviewsBriefing([
+    {handle: 'first', verdict: 'changes_requested', briefing: {done: 'd1', problems: 'p1', decision: 'c1', next: 'Wait for the permit approval.'}},
+    {handle: 'second', verdict: 'approve', briefing: {done: 'd2', problems: 'p2', decision: 'c2', next: 'Start recruiting now.'}},
+  ], 'T', 'en');
+  expect(b.next.split('\n')).toEqual([
+    'If you accept, the work item is complete. If you send it back, the reviewers check it again with your note.',
+    '@first requested changes: Wait for the permit approval.',
+    '@second approved: Start recruiting now.',
+  ]);
+});
+
+it('marks a combined review in English when Synauta wrote all of it in a language it has no text for', () => {
+  const legacy = reviewsBriefing([{handle: 'a', verdict: 'approve', briefing: null}, {handle: 'b', verdict: 'changes_requested', briefing: null}], 'Fête', 'fr');
+  expect(legacy).toMatchObject({language: 'fr', fallback: true, source: 'system'});
+  expect(briefingMessage('item', 'Fête', legacy).split('\n\n')[0]).toBe('Work item "Fête" needs you. (built by Synauta from what is known; Synauta has no built-in text in fr, so it is in English)');
+  // Reviewers' French text stays marked French; the message says which parts are Synauta's English.
+  const mixed = reviewsBriefing([{handle: 'a', verdict: 'approve', briefing: {done: 'Le parc est réservé.', problems: 'Aucun.', decision: 'Accepter.', next: 'Les invitations partent.'}}, {handle: 'b', verdict: 'approve', briefing: null}], 'Fête', 'fr');
+  expect(mixed).toMatchObject({language: 'fr', fallback: false, source: 'system'});
+  expect(briefingMessage('item', 'Fête', mixed).split('\n\n')[0]).toContain('so its own parts are in English');
+});
