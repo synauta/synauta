@@ -117,6 +117,8 @@ export const ProposedItem = z.strictObject({
   /** Whether the maker should propose a plan for the owner to approve before the work. */
   planFirst: z.boolean().default(false),
   finishInstruction: z.string().trim().max(2000).nullable().default(null),
+  /** A milestone: what the owner can try once this item is accepted; the plan pauses there for the owner (P10). */
+  milestone: z.string().trim().max(1000).nullable().default(null),
   /** Keys of other proposed items, or ids of the plan's existing items, that must be accepted first. */
   dependsOn: z.array(z.string().trim().min(1).max(64)).max(40).default([]),
   /** Whether the item may run beside others instead of waiting its turn in order. */
@@ -268,6 +270,16 @@ export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof Tur
 };
 
 /** What the owner is asked to decide while the item waits for them. */
+/**
+ * A decision for the owner (P10): what to decide, the options with what each leads to, and a
+ * recommendation. Item options name a work decision; plan options name a plan action.
+ */
+export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend']);
+export const DecisionCard = z.strictObject({
+  question: z.string(),
+  options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(4),
+  recommendation: z.string().nullable(),
+}).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
   kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split']),
   detail: z.string().max(4000).default(''),
@@ -298,6 +310,8 @@ export const WorkItemView = z.strictObject({
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: z.strictObject({turns: z.number().int(), seconds: z.number(), costUsd: z.number()}),
   currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
+  /** What the owner is asked to decide, as a decision card (P10); null when nothing. */
+  decision: DecisionCard.nullable().default(null),
   /** The latest briefing for the owner, shown above the technical detail. */
   briefing: StoredBriefing.nullable().default(null),
   /** The work plan the item belongs to, or plans for. */

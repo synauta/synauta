@@ -3,8 +3,8 @@
 A work plan holds a goal and the work items it needs. You add the items, or
 choose an agent as the plan's **planner** to propose them from the goal. You
 choose which items to run. Selected items run one after another, each starting
-when you accept the one before, unless you mark items as independent or give
-them dependencies. Each started item is an ordinary [work item](work-items.md),
+when the one before is accepted, unless you mark items as independent or give
+them dependencies. A plan asks you at milestones by default (see below). Each started item is an ordinary [work item](work-items.md),
 with its own maker, reviewer, gates and limits.
 
 The work need not be software: a plan can organise an event, a report, a
@@ -142,6 +142,42 @@ waits for you, the plan is in the **Inbox**. The gate shows every proposed item
 in full (brief, acceptance criteria, finish instruction, roles and dependencies
 by title) before you approve.
 
+## How much the plan asks you
+
+Each plan has an **Ask me** setting. A new plan asks **at milestones**; you can
+change it on the plan at any time.
+
+- **At milestones.** Between milestones the agents carry the work:
+  - an item's plan, when the item plans first, is approved without you;
+  - a reviewer's approval accepts the item and runs its finish instruction (a
+    review item is accepted when every reviewer approves); the criteria stand as
+    the reviewers reported them;
+  - a finding the reviewer repeats goes back to the maker; you are asked when the
+    item runs out of rounds.
+
+  The room says each step taken this way. You still decide what only you can:
+  questions and blockers from the agents, limits, failed turns, approvals of
+  actions, a split, the planner's proposal, and changes the reviewers asked for
+  on a review item.
+- **At every step.** Every gate comes to you, as before: plans, approved reviews
+  and repeated findings.
+
+Changing the setting does not take back what already waits for you.
+
+**Milestones.** Mark an item as a milestone with what you can try once it is
+accepted: a test environment, a document, a sample. The planner proposes
+milestones too. When a milestone item is accepted, the plan pauses for you;
+items already running go on. Continue the plan, ask the planner for changes, or
+stop it.
+
+**Decision cards.** Whenever an item or a plan waits for you, it shows a
+decision card above the briefing: what to decide, the options and what each
+leads to, and a recommendation. The card is in the room's briefing language.
+
+**Measures.** The plan shows how many decisions it asked of you (its own pauses
+for you, other than the ones you made, and every stop of its items and planning
+for you), how long it waited for you, and how long the agents worked.
+
 ## Totals and briefing
 
 The plan shows its totals across all its work items, planning included: turns,
@@ -181,12 +217,16 @@ API.
   `attachmentIds` for a plan document) to have the planner propose the items.
 - `GET /v1/plans/{id}` returns the plan with each item's status, `dependsOn`,
   `independent`, `origin` (`owner`, `planner` or `split`), `edited`, `waived`,
-  `replacedBy`, `blockedBy` and `outcome`, and the plan's `plannerId`,
-  `planningItemId`, `briefing`, `totals`, `outcome` and `waitingFor` (`paused`,
-  `proposal`, `split`, `blocked`, `acceptance` or null).
+  `milestone`, `replacedBy`, `blockedBy` and `outcome`, and the plan's
+  `plannerId`, `planningItemId`, `briefing`, `totals`, `outcome`, `autonomy`,
+  `decision`, `measures` and `waitingFor` (`paused`, `proposal`, `split`,
+  `blocked`, `acceptance` or null). Work items carry `decision` too.
+- `POST /v1/rooms/{id}/plans` takes `autonomy` (`milestones`, the default, or
+  `every_step`); `PATCH /v1/plans/{id}` (`autonomy`) changes it.
 - Change items with `POST /v1/plans/{id}/items`,
   `PATCH /v1/plans/{id}/items/{itemId}` (`spec`, `selected`, `dependsOn`,
   `independent`) and `DELETE /v1/plans/{id}/items/{itemId}` before they start.
+  `milestone` (text, or null to clear it) can change until the item ends.
   A plan holds at most 40 items.
 - `POST /v1/plans/{id}/revise` (`note`) asks the planner for a revision.
 - `POST /v1/plans/{id}/start` (`itemIds`) selects items and runs the plan.

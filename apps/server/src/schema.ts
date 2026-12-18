@@ -2,7 +2,7 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
-import { boolean, check, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, doublePrecision, index, integer, jsonb, numeric, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 // The owner's governance rules: each save is an immutable, numbered revision.
 export const workspaceGovernance = pgTable('workspace_governance', {
@@ -359,8 +359,13 @@ export const workPlans = pgTable('work_plans', {
   // P1 planning: the agent that proposes the items, its current planning work item, and the plan document the agents can read.
   plannerId: uuid('planner_id').references(() => roomParticipants.id), planningItemId: uuid('planning_item_id').references(() => workItems.id),
   references: jsonb('references').default({}).notNull(),
+  // P10: how much the plan asks the owner, and how often and how long it paused for the owner
+  // (pauses the owner made are not counted).
+  autonomy: text('autonomy').default('every_step').notNull(), pausedAt: timestamp('paused_at', {withTimezone: true}),
+  pauses: integer('pauses').default(0).notNull(), pausedSeconds: doublePrecision('paused_seconds').default(0).notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
-}, t => [index('work_plans_room').on(t.roomId), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`)]);
+}, t => [index('work_plans_room').on(t.roomId), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`),
+  check('work_plans_autonomy', sql`${t.autonomy} IN ('milestones','every_step')`)]);
 export const workPlanItems = pgTable('work_plan_items', {
   id: uuid('id').defaultRandom().primaryKey(), planId: uuid('plan_id').notNull().references(() => workPlans.id),
   position: integer('position').notNull(), spec: jsonb('spec').notNull(), selected: boolean('selected').default(false).notNull(),
@@ -371,6 +376,8 @@ export const workPlanItems = pgTable('work_plan_items', {
   origin: text('origin').default('owner').notNull(), edited: boolean('edited').default(false).notNull(), waived: boolean('waived').default(false).notNull(),
   // The proposal's name for the item, so a revision can replace it; and the items an approved split replaced it with.
   key: text('key'), replacedBy: jsonb('replaced_by').default([]).notNull(),
+  // P10: what the owner can try once the item is accepted; the plan pauses there.
+  milestone: text('milestone'),
 }, t => [index('work_plan_items_plan').on(t.planId, t.position), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split')`)]);
 export const workEvents = pgTable('work_events', {
   id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),

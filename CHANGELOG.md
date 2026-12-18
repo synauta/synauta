@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Deciding at milestones
+
+- A work plan asks the owner **at milestones** by default: an item's plan is
+  approved without the owner, a reviewer's approval accepts the item and runs
+  its finish, and a repeated finding goes back to the maker until the rounds run
+  out. The room says each such step. **At every step** keeps every gate with the
+  owner. Existing plans keep asking at every step. See
+  [work plans](docs/work-plans.md#how-much-the-plan-asks-you).
+- A plan item can be a **milestone**, with what the owner can try once it is
+  accepted; the plan pauses there. The planner proposes milestones.
+- Every stop for the owner shows a **decision card**: the question, the options
+  and what each leads to, and a recommendation, in the room's briefing language.
+- A plan shows how many decisions it asked of the owner, how long it waited for
+  the owner and how long the agents worked.
+
 ### Briefings for the owner
 
 - Whenever a work item or a work plan stops for the owner, the room shows a

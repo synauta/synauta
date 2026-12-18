@@ -23,6 +23,8 @@ export type SystemStop =
   | {reason: 'plan_item_ended'; item: string; state: 'stopped' | 'failed'}
   | {reason: 'plan_item_cannot_start'; item: string; number: number; code: string}
   | {reason: 'plan_paused'}
+  /** A milestone item was accepted: the owner tries the result (P10). */
+  | {reason: 'plan_milestone'; item: string; tryout: string; next: string[]}
   /** Nothing can start: items ended without being accepted, and the items that depend on them wait. */
   | {reason: 'plan_blocked'; ended: {title: string; state: string}[]; blocked: string[]; circle?: boolean}
   /** Where a plan stands, when nothing else waits for the owner. */
@@ -117,6 +119,12 @@ function en(stop: SystemStop, title: string): Parts {
       problems: 'No work was done on this item. An agent may be missing, disabled or need an update.',
       decision: 'Check the item\'s roles and agents, then resume the plan. You can also stop the plan.',
       next: 'When you resume, the item is tried again.',
+    };
+    case 'plan_milestone': return {
+      done: `"${stop.item}" is accepted and it is a milestone of the plan, so the plan paused for you to try the result.`,
+      problems: 'None reported. Trying it is how you find what the reviews did not.',
+      decision: `Try this: ${stop.tryout}. Then continue the plan, or ask for changes with a note.`,
+      next: stop.next.length ? `If you continue, next: ${list(stop.next.map(t => `"${t}"`), 'en')}.` : 'If you continue, the plan ends when its running items end.',
     };
     case 'plan_paused': return {
       done: 'You paused the plan. The current item continues; no further items start.',
@@ -223,6 +231,12 @@ function zh(stop: SystemStop, title: string): Parts {
       problems: '这一项还没有做任何工作。可能有代理缺失、被停用或需要更新。',
       decision: '请检查这一项的角色和代理，然后恢复计划。也可以停止计划。',
       next: '恢复后，会再次尝试开始这一项。',
+    };
+    case 'plan_milestone': return {
+      done: `"${stop.item}" 已被验收，它是计划的一个里程碑，所以计划暂停，等你试用结果。`,
+      problems: '没有报告问题。试用正是为了发现评审没发现的问题。',
+      decision: `请试用：${stop.tryout}。然后继续计划，或者附上说明要求修改。`,
+      next: stop.next.length ? `继续后，接下来是：${list(stop.next.map(t => `"${t}"`), 'zh')}。` : '继续后，正在运行的项目结束时计划也就结束了。',
     };
     case 'plan_paused': return {
       done: '你暂停了这个计划。当前项目会继续，后面的项目不会开始。',

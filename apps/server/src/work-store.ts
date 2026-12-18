@@ -12,6 +12,7 @@ import { DomainError } from './errors.js';
 import { executionSecondsSql } from './execution.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore } from './work-plan-store.js';
+import { itemCard } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
@@ -41,7 +42,7 @@ const STAGE_GUIDE: Record<Stage, string> = {
   make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is: list every output in "outputs" (a file or document by path, an attached file, a link, or a branch, commit or pull request).',
   review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round). Give every acceptance criterion, by number, a status (met, not_met or not_checked) and a short reason in "criteria". Approve only when no criterion is not met.',
   finish: 'The owner accepted the work. Carry out the finish instruction below, then end with submit_turn_result type "ready_for_review" summarizing what you did.',
-  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently.',
+  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: the plan pauses there for the owner, and otherwise runs on.',
 };
 /** Connector features a role needs: every role needs `dispatch`; a planner also proposes items with a briefing. */
 const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning']};
@@ -91,10 +92,12 @@ export class WorkStore {
     const result = last?.result as TurnResultInput | undefined;
     const plan = (await db.query<{id: string}>('SELECT plan_id AS id FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
     const criteria = (row.criteria as unknown[] | undefined)?.length ? row.criteria : uncheckedCriteria(row.acceptance as string[]);
+    const decision = itemCard({title: String(row.title), state: String(row.state), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false}, await this.language(db as PoolClient, row.room_id));
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, outputs: await this.outputs(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, outputs: await this.outputs(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
 
@@ -432,7 +435,12 @@ export class WorkStore {
         {stage: 'make', role: 'maker', participantId: String(item.maker_id), round, carry: ''}, await this.resultBriefing(c, item, turn, result, 'plan'));
       return;
     }
-    if (result.type === 'plan') { await this.wait(c, item, {kind: 'approve_plan', detail: 'Approve the plan, or send it back with a note.'}, {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: 1, carry: `Approved plan:\n${result.plan}`.slice(0, 3000)}, await this.resultBriefing(c, item, turn, result, 'plan')); return; }
+    if (result.type === 'plan') {
+      const make: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: 1, carry: `Approved plan:\n${result.plan}`.slice(0, 3000)};
+      // A plan that asks at milestones approves an item's plan without the owner (P10).
+      if (await this.plans.autonomyOf(c, item.id) === 'milestones') { await this.auto(c, item, 'plan_approved', 'its plan is approved without the owner, as the plan asks at milestones'); await this.start(c, room, item, make); return; }
+      await this.wait(c, item, {kind: 'approve_plan', detail: 'Approve the plan, or send it back with a note.'}, make, await this.resultBriefing(c, item, turn, result, 'plan')); return;
+    }
     if (result.type === 'ready_for_review') {
       const reviewer = (item.reviewer_ids as string[])[0]!;
       // Changed work: the last verdict's statuses no longer hold until a reviewer checks it again (P2).
@@ -447,11 +455,19 @@ export class WorkStore {
       const done = (await c.query<{participant_id: string}>("SELECT DISTINCT participant_id FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review'", [item.id, round])).rows.map(r => r.participant_id);
       const remaining = reviewers.find(id => !done.includes(id));
       if (remaining) { await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: remaining, round, carry: ''}); return; }
+      // Every reviewer approved, in a plan that asks at milestones: the item is accepted (P10).
+      if (await this.plans.autonomyOf(c, item.id) === 'milestones') {
+        const verdicts = (await c.query<Row>(`SELECT DISTINCT ON (participant_id) result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review' ORDER BY participant_id,created_at DESC`, [item.id, round])).rows;
+        if (verdicts.length && verdicts.every(v => (v.result as TurnResultInput | null)?.type === 'verdict' && (v.result as Extract<TurnResultInput, {type: 'verdict'}>).verdict === 'approve')) {
+          await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewers\' approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return;
+        }
+      }
       const briefing = reviewers.length > 1 ? await this.reviewsBriefing(c, item, round) : await this.resultBriefing(c, item, turn, result, 'reviews_in');
       await this.ready(c, item, 'The reviews are in. Accept, send back for another round with a note, or stop.', briefing);
       return;
     }
     if (result.verdict === 'approve') {
+      if (await this.plans.autonomyOf(c, item.id) === 'milestones') { await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewer\'s approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return; }
       await this.ready(c, item, 'The reviewer approved. Accept, send back with a note, or stop.', await this.resultBriefing(c, item, turn, result, 'approve'));
       return;
     }
@@ -459,7 +475,8 @@ export class WorkStore {
     const unmet = (result.criteria ?? []).filter(k => k.status !== 'met').map(k => `${k.criterion}. ${k.status === 'not_met' ? 'Not met' : 'Not checked'}: ${k.reason}`).join('\n');
     const next: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: round + 1, carry: `The reviewer requested changes:\n${result.summary}\n\nFindings:\n${findings}${unmet ? `\n\nCriteria not met yet:\n${unmet}` : ''}`.slice(0, 3000)};
     // The same finding in two consecutive rounds goes to the owner.
-    if (result.findings.some(f => f.repeated) && round > 1) {
+    // In a plan that asks at milestones the maker goes on; the owner is asked when the rounds run out (P10).
+    if (result.findings.some(f => f.repeated) && round > 1 && await this.plans.autonomyOf(c, item.id) !== 'milestones') {
       const prior = (await c.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND stage='review' AND state='done' ORDER BY created_at DESC LIMIT 1", [item.id, round - 1])).rows[0];
       if ((prior?.result as TurnResultInput | undefined)?.type === 'verdict') { await this.wait(c, item, {kind: 'repeated_finding', detail: 'The reviewer raised the same finding in two consecutive rounds. Answer with guidance to continue, accept, or stop.'}, next, await this.resultBriefing(c, item, turn, result, 'repeated_finding')); return; }
     }
@@ -529,8 +546,9 @@ export class WorkStore {
     }
   }
   /** The owner accepts the work. Every way of accepting runs the finish instruction, so accepted work is delivered work. */
-  private async accept(c: PoolClient, room: Row, item: Row, carry: string) {
-    await this.acceptCriteria(c, item);
+  private async accept(c: PoolClient, room: Row, item: Row, carry: string, byOwner = true) {
+    // Accepted on the reviewers' approval, the criteria stand as they reported them.
+    if (byOwner) await this.acceptCriteria(c, item);
     // A finish turn that an agent began may have delivered before it stopped: accepting does not finish again.
     // One that no agent ever claimed is started again, so accepted work is still delivered.
     const began = item.stage === 'finish' && Boolean((await c.query(`SELECT 1 FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN runs r ON r.chain_id=a.chain_id
@@ -548,6 +566,11 @@ export class WorkStore {
     }
     if (note) await this.postNote(c, item, note);
     await this.set(c, item, {state: 'stopped', pending: null, next_turn: null});
+  }
+  /** A step the plan took without the owner (P10): recorded, and said in the room. */
+  private async auto(c: PoolClient, item: Row, type: string, text: string) {
+    await this.event(c, item, type);
+    await this.store.append(c, String(item.room_id), 'system', 'Work', `Work item "${item.title}": ${text}.`);
   }
   private async postNote(c: PoolClient, item: Row, note: string) {
     const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item "${item.title}":\n\n${note}`);

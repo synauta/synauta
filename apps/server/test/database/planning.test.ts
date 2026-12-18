@@ -47,7 +47,7 @@ async function toReady(maker: string, reviewer: string) {
 
 it('plans a non-software goal: the planner proposes items with every field and a briefing, and the plan waits for the owner', async () => {
   const {room, a, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring, with the neighbours.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring, with the neighbours.', planner: {participantId: organiser.id}});
   expect(plan).toMatchObject({state: 'draft', plannerId: organiser.id, planningItemId: expect.any(String), items: []});
   const w = (await claim(a.executionTarget))!;
   // The planner's turn carries the goal, the participants who can take roles, and what it may return.
@@ -73,7 +73,7 @@ it('plans a non-software goal: the planner proposes items with every field and a
 
 it('revises the proposal with the owner\'s note and keeps the items the owner changed', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, PROPOSAL);
   let view = await store.work.plans.get(plan.id);
   // The owner edits one item and selects another; the other two are the planner's.
@@ -99,13 +99,13 @@ it('revises the proposal with the owner\'s note and keeps the items the owner ch
 
 it('refuses a planner whose connector cannot plan', async () => {
   const {room, organiser} = await setup({organiser: OLDER});
-  await expect(store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park.', planner: {participantId: organiser.id}})).rejects.toMatchObject({code: 'work_connector_update_required'});
-  await expect(store.work.plans.create(room.id, {title: 'Clean-up day', planner: {participantId: organiser.id}})).rejects.toThrow();
+  await expect(store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park.', planner: {participantId: organiser.id}})).rejects.toMatchObject({code: 'work_connector_update_required'});
+  await expect(store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', planner: {participantId: organiser.id}})).rejects.toThrow();
 });
 
 it('starts items when their dependencies are accepted, and a stopped item holds only its dependants', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers', 'Borrow tools', 'Print posters'].map(t => spec(organiser.id, checker.id, t))});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers', 'Borrow tools', 'Print posters'].map(t => spec(organiser.id, checker.id, t))});
   const [park, volunteers, tools, posters] = plan.items;
   // Volunteers depend on the park; tools and posters can run independently of the order.
   await store.work.plans.updateItem(plan.id, volunteers!.id, {dependsOn: [park!.id]});
@@ -137,19 +137,19 @@ it('starts items when their dependencies are accepted, and a stopped item holds 
 
 it('does not let a replayed start bypass a pause, and refuses a 41st item', async () => {
   const {room, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await store.work.plans.control(plan.id, 'pause');
   const view = await store.work.plans.start(plan.id, [plan.items[1]!.id]);
   expect(view).toMatchObject({state: 'paused'});
   expect(view.items[1]!.status).toBe('selected');
-  const full = await store.work.plans.create(room.id, {title: 'Big', items: Array.from({length: 40}, (_, n) => spec(organiser.id, checker.id, `Task ${n + 1}`))});
+  const full = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Big', items: Array.from({length: 40}, (_, n) => spec(organiser.id, checker.id, `Task ${n + 1}`))});
   await expect(store.work.plans.addItem(full.id, spec(organiser.id, checker.id, 'One more'))).rejects.toMatchObject({code: 'work_plan_full'});
 });
 
 it('lets a maker split its plan item, and the owner approves the split at the gate', async () => {
   const {room, a, b, organiser, checker} = await setup({checker: OLDER});
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Organise the day', 'Thank the volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Organise the day', 'Thank the volunteers'].map(t => spec(organiser.id, checker.id, t))});
   await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {dependsOn: [plan.items[0]!.id]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const w = (await claim(a.executionTarget))!;
@@ -174,7 +174,7 @@ it('lets a maker split its plan item, and the owner approves the split at the ga
 
 it('sends a split back to the maker with a note', async () => {
   const {room, a, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Organise the day')]});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Organise the day')]});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, {type: 'split', reason: 'Large.', briefing: briefing('Split.'), items: [item('a', 'Part A'), item('b', 'Part B')]} as never);
   const id = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
@@ -198,7 +198,7 @@ it('does not offer a split outside a plan, or to a connector that cannot split',
 
 it('never reports a plan done while selected items wait for each other in a circle', async () => {
   const {room, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
   const [park, volunteers] = plan.items;
   // The park depends on the volunteers, but in the default order the volunteers wait for the park.
   await store.work.plans.updateItem(plan.id, park!.id, {dependsOn: [volunteers!.id]});
@@ -213,7 +213,7 @@ it('never reports a plan done while selected items wait for each other in a circ
 
 it('pauses instead of finishing when items are left waiting in a circle', async () => {
   const {room, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
   const [park, volunteers] = plan.items;
   await store.work.plans.updateItem(plan.id, park!.id, {dependsOn: [volunteers!.id]});
   // Written straight to the database, as an older server could have left it.
@@ -227,7 +227,7 @@ it('pauses instead of finishing when items are left waiting in a circle', async 
 
 it('keeps a kept item\'s prerequisite through a revision: replaced by the same key, or kept', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, PROPOSAL);
   let view = await store.work.plans.get(plan.id);
   const [park, volunteers, tools] = view.items;
@@ -253,7 +253,7 @@ it('keeps a kept item\'s prerequisite through a revision: replaced by the same k
 
 it('runs a revised item and an edited item that depends on it in the default order', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, PROPOSAL);
   let view = await store.work.plans.get(plan.id);
   // The owner edits the volunteers (kept, default order, after the park); the planner revises only the park.
@@ -269,7 +269,7 @@ it('runs a revised item and an edited item that depends on it in the default ord
 
 it('holds the next default item until every part of a mixed split is accepted', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Organise the day', 'Thank the volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Organise the day', 'Thank the volunteers'].map(t => spec(organiser.id, checker.id, t))});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, {type: 'split', reason: 'Two jobs.', briefing: briefing('Split.'),
     items: [item('park', 'Book the park'), item('tools', 'Borrow tools', {independent: true})]} as never);
@@ -287,7 +287,7 @@ it('holds the next default item until every part of a mixed split is accepted', 
 
 it('refuses a split whose dependency was removed while it waited, and keeps it waiting', async () => {
   const {room, a, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Organise the day', 'Get a permit'].map(t => spec(organiser.id, checker.id, t))});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Organise the day', 'Get a permit'].map(t => spec(organiser.id, checker.id, t))});
   const permit = plan.items[1]!.id;
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, {type: 'split', reason: 'Two jobs.', briefing: briefing('Split.'),
@@ -301,7 +301,7 @@ it('refuses a split whose dependency was removed while it waited, and keeps it w
 
 it('keeps one item at a time across selections made while one runs', async () => {
   const {room, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
   await store.work.plans.start(plan.id, [plan.items[1]!.id]);
   const view = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   expect(view.items.map(i => i.status)).toEqual(['selected', 'queued']);
@@ -309,7 +309,7 @@ it('keeps one item at a time across selections made while one runs', async () =>
 
 it('holds the next item until every part of a split is accepted, and refuses a split that does not fit', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Organise the day', 'Thank the volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Organise the day', 'Thank the volunteers'].map(t => spec(organiser.id, checker.id, t))});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, {type: 'split', reason: 'Two separate jobs.', briefing: briefing('Split.'),
     items: [item('park', 'Book the park', {independent: true}), item('volunteers', 'Recruit volunteers', {independent: true})]} as never);
@@ -333,7 +333,7 @@ it('holds the next item until every part of a split is accepted, and refuses a s
 
   // A 39-item plan has room for one more item, not the two parts of a split.
   const other = await setup();
-  const full = await store.work.plans.create(other.room.id, {title: 'Big', items: Array.from({length: 39}, (_, n) => spec(other.organiser.id, other.checker.id, `Task ${n + 1}`))});
+  const full = await store.work.plans.create(other.room.id, {autonomy: 'every_step', title: 'Big', items: Array.from({length: 39}, (_, n) => spec(other.organiser.id, other.checker.id, `Task ${n + 1}`))});
   await store.work.plans.start(full.id, [full.items[0]!.id]);
   const w = (await claim(other.a.executionTarget))!;
   expect(w.task?.work?.planning?.room).toBe(1);
@@ -344,7 +344,7 @@ it('holds the next item until every part of a split is accepted, and refuses a s
 
 it('keeps the order when a revision replaces a chain of items by key', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
     items: [item('permit', 'Get a permit'), item('park', 'Book the park', {dependsOn: ['permit']}), item('volunteers', 'Recruit volunteers', {dependsOn: ['park']})]} as never);
   let view = await store.work.plans.get(plan.id);
@@ -360,7 +360,7 @@ it('keeps the order when a revision replaces a chain of items by key', async () 
 
 it('refuses a split whose maker lost its connection while it waited', async () => {
   const {room, a, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Organise the day')]});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Organise the day')]});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, {type: 'split', reason: 'Two jobs.', briefing: briefing('Split.'), items: [item('a', 'Part A'), item('b', 'Part B')]} as never);
   const id = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
@@ -371,7 +371,7 @@ it('refuses a split whose maker lost its connection while it waited', async () =
 
 it('places a chain of new items before the item that needs them', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Two steps.'), items: [item('day', 'Hold the day'), item('tools', 'Borrow tools')]} as never);
   let view = await store.work.plans.get(plan.id);
   await store.work.plans.updateItem(plan.id, view.items[1]!.id, {spec: {...view.items[1]!.spec, title: 'Borrow 20 rakes'}});
@@ -390,7 +390,7 @@ it('leaves out an item whose prerequisite is left out of a proposal', async () =
   const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
   await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
   await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   const w = (await claim(a.executionTarget))!;
   await submit(w, {type: 'proposal', summary: '', briefing: briefing('Two steps.'),
     items: [item('permit', 'Get a permit', {reviewers: ['@organiser'], maker: 'checker'}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']})]} as never);
@@ -403,7 +403,7 @@ it('leaves out an item whose prerequisite is left out of a proposal', async () =
 
 it('keeps the planner\'s order for new items when nothing earlier waits for them', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
     items: [item('permit', 'Get a permit'), item('posters', 'Print posters'), item('park', 'Book the park', {dependsOn: ['permit']})]} as never);
   expect((await store.work.plans.get(plan.id)).items.map(i => i.spec.title)).toEqual(['Get a permit', 'Print posters', 'Book the park']);
@@ -414,7 +414,7 @@ it('keeps the prerequisites of an old item that stays because its replacement wa
   const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
   await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
   await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
     items: [item('permit', 'Get a permit', {reviewers: ['@helper']}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']}), item('day', 'Hold the day', {dependsOn: ['park'], reviewers: ['@helper']})]} as never);
   let view = await store.work.plans.get(plan.id);
@@ -441,7 +441,7 @@ const titles = async (planId: string) => (await store.work.plans.get(planId)).it
 
 it('orders a new chain by its dependencies whatever order the planner gives, and keeps the planner\'s order otherwise', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Steps.'), items: [
     item('day', 'Hold the day', {dependsOn: ['park', 'posters']}), item('park', 'Book the park', {dependsOn: ['permit']}), item('permit', 'Get a permit'), item('posters', 'Print posters'),
   ]} as never);
@@ -453,7 +453,7 @@ it('orders a new chain by its dependencies whatever order the planner gives, and
 it('points an old item that stays at the replacement of its prerequisite', async () => {
   const {room, a, b, organiser} = await setup();
   await withHelper(room);
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
     items: [item('permit', 'Get a permit', {reviewers: ['@helper']}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']}), item('day', 'Hold the day', {dependsOn: ['park'], reviewers: ['@helper']})]} as never);
   let view = await store.work.plans.get(plan.id);
@@ -474,7 +474,7 @@ it('points an old item that stays at the replacement of its prerequisite', async
 it('leaves a revision out rather than make a circle when a replacement is left out', async () => {
   const {room, a, b, organiser} = await setup();
   await withHelper(room);
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Four steps.'), items: [
     item('permit', 'Get a permit', {reviewers: ['@helper']}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']}),
     item('stage', 'Hire a stage', {dependsOn: ['park'], reviewers: ['@helper']}), item('day', 'Hold the day', {dependsOn: ['stage'], reviewers: ['@helper']})]} as never);
@@ -496,7 +496,7 @@ it('leaves a revision out rather than make a circle when a replacement is left o
 it('keeps a revised plan within 40 items when old items stay', async () => {
   const {room, a, b, organiser} = await setup();
   const helper = await withHelper(room);
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
     items: [item('permit', 'Get a permit', {reviewers: ['@helper']}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']}), item('day', 'Hold the day', {dependsOn: ['park'], reviewers: ['@helper']})]} as never);
   const view = await store.work.plans.get(plan.id);
@@ -517,7 +517,7 @@ it('keeps a revised plan within 40 items when old items stay', async () => {
 
 it('leaves out the items that need a proposed item left out because the plan is full', async () => {
   const {room, a, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   for (let n = 0; n < 38; n++) await pool.query("INSERT INTO work_plan_items(plan_id,position,spec,origin) VALUES ($1,$2,$3,'owner')", [plan.id, n + 1, JSON.stringify(spec(organiser.id, checker.id, `Task ${n + 1}`))]);
   const w = (await claim(a.executionTarget))!;
   await submit(w, {type: 'proposal', summary: '', briefing: briefing('Design, then print.'), items: [item('print', 'Print posters', {dependsOn: ['design']}), item('design', 'Design posters')]} as never);
@@ -531,7 +531,7 @@ it('leaves out the items that need a proposed item left out because the plan is 
 
 it('orders old prerequisites too when a new item pulls an old one forward', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
     items: [item('day', 'Hold the day'), item('permit', 'Get a permit'), item('park', 'Book the park', {dependsOn: ['permit']})]} as never);
   let view = await store.work.plans.get(plan.id);
@@ -547,7 +547,7 @@ it('orders old prerequisites too when a new item pulls an old one forward', asyn
 
 it('refuses a revised item that waits for the item it replaces', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('One step.'), items: [item('park', 'Book the park')]} as never);
   const old = (await store.work.plans.get(plan.id)).items[0]!.id;
   await store.work.plans.revise(plan.id, 'Rebook.');
@@ -557,7 +557,7 @@ it('refuses a revised item that waits for the item it replaces', async () => {
 
 it('leaves out a proposed item whose prerequisite was deleted before the turn ended', async () => {
   const {room, a, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   const permit = (await pool.query<{id: string}>("INSERT INTO work_plan_items(plan_id,position,spec,origin) VALUES ($1,1,$2,'owner') RETURNING id", [plan.id, JSON.stringify(spec(organiser.id, checker.id, 'Get a permit'))])).rows[0]!.id;
   const w = (await claim(a.executionTarget))!;
   await submit(w, {type: 'proposal', summary: '', briefing: briefing('The park after the permit.'), items: [item('park', 'Book the park', {dependsOn: [permit]}), item('posters', 'Print posters')]} as never);
@@ -568,7 +568,7 @@ it('leaves out a proposed item whose prerequisite was deleted before the turn en
 
 it('keeps the order of old items when a revised item waits for a later one', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'), items: [item('posters', 'Print posters'), item('park', 'Book the park'), item('tools', 'Borrow tools')]} as never);
   const [, park, tools] = (await store.work.plans.get(plan.id)).items;
   await pool.query('UPDATE work_plan_items SET selected=true WHERE id=ANY($1::uuid[])', [[park!.id, tools!.id]]);
@@ -579,7 +579,7 @@ it('keeps the order of old items when a revised item waits for a later one', asy
 
 it('places a revised item that waits for a split item after all its parts', async () => {
   const {room, a, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Two steps.'), items: [item('posters', 'Print posters'), item('day', 'Organise the day')]} as never);
   const [, day] = (await store.work.plans.get(plan.id)).items;
   const parts = [];
@@ -595,7 +595,7 @@ it('places a revised item that waits for a split item after all its parts', asyn
 
 it('leaves out a revised item that would wait for itself after its prerequisite was deselected', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('One step.'), items: [item('park', 'Book the park')]} as never);
   const park = (await store.work.plans.get(plan.id)).items[0]!;
   await pool.query('UPDATE work_plan_items SET selected=true WHERE id=$1', [park.id]);
@@ -609,7 +609,7 @@ it('leaves out a revised item that would wait for itself after its prerequisite 
 
 it('brings an old item\'s prerequisites along when a revised item needs it', async () => {
   const {room, a, organiser} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'), items: [item('posters', 'Print posters'), item('volunteers', 'Recruit volunteers'), item('park', 'Book the park')]} as never);
   const [, volunteers, park] = (await store.work.plans.get(plan.id)).items;
   await store.work.plans.updateItem(plan.id, park!.id, {spec: {...park!.spec, title: 'Book the park for 12 April'}});
@@ -623,7 +623,7 @@ it('brings an old item\'s prerequisites along when a revised item needs it', asy
 
 it('places a revised item that waits for one part of a split after the whole split', async () => {
   const {room, a, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Two steps.'), items: [item('posters', 'Print posters'), item('day', 'Organise the day')]} as never);
   const [, day] = (await store.work.plans.get(plan.id)).items;
   const parts = [];
