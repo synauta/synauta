@@ -418,18 +418,20 @@ export class WorkPlanStore {
       placed.add(replacement.id); return [replacement];
     });
     // Other new items go last, in the planner's order. Then each item is preceded by the new items it waits
-    // for (and a new item by everything it waits for), in this order; old items keep their order among themselves.
+    // for, and a new item by everything it waits for, in this order; old items keep their order among themselves.
     order.push(...added.filter(a => !placed.has(a.id)));
     const at = new Map(order.map((i, n) => [i.id, n])), byId = new Map(order.map(i => [i.id, i])), isNew = (i: string) => i.startsWith('new:');
     const done = new Set<string>(), visiting = new Set<string>(), sorted: ScheduleItem[] = [];
-    const visit = (i: ScheduleItem) => {
+    // An old item moves only when a new item needs it; then what it waits for moves with it.
+    const visit = (i: ScheduleItem, pulled = false) => {
       // A circle stops here; the cycle check refuses the change.
       if (done.has(i.id) || visiting.has(i.id)) return;
       visiting.add(i.id);
-      for (const d of i.dependsOn.filter(d => byId.has(d) && (isNew(d) || isNew(i.id))).sort((x, y) => at.get(x)! - at.get(y)!)) visit(byId.get(d)!);
+      const pulls = pulled || isNew(i.id);
+      for (const d of i.dependsOn.filter(d => byId.has(d) && (pulls || isNew(d))).sort((x, y) => at.get(x)! - at.get(y)!)) visit(byId.get(d)!, pulls);
       visiting.delete(i.id); done.add(i.id); sorted.push(i);
     };
-    order.forEach(visit);
+    for (const i of order) visit(i);
     return sorted;
   }
   /** The plan a planning or split turn works on, with the room's participants (P1). */
@@ -454,12 +456,14 @@ export class WorkPlanStore {
     // New items may depend on any item of the plan; a revision keeps the ones they need.
     if (proposalProblem(result.items, {participants: context.participants, existing: context.items.map(i => i.id), room: WORK_PLAN_MAX_ITEMS})) throw new DomainError('proposal_invalid', 409);
     const rows = await this.items(c, (await c.query<Row>(result.type === 'proposal' ? 'SELECT id AS plan_id FROM work_plans WHERE planning_item_id=$1' : 'SELECT plan_id FROM work_plan_items WHERE work_item_id=$1', [workItemId])).rows[0]!.plan_id);
+    // A new item cannot wait for the item it replaces: that item goes, and the wait would point at the new item itself.
+    if (result.type === 'proposal' && result.items.some(p => p.dependsOn.some(d => rows.some(r => String(r.id) === d && r.key === p.key && !this.kept(r))))) throw new DomainError('proposal_invalid', 409);
     const after = result.type === 'proposal' ? this.simulate(rows, result.items, this.revision(rows, result.items))
       : this.simulate(rows, result.items, {split: {original: rows.find(r => r.work_item_id === workItemId)!}});
     if (after.length > WORK_PLAN_MAX_ITEMS || scheduleCycle(after)) throw new DomainError('proposal_invalid', 409);
   }
   /** Proposed items as plan item specs; an item whose roles are no longer available is left out. */
-  private async specs(c: PoolClient, roomId: unknown, items: Proposed[]) {
+  private async specs(c: PoolClient, roomId: unknown, items: Proposed[], all: Proposed[] = items) {
     const people = await this.participants(c, roomId);
     const id = (handle: string) => people.find(p => p.handle === handle && p.canWork)?.id;
     const out: {item: Proposed; spec: WorkItemInput}[] = [], skipped: string[] = [];
@@ -472,7 +476,7 @@ export class WorkPlanStore {
     // An item that depends on one left out is left out too: it must not run without its prerequisite.
     for (let changed = true; changed;) {
       changed = false;
-      const gone = new Set(items.filter(i => !out.some(o => o.item === i)).map(i => i.key));
+      const gone = new Set(all.filter(i => !out.some(o => o.item === i)).map(i => i.key));
       for (const [n, o] of [...out.entries()].reverse()) if (o.item.dependsOn.some(d => gone.has(d))) { out.splice(n, 1); skipped.push(o.item.title); changed = true; }
     }
     return {out, skipped};
@@ -501,7 +505,7 @@ export class WorkPlanStore {
   /** The largest leading part of a proposal that can be added, with what it changes and the plan's order after it. */
   private async fit(c: PoolClient, plan: Row, rows: Row[], items: Proposed[]) {
     for (let take = items.slice(0, WORK_PLAN_MAX_ITEMS); ; take = take.slice(0, -1)) {
-      const {out} = await this.specs(c, plan.room_id, take), added = out.map(o => o.item);
+      const {out} = await this.specs(c, plan.room_id, take, items), added = out.map(o => o.item);
       const change = this.revision(rows, added), order = this.simulate(rows, added, change);
       if (!take.length || (order.length <= WORK_PLAN_MAX_ITEMS && !scheduleCycle(order))) return {out, ...change, order};
     }

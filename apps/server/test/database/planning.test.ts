@@ -514,3 +514,43 @@ it('keeps a revised plan within 40 items when old items stay', async () => {
   expect(after.slice(0, 3)).toEqual(['Get a permit', 'Book the park', 'Hold the day on 12 April']);
   expect(after).not.toContain('Print posters');
 });
+
+it('leaves out the items that need a proposed item left out because the plan is full', async () => {
+  const {room, a, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  for (let n = 0; n < 38; n++) await pool.query("INSERT INTO work_plan_items(plan_id,position,spec,origin) VALUES ($1,$2,$3,'owner')", [plan.id, n + 1, JSON.stringify(spec(organiser.id, checker.id, `Task ${n + 1}`))]);
+  const w = (await claim(a.executionTarget))!;
+  await submit(w, {type: 'proposal', summary: '', briefing: briefing('Design, then print.'), items: [item('print', 'Print posters', {dependsOn: ['design']}), item('design', 'Design posters')]} as never);
+  // The owner adds an item while the turn ends: only one proposed item fits, and the print needs the design.
+  await pool.query("INSERT INTO work_plan_items(plan_id,position,spec,origin) VALUES ($1,99,$2,'owner')", [plan.id, JSON.stringify(spec(organiser.id, checker.id, 'Task 39'))]);
+  await complete(w);
+  const after = await titles(plan.id);
+  expect(after).toHaveLength(39);
+  expect(after).not.toContain('Print posters');
+});
+
+it('orders old prerequisites too when a new item pulls an old one forward', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
+    items: [item('day', 'Hold the day'), item('permit', 'Get a permit'), item('park', 'Book the park', {dependsOn: ['permit']})]} as never);
+  let view = await store.work.plans.get(plan.id);
+  const [, permit, park] = view.items;
+  await store.work.plans.updateItem(plan.id, permit!.id, {spec: {...permit!.spec, title: 'Get a permit by March'}});
+  await store.work.plans.updateItem(plan.id, park!.id, {spec: {...park!.spec, title: 'Book the park for 12 April'}});
+  await store.work.plans.revise(plan.id, 'The day needs the park.');
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('The day after the park.'), items: [item('day', 'Hold the day on 12 April', {dependsOn: [park!.id]})]} as never);
+  expect(await titles(plan.id)).toEqual(['Get a permit by March', 'Book the park for 12 April', 'Hold the day on 12 April']);
+  view = await store.work.plans.get(plan.id);
+  await expect(store.work.plans.start(plan.id, view.items.map(i => i.id))).resolves.toBeTruthy();
+});
+
+it('refuses a revised item that waits for the item it replaces', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('One step.'), items: [item('park', 'Book the park')]} as never);
+  const old = (await store.work.plans.get(plan.id)).items[0]!.id;
+  await store.work.plans.revise(plan.id, 'Rebook.');
+  const w = (await claim(a.executionTarget))!;
+  await expect(submit(w, {type: 'proposal', summary: '', briefing: briefing('Rebook.'), items: [item('park', 'Book the park again', {dependsOn: [old]})]} as never)).rejects.toThrow('proposal_invalid');
+});
