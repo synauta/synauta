@@ -240,14 +240,63 @@ it('keeps a kept item\'s prerequisite through a revision: replaced by the same k
   // The new park replaces the old one by key; the waste item is not proposed again, so it stays for the tools.
   await turn(w, {type: 'proposal', summary: '', briefing: briefing('The park is booked for 12 April.'), items: [item('park', 'Book the park for 12 April')]} as never);
   view = await store.work.plans.get(plan.id);
-  expect(view.items.map(i => i.spec.title)).toEqual(['Recruit volunteers', 'Borrow tools', 'Arrange waste collection', 'Book the park for 12 April']);
-  const newPark = view.items[3]!;
-  expect(view.items[0]!.dependsOn).toEqual([newPark.id]);
-  expect(view.items[2]!.dependsOn).toEqual([newPark.id]);
+  // The new park takes the old one's place in the order.
+  expect(view.items.map(i => i.spec.title)).toEqual(['Book the park for 12 April', 'Recruit volunteers', 'Borrow tools', 'Arrange waste collection']);
+  const newPark = view.items[0]!;
+  expect(view.items[1]!.dependsOn).toEqual([newPark.id]);
+  expect(view.items[3]!.dependsOn).toEqual([newPark.id]);
   // Starting the volunteers alone does not run them before the new park.
-  view = await store.work.plans.start(plan.id, [view.items[0]!.id]);
-  expect(view.items[0]!.status).toBe('blocked');
-  expect(view.items[0]!.blockedBy).toBe('"Book the park for 12 April" is not selected');
+  view = await store.work.plans.start(plan.id, [view.items[1]!.id]);
+  expect(view.items[1]!.status).toBe('blocked');
+  expect(view.items[1]!.blockedBy).toBe('"Book the park for 12 April" is not selected');
+});
+
+it('runs a revised item and an edited item that depends on it in the default order', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, PROPOSAL);
+  let view = await store.work.plans.get(plan.id);
+  // The owner edits the volunteers (kept, default order, after the park); the planner revises only the park.
+  await store.work.plans.updateItem(plan.id, view.items[1]!.id, {spec: {...view.items[1]!.spec, title: 'Recruit 20 volunteers'}});
+  await store.work.plans.revise(plan.id, 'Book the park for 12 April.');
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Rebooked.'), items: [item('park', 'Book the park for 12 April')]} as never);
+  view = await store.work.plans.get(plan.id);
+  const park = view.items.find(i => i.spec.title === 'Book the park for 12 April')!, volunteers = view.items.find(i => i.spec.title === 'Recruit 20 volunteers')!;
+  view = await store.work.plans.start(plan.id, [park.id, volunteers.id]);
+  expect(view.items.find(i => i.id === park.id)!.status).toBe('queued');
+  expect(view.items.find(i => i.id === volunteers.id)!.status).toBe('selected');
+});
+
+it('holds the next default item until every part of a mixed split is accepted', async () => {
+  const {room, a, b, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Organise the day', 'Thank the volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  await turn((await claim(a.executionTarget))!, {type: 'split', reason: 'Two jobs.', briefing: briefing('Split.'),
+    items: [item('park', 'Book the park'), item('tools', 'Borrow tools', {independent: true})]} as never);
+  await store.work.decide((await store.work.plans.get(plan.id)).items[0]!.workItemId!, 'accept', '');
+  let view = await store.work.plans.get(plan.id);
+  expect(view.items.map(i => i.status)).toEqual(['stopped', 'queued', 'queued', 'selected']);
+  for (let n = 0; n < 2; n++) await turn((await claim(a.executionTarget))!, {type: 'ready_for_review', summary: 'Done.', checks: '', outputs: []});
+  await turn((await claim(b.executionTarget))!, {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: [], briefing: briefing('Approved.')});
+  // Only the default part is accepted: the thank-you still waits for the independent part.
+  view = await store.work.plans.get(plan.id);
+  const park = view.items.find(i => i.spec.title === 'Book the park')!;
+  await store.work.decide(park.workItemId!, 'accept', '');
+  expect((await store.work.plans.get(plan.id)).items[3]!.status).toBe('selected');
+});
+
+it('refuses a split whose dependency was removed while it waited, and keeps it waiting', async () => {
+  const {room, a, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: ['Organise the day', 'Get a permit'].map(t => spec(organiser.id, checker.id, t))});
+  const permit = plan.items[1]!.id;
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await turn((await claim(a.executionTarget))!, {type: 'split', reason: 'Two jobs.', briefing: briefing('Split.'),
+    items: [item('park', 'Book the park', {dependsOn: [permit]}), item('volunteers', 'Recruit volunteers')]} as never);
+  const id = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
+  await store.work.plans.removeItem(plan.id, permit);
+  await expect(store.work.decide(id, 'accept', '')).rejects.toMatchObject({code: 'split_out_of_date'});
+  expect((await store.work.get(id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'approve_split'}});
+  expect((await store.work.plans.get(plan.id)).items).toHaveLength(1);
 });
 
 it('keeps one item at a time across selections made while one runs', async () => {

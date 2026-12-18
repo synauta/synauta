@@ -24,6 +24,8 @@ export const CIRCLE = 'it waits in a circle of dependencies and order';
 
 function graph(items: ScheduleItem[]) {
   const byId = new Map(items.map(i => [i.id, i])), ordered = items.filter(i => i.selected || i.started);
+  /** The item a split part replaces. */
+  const partOf = new Map(items.flatMap(i => (i.replacedBy ?? []).map(r => [r, i.id] as const)));
   /** An item replaced by a split stands for its replacements. */
   const expand = (id: string, seen = new Set<string>()): string[] => {
     const item = byId.get(id);
@@ -38,7 +40,10 @@ function graph(items: ScheduleItem[]) {
     if (!item.independent && (item.selected || item.started)) {
       // The previous item in the order that is not independent; a split item's parts skip the item they replace.
       const before = ordered.slice(0, Math.max(0, ordered.indexOf(item))).filter(i => !i.independent).reverse().find(i => !expand(i.id).includes(item.id));
-      if (before) ids.push(before.id);
+      // An item after a split waits for the whole split, not only its last part in the order.
+      let wait = before?.id;
+      while (wait && partOf.has(wait) && !expand(partOf.get(wait)!).includes(item.id)) wait = partOf.get(wait)!;
+      if (wait) ids.push(wait);
     }
     return [...new Set(ids.flatMap(id => expand(id)))].filter(id => id !== item.id);
   };

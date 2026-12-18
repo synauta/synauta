@@ -407,8 +407,12 @@ export class WorkPlanStore {
     const added = proposed.map((p): ScheduleItem => ({id: `new:${p.key}`, title: p.title, selected: original ? Boolean(original.selected) : false, started: false, state: null,
       dependsOn: [...original ? (original.depends_on as string[]) ?? [] : [], ...p.dependsOn.map(id)], independent: p.independent || Boolean(original?.independent), waived: false}));
     // A split's parts take the original's place in the order.
-    const at = original ? items.findIndex(i => i.id === original.id) + 1 : items.length;
-    return [...items.slice(0, at), ...added, ...items.slice(at)];
+    if (original) { const at = items.findIndex(i => i.id === original.id) + 1; return [...items.slice(0, at), ...added, ...items.slice(at)]; }
+    // A revised item takes the place of the item it replaces; other new items go last.
+    const replacing = new Map([...change.remap ?? []].filter(([old]) => remove.has(old)).map(([old, key]) => [key, old]));
+    const placed = new Map(added.filter(a => replacing.has(a.id.slice(4))).map(a => [replacing.get(a.id.slice(4))!, a]));
+    return [...rows.flatMap(r => placed.has(String(r.id)) ? [placed.get(String(r.id))!] : remove.has(String(r.id)) ? [] : [items.find(i => i.id === String(r.id))!]),
+      ...added.filter(a => !replacing.has(a.id.slice(4)))];
   }
   /** The plan a planning or split turn works on, with the room's participants (P1). */
   async planningContext(c: PoolClient, workItemId: string, kind: 'planning' | 'split') {
@@ -484,8 +488,14 @@ export class WorkPlanStore {
     const position = Number((await c.query<{n: number}>('SELECT coalesce(max(position),0)+1 AS n FROM work_plan_items WHERE plan_id=$1', [plan.id])).rows[0]!.n);
     const ids = await this.insert(c, plan, out, position, 'planner', {remap});
     // Items that depended on a replaced item depend on its replacement; one without a replacement stays (see revision).
-    for (const [old, key] of remap) { const now = ids.get(key); if (now) await this.rewire(c, plan, old, [now]); else remove.splice(remove.indexOf(old), 1); }
+    const moves: [string, unknown][] = [];
+    for (const [old, key] of remap) {
+      const now = ids.get(key);
+      if (now) { await this.rewire(c, plan, old, [now]); moves.push([now, rows.find(r => r.id === old)!.position]); } else remove.splice(remove.indexOf(old), 1);
+    }
     if (remove.length) await c.query('DELETE FROM work_plan_items WHERE id=ANY($1::uuid[])', [remove]);
+    // A revised item takes the place of the one it replaces, so the order still fits its dependants.
+    for (const [id, position] of moves) await c.query('UPDATE work_plan_items SET position=$2 WHERE id=$1', [id, position]);
     await this.forget(c, plan, remove);
     await c.query('UPDATE work_plans SET updated_at=now() WHERE id=$1', [plan.id]);
     const kept = rows.length - remove.length;
@@ -500,8 +510,10 @@ export class WorkPlanStore {
     const original = (await c.query<Row>('SELECT * FROM work_plan_items WHERE work_item_id=$1 FOR UPDATE', [workItem.id])).rows[0];
     if (!original) throw new DomainError('not_a_work_plan_turn', 409);
     const plan = (await c.query<Row>('SELECT * FROM work_plans WHERE id=$1 FOR UPDATE', [original.plan_id])).rows[0]!;
+    // The plan may have changed while the split waited: refuse a split whose dependencies or roles are gone.
+    await this.checkProposal(c, String(workItem.id), result).catch(error => { throw error instanceof DomainError ? new DomainError('split_out_of_date', 409) : error; });
     const {out, skipped} = await this.specs(c, plan.room_id, result.items);
-    if (!out.length) throw new DomainError('proposal_invalid', 409);
+    if (!out.length || skipped.length) throw new DomainError('split_out_of_date', 409);
     // The original stays in the plan: the parts need room beside everything there now, owner additions included.
     if (await this.count(c, plan) + out.length > WORK_PLAN_MAX_ITEMS) throw new DomainError('work_plan_full', 409);
     const position = Number(original.position);
@@ -512,7 +524,7 @@ export class WorkPlanStore {
     await c.query('UPDATE work_plan_items SET waived=true,replaced_by=$2 WHERE id=$1', [original.id, JSON.stringify(added)]);
     // The parts' dependencies may have changed since the maker proposed them.
     await this.checkCycle(c, plan);
-    await this.say(c, plan, `the owner approved splitting "${workItem.title}" into ${out.length} items: ${out.map(o => `"${o.item.title}"`).join(', ')}.${skipped.length ? ` Left out because their roles are no longer available: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''}`);
+    await this.say(c, plan, `the owner approved splitting "${workItem.title}" into ${out.length} items: ${out.map(o => `"${o.item.title}"`).join(', ')}.`);
     return added;
   }
 }

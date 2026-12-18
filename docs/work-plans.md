@@ -49,8 +49,9 @@ you, the plan is in the **Inbox**.
 
 - **Ask for a revision**: write a note and the planner proposes again. Items you
   added, edited, selected or started are kept; the planner's other proposed items
-  are replaced. A new item with the same key as an old one takes its place, so
-  items that depended on the old one depend on the new one. An old item that a
+  are replaced. A new item with the same key as an old one takes its place, in
+  the plan's order as well, so items that depended on the old one depend on the
+  new one and still come after it. An old item that a
   kept or new item depends on, and that nothing replaces, stays.
 - **End planning** on the planning work item when you no longer need the
   planner. You can still ask for a revision later; that starts a new planning
@@ -130,7 +131,9 @@ briefing. The item then waits for you at its gate:
   items are selected when the original was, so a running plan goes on with them.
   The original stays in the plan, so the parts need room of their own within the
   40-item limit; Synauta checks this when the maker proposes and again when you
-  approve.
+  approve. If the plan changed while the split waited, for example an item a
+  part depends on was removed or a role is no longer available, approval is
+  refused and the split keeps waiting: send it back so the maker proposes again.
 - **Send back** with a note: the maker continues the original item.
 
 Only a maker of an item that belongs to a plan can propose a split, through a
