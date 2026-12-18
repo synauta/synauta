@@ -417,21 +417,35 @@ export class WorkPlanStore {
       if (!replacement || placed.has(replacement.id)) return [];
       placed.add(replacement.id); return [replacement];
     });
-    // Other new items go last, in the planner's order. Then each item is preceded by the new items it waits
-    // for, and a new item by everything it waits for, in this order; old items keep their order among themselves.
+    // Other new items go last, in the planner's order. Old items keep their order among themselves; each new
+    // item comes as early as what it waits for allows (an item replaced by a split stands for its parts), and
+    // what a new item needs comes as early as that item would.
     order.push(...added.filter(a => !placed.has(a.id)));
-    const at = new Map(order.map((i, n) => [i.id, n])), byId = new Map(order.map(i => [i.id, i])), isNew = (i: string) => i.startsWith('new:');
-    const done = new Set<string>(), visiting = new Set<string>(), sorted: ScheduleItem[] = [];
-    // An old item moves only when a new item needs it; then what it waits for moves with it.
-    const visit = (i: ScheduleItem, pulled = false) => {
-      // A circle stops here; the cycle check refuses the change.
-      if (done.has(i.id) || visiting.has(i.id)) return;
-      visiting.add(i.id);
-      const pulls = pulled || isNew(i.id);
-      for (const d of i.dependsOn.filter(d => byId.has(d) && (pulls || isNew(d))).sort((x, y) => at.get(x)! - at.get(y)!)) visit(byId.get(d)!, pulls);
-      visiting.delete(i.id); done.add(i.id); sorted.push(i);
+    const byId = new Map(order.map(i => [i.id, i])), isNew = (i: string) => i.startsWith('new:'), olds = order.filter(i => !isNew(i.id));
+    const expand = (id: string, seen = new Set<string>()): string[] => {
+      const i = byId.get(id);
+      if (!i) return [];
+      if (!i.replacedBy?.length || seen.has(id)) return [id];
+      seen.add(id);
+      return [id, ...i.replacedBy.flatMap(r => expand(r, seen))];
     };
-    for (const i of order) visit(i);
+    const needs = new Map(order.map(i => [i.id, [...new Set(i.dependsOn.flatMap(d => expand(d)))].filter(d => d !== i.id && (isNew(d) || isNew(i.id)))]));
+    const after = new Map(olds.slice(1).map((i, n) => [i.id, olds[n]!.id]));
+    const rank = new Map(order.map((i, n) => [i.id, n]));
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const i of order) for (const d of [...needs.get(i.id)!, ...after.has(i.id) ? [after.get(i.id)!] : []])
+        if (rank.get(i.id)! < rank.get(d)!) { rank.set(d, rank.get(i.id)!); changed = true; }
+    }
+    const at = new Map(order.map((i, n) => [i.id, n])), done = new Set<string>(), sorted: ScheduleItem[] = [];
+    const ready = (i: ScheduleItem) => needs.get(i.id)!.every(d => done.has(d));
+    const first = (list: ScheduleItem[]) => list.sort((x, y) => rank.get(x.id)! - rank.get(y.id)! || at.get(x.id)! - at.get(y.id)!)[0];
+    while (sorted.length < order.length) {
+      const rest = order.filter(i => !done.has(i.id));
+      // What waits in a circle keeps the order; the cycle check refuses the change.
+      const next = first(rest.filter(i => ready(i) && (!after.has(i.id) || done.has(after.get(i.id)!)))) ?? first(rest.filter(ready)) ?? rest[0]!;
+      sorted.push(next); done.add(next.id);
+    }
     return sorted;
   }
   /** The plan a planning or split turn works on, with the room's participants (P1). */
@@ -504,10 +518,17 @@ export class WorkPlanStore {
   }
   /** The largest leading part of a proposal that can be added, with what it changes and the plan's order after it. */
   private async fit(c: PoolClient, plan: Row, rows: Row[], items: Proposed[]) {
-    for (let take = items.slice(0, WORK_PLAN_MAX_ITEMS); ; take = take.slice(0, -1)) {
+    const ids = new Set(rows.map(r => String(r.id)));
+    for (let take = items.slice(0, WORK_PLAN_MAX_ITEMS); ;) {
       const {out} = await this.specs(c, plan.room_id, take, items), added = out.map(o => o.item);
-      const change = this.revision(rows, added), order = this.simulate(rows, added, change);
+      const change = this.revision(rows, added);
+      // The plan changed after the proposal was checked: an item whose prerequisite is gone, or that would wait for
+      // itself, is left out with what needs it.
+      const stale = added.filter(a => a.dependsOn.some(d => change.remap.get(d) === a.key || (!ids.has(d) && !added.some(x => x.key === d))));
+      if (stale.length) { take = take.filter(t => !stale.includes(t)); continue; }
+      const order = this.simulate(rows, added, change);
       if (!take.length || (order.length <= WORK_PLAN_MAX_ITEMS && !scheduleCycle(order))) return {out, ...change, order};
+      take = take.slice(0, -1);
     }
   }
   /**

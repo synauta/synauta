@@ -554,3 +554,55 @@ it('refuses a revised item that waits for the item it replaces', async () => {
   const w = (await claim(a.executionTarget))!;
   await expect(submit(w, {type: 'proposal', summary: '', briefing: briefing('Rebook.'), items: [item('park', 'Book the park again', {dependsOn: [old]})]} as never)).rejects.toThrow('proposal_invalid');
 });
+
+it('leaves out a proposed item whose prerequisite was deleted before the turn ended', async () => {
+  const {room, a, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const permit = (await pool.query<{id: string}>("INSERT INTO work_plan_items(plan_id,position,spec,origin) VALUES ($1,1,$2,'owner') RETURNING id", [plan.id, JSON.stringify(spec(organiser.id, checker.id, 'Get a permit'))])).rows[0]!.id;
+  const w = (await claim(a.executionTarget))!;
+  await submit(w, {type: 'proposal', summary: '', briefing: briefing('The park after the permit.'), items: [item('park', 'Book the park', {dependsOn: [permit]}), item('posters', 'Print posters')]} as never);
+  await pool.query('DELETE FROM work_plan_items WHERE id=$1', [permit]);
+  await complete(w);
+  expect(await titles(plan.id)).toEqual(['Print posters']);
+});
+
+it('keeps the order of old items when a revised item waits for a later one', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'), items: [item('posters', 'Print posters'), item('park', 'Book the park'), item('tools', 'Borrow tools')]} as never);
+  const [, park, tools] = (await store.work.plans.get(plan.id)).items;
+  await pool.query('UPDATE work_plan_items SET selected=true WHERE id=ANY($1::uuid[])', [[park!.id, tools!.id]]);
+  await store.work.plans.revise(plan.id, 'Posters show the tools.');
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Posters last.'), items: [item('posters', 'Print posters with the tools', {dependsOn: [tools!.id]})]} as never);
+  expect(await titles(plan.id)).toEqual(['Book the park', 'Borrow tools', 'Print posters with the tools']);
+});
+
+it('places a revised item that waits for a split item after all its parts', async () => {
+  const {room, a, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Two steps.'), items: [item('posters', 'Print posters'), item('day', 'Organise the day')]} as never);
+  const [, day] = (await store.work.plans.get(plan.id)).items;
+  const parts = [];
+  for (const [n, t] of ['Book the park', 'Recruit volunteers'].entries()) parts.push((await pool.query<{id: string}>("INSERT INTO work_plan_items(plan_id,position,spec,origin) VALUES ($1,$2,$3,'split') RETURNING id", [plan.id, 3 + n, JSON.stringify(spec(organiser.id, checker.id, t))])).rows[0]!.id);
+  await pool.query('UPDATE work_plan_items SET selected=true,waived=true,replaced_by=$2 WHERE id=$1', [day!.id, JSON.stringify(parts)]);
+  await pool.query('UPDATE work_plan_items SET selected=true WHERE id=ANY($1::uuid[])', [parts]);
+  await store.work.plans.revise(plan.id, 'Posters after the day is organised.');
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Posters last.'), items: [item('posters', 'Print posters for the day', {dependsOn: [day!.id]})]} as never);
+  expect(await titles(plan.id)).toEqual(['Organise the day', 'Book the park', 'Recruit volunteers', 'Print posters for the day']);
+  const view = await store.work.plans.get(plan.id);
+  await expect(store.work.plans.start(plan.id, [view.items[3]!.id])).resolves.toBeTruthy();
+});
+
+it('leaves out a revised item that would wait for itself after its prerequisite was deselected', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('One step.'), items: [item('park', 'Book the park')]} as never);
+  const park = (await store.work.plans.get(plan.id)).items[0]!;
+  await pool.query('UPDATE work_plan_items SET selected=true WHERE id=$1', [park.id]);
+  await store.work.plans.revise(plan.id, 'Rebook after the first booking.');
+  const w = (await claim(a.executionTarget))!;
+  await submit(w, {type: 'proposal', summary: '', briefing: briefing('Rebook.'), items: [item('park', 'Book the park again', {dependsOn: [park.id]})]} as never);
+  await pool.query('UPDATE work_plan_items SET selected=false WHERE id=$1', [park.id]);
+  await complete(w);
+  expect(await titles(plan.id)).not.toContain('Book the park again');
+});
