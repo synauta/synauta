@@ -417,13 +417,13 @@ export class WorkPlanStore {
       if (!replacement || placed.has(replacement.id)) return [];
       placed.add(replacement.id); return [replacement];
     });
-    // Dependants first, so each new item lands before every item that waits for it.
+    // Other new items go last, in the planner's order; one that an earlier item waits for moves just before
+    // it. Taken from the last, so a chain of new items keeps its own order too.
     const left = added.filter(a => !placed.has(a.id));
-    while (left.length) {
-      const n = Math.max(0, left.findIndex(a => !left.some(b => b.dependsOn.includes(a.id))));
-      const [a] = left.splice(n, 1);
-      const at = order.findIndex(i => i.dependsOn.includes(a!.id));
-      order.splice(at < 0 ? order.length : at, 0, a!);
+    order.push(...left);
+    for (const a of [...left].reverse()) {
+      const from = order.indexOf(a), at = order.findIndex(i => i.dependsOn.includes(a.id));
+      if (at >= 0 && at < from) { order.splice(from, 1); order.splice(at, 0, a); }
     }
     return order;
   }
@@ -507,7 +507,13 @@ export class WorkPlanStore {
     const position = Number((await c.query<{n: number}>('SELECT coalesce(max(position),0)+1 AS n FROM work_plan_items WHERE plan_id=$1', [plan.id])).rows[0]!.n);
     const ids = await this.insert(c, plan, out, position, 'planner', {remap});
     // Items that depended on a replaced item depend on its replacement; one without a replacement stays (see revision).
-    for (const [old, key] of remap) { const now = ids.get(key); if (now) await this.rewire(c, plan, old, [now]); else { remove.splice(remove.indexOf(old), 1); remap.delete(old); } }
+    const stays: string[] = [];
+    for (const [old, key] of remap) { const now = ids.get(key); if (now) await this.rewire(c, plan, old, [now]); else { remove.splice(remove.indexOf(old), 1); remap.delete(old); stays.push(old); } }
+    // An old item that stays keeps what it depends on, unless that is replaced too.
+    for (const id of stays) for (const dep of (rows.find(r => r.id === id)!.depends_on as string[]) ?? []) {
+      if (!remove.includes(dep) || (remap.has(dep) && ids.get(remap.get(dep)!))) continue;
+      remove.splice(remove.indexOf(dep), 1); remap.delete(dep); stays.push(dep);
+    }
     if (remove.length) await c.query('DELETE FROM work_plan_items WHERE id=ANY($1::uuid[])', [remove]);
     // The new items take their places in the order (see simulate), so the order still fits the dependencies.
     const order = this.simulate(rows, out.map(o => o.item), {remove, remap});

@@ -400,3 +400,33 @@ it('leaves out an item whose prerequisite is left out of a proposal', async () =
   const view = await store.work.plans.get(plan.id);
   expect(view.items).toEqual([]);
 });
+
+it('keeps the planner\'s order for new items when nothing earlier waits for them', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
+    items: [item('permit', 'Get a permit'), item('posters', 'Print posters'), item('park', 'Book the park', {dependsOn: ['permit']})]} as never);
+  expect((await store.work.plans.get(plan.id)).items.map(i => i.spec.title)).toEqual(['Get a permit', 'Print posters', 'Book the park']);
+});
+
+it('keeps the prerequisites of an old item that stays because its replacement was left out', async () => {
+  const {room, a, b, organiser} = await setup();
+  const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
+  await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
+  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
+    items: [item('permit', 'Get a permit', {reviewers: ['@helper']}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']}), item('day', 'Hold the day', {dependsOn: ['park'], reviewers: ['@helper']})]} as never);
+  let view = await store.work.plans.get(plan.id);
+  await store.work.plans.updateItem(plan.id, view.items[2]!.id, {spec: {...view.items[2]!.spec, title: 'Hold the day on 12 April'}});
+  await store.work.plans.revise(plan.id, 'Rebook the park.');
+  const w = (await claim(a.executionTarget))!;
+  // The new park needs a survey whose maker loses its connection: both are left out, and the old park stays with its permit.
+  await submit(w, {type: 'proposal', summary: '', briefing: briefing('Survey, then the park.'),
+    items: [item('survey', 'Survey the park', {maker: 'checker', reviewers: ['@helper']}), item('park', 'Book the park after the survey', {dependsOn: ['survey'], reviewers: ['@helper']})]} as never);
+  await pool.query("UPDATE runners SET status='revoked' WHERE id=$1", [b.executionTarget.slice(7)]);
+  await complete(w);
+  view = await store.work.plans.get(plan.id);
+  expect(view.items.map(i => i.spec.title)).toEqual(['Get a permit', 'Book the park', 'Hold the day on 12 April']);
+  expect(view.items[1]!.dependsOn).toEqual([view.items[0]!.id]);
+});
