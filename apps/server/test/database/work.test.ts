@@ -175,6 +175,19 @@ it('runs the finish instruction however the owner accepts, so accepted work is d
   const finish = (await claim(a.executionTarget))!; expect(finish.task?.title).toContain('finish');
 });
 
+it('does not finish twice when the owner accepts after a finish turn stopped', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {finishInstruction: 'Email the plan to the group.'}));
+  await turn((await claim(a.executionTarget))!, ready); await turn((await claim(b.executionTarget))!, approve);
+  await store.work.decide(item.id, 'accept', '');
+  // The finish turn may have sent the email before it reports a blocker.
+  await turn((await claim(a.executionTarget))!, {type: 'blocked', reason: 'Lost the connection after sending.', needed: 'Check the inbox.'});
+  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', stage: 'finish'});
+  await store.work.decide(item.id, 'accept', '');
+  expect((await store.work.get(item.id)).item.state).toBe('accepted');
+  expect(await claim(a.executionTarget)).toBeNull();
+});
+
 it('stops the running turn, and no later result moves a stopped item', async () => {
   const {room, a, b, maker, reviewer} = await setup();
   const item = await store.work.create(room.id, brief(maker.id, reviewer.id));

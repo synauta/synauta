@@ -371,10 +371,10 @@ export class WorkPlanStore {
   }
   /** The room's participants as a planner sees them: who can take a work role. */
   private async participants(c: PoolClient, roomId: unknown) {
-    const rows = (await c.query<Row>(`SELECT p.id,p.handle,p.display_name,p.enabled,t.kind,t.enabled AS template_enabled,r.features AS runner_features FROM room_participants p JOIN participant_templates t ON t.id=p.template_id
+    const rows = (await c.query<Row>(`SELECT p.id,p.handle,p.display_name,p.enabled,t.kind,t.enabled AS template_enabled,r.features AS runner_features,r.status AS runner_status FROM room_participants p JOIN participant_templates t ON t.id=p.template_id
       LEFT JOIN runners r ON 'runner:'||r.id::text=t.execution_target AND r.owner_id=t.owner_id WHERE p.room_id=$1 ORDER BY p.position`, [roomId])).rows;
     return rows.map(r => ({id: String(r.id), handle: String(r.handle), name: String(r.display_name).slice(0, 100), agent: r.kind === 'agent',
-      canWork: r.kind === 'agent' && Boolean(r.enabled) && Boolean(r.template_enabled) && Array.isArray(r.runner_features) && r.runner_features.includes('dispatch')}));
+      canWork: r.kind === 'agent' && Boolean(r.enabled) && Boolean(r.template_enabled) && r.runner_status === 'active' && Array.isArray(r.runner_features) && r.runner_features.includes('dispatch')}));
   }
   /** Items a revision keeps: the owner's, edited, selected or started. */
   private kept(i: Row) {
@@ -408,11 +408,20 @@ export class WorkPlanStore {
       dependsOn: [...original ? (original.depends_on as string[]) ?? [] : [], ...p.dependsOn.map(id)], independent: p.independent || Boolean(original?.independent), waived: false}));
     // A split's parts take the original's place in the order.
     if (original) { const at = items.findIndex(i => i.id === original.id) + 1; return [...items.slice(0, at), ...added, ...items.slice(at)]; }
-    // A revised item takes the place of the item it replaces; other new items go last.
-    const replacing = new Map([...change.remap ?? []].filter(([old]) => remove.has(old)).map(([old, key]) => [key, old]));
-    const placed = new Map(added.filter(a => replacing.has(a.id.slice(4))).map(a => [replacing.get(a.id.slice(4))!, a]));
-    return [...rows.flatMap(r => placed.has(String(r.id)) ? [placed.get(String(r.id))!] : remove.has(String(r.id)) ? [] : [items.find(i => i.id === String(r.id))!]),
-      ...added.filter(a => !replacing.has(a.id.slice(4)))];
+    // A revised item takes the place of the removed item with its key; another new item goes just before
+    // the first item that depends on it, or last. So the order still fits the dependencies.
+    const byKey = new Map(added.map(a => [a.id.slice(4), a])), placed = new Set<string>();
+    const order: ScheduleItem[] = rows.flatMap(r => {
+      if (!remove.has(String(r.id))) return [items.find(i => i.id === String(r.id))!];
+      const replacement = r.key ? byKey.get(String(r.key)) : undefined;
+      if (!replacement || placed.has(replacement.id)) return [];
+      placed.add(replacement.id); return [replacement];
+    });
+    for (const a of added.filter(a => !placed.has(a.id))) {
+      const at = order.findIndex(i => i.dependsOn.includes(a.id));
+      order.splice(at < 0 ? order.length : at, 0, a);
+    }
+    return order;
   }
   /** The plan a planning or split turn works on, with the room's participants (P1). */
   async planningContext(c: PoolClient, workItemId: string, kind: 'planning' | 'split') {
@@ -488,14 +497,14 @@ export class WorkPlanStore {
     const position = Number((await c.query<{n: number}>('SELECT coalesce(max(position),0)+1 AS n FROM work_plan_items WHERE plan_id=$1', [plan.id])).rows[0]!.n);
     const ids = await this.insert(c, plan, out, position, 'planner', {remap});
     // Items that depended on a replaced item depend on its replacement; one without a replacement stays (see revision).
-    const moves: [string, unknown][] = [];
-    for (const [old, key] of remap) {
-      const now = ids.get(key);
-      if (now) { await this.rewire(c, plan, old, [now]); moves.push([now, rows.find(r => r.id === old)!.position]); } else remove.splice(remove.indexOf(old), 1);
-    }
+    for (const [old, key] of remap) { const now = ids.get(key); if (now) await this.rewire(c, plan, old, [now]); else { remove.splice(remove.indexOf(old), 1); remap.delete(old); } }
     if (remove.length) await c.query('DELETE FROM work_plan_items WHERE id=ANY($1::uuid[])', [remove]);
-    // A revised item takes the place of the one it replaces, so the order still fits its dependants.
-    for (const [id, position] of moves) await c.query('UPDATE work_plan_items SET position=$2 WHERE id=$1', [id, position]);
+    // The new items take their places in the order (see simulate), so the order still fits the dependencies.
+    const order = this.simulate(rows, out.map(o => o.item), {remove, remap});
+    for (const [n, i] of order.entries()) {
+      const id = i.id.startsWith('new:') ? ids.get(i.id.slice(4)) : i.id;
+      if (id) await c.query('UPDATE work_plan_items SET position=$2 WHERE id=$1', [id, n + 1]);
+    }
     await this.forget(c, plan, remove);
     await c.query('UPDATE work_plans SET updated_at=now() WHERE id=$1', [plan.id]);
     const kept = rows.length - remove.length;

@@ -339,3 +339,32 @@ it('holds the next item until every part of a split is accepted, and refuses a s
   expect(w.task?.work?.planning?.room).toBe(1);
   await expect(submit(w, {type: 'split', reason: 'Big.', briefing: briefing('Split.'), items: [item('x', 'Part X'), item('y', 'Part Y')]} as never)).rejects.toMatchObject({code: 'proposal_invalid'});
 });
+
+// Second-model review of the fixes.
+
+it('keeps the order when a revision replaces a chain of items by key', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
+    items: [item('permit', 'Get a permit'), item('park', 'Book the park', {dependsOn: ['permit']}), item('volunteers', 'Recruit volunteers', {dependsOn: ['park']})]} as never);
+  let view = await store.work.plans.get(plan.id);
+  await store.work.plans.updateItem(plan.id, view.items[2]!.id, {spec: {...view.items[2]!.spec, title: 'Recruit 20 volunteers'}});
+  await store.work.plans.revise(plan.id, 'New dates.');
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('New dates.'),
+    items: [item('permit', 'Get a permit for April'), item('park', 'Book the park for April', {dependsOn: ['permit']})]} as never);
+  view = await store.work.plans.get(plan.id);
+  expect(view.items.map(i => i.spec.title)).toEqual(['Get a permit for April', 'Book the park for April', 'Recruit 20 volunteers']);
+  view = await store.work.plans.start(plan.id, view.items.map(i => i.id));
+  expect(view.items.map(i => i.status)).toEqual(['queued', 'selected', 'selected']);
+});
+
+it('refuses a split whose maker lost its connection while it waited', async () => {
+  const {room, a, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Organise the day')]});
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await turn((await claim(a.executionTarget))!, {type: 'split', reason: 'Two jobs.', briefing: briefing('Split.'), items: [item('a', 'Part A'), item('b', 'Part B')]} as never);
+  const id = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
+  await pool.query("UPDATE runners SET status='revoked' WHERE id=$1", [a.executionTarget.slice(7)]);
+  await expect(store.work.decide(id, 'accept', '')).rejects.toMatchObject({code: 'split_out_of_date'});
+  expect((await store.work.get(id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'approve_split'}});
+});

@@ -132,6 +132,14 @@ it('pauses with no linked item when the first turn of an item cannot start', asy
   expect(await store.work.list(room.id)).toEqual([]);
 });
 
+it('pauses with no linked item when an item has no allowance to start', async () => {
+  const {room, maker, reviewer} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [WorkItemCreate.parse({...spec(maker.id, reviewer.id, 'Choose a venue'), limits: {costUsd: 0}})]});
+  const paused = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  expect(paused).toMatchObject({state: 'paused'});
+  expect(paused.items[0]).toMatchObject({workItemId: null, status: 'selected'});
+});
+
 it('stops a plan: no further items start, and a stopped plan takes no changes', async () => {
   const {room, a, b, maker, reviewer} = await setup();
   const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});

@@ -205,6 +205,7 @@ export class WorkStore {
       // A turn needs at least one whole second: run limits are whole seconds and must not exceed what is left.
       : limits.seconds - used.seconds < 1 ? `The execution time allowance (${allowance(limits.seconds)}) is used up.`
       : used.costUsd >= cost ? `The cost allowance ($${cost}) is used up.` : null;
+    if (over && strict) throw new DomainError('work_allowance_used_up', 409);
     if (over) { await this.wait(c, item, {kind: 'limit', detail: over + ' Extend the limits to continue, or accept or stop the work.'}, next, await this.system(c, item, stop!)); return; }
     const request = await this.turnRequest(c, item, next, used);
     let task: Row;
@@ -530,7 +531,8 @@ export class WorkStore {
   /** The owner accepts the work. Every way of accepting runs the finish instruction, so accepted work is delivered work. */
   private async accept(c: PoolClient, room: Row, item: Row, carry: string) {
     await this.acceptCriteria(c, item);
-    if (item.finish_instruction && item.maker_id) await this.start(c, room, item, {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry});
+    // A finish turn already ran or began (it may have delivered before failing): accepting does not finish again.
+    if (item.finish_instruction && item.maker_id && item.stage !== 'finish') await this.start(c, room, item, {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry});
     else await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
   }
   private async stop(c: PoolClient, room: Row, item: Row, note: string) {
