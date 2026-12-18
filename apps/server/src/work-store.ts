@@ -41,10 +41,12 @@ const STAGE_GUIDE: Record<Stage, string> = {
   plan: 'Propose a plan for the brief. Do not start the work yet. End with submit_turn_result type "plan".',
   make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is: list every output in "outputs" (a file or document by path, an attached file, a link, or a branch, commit or pull request).',
   review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round). Give every acceptance criterion, by number, a status (met, not_met or not_checked) and a short reason in "criteria". Approve only when no criterion is not met.',
-  finish: 'The owner accepted the work. Carry out the finish instruction below, then end with submit_turn_result type "ready_for_review" summarizing what you did.',
+  finish: 'The work was accepted. Carry out the finish instruction below, then end with submit_turn_result type "ready_for_review" summarizing what you did.',
   planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: the plan pauses there for the owner, and otherwise runs on.',
 };
 /** Connector features a role needs: every role needs `dispatch`; a planner also proposes items with a briefing. */
+/** Told to the maker when the reviewers' approval accepted the work, so the finish does not do what only the owner may (P10). */
+const AUTO_FINISH = 'The work was accepted on the reviewers\' approval, not by the owner. If the finish instruction would publish, deploy to production, merge into a protected branch, delete data, spend beyond the plan, or send messages to other people, do not do it: end with submit_turn_result type "blocked" saying what the owner must approve.';
 const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning']};
 
 export class WorkStore {
@@ -92,7 +94,7 @@ export class WorkStore {
     const result = last?.result as TurnResultInput | undefined;
     const plan = (await db.query<{id: string}>('SELECT plan_id AS id FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
     const criteria = (row.criteria as unknown[] | undefined)?.length ? row.criteria : uncheckedCriteria(row.acceptance as string[]);
-    const decision = itemCard({title: String(row.title), state: String(row.state), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
+    const decision = itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
       unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false}, await this.language(db as PoolClient, row.room_id));
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
@@ -458,8 +460,8 @@ export class WorkStore {
       // Every reviewer approved, in a plan that asks at milestones: the item is accepted (P10).
       if (await this.plans.autonomyOf(c, item.id) === 'milestones') {
         const verdicts = (await c.query<Row>(`SELECT DISTINCT ON (participant_id) result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review' ORDER BY participant_id,created_at DESC`, [item.id, round])).rows;
-        if (verdicts.length && verdicts.every(v => (v.result as TurnResultInput | null)?.type === 'verdict' && (v.result as Extract<TurnResultInput, {type: 'verdict'}>).verdict === 'approve')) {
-          await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewers\' approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return;
+        if (verdicts.length && verdicts.every(v => (v.result as TurnResultInput | null)?.type === 'verdict' && (v.result as Extract<TurnResultInput, {type: 'verdict'}>).verdict === 'approve') && this.allMet(item)) {
+          await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewers\' approval, as the plan asks at milestones'); await this.accept(c, room, item, AUTO_FINISH, false); return;
         }
       }
       const briefing = reviewers.length > 1 ? await this.reviewsBriefing(c, item, round) : await this.resultBriefing(c, item, turn, result, 'reviews_in');
@@ -467,7 +469,8 @@ export class WorkStore {
       return;
     }
     if (result.verdict === 'approve') {
-      if (await this.plans.autonomyOf(c, item.id) === 'milestones') { await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewer\'s approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return; }
+      // Accepted on the review only when every acceptance criterion is met; otherwise the owner decides.
+      if (await this.plans.autonomyOf(c, item.id) === 'milestones' && this.allMet(item)) { await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewer\'s approval, as the plan asks at milestones'); await this.accept(c, room, item, AUTO_FINISH, false); return; }
       await this.ready(c, item, 'The reviewer approved. Accept, send back with a note, or stop.', await this.resultBriefing(c, item, turn, result, 'approve'));
       return;
     }
@@ -476,7 +479,8 @@ export class WorkStore {
     const next: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: round + 1, carry: `The reviewer requested changes:\n${result.summary}\n\nFindings:\n${findings}${unmet ? `\n\nCriteria not met yet:\n${unmet}` : ''}`.slice(0, 3000)};
     // The same finding in two consecutive rounds goes to the owner.
     // In a plan that asks at milestones the maker goes on; the owner is asked when the rounds run out (P10).
-    if (result.findings.some(f => f.repeated) && round > 1 && await this.plans.autonomyOf(c, item.id) !== 'milestones') {
+    if (result.findings.some(f => f.repeated) && round > 1 && await this.plans.autonomyOf(c, item.id) === 'milestones') await this.auto(c, item, 'finding_repeated', 'the reviewer repeated a finding; it goes back to the maker, as the plan asks at milestones');
+    else if (result.findings.some(f => f.repeated) && round > 1) {
       const prior = (await c.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND stage='review' AND state='done' ORDER BY created_at DESC LIMIT 1", [item.id, round - 1])).rows[0];
       if ((prior?.result as TurnResultInput | undefined)?.type === 'verdict') { await this.wait(c, item, {kind: 'repeated_finding', detail: 'The reviewer raised the same finding in two consecutive rounds. Answer with guidance to continue, accept, or stop.'}, next, await this.resultBriefing(c, item, turn, result, 'repeated_finding')); return; }
     }
@@ -566,6 +570,10 @@ export class WorkStore {
     }
     if (note) await this.postNote(c, item, note);
     await this.set(c, item, {state: 'stopped', pending: null, next_turn: null});
+  }
+  /** Every acceptance criterion is met by the latest verdicts (or the item has none). */
+  private allMet(item: Row) {
+    return ((item.criteria as {status: string}[] | undefined) ?? []).every(k => k.status === 'met');
   }
   /** A step the plan took without the owner (P10): recorded, and said in the room. */
   private async auto(c: PoolClient, item: Row, type: string, text: string) {

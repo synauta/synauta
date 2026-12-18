@@ -11,7 +11,7 @@ type Pending = z.infer<typeof WorkPending>;
 type Action = Card['options'][number]['action'];
 type Lang = 'en' | 'zh';
 
-export type ItemFacts = {title: string; state: string; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean};
+export type ItemFacts = {title: string; state: string; playbook: string; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean};
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean};
 
 const T = {
@@ -21,7 +21,7 @@ const T = {
     sendBack: ['Send back with a note', 'Another round: the maker works on your note.'],
     answer: ['Answer', 'The agent continues with your answer.'],
     approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve the plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
-    ready: (t: string, unmet: number) => ({q: `Accept "${t}"?`, rec: unmet ? `${unmet} acceptance criteri${unmet === 1 ? 'on is' : 'a are'} not met or not checked: read ${unmet === 1 ? 'it' : 'them'} before accepting.` : 'Accept: the review found every acceptance criterion met.'}),
+    ready: (t: string, unmet: number, reviews: boolean) => ({q: `Accept "${t}"?`, rec: reviews ? 'Read the reviews: accept if their findings need no more work, otherwise send it back with a note.' : unmet ? `${unmet} acceptance criteri${unmet === 1 ? 'on is' : 'a are'} not met or not checked: read ${unmet === 1 ? 'it' : 'them'} before accepting.` : 'Accept: the review found every acceptance criterion met.'}),
     repeated_finding: (t: string) => ({q: `The reviewer raised the same finding twice on "${t}". How should it go on?`, answer: ['Answer with guidance', 'The maker continues with your guidance.'], rec: 'Tell the maker how to settle the finding, or accept the work if the finding does not matter.'}),
     question: (t: string) => ({q: `The agent working on "${t}" asks you a question.`}),
     blocked: (t: string) => ({q: `The agent working on "${t}" cannot continue.`, answer: ['Answer when it has what it needs', 'The agent tries again.'], rec: 'Provide what it needs, or stop the work if it is not worth it.'}),
@@ -32,7 +32,7 @@ const T = {
     approval_pending: () => ({q: 'An agent asks for your approval before an action.', rec: 'Approve or reject it in the Inbox.'}),
     plan: {
       milestone: (m: string) => ({q: `Milestone reached. Try this: ${m}`, resume: ['Continue the plan', 'The next items start.'], revise: ['Ask for changes', 'The planner revises the plan with your note.'], rec: 'Try it first; continue if it works as you expect.'}),
-      paused: (p: string) => ({q: p, resume: ['Resume the plan', 'The next selected items start when their turn comes.']}),
+      paused: {q: 'The plan is paused. Why, and what to decide, is in the briefing below.', resume: ['Resume the plan', 'The next selected items start when their turn comes.']},
       acceptance: {q: 'Every selected item is completed. Accept the plan?', accept: ['Accept the plan', 'The plan is completed.'], rec: 'Accept once you have tried the results.'},
       stop: ['Stop the plan', 'No further items start.'],
     },
@@ -43,7 +43,7 @@ const T = {
     sendBack: ['附说明退回', '再做一轮：制作者按你的说明修改。'],
     answer: ['回答', '代理根据你的回答继续。'],
     approve_plan: (t: string) => ({q: `批准制作者为"${t}"做的计划吗？`, accept: ['批准计划', '制作者按这个计划开始工作。'], back: ['附说明退回', '制作者修改计划。'], rec: '计划覆盖了任务说明和验收标准就批准。'}),
-    ready: (t: string, unmet: number) => ({q: `验收"${t}"吗？`, rec: unmet ? `有 ${unmet} 条验收标准未达到或未检查，验收前请先看一下。` : '可以验收：评审认为每条验收标准都已达到。'}),
+    ready: (t: string, unmet: number, reviews: boolean) => ({q: `验收"${t}"吗？`, rec: reviews ? '先看评审意见：如果发现的问题不需要再处理就验收，否则附说明退回。' : unmet ? `有 ${unmet} 条验收标准未达到或未检查，验收前请先看一下。` : '可以验收：评审认为每条验收标准都已达到。'}),
     repeated_finding: (t: string) => ({q: `评审在"${t}"上连续两轮提出了同一个问题，接下来怎么办？`, answer: ['给出指导', '制作者按你的指导继续。'], rec: '告诉制作者如何解决这个问题；如果这个问题不重要，也可以直接验收。'}),
     question: (t: string) => ({q: `负责"${t}"的代理向你提了一个问题。`}),
     blocked: (t: string) => ({q: `负责"${t}"的代理无法继续。`, answer: ['提供所需后回答', '代理再试一次。'], rec: '提供它需要的东西；如果不值得，就停止这项工作。'}),
@@ -54,7 +54,7 @@ const T = {
     approval_pending: () => ({q: '一个代理在执行操作前请求你的批准。', rec: '请在收件箱中批准或拒绝。'}),
     plan: {
       milestone: (m: string) => ({q: `到达里程碑。请试用：${m}`, resume: ['继续计划', '接下来的项目开始。'], revise: ['要求修改', '规划者按你的说明修改计划。'], rec: '先试用；符合预期就继续。'}),
-      paused: (p: string) => ({q: p, resume: ['恢复计划', '轮到时，已选的项目会开始。']}),
+      paused: {q: '计划已暂停。原因和需要你决定的事见下面的简报。', resume: ['恢复计划', '轮到时，已选的项目会开始。']},
       acceptance: {q: '所有已选项目都已完成。验收整个计划吗？', accept: ['验收计划', '计划完成。'], rec: '试用过结果后再验收。'},
       stop: ['停止计划', '不再开始任何项目。'],
     },
@@ -69,12 +69,12 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang], stop = opt('stop', t.stop), accept = opt('accept', t.accept(f.finishInstruction));
   switch (f.pending.kind) {
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec}; }
-    case 'ready': { const c = t.ready(f.title, f.unmet); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec}; }
+    case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec}; }
     case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec}; }
     case 'question': { const c = t.question(f.title); return {question: c.q, options: [opt('answer', t.answer), stop], recommendation: null}; }
     case 'blocked': { const c = t.blocked(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec}; }
     case 'limit': { const c = t.limit(f.title); return {question: c.q, options: [opt('extend', c.extend), accept, stop], recommendation: c.rec}; }
-    case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), stop], recommendation: c.rec}; }
+    case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec}; }
     case 'review_proposal': { const c = t.review_proposal(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec}; }
     case 'approve_split': { const c = t.approve_split(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec}; }
     case 'approval_pending': { const c = t.approval_pending(); return {question: c.q, options: [], recommendation: c.rec}; }
@@ -89,7 +89,7 @@ export function planCard(f: PlanFacts, language: string): Card | null {
     const c = t.milestone(f.milestone);
     return {question: c.q, options: [opt('resume', c.resume), ...f.planner ? [opt('revise', c.revise)] : [], stop], recommendation: c.rec};
   }
-  if (f.state === 'paused') { const c = t.paused(f.pending ?? ''); return {question: c.q, options: [opt('resume', c.resume), stop], recommendation: null}; }
+  if (f.state === 'paused') return {question: t.paused.q, options: [opt('resume', t.paused.resume), stop], recommendation: null};
   if (f.waitingFor === 'acceptance') return {question: t.acceptance.q, options: [opt('accept', t.acceptance.accept)], recommendation: t.acceptance.rec};
   return null;
 }

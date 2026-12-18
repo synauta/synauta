@@ -376,8 +376,8 @@ export const workPlanItems = pgTable('work_plan_items', {
   origin: text('origin').default('owner').notNull(), edited: boolean('edited').default(false).notNull(), waived: boolean('waived').default(false).notNull(),
   // The proposal's name for the item, so a revision can replace it; and the items an approved split replaced it with.
   key: text('key'), replacedBy: jsonb('replaced_by').default([]).notNull(),
-  // P10: what the owner can try once the item is accepted; the plan pauses there.
-  milestone: text('milestone'),
+  // P10: what the owner can try once the item is accepted; the plan pauses there. Set when the owner was shown it.
+  milestone: text('milestone'), milestoneAt: timestamp('milestone_at', {withTimezone: true}),
 }, t => [index('work_plan_items_plan').on(t.planId, t.position), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split')`)]);
 export const workEvents = pgTable('work_events', {
   id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),

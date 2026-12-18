@@ -155,6 +155,12 @@ change it on the plan at any time.
   - a finding the reviewer repeats goes back to the maker; you are asked when the
     item runs out of rounds.
 
+  A reviewer's approval accepts an item only when every acceptance criterion is
+  met; otherwise you decide. A finish that runs this way is told the owner did
+  not accept the work: a finish that would publish, deploy to production, merge
+  into a protected branch, delete data, spend beyond the plan or message other
+  people stops and asks you instead.
+
   The room says each step taken this way. You still decide what only you can:
   questions and blockers from the agents, limits, failed turns, approvals of
   actions, a split, the planner's proposal, and changes the reviewers asked for
@@ -168,7 +174,9 @@ Changing the setting does not take back what already waits for you.
 accepted: a test environment, a document, a sample. The planner proposes
 milestones too. When a milestone item is accepted, the plan pauses for you;
 items already running go on. Continue the plan, ask the planner for changes, or
-stop it.
+stop it. A milestone reached while the plan is paused is shown when you
+continue. Setting a milestone counts as your change, so a revision keeps the
+item.
 
 **Decision cards.** Whenever an item or a plan waits for you, it shows a
 decision card above the briefing: what to decide, the options and what each

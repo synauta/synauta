@@ -118,7 +118,7 @@ export const ProposedItem = z.strictObject({
   planFirst: z.boolean().default(false),
   finishInstruction: z.string().trim().max(2000).nullable().default(null),
   /** A milestone: what the owner can try once this item is accepted; the plan pauses there for the owner (P10). */
-  milestone: z.string().trim().max(1000).nullable().default(null),
+  milestone: z.string().trim().max(1000).nullable().optional(),
   /** Keys of other proposed items, or ids of the plan's existing items, that must be accepted first. */
   dependsOn: z.array(z.string().trim().min(1).max(64)).max(40).default([]),
   /** Whether the item may run beside others instead of waiting its turn in order. */

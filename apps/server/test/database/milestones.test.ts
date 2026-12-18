@@ -123,3 +123,54 @@ it('keeps a milestone a planner proposes, and leaves work items outside plans as
   await turn((await claim(b.executionTarget))!, approve);
   expect((await work(solo.id)).state).toBe('ready_for_you');
 });
+
+it('tells the maker its finish was not the owner\'s acceptance, and leaves unchecked criteria to the owner', async () => {
+  const {room, a, b, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [
+    spec(organiser.id, checker.id, 'Book the park', {finishInstruction: 'Publish the booking on the city website.'}), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  await turn((await claim(a.executionTarget))!, ready);
+  await turn((await claim(b.executionTarget))!, approve);
+  const w = (await claim(a.executionTarget))!;
+  expect(w.task?.work).toMatchObject({stage: 'finish'});
+  expect(w.task?.work?.carry).toContain('not by the owner');
+  expect(w.task?.work?.carry).toContain('"blocked"');
+  await turn(w, {type: 'ready_for_review', summary: 'Posted.', checks: '', outputs: [], briefing} as never);
+  // The next item: approved with a criterion not checked goes to the owner.
+  await turn((await claim(a.executionTarget))!, ready);
+  await turn((await claim(b.executionTarget))!, {...(approve as object), criteria: [{criterion: 1, status: 'not_checked', reason: 'No list yet.'}]} as never);
+  const view = await store.work.plans.get(plan.id);
+  expect((await work(view.items[1]!.workItemId!)).state).toBe('ready_for_you');
+});
+
+it('shows a second milestone reached while paused once the owner continues, and continuing waives nothing', async () => {
+  const {room, a, b, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [
+    spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Print posters'), spec(organiser.id, checker.id, 'Recruit volunteers'), spec(organiser.id, checker.id, 'Thank the volunteers')]});
+  const [park, posters, volunteers, thanks] = plan.items;
+  await store.work.plans.updateItem(plan.id, park!.id, {milestone: 'Read the booking.', independent: true});
+  await store.work.plans.updateItem(plan.id, posters!.id, {milestone: 'Look at the posters.', independent: true});
+  await store.work.plans.updateItem(plan.id, volunteers!.id, {independent: true});
+  await store.work.plans.updateItem(plan.id, thanks!.id, {dependsOn: [volunteers!.id], independent: true});
+  expect((await store.work.plans.get(plan.id)).items[0]!.edited).toBe(true);
+  let view = await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  // All three independent items run at once; the volunteers item is stopped, the two milestones are accepted.
+  await store.work.decide(view.items[2]!.workItemId!, 'stop', '');
+  // Claim whatever turn is next in the room, until both milestones are reviewed.
+  for (let n = 0; n < 8; n++) {
+    const w = await claim(a.executionTarget) ?? await claim(b.executionTarget);
+    if (!w) break;
+    await turn(w, w.task?.work?.stage === 'review' ? approve : ready);
+  }
+  view = await store.work.plans.get(plan.id);
+  expect(view.state).toBe('paused');
+  const first = view.decision!.question;
+  view = await store.work.plans.control(plan.id, 'resume');
+  expect(view.state).toBe('paused');
+  expect(view.decision!.question).not.toBe(first);
+  expect([first, view.decision!.question].sort()).toEqual(['Milestone reached. Try this: Look at the posters.', 'Milestone reached. Try this: Read the booking.']);
+  view = await store.work.plans.control(plan.id, 'resume');
+  // The thanks still wait for the stopped volunteers: continuing a milestone does not let them go on without it.
+  expect(view.items[3]!.status).toBe('blocked');
+  expect(view.items[3]!.waived).toBe(false);
+});

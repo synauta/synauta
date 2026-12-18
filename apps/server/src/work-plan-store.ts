@@ -245,7 +245,8 @@ export class WorkPlanStore {
       // A milestone can be set until the item ends: it applies when the item is accepted (P10).
       if (change.milestone !== undefined) {
         if (item.work_item_id && !OPEN.includes(String((await c.query<Row>('SELECT state FROM work_items WHERE id=$1', [item.work_item_id])).rows[0]?.state))) throw new DomainError('work_plan_item_ended', 409);
-        await c.query('UPDATE work_plan_items SET milestone=$2 WHERE id=$1', [item.id, change.milestone || null]);
+        // The owner's milestone: a revision by the planner keeps the item.
+        await c.query('UPDATE work_plan_items SET milestone=$2,edited=true WHERE id=$1', [item.id, change.milestone || null]);
         if (Object.keys(change).every(k => k === 'milestone' || change[k as keyof typeof change] === undefined)) return;
       }
       if (item.work_item_id) throw new DomainError('work_plan_item_started', 409);
@@ -322,10 +323,14 @@ export class WorkPlanStore {
         await this.pause(c, plan, 'Paused by the owner. Resume to start the next selected items when their turn comes.', {reason: 'plan_paused'});
       } else {
         if (plan.state !== 'paused') throw new DomainError('work_plan_not_paused', 409);
-        // Items that ended without being accepted no longer hold their dependants.
-        const waived = (await c.query<Row>(`UPDATE work_plan_items pi SET waived=true FROM work_items w WHERE w.id=pi.work_item_id AND pi.plan_id=$1 AND NOT pi.waived AND w.state IN ('stopped','failed') RETURNING pi.id`, [plan.id])).rowCount ?? 0;
+        // Items that ended without being accepted no longer hold their dependants; continuing after a milestone
+        // only continues: what ended meanwhile is decided when the plan pauses for it.
+        const milestone = (plan.briefing as {reason?: string} | null)?.reason === 'plan_milestone';
+        const waived = milestone ? 0 : (await c.query<Row>(`UPDATE work_plan_items pi SET waived=true FROM work_items w WHERE w.id=pi.work_item_id AND pi.plan_id=$1 AND NOT pi.waived AND w.state IN ('stopped','failed') RETURNING pi.id`, [plan.id])).rowCount ?? 0;
         await this.set(c, plan, 'running');
-        await this.say(c, plan, `resumed by the owner.${waived ? ` Items that waited for work that ended without being accepted now go on without it.` : ''}`);
+        await this.say(c, plan, `${milestone ? 'continued by the owner after the milestone.' : 'resumed by the owner.'}${waived ? ` Items that waited for work that ended without being accepted now go on without it.` : ''}`);
+        // A milestone reached while the plan was paused is shown now.
+        if (await this.milestone(c, plan)) return;
         await this.advance(c, room, plan);
       }
     });
@@ -396,17 +401,28 @@ export class WorkPlanStore {
     if (plan.state !== 'running') return;
     const items = await this.items(c, plan.id);
     // A milestone: the plan pauses for the owner to try the result (P10). Running items go on.
-    if (item.state === 'accepted' && link.milestone) {
-      const next = items.filter(i => i.selected && !i.work_item_id).slice(0, 3).map(i => String((i.spec as {title: string}).title));
-      await this.pause(c, plan, String(link.milestone), {reason: 'plan_milestone', item: String(item.title), tryout: String(link.milestone), next});
-      return;
-    }
+    if (await this.milestone(c, plan)) return;
     if (item.state !== 'accepted' && !link.waived) {
       const {blocked} = this.scheduleOf(items);
       const held = items.filter(i => blocked.has(String(i.id)) && i.selected).length;
       await this.say(c, plan, `"${item.title}" ended as ${item.state}.${held ? ` ${held} item${held === 1 ? ' that depends' : 's that depend'} on it wait${held === 1 ? 's' : ''}; other items go on.` : ''}`);
     }
     await this.advance(c, await this.store.room(c, String(plan.room_id)), plan);
+  }
+
+  /**
+   * Pauses a running plan at the first accepted milestone the owner has not been shown, and marks it shown
+   * (P10). Running items go on. Returns whether it paused.
+   */
+  private async milestone(c: PoolClient, plan: Row) {
+    if (plan.state !== 'running') return false;
+    const items = await this.items(c, plan.id);
+    const reached = items.find(i => i.milestone && !i.milestone_at && i.item_state === 'accepted');
+    if (!reached) return false;
+    await c.query('UPDATE work_plan_items SET milestone_at=now() WHERE id=$1', [reached.id]);
+    const next = items.filter(i => i.selected && !i.work_item_id).slice(0, 3).map(i => String((i.spec as {title: string}).title));
+    await this.pause(c, plan, String(reached.milestone), {reason: 'plan_milestone', item: String(reached.item_title), tryout: String(reached.milestone), next});
+    return true;
   }
 
   // P1 planning and splitting.

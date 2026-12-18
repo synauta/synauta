@@ -1,5 +1,5 @@
 {
-  "id": "2d5e2561-aa66-4bc9-83d1-2838673dccf8",
+  "id": "2343110a-5308-4332-8d67-c44aa6cf5a03",
   "prevId": "6bf6c25e-dfc9-4919-8b4e-862d4e8ec943",
   "version": "7",
   "dialect": "postgresql",
@@ -6553,6 +6553,12 @@
         "milestone": {
           "name": "milestone",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "milestone_at": {
+          "name": "milestone_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         }
