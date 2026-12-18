@@ -606,3 +606,33 @@ it('leaves out a revised item that would wait for itself after its prerequisite 
   await complete(w);
   expect(await titles(plan.id)).not.toContain('Book the park again');
 });
+
+it('brings an old item\'s prerequisites along when a revised item needs it', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'), items: [item('posters', 'Print posters'), item('volunteers', 'Recruit volunteers'), item('park', 'Book the park')]} as never);
+  const [, volunteers, park] = (await store.work.plans.get(plan.id)).items;
+  await store.work.plans.updateItem(plan.id, park!.id, {spec: {...park!.spec, title: 'Book the park for 12 April'}});
+  await store.work.plans.updateItem(plan.id, volunteers!.id, {independent: true, dependsOn: [park!.id]});
+  await store.work.plans.revise(plan.id, 'Posters name the volunteers.');
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Posters last.'), items: [item('posters', 'Print posters with the volunteers', {dependsOn: [volunteers!.id]})]} as never);
+  expect(await titles(plan.id)).toEqual(['Book the park for 12 April', 'Recruit volunteers', 'Print posters with the volunteers']);
+  const view = await store.work.plans.get(plan.id);
+  await expect(store.work.plans.start(plan.id, view.items.map(i => i.id))).resolves.toBeTruthy();
+});
+
+it('places a revised item that waits for one part of a split after the whole split', async () => {
+  const {room, a, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Two steps.'), items: [item('posters', 'Print posters'), item('day', 'Organise the day')]} as never);
+  const [, day] = (await store.work.plans.get(plan.id)).items;
+  const parts = [];
+  for (const [n, t] of ['Book the park', 'Recruit volunteers'].entries()) parts.push((await pool.query<{id: string}>("INSERT INTO work_plan_items(plan_id,position,spec,origin) VALUES ($1,$2,$3,'split') RETURNING id", [plan.id, 3 + n, JSON.stringify(spec(organiser.id, checker.id, t))])).rows[0]!.id);
+  await pool.query('UPDATE work_plan_items SET selected=true,waived=true,replaced_by=$2 WHERE id=$1', [day!.id, JSON.stringify(parts)]);
+  await pool.query('UPDATE work_plan_items SET selected=true WHERE id=ANY($1::uuid[])', [parts]);
+  await store.work.plans.revise(plan.id, 'Posters after the park is booked.');
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Posters after the park.'), items: [item('posters', 'Print posters for the park', {dependsOn: [parts[0]!]})]} as never);
+  expect(await titles(plan.id)).toEqual(['Organise the day', 'Book the park', 'Recruit volunteers', 'Print posters for the park']);
+  const view = await store.work.plans.get(plan.id);
+  await expect(store.work.plans.start(plan.id, [view.items[3]!.id])).resolves.toBeTruthy();
+});

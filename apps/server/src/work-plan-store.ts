@@ -429,15 +429,27 @@ export class WorkPlanStore {
       seen.add(id);
       return [id, ...i.replacedBy.flatMap(r => expand(r, seen))];
     };
-    const needs = new Map(order.map(i => [i.id, [...new Set(i.dependsOn.flatMap(d => expand(d)))].filter(d => d !== i.id && (isNew(d) || isNew(i.id)))]));
+    // Waiting for one part of a split means coming after the whole split: its parts run one after another.
+    const partOf = new Map(order.flatMap(i => (i.replacedBy ?? []).map(r => [r, i.id] as const)));
+    const whole = (id: string): string => partOf.has(id) ? whole(partOf.get(id)!) : id;
+    const waits = (i: ScheduleItem) => [...new Set(i.dependsOn.flatMap(d => [...expand(d), ...expand(whole(d))]))].filter(d => d !== i.id && byId.has(d));
     const after = new Map(olds.slice(1).map((i, n) => [i.id, olds[n]!.id]));
-    const rank = new Map(order.map((i, n) => [i.id, n]));
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const i of order) for (const d of [...needs.get(i.id)!, ...after.has(i.id) ? [after.get(i.id)!] : []])
-        if (rank.get(i.id)! < rank.get(d)!) { rank.set(d, rank.get(i.id)!); changed = true; }
+    const at = new Map(order.map((i, n) => [i.id, n])), rank = new Map(at);
+    // An old item moves only to come before a new item that needs it, and then what it waits for moves with it.
+    const pulled = () => new Set(olds.filter(i => rank.get(i.id)! < at.get(i.id)!).map(i => i.id));
+    let needs = new Map<string, string[]>();
+    for (let moved = new Set<string>(), again = true; again;) {
+      needs = new Map(order.map(i => [i.id, waits(i).filter(d => isNew(d) || isNew(i.id) || moved.has(i.id))]));
+      for (let changed = true; changed;) {
+        changed = false;
+        for (const i of order) for (const d of [...needs.get(i.id)!, ...after.has(i.id) ? [after.get(i.id)!] : []])
+          if (rank.get(i.id)! < rank.get(d)!) { rank.set(d, rank.get(i.id)!); changed = true; }
+      }
+      const now = pulled();
+      again = now.size > moved.size;
+      moved = now;
     }
-    const at = new Map(order.map((i, n) => [i.id, n])), done = new Set<string>(), sorted: ScheduleItem[] = [];
+    const done = new Set<string>(), sorted: ScheduleItem[] = [];
     const ready = (i: ScheduleItem) => needs.get(i.id)!.every(d => done.has(d));
     const first = (list: ScheduleItem[]) => list.sort((x, y) => rank.get(x.id)! - rank.get(y.id)! || at.get(x.id)! - at.get(y.id)!)[0];
     while (sorted.length < order.length) {
