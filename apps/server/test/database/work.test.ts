@@ -188,6 +188,19 @@ it('does not finish twice when the owner accepts after a finish turn stopped', a
   expect(await claim(a.executionTarget)).toBeNull();
 });
 
+it('finishes again on accept when no agent ever claimed the finish turn', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {finishInstruction: 'Email the plan to the group.'}));
+  await turn((await claim(a.executionTarget))!, ready); await turn((await claim(b.executionTarget))!, approve);
+  await store.work.decide(item.id, 'accept', '');
+  // The finish turn expires before the maker claims it, and the item waits for the owner.
+  await pool.query("UPDATE tasks SET state='missed',active=false WHERE id=(SELECT task_id FROM work_turns WHERE work_item_id=$1 AND stage='finish')", [item.id]);
+  await pool.query("UPDATE work_turns SET state='failed',finished_at=now() WHERE work_item_id=$1 AND state='open'", [item.id]);
+  await pool.query(`UPDATE work_items SET state='waiting_for_you',pending='{"kind":"turn_failed","detail":"Expired."}' WHERE id=$1`, [item.id]);
+  await store.work.decide(item.id, 'accept', '');
+  expect((await claim(a.executionTarget))?.task?.title).toContain('finish');
+});
+
 it('stops the running turn, and no later result moves a stopped item', async () => {
   const {room, a, b, maker, reviewer} = await setup();
   const item = await store.work.create(room.id, brief(maker.id, reviewer.id));

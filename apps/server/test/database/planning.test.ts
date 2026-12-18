@@ -368,3 +368,35 @@ it('refuses a split whose maker lost its connection while it waited', async () =
   await expect(store.work.decide(id, 'accept', '')).rejects.toMatchObject({code: 'split_out_of_date'});
   expect((await store.work.get(id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'approve_split'}});
 });
+
+it('places a chain of new items before the item that needs them', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Two steps.'), items: [item('day', 'Hold the day'), item('tools', 'Borrow tools')]} as never);
+  let view = await store.work.plans.get(plan.id);
+  await store.work.plans.updateItem(plan.id, view.items[1]!.id, {spec: {...view.items[1]!.spec, title: 'Borrow 20 rakes'}});
+  await store.work.plans.revise(plan.id, 'Add what the day needs first.');
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Permit, park, then the day.'),
+    items: [item('permit', 'Get a permit'), item('park', 'Book the park', {dependsOn: ['permit']}), item('day', 'Hold the day on 12 April', {dependsOn: ['park']})]} as never);
+  view = await store.work.plans.get(plan.id);
+  expect(view.items.map(i => i.spec.title)).toEqual(['Get a permit', 'Book the park', 'Hold the day on 12 April', 'Borrow 20 rakes']);
+  view = await store.work.plans.start(plan.id, view.items.map(i => i.id));
+  expect(view.items.map(i => i.status)).toEqual(['queued', 'selected', 'selected', 'selected']);
+});
+
+it('leaves out an item whose prerequisite is left out of a proposal', async () => {
+  const {room, a, b, organiser} = await setup();
+  // A third agent reviews the park, so only the permit loses a role.
+  const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
+  await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
+  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const w = (await claim(a.executionTarget))!;
+  await submit(w, {type: 'proposal', summary: '', briefing: briefing('Two steps.'),
+    items: [item('permit', 'Get a permit', {reviewers: ['@organiser'], maker: 'checker'}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']})]} as never);
+  // The checker's connection is revoked before the turn completes: the permit is left out, and so is the park.
+  await pool.query("UPDATE runners SET status='revoked' WHERE id=$1", [b.executionTarget.slice(7)]);
+  await complete(w);
+  const view = await store.work.plans.get(plan.id);
+  expect(view.items).toEqual([]);
+});

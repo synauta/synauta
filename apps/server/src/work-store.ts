@@ -531,8 +531,11 @@ export class WorkStore {
   /** The owner accepts the work. Every way of accepting runs the finish instruction, so accepted work is delivered work. */
   private async accept(c: PoolClient, room: Row, item: Row, carry: string) {
     await this.acceptCriteria(c, item);
-    // A finish turn already ran or began (it may have delivered before failing): accepting does not finish again.
-    if (item.finish_instruction && item.maker_id && item.stage !== 'finish') await this.start(c, room, item, {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry});
+    // A finish turn that an agent began may have delivered before it stopped: accepting does not finish again.
+    // One that no agent ever claimed is started again, so accepted work is still delivered.
+    const began = item.stage === 'finish' && Boolean((await c.query(`SELECT 1 FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN runs r ON r.chain_id=a.chain_id
+      WHERE w.work_item_id=$1 AND w.stage='finish' AND r.runner_id IS NOT NULL LIMIT 1`, [item.id])).rowCount);
+    if (item.finish_instruction && item.maker_id && !began) await this.start(c, room, item, {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry});
     else await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
   }
   private async stop(c: PoolClient, room: Row, item: Row, note: string) {

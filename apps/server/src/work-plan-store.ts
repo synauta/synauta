@@ -417,9 +417,13 @@ export class WorkPlanStore {
       if (!replacement || placed.has(replacement.id)) return [];
       placed.add(replacement.id); return [replacement];
     });
-    for (const a of added.filter(a => !placed.has(a.id))) {
-      const at = order.findIndex(i => i.dependsOn.includes(a.id));
-      order.splice(at < 0 ? order.length : at, 0, a);
+    // Dependants first, so each new item lands before every item that waits for it.
+    const left = added.filter(a => !placed.has(a.id));
+    while (left.length) {
+      const n = Math.max(0, left.findIndex(a => !left.some(b => b.dependsOn.includes(a.id))));
+      const [a] = left.splice(n, 1);
+      const at = order.findIndex(i => i.dependsOn.includes(a!.id));
+      order.splice(at < 0 ? order.length : at, 0, a!);
     }
     return order;
   }
@@ -459,6 +463,12 @@ export class WorkPlanStore {
       const spec = (!item.maker || makerId) && reviewerIds.every(Boolean) ? WorkItemCreate.safeParse({title: item.title, brief: item.brief, acceptance: item.acceptance,
         playbook: item.maker ? 'make_and_review' : 'review', ...makerId ? {makerId} : {}, reviewerIds, planFirst: item.planFirst, finishInstruction: item.finishInstruction}) : null;
       if (spec?.success) out.push({item, spec: spec.data}); else skipped.push(item.title);
+    }
+    // An item that depends on one left out is left out too: it must not run without its prerequisite.
+    for (let changed = true; changed;) {
+      changed = false;
+      const gone = new Set(items.filter(i => !out.some(o => o.item === i)).map(i => i.key));
+      for (const [n, o] of [...out.entries()].reverse()) if (o.item.dependsOn.some(d => gone.has(d))) { out.splice(n, 1); skipped.push(o.item.title); changed = true; }
     }
     return {out, skipped};
   }
