@@ -6,8 +6,8 @@ const GUIDE: Record<WorkTurnContextInput['stage'], string> = {
   plan: 'Propose a plan for the brief. Do not start the work yet.',
   make: 'Do the work with your own tools and permissions. When it is ready for review, submit "ready_for_review" with a summary, what you checked, and every output in "outputs": a link, a file you shared with synauta_room.publish_artifact ("attachment"), or for software a commit or pull request.',
   review: 'Review the work against the brief and its acceptance criteria with your own tools and access. Submit "verdict": "approve", or "changes_requested" with findings (severity, location, description). Mark a finding "repeated" when you raised it in the previous round.',
-  finish: 'The owner accepted the work. Carry out the finish instruction, then submit "ready_for_review" summarizing what you did.',
-  planning: 'You are the planner of a work plan. Read the goal (the brief below) and any plan document in the room, and propose the work items that reach it. Do not do the work yourself. Submit "proposal" with the items in order.',
+  finish: 'The work was accepted. Carry out the finish instruction, then submit "ready_for_review" summarizing what you did.',
+  planning: 'You are the planner of a work plan. Read the goal (the brief below) and any plan document in the room, and propose the work items that reach it. Do not do the work yourself. Submit "proposal" with the items in order. Mark as a milestone the few items after which the owner can try something real, saying what to try.',
 };
 
 /** Output kinds and criteria need the `criteria-status` feature: the server's result schema knows them only then (P2). */

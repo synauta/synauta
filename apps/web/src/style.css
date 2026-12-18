@@ -230,3 +230,11 @@
 .technical-detail{margin:4px 0}
 .technical-detail summary{cursor:pointer;color:#5b6670;font-size:.9em}
 .work-gate.done{border-color:#d3e1e3;background:#f7fbfb}
+.decision-card{display:grid;gap:6px}
+.decision-question,.decision-recommendation{margin:0}
+.decision-recommendation{color:#4b5d61}
+.decision-options{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:6px}
+.decision-options li{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.decision-options button{min-width:150px}
+.plan-measures{margin:4px 0}
+.plan-milestone{display:flex;gap:8px;align-items:end;flex-wrap:wrap}.plan-milestone label{flex:1;min-width:220px}

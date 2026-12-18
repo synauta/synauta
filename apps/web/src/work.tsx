@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Room, RoomParticipant, TurnResultInput, WorkItem, WorkItemInput, WorkPlan, WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
+import { DecisionCardView } from './decision-card.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; createdAt: string};
 type Detail = {item: WorkItem; turns: WorkTurn[]; events: WorkEvent[]};
@@ -199,6 +200,23 @@ export function planTotals(plan: WorkPlan) {
   return `${plan.totals.turns} turn${plan.totals.turns === 1 ? '' : 's'}, ${minutes(plan.totals.seconds)}${plan.totals.costUsd ? `, $${plan.totals.costUsd.toFixed(2)}` : ''}`;
 }
 
+/** What the plan asked of the owner (P10). */
+export function planMeasures(plan: WorkPlan) {
+  const m = plan.measures;
+  return `Asked you ${m.decisions} decision${m.decisions === 1 ? '' : 's'} · waited ${minutes(m.waitedSeconds)} for you · agents worked ${minutes(m.workedSeconds)}`;
+}
+function AutonomyField({value, change, disabled = false}: {value: WorkPlan['autonomy']; change: (v: WorkPlan['autonomy']) => void; disabled?: boolean}) {
+  return <label>Ask me<select value={value} disabled={disabled} onChange={e => change(e.target.value as WorkPlan['autonomy'])}>
+    <option value="milestones">At milestones: approved reviews accept items; I decide at milestones and on what only I can decide</option>
+    <option value="every_step">At every step: plans, approved reviews and repeated findings come to me</option></select></label>;
+}
+function MilestoneField({item, busy, save}: {item: WorkPlan['items'][number]; busy: boolean; save: (milestone: string | null) => Promise<void>}) {
+  const [value, setValue] = useState(item.milestone ?? '');
+  return <form className="plan-milestone" onSubmit={e => { e.preventDefault(); void save(value.trim() || null); }}>
+    <label>Milestone: what you can try once this item is accepted (the plan pauses there)<input value={value} maxLength={1000} onChange={e => setValue(e.target.value)} placeholder="Not a milestone"/></label>
+    <button disabled={busy || value.trim() === (item.milestone ?? '')}>Save milestone</button></form>;
+}
+
 /** A room's work plans: proposed items the owner selects; selected items run one after another. */
 function RoomPlans({room, participants, openItem}: {room: Room; participants: RoomParticipant[]; openItem: (id: string) => void}) {
   const [plans, setPlans] = useState<WorkPlan[] | null>(null);
@@ -220,14 +238,16 @@ function RoomPlans({room, participants, openItem}: {room: Room; participants: Ro
 
 function NewPlan({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
   const [title, setTitle] = useState(''), [goal, setGoal] = useState(''), [planner, setPlanner] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [autonomy, setAutonomy] = useState<WorkPlan['autonomy']>('milestones');
   const agents = participants.filter(p => p.enabled);
-  return <form className="settings-form work-form" onSubmit={e => { e.preventDefault(); setBusy(true); setError(''); void api<WorkPlan>(`/v1/rooms/${room.id}/plans`, 'POST', {title, goal, ...planner ? {planner: {participantId: planner}} : {}}).then(p => created(p.id), x => setError(errorText(x))).finally(() => setBusy(false)); }}>
+  return <form className="settings-form work-form" onSubmit={e => { e.preventDefault(); setBusy(true); setError(''); void api<WorkPlan>(`/v1/rooms/${room.id}/plans`, 'POST', {title, goal, autonomy, ...planner ? {planner: {participantId: planner}} : {}}).then(p => created(p.id), x => setError(errorText(x))).finally(() => setBusy(false)); }}>
     <label>Title<input value={title} onChange={e => setTitle(e.target.value)} maxLength={200} required placeholder="What this plan achieves"/></label>
     <label>Goal or plan document<textarea value={goal} onChange={e => setGoal(e.target.value)} maxLength={20000} rows={8} required={Boolean(planner)} placeholder="The goal in your words, or paste the plan document"/></label>
     <label>Load a plan document from a text file<input type="file" accept=".md,.txt,text/plain,text/markdown" onChange={e => { const file = e.target.files?.[0]; if (file) void file.text().then(text => setGoal(text.slice(0, 20000))); }}/></label>
     <label>Planner<select value={planner} onChange={e => setPlanner(e.target.value)}>
       <option value="">No planner: I add the items myself</option>
       {agents.map(p => <option key={p.id} value={p.id}>{p.displayName} (@{p.handle})</option>)}</select></label>
+    <AutonomyField value={autonomy} change={setAutonomy}/>
     <p className="muted">{planner ? 'The planner reads the goal and proposes the work items, with a briefing for you. You then edit, select and start them, or ask for a revision. Planning is a turn with the same limits as other work.' : 'Add work items to the plan next.'} Nothing starts until you select items and start them.</p>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="form-actions"><button type="button" onClick={cancel}>Cancel</button><button className="primary" disabled={busy}>Create plan</button></div>
@@ -258,8 +278,15 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
     <div className="work-detail-head"><button className="text-button" onClick={back}>← Plans</button></div>
     <h2>{plan.title}</h2>
     <p className="muted"><OutcomeBadge outcome={plan.outcome}/> {PLAN_STATE[plan.state]} · {plan.items.filter(i => i.outcome === 'completed' && !i.replacedBy.length).length} of {plan.items.filter(i => i.selected && !i.replacedBy.length).length} selected items completed · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
+    <p className="muted plan-measures">{planMeasures(plan)}</p>
+    {editable && <AutonomyField value={plan.autonomy} disabled={busy} change={autonomy => void act(() => api(`/v1/plans/${id}`, 'PATCH', {autonomy}))}/>}
     {plan.goal && <details className="work-brief"><summary>Goal</summary><p className="pre">{plan.goal}</p></details>}
     {(plan.pending || plan.briefing) && <div className="work-gate"><strong>{plan.state === 'paused' ? 'Waiting for you' : plan.briefing?.reason === 'plan_status' ? 'Where the plan stands' : plan.state === 'draft' && plan.planningItemId ? 'Proposed items' : 'An item is waiting for you'}</strong>
+      {plan.decision && <DecisionCardView card={plan.decision} busy={busy} note={revision} choose={action => {
+        if (action === 'resume' || action === 'accept') void act(() => api(`/v1/plans/${id}/control`, 'POST', {action}));
+        else if (action === 'stop') { if (window.confirm('Stop this plan? No further items start.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop'})); }
+        else if (action === 'revise') void act(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision})).then(() => setRevision(''));
+      }}/>}
       {plan.briefing && <BriefingCard briefing={plan.briefing} name={name}/>}
       {plan.pending && (plan.briefing ? <TechnicalDetail open><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}</div>}
     {error && <p className="error" role="alert">{error}</p>}
@@ -272,8 +299,8 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
       {editable && <button className="primary" disabled={busy || !startable.length} onClick={() => void act(async () => { await api(`/v1/plans/${id}/start`, 'POST', {itemIds: startable.map(i => i.id)}); setChecked(new Set()); })}>Start selected{startable.length ? ` (${startable.length})` : ''}</button>}
       {editable && <button disabled={busy} onClick={() => setEditing('new')}>Add item</button>}
       {plan.state === 'running' && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'pause'}))}>Pause</button>}
-      {plan.state === 'paused' && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'resume'}))}>Resume</button>}
-      {plan.waitingFor === 'acceptance' && <button className="primary" disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'accept'}))}>Accept plan</button>}
+      {plan.state === 'paused' && !plan.decision && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'resume'}))}>Resume</button>}
+      {plan.waitingFor === 'acceptance' && !plan.decision && <button className="primary" disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'accept'}))}>Accept plan</button>}
       {editable && plan.state !== 'draft' && <button className="danger-outline" disabled={busy} onClick={() => { if (window.confirm('Stop this plan? No further items start. An item already running continues until you accept or stop it.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop'})); }}>Stop plan</button>}
     </div>
     <ol className="plan-items">{plan.items.map(i => <li key={i.id} className={`plan-item ${i.status}`}>
@@ -282,13 +309,15 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
         <button className="text-button plan-item-title" onClick={() => setOpen(open === i.id ? null : i.id)}><strong>{i.position}. {i.spec.title}</strong></button>
         <span><OutcomeBadge outcome={i.outcome}/> <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span></span>
       </div>
-      <small className="muted">{i.spec.playbook === 'review' ? 'Review' : `Maker ${name(i.spec.makerId)}`} · Reviewer {i.spec.reviewerIds.map(name).join(', ')}{i.spec.planFirst ? ' · plan first' : ''}{dependencies(plan, i)}{i.independent ? ' · runs independently' : ''}{i.origin === 'planner' ? ' · proposed by the planner' : i.origin === 'split' ? ' · from a split' : ''}{i.waived ? ' · others go on without it' : ''}</small>
+      <small className="muted">{i.spec.playbook === 'review' ? 'Review' : `Maker ${name(i.spec.makerId)}`} · Reviewer {i.spec.reviewerIds.map(name).join(', ')}{i.spec.planFirst ? ' · plan first' : ''}{dependencies(plan, i)}{i.independent ? ' · runs independently' : ''}{i.origin === 'planner' ? ' · proposed by the planner' : i.origin === 'split' ? ' · from a split' : ''}{i.waived ? ' · others go on without it' : ''}{i.milestone ? ' · milestone' : ''}</small>
       {i.blockedBy && <small className="muted plan-item-blocked">Waiting: {i.blockedBy}</small>}
       {open === i.id && <div className="plan-item-body"><p className="pre">{i.spec.brief}</p>
         {i.spec.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{i.spec.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
         {i.spec.finishInstruction && <p><strong>Finish instruction:</strong> {i.spec.finishInstruction}</p>}
         <p className="muted">Limits: {i.spec.limits.rounds ?? WORK_LIMIT_DEFAULTS.rounds} rounds, {i.spec.limits.turns ?? WORK_LIMIT_DEFAULTS.turns} turns, {minutes(i.spec.limits.seconds ?? WORK_LIMIT_DEFAULTS.seconds)}</p>
         {!i.workItemId && editable && <DependencyFields plan={plan} item={i} busy={busy} save={change => act(() => api(`/v1/plans/${id}/items/${i.id}`, 'PATCH', change))}/>}
+        {editable && !['accepted', 'stopped', 'failed'].includes(i.status) ? <MilestoneField item={i} busy={busy} save={milestone => act(() => api(`/v1/plans/${id}/items/${i.id}`, 'PATCH', {milestone}))}/>
+          : i.milestone && <p><strong>Milestone:</strong> {i.milestone}</p>}
         <div className="form-actions">
           {i.workItemId && <button onClick={() => openItem(i.workItemId!)}>Open work item</button>}
           {!i.workItemId && editable && <button disabled={busy} onClick={() => setEditing(i.id)}>Edit</button>}
@@ -396,7 +425,10 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
         <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
       {pending?.kind === 'approval_pending' ? <p className="muted">Answer it in the Inbox; the turn continues afterwards.</p> : <>
         <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>
-        <div className="form-actions">
+        {item.decision ? <DecisionCardView card={item.decision} busy={busy} note={note} choose={action => {
+          if (action === 'extend') setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)});
+          else if (action === 'accept' || action === 'send_back' || action === 'answer' || action === 'stop') void decide(action);
+        }}/> : <div className="form-actions">
           {pending?.kind === 'approve_plan' ? <><button className="primary" disabled={busy} onClick={() => void decide('accept')}>Approve plan</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>
             : pending?.kind === 'approve_split' ? <><button className="primary" disabled={busy} onClick={() => void decide('accept')}>Approve split</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>
             : pending?.kind === 'review_proposal' ? <><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Ask for a revision</button><button className="primary" disabled={busy} onClick={() => void decide('accept')}>End planning</button></>
@@ -404,7 +436,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
             : pending?.kind === 'limit' ? <><button className="primary" disabled={busy} onClick={() => setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)})}>Extend…</button><button disabled={busy} onClick={() => void decide('accept')}>Accept as is</button></>
             : <><button className="primary" disabled={busy} onClick={() => void decide('answer')}>{pending?.kind === 'turn_failed' ? 'Run the turn again' : 'Answer and continue'}</button><button disabled={busy} onClick={() => void decide('accept')}>Accept as is</button></>}
           <button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop</button>
-        </div></>}
+        </div>}</>}
     </div>}
     {!open && item.briefing && <div className="work-gate done"><BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></div>}
     {extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600)})).then(() => setExtend(null)); }}>

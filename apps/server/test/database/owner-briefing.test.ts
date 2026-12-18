@@ -151,7 +151,7 @@ it('briefs a connection the connector reports lost as a connection problem', asy
 it('briefs the owner when a plan pauses, and shows a waiting item\'s briefing in a running plan', async () => {
   const {room, a, b, maker, reviewer} = await setup('en');
   const steps = ['Book the park', 'Recruit volunteers', 'Arrange waste collection'].map(t => cleanUp(maker.id, reviewer.id, {title: t}));
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', items: steps});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', items: steps});
   let view = await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   // Nothing waits for the owner: the plan briefs where it stands (P1).
   expect(view).toMatchObject({state: 'running', briefing: {source: 'system', reason: 'plan_status'}});
