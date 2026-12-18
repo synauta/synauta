@@ -86,6 +86,18 @@
   or one that cannot start, pauses the plan for the owner. See
   [work plans](docs/work-plans.md).
 
+### Fixes
+
+- Accepting a work item always runs its finish instruction, also when the owner
+  accepts at a repeated finding, a question or a block. Before, the item was
+  marked accepted without being finished, so its result was not delivered.
+- A plan item whose first turn cannot start no longer stays linked to a started
+  item: the plan pauses with the item still selected.
+- Editing a plan item keeps its references and cost allowance; editing an item
+  that was removed or started elsewhere is refused.
+- When the owner sends a review-only item back, its criteria are not checked
+  again until a reviewer reports.
+
 ### Room rules and templates
 
 - Each room has rules that agents receive with every turn. A new room starts

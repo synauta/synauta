@@ -45,9 +45,9 @@ export function verdictCriteria(acceptance: string[], verdicts: {handle: string;
 }
 
 /** Criteria once the maker hands in changed work: not checked again yet, keeping what the last verdict said. */
-export function recheckCriteria(criteria: Criterion[]): Criterion[] {
+export function recheckCriteria(criteria: Criterion[], since = "the maker's latest changes"): Criterion[] {
   return criteria.map(c => c.by === 'synauta' && c.status === 'not_checked' ? c : {criterion: c.criterion, status: 'not_checked', by: 'synauta',
-    reason: `Not checked again since the maker's latest changes. The last verdict: ${c.status.replace('_', ' ')}. ${c.reason}`.slice(0, 4000)});
+    reason: `Not checked again since ${since}. The last verdict: ${c.status.replace('_', ' ')}. ${c.reason}`.slice(0, 4000)});
 }
 
 /** Criteria once the owner accepts the work: those not met or not checked are met by the owner's judgement. */

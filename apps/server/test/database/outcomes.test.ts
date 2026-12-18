@@ -222,6 +222,26 @@ it('counts every assigned reviewer: a criterion one found met and the other did 
   expect(view.outputs).toHaveLength(2);
 });
 
+it('marks a review-only item\'s criteria not checked again when the owner sends it back', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const review = WorkItemCreate.parse({title: 'Check the permit', brief: 'Check the street permit for the fair.', acceptance: ['The permit covers the fair day'], playbook: 'review', reviewerIds: [maker.id, reviewer.id]});
+  const item = await store.work.create(room.id, review);
+  await turn(await claim(a.executionTarget), verdict('approve', [{criterion: 1, status: 'met', reason: 'Dates match.'}]));
+  await turn(await claim(b.executionTarget), verdict('approve', [{criterion: 1, status: 'met', reason: 'Stamp present.'}]));
+  expect((await outcomeOf(item.id)).criteria[0]).toMatchObject({status: 'met', by: 'reviewer'});
+  // The permit dates changed: the owner sends it back, and the first reviewer is blocked before any new verdict.
+  await store.work.decide(item.id, 'send_back', 'The permit dates changed.');
+  await turn(await claim(a.executionTarget), {type: 'blocked', reason: 'The new permit is not uploaded.', needed: 'The new permit.'});
+  let view = await outcomeOf(item.id);
+  expect(view.criteria[0]).toMatchObject({status: 'not_checked', by: 'synauta'});
+  expect(view.criteria[0]!.reason).toContain('since the owner sent the work back');
+  // Accepting as is records the owner's judgement over an unchecked criterion.
+  await store.work.decide(item.id, 'accept', '');
+  view = await outcomeOf(item.id);
+  expect(view.criteria[0]).toMatchObject({status: 'met', by: 'owner'});
+  expect(view.criteria[0]!.reason).toContain('Before that: not checked');
+});
+
 it('marks criteria not checked again once the maker hands in changed work', async () => {
   const {room, a, b, maker, reviewer} = await setup();
   const item = await store.work.create(room.id, hall(maker.id, reviewer.id));

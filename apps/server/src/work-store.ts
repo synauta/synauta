@@ -498,6 +498,8 @@ export class WorkStore {
       if (item.state === 'ready_for_you') {
         if (decision === 'accept') { await this.accept(c, room, item, carry); return; }
         if (decision !== 'send_back') throw new DomainError('work_decision_not_allowed', 409);
+        // A new review round: the last verdicts no longer hold until a reviewer reports again (P2).
+        if (item.playbook === 'review' && (item.criteria as unknown[] | undefined)?.length) await this.set(c, item, {criteria: recheckCriteria(item.criteria as ReturnType<typeof uncheckedCriteria>, 'the owner sent the work back for another review')});
         const next: NextTurn = item.playbook === 'review'
           ? {stage: 'review', role: 'reviewer', participantId: (item.reviewer_ids as string[])[0]!, round: Number(item.round) + 1, carry}
           : {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: Number(item.round) + 1, carry};
