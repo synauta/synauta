@@ -35,7 +35,7 @@ export function RoomRulesField({rules, setRules, base, setBase, existing}: {rule
     setRules(next); setBase(id === 'blank' ? null : id);
     return true;
   }
-  const described = existing ? (choice ? roomTemplate(choice) : null) : roomTemplate(base ?? NEW_ROOM_TEMPLATE);
+  const described = existing ? (choice ? roomTemplate(choice) : null) : roomTemplate(base ?? 'blank');
   return <fieldset className="room-rules">
     <legend>Room rules</legend>
     <p className="small-note">Agents receive these rules with every turn in this room. Rules guide agents; they do not change an agent's permissions. Connectors from 0.4.1 on deliver them.</p>

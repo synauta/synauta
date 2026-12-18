@@ -335,7 +335,7 @@ export class WorkPlanStore {
       // A failed start leaves no partial work item behind.
       await c.query('SAVEPOINT work_plan_item');
       let started: Row;
-      try { started = await this.work.createIn(c, room, spec); }
+      try { started = await this.work.createIn(c, room, spec, true); }
       catch (error) {
         if (!(error instanceof DomainError)) throw error;
         await c.query('ROLLBACK TO SAVEPOINT work_plan_item');

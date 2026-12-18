@@ -144,8 +144,11 @@ export class WorkStore {
     if (room.mode !== 'collaborative') throw new DomainError('work_needs_collaborative_room', 409);
     for (const id of [...input.makerId ? [input.makerId] : [], ...input.reviewerIds]) await this.participant(c, String(room.id), id);
   }
-  /** Creates and starts a work item. Caller holds the room lock. */
-  async createIn(c: PoolClient, room: Row, input: WorkItemInput) {
+  /**
+   * Creates and starts a work item. Caller holds the room lock. With strict, a first turn that cannot
+   * start throws instead of leaving the item waiting, so a work plan can roll it back and pause.
+   */
+  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false) {
     const roomId = String(room.id);
     await this.validate(c, room, input);
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
@@ -160,7 +163,7 @@ export class WorkStore {
     const first: NextTurn = input.playbook === 'review'
       ? {stage: 'review', role: 'reviewer', participantId: input.reviewerIds[0]!, round: 1, carry: ''}
       : {stage: input.planFirst ? 'plan' : 'make', role: 'maker', participantId: input.makerId!, round: 1, carry: ''};
-    await this.start(c, room, row, first);
+    await this.start(c, room, row, first, strict);
     return row;
   }
 
@@ -188,7 +191,7 @@ export class WorkStore {
   }
 
   /** Starts a turn, or parks the item when paused or out of allowance. Caller holds the room lock. */
-  private async start(c: PoolClient, room: Row, item: Row, next: NextTurn) {
+  private async start(c: PoolClient, room: Row, item: Row, next: NextTurn, strict = false) {
     if (item.paused) { await this.set(c, item, {state: 'queued', next_turn: next, pending: null}); return; }
     const limits = WorkLimits.parse(item.limits), used = await this.usage(c, item.id);
     const roomLimits = RoomLimits.parse(room.limits);
@@ -207,7 +210,7 @@ export class WorkStore {
     let task: Row;
     try { task = await this.tasks.createTurnTask(c, String(item.room_id), request); }
     catch (error) {
-      if (!(error instanceof DomainError)) throw error;
+      if (!(error instanceof DomainError) || strict) throw error;
       await this.wait(c, item, {kind: 'turn_failed', detail: `The turn could not start: ${error.code}. Reassign the role or reconnect the agent, then answer to retry.`}, next, await this.system(c, item, {reason: 'cannot_start', code: error.code, role: next.role}));
       return;
     }
@@ -493,12 +496,7 @@ export class WorkStore {
       if (note) await this.postNote(c, item, note);
       const carry = note ? `The owner says:\n${note}` : '';
       if (item.state === 'ready_for_you') {
-        if (decision === 'accept') {
-          await this.acceptCriteria(c, item);
-          if (item.finish_instruction && item.maker_id) await this.start(c, room, item, {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry});
-          else await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
-          return;
-        }
+        if (decision === 'accept') { await this.accept(c, room, item, carry); return; }
         if (decision !== 'send_back') throw new DomainError('work_decision_not_allowed', 409);
         const next: NextTurn = item.playbook === 'review'
           ? {stage: 'review', role: 'reviewer', participantId: (item.reviewer_ids as string[])[0]!, round: Number(item.round) + 1, carry}
@@ -522,10 +520,16 @@ export class WorkStore {
         await this.set(c, item, {state: 'stopped', stage: null, pending: null, next_turn: null});
         return;
       }
-      if (decision === 'accept') { await this.acceptCriteria(c, item); await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null}); return; }
+      if (decision === 'accept') { await this.accept(c, room, item, carry); return; }
       if (!next) throw new DomainError('work_decision_not_allowed', 409);
       await this.start(c, room, item, {...next, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
     }
+  }
+  /** The owner accepts the work. Every way of accepting runs the finish instruction, so accepted work is delivered work. */
+  private async accept(c: PoolClient, room: Row, item: Row, carry: string) {
+    await this.acceptCriteria(c, item);
+    if (item.finish_instruction && item.maker_id) await this.start(c, room, item, {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry});
+    else await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
   }
   private async stop(c: PoolClient, room: Row, item: Row, note: string) {
     if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);

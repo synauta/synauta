@@ -183,6 +183,11 @@ function ItemForm({participants, initial, cancel, submit, submitLabel, busyLabel
   </form>;
 }
 
+/** An edited item keeps what the form does not show: its references and its cost allowance. */
+function keepUnshown(spec: WorkItemInput, body: Partial<WorkItemInput>) {
+  return {...body, messageIds: spec.messageIds, attachmentIds: spec.attachmentIds, limits: {...spec.limits, ...body.limits}};
+}
+
 const PLAN_STATE: Record<WorkPlan['state'], string> = {draft: 'Not started', running: 'Running', paused: 'Paused', done: 'Done', completed: 'Completed', stopped: 'Stopped'};
 const ITEM_STATUS = (status: WorkPlan['items'][number]['status']) => status === 'proposed' ? 'Proposed' : status === 'selected' ? 'Selected, waiting its turn' : status === 'blocked' ? 'Blocked' : STATE[status];
 /** Why a plan is in the Inbox. */
@@ -241,9 +246,12 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
   const name = (pid?: string | null) => pid ? participants.find(p => p.id === pid)?.displayName ?? 'Agent' : '—';
   const editable = plan.state !== 'stopped';
   const item = editing && editing !== 'new' ? plan.items.find(i => i.id === editing) : undefined;
+  // The item being edited was removed or started elsewhere: never save it as a new item.
+  if (editing && editing !== 'new' && (!item || item.workItemId)) return <div className="work-detail"><button className="text-button" onClick={() => setEditing(null)}>← {plan.title}</button>
+    <p className="error" role="alert">This item was removed or has started since you began editing it. Your changes were not saved.</p></div>;
   if (editing) return <div className="work-detail"><button className="text-button" onClick={() => setEditing(null)}>← {plan.title}</button><h2>{item ? 'Edit item' : 'Add item'}</h2>
     <ItemForm participants={participants} {...item ? {initial: item.spec} : {}} cancel={() => setEditing(null)} submitLabel={item ? 'Save item' : 'Add item'} busyLabel="Saving…"
-      submit={async body => { setPlan(item ? await api<WorkPlan>(`/v1/plans/${id}/items/${item.id}`, 'PATCH', {spec: body}) : await api<WorkPlan>(`/v1/plans/${id}/items`, 'POST', body)); setEditing(null); }}/></div>;
+      submit={async body => { setPlan(item ? await api<WorkPlan>(`/v1/plans/${id}/items/${item.id}`, 'PATCH', {spec: keepUnshown(item.spec, body as Partial<WorkItemInput>)}) : await api<WorkPlan>(`/v1/plans/${id}/items`, 'POST', body)); setEditing(null); }}/></div>;
   const startable = plan.items.filter(i => !i.workItemId && checked.has(i.id));
   const toggle = (itemId: string) => setChecked(prev => { const next = new Set(prev); if (next.has(itemId)) next.delete(itemId); else next.add(itemId); return next; });
   return <div className="work-detail">

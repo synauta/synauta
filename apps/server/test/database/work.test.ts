@@ -164,6 +164,17 @@ it('sends the item to the owner at the round limit and on a repeated finding; Ex
   expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'repeated_finding'}});
 });
 
+it('runs the finish instruction however the owner accepts, so accepted work is delivered', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {finishInstruction: 'Email the plan to the group.'}));
+  await turn((await claim(a.executionTarget))!, ready); await turn((await claim(b.executionTarget))!, changes());
+  await turn((await claim(a.executionTarget))!, ready); await turn((await claim(b.executionTarget))!, changes(true));
+  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'repeated_finding'}});
+  await store.work.decide(item.id, 'accept', '');
+  expect((await store.work.get(item.id)).item).toMatchObject({stage: 'finish'});
+  const finish = (await claim(a.executionTarget))!; expect(finish.task?.title).toContain('finish');
+});
+
 it('stops the running turn, and no later result moves a stopped item', async () => {
   const {room, a, b, maker, reviewer} = await setup();
   const item = await store.work.create(room.id, brief(maker.id, reviewer.id));

@@ -120,6 +120,18 @@ it('pauses when an item cannot start, without leaving a partial work item, and r
   await expect(store.work.plans.removeItem(plan.id, plan.items[0]!.id)).rejects.toMatchObject({code: 'work_plan_item_started'});
 });
 
+it('pauses with no linked item when the first turn of an item cannot start', async () => {
+  const {room, a, maker, reviewer} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue')]});
+  // The maker's connection is revoked after the item was proposed: the role exists, its target does not.
+  await pool.query("UPDATE runners SET status='revoked' WHERE id=$1", [a.executionTarget.slice(7)]);
+  const paused = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  expect(paused).toMatchObject({state: 'paused'});
+  expect(paused.pending).toContain('could not start');
+  expect(paused.items[0]).toMatchObject({workItemId: null, status: 'selected'});
+  expect(await store.work.list(room.id)).toEqual([]);
+});
+
 it('stops a plan: no further items start, and a stopped plan takes no changes', async () => {
   const {room, a, b, maker, reviewer} = await setup();
   const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});
