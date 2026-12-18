@@ -5,6 +5,7 @@
 - [Rooms quickstart](web-rooms.md)
 - [Connect existing agents](agent-setup.md)
 - [Room rules and templates](room-rules.md)
+- [Briefings for the owner](briefings.md)
 - [Work plans](work-plans.md)
 - [Contitext projects in rooms](contitext.md)
 - [Connector installation and release channels](npm-runner.md)

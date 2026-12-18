@@ -51,7 +51,7 @@ export class TaskStore {
     return {...original,maxInvocations:Math.min(original.maxInvocations,current.maxInvocations),maxChainSeconds:Math.min(original.maxChainSeconds,current.maxChainSeconds),maxChainCostUsd:Math.min(original.maxChainCostUsd,current.maxChainCostUsd),maxFollowups:Math.min(original.maxFollowups,current.maxFollowups)};
   }
   async workContext(chainId: string,runId?:string,features:string[]=[]) {
-    const work=features.includes('dispatch')?await this.store.work.context(chainId):undefined;
+    const work=features.includes('dispatch')?await this.store.work.context(chainId,features):undefined;
     const t=(await this.store.pool.query<Row>('SELECT t.* FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND t.owner_id=$2',[chainId,this.store.ownerId])).rows[0];
     const council=t ? (await this.store.pool.query<{id:string;revision_id:string;agenda:unknown}>('SELECT id,revision_id,agenda FROM council_sessions WHERE task_id=$1 AND owner_id=$2',[t.root_task_id ?? t.id,this.store.ownerId])).rows[0] : undefined;
     const row=t&&runId ? (await this.store.pool.query<Row>('SELECT * FROM approval_requests WHERE id=$1 AND owner_id=$2 AND continuation_run_id=$3',[t.approval_id,this.store.ownerId,runId])).rows[0]:undefined;

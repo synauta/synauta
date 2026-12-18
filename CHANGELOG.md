@@ -2,6 +2,82 @@
 
 ## Unreleased
 
+### Briefings for the owner
+
+- Whenever a work item or a work plan stops for the owner, the room shows a
+  short briefing first, in four parts:
+  - what was done and what it means for the owner
+  - problems and what was not checked
+  - what the owner needs to decide now
+  - what happens next
+
+  Technical detail stays below it. Briefings appear in the work item, the room
+  conversation, the Inbox (which now lists paused plans) and the work plan.
+  See [briefings](docs/briefings.md).
+- The maker or reviewer writes the briefing with every result that stops for
+  the owner. A result without one is rejected with `briefing_required`, and the
+  agent can correct it within the turn.
+- When the system stops an item or a plan, Synauta builds the briefing from
+  what it knows. This covers a limit, a failed or timed-out turn, a lost
+  connection, an item that cannot start, an action waiting for approval, and a
+  paused plan.
+- Room settings get a **Briefing language** (English by default). Code,
+  commits, documentation and hand-offs between agents keep the project's
+  language. Synauta's own briefings are in English or Simplified Chinese, and in
+  English for other languages.
+- Briefings reach agents through 0.4.1 connectors (`owner-briefing` feature).
+  - Older connectors keep working: their results are accepted, and Synauta
+    builds the briefing.
+  - A 0.4.1 connector still registers with an older server.
+
+### Acceptance criteria and outcomes
+
+- In each verdict, the reviewer gives every acceptance criterion a status (met,
+  not met or not checked) with a short reason. A reviewer cannot approve with a
+  criterion not met. The item's page shows each criterion's latest status, and
+  the maker's next turn lists the criteria not met yet.
+- Accepting an item with criteria not met or not checked lists them first, and
+  marks them as met by the owner.
+- Every item shows an outcome in the item, its plan and the Inbox: completed,
+  blocked, needs you or ended unmet. See [work items](docs/work-items.md#outcomes).
+- A plan completes only when every selected item is completed and the owner
+  accepts it (**Accept plan**, or the `accept` control action). A plan with an
+  item that ended unmet cannot be accepted.
+- Results can point to a document or file by path and to a branch, besides
+  links, commits, pull requests and attached files. The item lists its outputs,
+  or "No output linked".
+- `synauta work show` shows outcomes.
+- Criteria and the new output kinds need 0.4.1 connectors (`criteria-status`
+  feature). Older connectors keep working: their verdicts count as not checked.
+
+### From a goal to work items
+
+- A work plan can have a **planner**: an agent of the room that proposes the
+  plan's items from a goal or plan document. The proposal opens with a briefing
+  for the owner. Each item has a title, brief, acceptance criteria, a suggested
+  maker and reviewer, plan gate advice, a finish instruction, and its order and
+  dependencies. Planning runs as a work item with the usual limits and
+  visibility. The owner can ask for a revision with a note; items the owner
+  added, edited, selected or started are kept. See
+  [work plans](docs/work-plans.md).
+- Plan items can depend on other items and can run independently. An item
+  starts when its dependencies are accepted; an item that is stopped or fails
+  holds only the items that wait for it, and the plan pauses only when nothing
+  else can run. Resume lets blocked items go on without the ended work.
+  One at a time stays the default.
+- A maker of a plan item can propose to split it into smaller items. Once the
+  owner approves at the gate, they take its place in the plan.
+- A plan shows totals (turns, execution time, cost) and a briefing of where it
+  stands. The Inbox lists plans with a proposal or a split to review, or with
+  blocked items, as well as paused plans.
+- CLI: `synauta work plan` starts planning or asks for a revision, and
+  `synauta work show --plan` lists a plan's items.
+- Planning and splits reach agents through 0.4.1 connectors (`work-planning`
+  feature). Older connectors never receive them; a 0.4.1 connector still
+  registers with an older server.
+- Selecting items in a paused plan no longer resumes it, and a plan refuses a
+  41st item.
+
 ### Work plans
 
 - A work plan holds a goal and proposed work items. The owner edits the items,
@@ -9,6 +85,18 @@
   each starting when the owner accepts the one before. A stopped or failed item,
   or one that cannot start, pauses the plan for the owner. See
   [work plans](docs/work-plans.md).
+
+### Fixes
+
+- Accepting a work item always runs its finish instruction, also when the owner
+  accepts at a repeated finding, a question or a block. Before, the item was
+  marked accepted without being finished, so its result was not delivered.
+- A plan item whose first turn cannot start no longer stays linked to a started
+  item: the plan pauses with the item still selected.
+- Editing a plan item keeps its references and cost allowance; editing an item
+  that was removed or started elsewhere is refused.
+- When the owner sends a review-only item back, its criteria are not checked
+  again until a reviewer reports.
 
 ### Room rules and templates
 

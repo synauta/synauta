@@ -95,10 +95,12 @@ it('pauses for the owner when an item is stopped, and resumes with the next item
   const paused = await store.work.plans.get(plan.id);
   expect(paused).toMatchObject({state: 'paused'});
   expect(paused.pending).toContain('ended as stopped');
-  expect(paused.items[1]!.status).toBe('selected');
+  // The next item waits for the stopped one (the one-at-a-time order).
+  expect(paused.items[1]).toMatchObject({status: 'blocked', blockedBy: '"Choose a venue" ended as stopped'});
   const resumed = await store.work.plans.control(plan.id, 'resume');
   expect(resumed).toMatchObject({state: 'running', pending: null});
   expect(resumed.items[1]!.status).toBe('queued');
+  expect(resumed.items[0]!.waived).toBe(true);
   expect(await claim(a.executionTarget)).not.toBeNull();
 });
 
@@ -116,6 +118,26 @@ it('pauses when an item cannot start, without leaving a partial work item, and r
   expect(running.items[0]!.status).toBe('queued');
   await expect(store.work.plans.updateItem(plan.id, plan.items[0]!.id, {selected: false})).rejects.toMatchObject({code: 'work_plan_item_started'});
   await expect(store.work.plans.removeItem(plan.id, plan.items[0]!.id)).rejects.toMatchObject({code: 'work_plan_item_started'});
+});
+
+it('pauses with no linked item when the first turn of an item cannot start', async () => {
+  const {room, a, maker, reviewer} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue')]});
+  // The maker's connection is revoked after the item was proposed: the role exists, its target does not.
+  await pool.query("UPDATE runners SET status='revoked' WHERE id=$1", [a.executionTarget.slice(7)]);
+  const paused = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  expect(paused).toMatchObject({state: 'paused'});
+  expect(paused.pending).toContain('could not start');
+  expect(paused.items[0]).toMatchObject({workItemId: null, status: 'selected'});
+  expect(await store.work.list(room.id)).toEqual([]);
+});
+
+it('pauses with no linked item when an item has no allowance to start', async () => {
+  const {room, maker, reviewer} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [WorkItemCreate.parse({...spec(maker.id, reviewer.id, 'Choose a venue'), limits: {costUsd: 0}})]});
+  const paused = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  expect(paused).toMatchObject({state: 'paused'});
+  expect(paused.items[0]).toMatchObject({workItemId: null, status: 'selected'});
 });
 
 it('stops a plan: no further items start, and a stopped plan takes no changes', async () => {

@@ -11,7 +11,7 @@ export function InboxPanel({approvalId, close, openRoom, openWork}: {approvalId:
   return <section className="governance-page" aria-label="Inbox">
     <header className="governance-header"><div><div className="eyebrow">YOUR WORKSPACE</div><h1>Inbox</h1></div><button onClick={close}>Back to rooms</button></header>
     <p>What your agents are waiting on you for: work items, steps to approve, actions to authorize and Council decisions.</p>
-    <WorkInbox openWork={openWork}/>
+    <WorkInbox openWork={openWork} openRoom={openRoom}/>
     <StepApprovalList openRoom={openRoom}/>
     <ApprovalInbox selectedId={approvalId} openRoom={openRoom}/>
     <DecisionInbox openRoom={openRoom}/>

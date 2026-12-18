@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { BUILD_INFO, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@synauta/contracts';
+import { planRequest, planSummary, seatId } from './plan.js';
 
 const help = `Synauta room and runner commands
 
@@ -13,7 +14,9 @@ const help = `Synauta room and runner commands
   work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--plan-first] [--finish TEXT]
   work start --room ROOM --playbook review --reviewer HANDLE[,HANDLE] --brief FILE [--title TITLE]
   work list [--room ROOM]
-  work show --item ID
+  work show --item ID | --plan ID   a work item, or a plan's items with status, outcome, roles and dependencies
+  work plan --room ROOM --planner HANDLE --goal FILE [--title TITLE]   a planner agent proposes the items for a goal or plan document
+  work plan --plan ID --text NOTE   ask the planner to revise the proposed items
   work note --item ID --text TEXT
   work accept|send-back|answer --item ID [--text TEXT]
   work stop --item ID
@@ -61,7 +64,7 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}
+    config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}
   }});
   if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
@@ -199,7 +202,20 @@ async function main() {
           ...(playbook === 'make_and_review' ? {makerId: seat(required('maker')), planFirst: Boolean(values['plan-first']), finishInstruction: values.finish ?? null} : {})});
       }
       case 'list': allowed('room'); return request(values.room ? `/v1/rooms/${await room()}/work` : '/v1/work');
-      case 'show': allowed('item'); return request(`/v1/work/${item()}`);
+      case 'show': {
+        allowed('item', 'plan');
+        if (values.plan && values.item) throw new Error('Use --item or --plan, not both');
+        if (!values.plan) return request(`/v1/work/${item()}`);
+        const plan = await request(`/v1/plans/${EntityId.parse(values.plan)}`) as Parameters<typeof planSummary>[0] & {roomId: string};
+        return planSummary(plan, (await request(`/v1/rooms/${plan.roomId}/participants`)) as Parameters<typeof planSummary>[1]);
+      }
+      case 'plan': {
+        if (values.plan) { allowed('plan', 'text'); return request(`/v1/plans/${EntityId.parse(values.plan)}/revise`, {note: required('text')}); }
+        allowed('room', 'planner', 'goal', 'title');
+        const roomId = await room();
+        const seats = (await request(`/v1/rooms/${roomId}/participants`)) as {id: string; handle: string; enabled: boolean}[];
+        return request(`/v1/rooms/${roomId}/plans`, planRequest(await readFile(required('goal'), 'utf8'), seatId(seats, required('planner')), values.title));
+      }
       case 'note': allowed('item', 'text'); return request(`/v1/work/${item()}/notes`, {note: required('text')});
       case 'stop': allowed('item'); return request(`/v1/work/${item()}/stop`, {});
       case 'accept': case 'send-back': case 'answer':
