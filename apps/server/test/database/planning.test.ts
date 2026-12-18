@@ -430,3 +430,87 @@ it('keeps the prerequisites of an old item that stays because its replacement wa
   expect(view.items.map(i => i.spec.title)).toEqual(['Get a permit', 'Book the park', 'Hold the day on 12 April']);
   expect(view.items[1]!.dependsOn).toEqual([view.items[0]!.id]);
 });
+
+async function withHelper(room: {id: string}) {
+  const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
+  const helper = await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
+  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  return helper;
+}
+const titles = async (planId: string) => (await store.work.plans.get(planId)).items.map(i => i.spec.title);
+
+it('orders a new chain by its dependencies whatever order the planner gives, and keeps the planner\'s order otherwise', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Steps.'), items: [
+    item('day', 'Hold the day', {dependsOn: ['park', 'posters']}), item('park', 'Book the park', {dependsOn: ['permit']}), item('permit', 'Get a permit'), item('posters', 'Print posters'),
+  ]} as never);
+  expect(await titles(plan.id)).toEqual(['Get a permit', 'Book the park', 'Print posters', 'Hold the day']);
+  const view = await store.work.plans.get(plan.id);
+  await expect(store.work.plans.start(plan.id, view.items.map(i => i.id))).resolves.toBeTruthy();
+});
+
+it('points an old item that stays at the replacement of its prerequisite', async () => {
+  const {room, a, b, organiser} = await setup();
+  await withHelper(room);
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
+    items: [item('permit', 'Get a permit', {reviewers: ['@helper']}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']}), item('day', 'Hold the day', {dependsOn: ['park'], reviewers: ['@helper']})]} as never);
+  let view = await store.work.plans.get(plan.id);
+  await store.work.plans.updateItem(plan.id, view.items[2]!.id, {spec: {...view.items[2]!.spec, title: 'Hold the day on 12 April'}});
+  await store.work.plans.revise(plan.id, 'Get the permit by March.');
+  const w = (await claim(a.executionTarget))!;
+  // The new permit is added; the new park needs a survey whose maker loses its connection, so the old park stays.
+  await submit(w, {type: 'proposal', summary: '', briefing: briefing('Permit by March, survey, then the park.'), items: [
+    item('permit', 'Get a permit by March', {reviewers: ['@helper']}), item('survey', 'Survey the park', {maker: 'checker', reviewers: ['@helper']}),
+    item('park', 'Book the park after the survey', {dependsOn: ['survey', 'permit'], reviewers: ['@helper']})]} as never);
+  await pool.query("UPDATE runners SET status='revoked' WHERE id=$1", [b.executionTarget.slice(7)]);
+  await complete(w);
+  view = await store.work.plans.get(plan.id);
+  expect(view.items.map(i => i.spec.title)).toEqual(['Get a permit by March', 'Book the park', 'Hold the day on 12 April']);
+  expect(view.items[1]!.dependsOn).toEqual([view.items[0]!.id]);
+});
+
+it('leaves a revision out rather than make a circle when a replacement is left out', async () => {
+  const {room, a, b, organiser} = await setup();
+  await withHelper(room);
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Four steps.'), items: [
+    item('permit', 'Get a permit', {reviewers: ['@helper']}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']}),
+    item('stage', 'Hire a stage', {dependsOn: ['park'], reviewers: ['@helper']}), item('day', 'Hold the day', {dependsOn: ['stage'], reviewers: ['@helper']})]} as never);
+  let view = await store.work.plans.get(plan.id);
+  const [, , stage, day] = view.items;
+  await store.work.plans.updateItem(plan.id, day!.id, {spec: {...day!.spec, title: 'Hold the day on 12 April'}});
+  await store.work.plans.revise(plan.id, 'The permit needs the stage booked.');
+  const w = (await claim(a.executionTarget))!;
+  // The new permit waits for the old stage, whose replacement is left out: keeping the old stage would close a circle.
+  await submit(w, {type: 'proposal', summary: '', briefing: briefing('Stage first.'), items: [
+    item('permit', 'Get a permit for the stage', {dependsOn: [stage!.id], reviewers: ['@helper']}), item('stage', 'Hire a bigger stage', {maker: 'checker', reviewers: ['@helper']})]} as never);
+  await pool.query("UPDATE runners SET status='revoked' WHERE id=$1", [b.executionTarget.slice(7)]);
+  await complete(w);
+  expect(await titles(plan.id)).toEqual(['Get a permit', 'Book the park', 'Hire a stage', 'Hold the day on 12 April']);
+  view = await store.work.plans.get(plan.id);
+  await expect(store.work.plans.start(plan.id, view.items.map(i => i.id))).resolves.toBeTruthy();
+});
+
+it('keeps a revised plan within 40 items when old items stay', async () => {
+  const {room, a, b, organiser} = await setup();
+  const helper = await withHelper(room);
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
+    items: [item('permit', 'Get a permit', {reviewers: ['@helper']}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']}), item('day', 'Hold the day', {dependsOn: ['park'], reviewers: ['@helper']})]} as never);
+  const view = await store.work.plans.get(plan.id);
+  await store.work.plans.updateItem(plan.id, view.items[2]!.id, {spec: {...view.items[2]!.spec, title: 'Hold the day on 12 April'}});
+  for (let n = 0; n < 37; n++) await pool.query("INSERT INTO work_plan_items(plan_id,position,spec,origin) VALUES ($1,$2,$3,'owner')", [plan.id, 10 + n, JSON.stringify(spec(organiser.id, helper.id, `Task ${n + 1}`))]);
+  await store.work.plans.revise(plan.id, 'Survey first.');
+  const w = (await claim(a.executionTarget))!;
+  // The new park's maker loses its connection: the old park stays with its permit, and the posters no longer fit.
+  await submit(w, {type: 'proposal', summary: '', briefing: briefing('The park, and posters.'), items: [
+    item('park', 'Book the park after the survey', {maker: 'checker', reviewers: ['@helper']}), item('posters', 'Print posters', {reviewers: ['@helper']})]} as never);
+  await pool.query("UPDATE runners SET status='revoked' WHERE id=$1", [b.executionTarget.slice(7)]);
+  await complete(w);
+  const after = await titles(plan.id);
+  expect(after).toHaveLength(40);
+  expect(after.slice(0, 3)).toEqual(['Get a permit', 'Book the park', 'Hold the day on 12 April']);
+  expect(after).not.toContain('Print posters');
+});

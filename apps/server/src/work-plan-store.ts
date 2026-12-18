@@ -417,15 +417,20 @@ export class WorkPlanStore {
       if (!replacement || placed.has(replacement.id)) return [];
       placed.add(replacement.id); return [replacement];
     });
-    // Other new items go last, in the planner's order; one that an earlier item waits for moves just before
-    // it. Taken from the last, so a chain of new items keeps its own order too.
-    const left = added.filter(a => !placed.has(a.id));
-    order.push(...left);
-    for (const a of [...left].reverse()) {
-      const from = order.indexOf(a), at = order.findIndex(i => i.dependsOn.includes(a.id));
-      if (at >= 0 && at < from) { order.splice(from, 1); order.splice(at, 0, a); }
-    }
-    return order;
+    // Other new items go last, in the planner's order. Then each item is preceded by the new items it waits
+    // for (and a new item by everything it waits for), in this order; old items keep their order among themselves.
+    order.push(...added.filter(a => !placed.has(a.id)));
+    const at = new Map(order.map((i, n) => [i.id, n])), byId = new Map(order.map(i => [i.id, i])), isNew = (i: string) => i.startsWith('new:');
+    const done = new Set<string>(), visiting = new Set<string>(), sorted: ScheduleItem[] = [];
+    const visit = (i: ScheduleItem) => {
+      // A circle stops here; the cycle check refuses the change.
+      if (done.has(i.id) || visiting.has(i.id)) return;
+      visiting.add(i.id);
+      for (const d of i.dependsOn.filter(d => byId.has(d) && (isNew(d) || isNew(i.id))).sort((x, y) => at.get(x)! - at.get(y)!)) visit(byId.get(d)!);
+      visiting.delete(i.id); done.add(i.id); sorted.push(i);
+    };
+    order.forEach(visit);
+    return sorted;
   }
   /** The plan a planning or split turn works on, with the room's participants (P1). */
   async planningContext(c: PoolClient, workItemId: string, kind: 'planning' | 'split') {
@@ -493,6 +498,14 @@ export class WorkPlanStore {
     await c.query(`UPDATE work_plan_items SET depends_on=(SELECT coalesce(jsonb_agg(DISTINCT d),'[]'::jsonb) FROM (SELECT d FROM jsonb_array_elements(depends_on) d WHERE d #>> '{}' <> $2 UNION ALL SELECT to_jsonb(x) FROM unnest($3::text[]) x) s)
       WHERE plan_id=$1 AND depends_on ? $2`, [plan.id, from, to]);
   }
+  /** The largest leading part of a proposal that can be added, with what it changes and the plan's order after it. */
+  private async fit(c: PoolClient, plan: Row, rows: Row[], items: Proposed[]) {
+    for (let take = items.slice(0, WORK_PLAN_MAX_ITEMS); ; take = take.slice(0, -1)) {
+      const {out} = await this.specs(c, plan.room_id, take), added = out.map(o => o.item);
+      const change = this.revision(rows, added), order = this.simulate(rows, added, change);
+      if (!take.length || (order.length <= WORK_PLAN_MAX_ITEMS && !scheduleCycle(order))) return {out, ...change, order};
+    }
+  }
   /**
    * Writes a planner's proposal into its plan. Proposed items the owner has not changed, selected or
    * started are replaced, except those that kept or new items depend on (see revision). Caller holds the room lock.
@@ -501,22 +514,16 @@ export class WorkPlanStore {
     const plan = (await c.query<Row>('SELECT * FROM work_plans WHERE planning_item_id=$1 FOR UPDATE', [planning.id])).rows[0];
     if (!plan || plan.state === 'stopped') return;
     const rows = await this.items(c, plan.id);
-    const {remove, remap} = this.revision(rows, result.items);
-    const room = WORK_PLAN_MAX_ITEMS - (rows.length - remove.length);
-    const {out, skipped} = await this.specs(c, plan.room_id, result.items.slice(0, Math.max(0, room)));
+    // What the revision keeps and replaces follows from the items that can really be added. Proposed items are
+    // left out from the last while the plan would be too long or circular: it was checked whole, but roles may be gone.
+    const {out, remove, remap, order} = await this.fit(c, plan, rows, result.items);
+    const skipped = result.items.filter(i => !out.some(o => o.item === i)).map(i => i.title);
     const position = Number((await c.query<{n: number}>('SELECT coalesce(max(position),0)+1 AS n FROM work_plan_items WHERE plan_id=$1', [plan.id])).rows[0]!.n);
     const ids = await this.insert(c, plan, out, position, 'planner', {remap});
-    // Items that depended on a replaced item depend on its replacement; one without a replacement stays (see revision).
-    const stays: string[] = [];
-    for (const [old, key] of remap) { const now = ids.get(key); if (now) await this.rewire(c, plan, old, [now]); else { remove.splice(remove.indexOf(old), 1); remap.delete(old); stays.push(old); } }
-    // An old item that stays keeps what it depends on, unless that is replaced too.
-    for (const id of stays) for (const dep of (rows.find(r => r.id === id)!.depends_on as string[]) ?? []) {
-      if (!remove.includes(dep) || (remap.has(dep) && ids.get(remap.get(dep)!))) continue;
-      remove.splice(remove.indexOf(dep), 1); remap.delete(dep); stays.push(dep);
-    }
+    // Items that depended on a replaced item depend on its replacement (see revision).
+    for (const [old, key] of remap) await this.rewire(c, plan, old, [ids.get(key)!]);
     if (remove.length) await c.query('DELETE FROM work_plan_items WHERE id=ANY($1::uuid[])', [remove]);
     // The new items take their places in the order (see simulate), so the order still fits the dependencies.
-    const order = this.simulate(rows, out.map(o => o.item), {remove, remap});
     for (const [n, i] of order.entries()) {
       const id = i.id.startsWith('new:') ? ids.get(i.id.slice(4)) : i.id;
       if (id) await c.query('UPDATE work_plan_items SET position=$2 WHERE id=$1', [id, n + 1]);
@@ -524,7 +531,7 @@ export class WorkPlanStore {
     await this.forget(c, plan, remove);
     await c.query('UPDATE work_plans SET updated_at=now() WHERE id=$1', [plan.id]);
     const kept = rows.length - remove.length;
-    await this.say(c, plan, `the planner proposed ${out.length} item${out.length === 1 ? '' : 's'}${kept ? `; ${kept} existing item${kept === 1 ? ' is' : 's are'} kept` : ''}.${skipped.length ? ` Left out because their roles are no longer available or the plan is full: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''} Review them, then select and start the ones to run.`);
+    await this.say(c, plan, `the planner proposed ${out.length} item${out.length === 1 ? '' : 's'}${kept ? `; ${kept} existing item${kept === 1 ? ' is' : 's are'} kept` : ''}.${skipped.length ? ` Left out because their roles are no longer available, the plan is full or they no longer fit its dependencies: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''} Review them, then select and start the ones to run.`);
   }
   /**
    * Replaces a plan item with the items of an approved split. They take its place in the order and its
