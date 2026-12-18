@@ -156,10 +156,11 @@ change it on the plan at any time.
     item runs out of rounds.
 
   A reviewer's approval accepts an item only when every acceptance criterion is
-  met; otherwise you decide. A finish that runs this way is told the owner did
-  not accept the work: a finish that would publish, deploy to production, merge
-  into a protected branch, delete data, spend beyond the plan or message other
-  people stops and asks you instead.
+  met; otherwise you decide. Every make and finish turn of such a plan is told
+  that its plans and acceptances may not be yours: unless your notes approve it,
+  a turn that would publish, deploy to production, merge into a protected
+  branch, delete data, spend beyond the plan or message other people stops and
+  asks you instead.
 
   The room says each step taken this way. You still decide what only you can:
   questions and blockers from the agents, limits, failed turns, approvals of

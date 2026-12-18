@@ -108,7 +108,9 @@ export class WorkPlanStore {
       FROM work_events WHERE type='state' AND work_item_id=ANY($1::uuid[]))
       SELECT count(*)::int AS n,coalesce(sum(extract(epoch FROM coalesce(until,now())-created_at)),0)::float AS s FROM ev WHERE state IN ('waiting_for_you','ready_for_you')`, [ids])).rows[0]!;
     const pausedNow = row.paused_at ? (Date.now() - new Date(iso(row.paused_at)).getTime()) / 1000 : 0;
-    const measures = {decisions: Number(row.pauses ?? 0) + asked.n, waitedSeconds: Math.round(Number(row.paused_seconds ?? 0) + pausedNow + asked.s), workedSeconds: Math.round(totals.seconds)};
+    // A done plan that waits for the owner's acceptance waits for the owner too.
+    const accepting = waitingFor === 'acceptance' ? (Date.now() - new Date(iso(row.updated_at)).getTime()) / 1000 : 0;
+    const measures = {decisions: Number(row.pauses ?? 0) + asked.n + (waitingFor === 'acceptance' ? 1 : 0), waitedSeconds: Math.round(Number(row.paused_seconds ?? 0) + pausedNow + asked.s + accepting), workedSeconds: Math.round(totals.seconds)};
     const language = await this.work.language(db, row.room_id);
     const decision = planCard({state: String(row.state), waitingFor, pending: (row.pending as string | null) ?? null, planner: Boolean(row.planner_id),
       milestone: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_milestone' ? String(row.pending) : null}, language);
@@ -417,11 +419,18 @@ export class WorkPlanStore {
   private async milestone(c: PoolClient, plan: Row) {
     if (plan.state !== 'running') return false;
     const items = await this.items(c, plan.id);
-    const reached = items.find(i => i.milestone && !i.milestone_at && i.item_state === 'accepted');
+    // An item replaced by a split reaches its milestone when every part is accepted.
+    const byId = new Map(items.map(i => [String(i.id), i]));
+    const accepted = (i: Row, seen = new Set<string>()): boolean => {
+      const parts = (i.replaced_by as string[] | null) ?? [];
+      if (!parts.length || seen.has(String(i.id))) return i.item_state === 'accepted';
+      return parts.every(p => byId.has(p) && accepted(byId.get(p)!, new Set([...seen, String(i.id)])));
+    };
+    const reached = items.find(i => i.milestone && !i.milestone_at && accepted(i));
     if (!reached) return false;
     await c.query('UPDATE work_plan_items SET milestone_at=now() WHERE id=$1', [reached.id]);
     const next = items.filter(i => i.selected && !i.work_item_id).slice(0, 3).map(i => String((i.spec as {title: string}).title));
-    await this.pause(c, plan, String(reached.milestone), {reason: 'plan_milestone', item: String(reached.item_title), tryout: String(reached.milestone), next});
+    await this.pause(c, plan, String(reached.milestone), {reason: 'plan_milestone', item: String(reached.item_title ?? (reached.spec as {title: string}).title), tryout: String(reached.milestone), next});
     return true;
   }
 

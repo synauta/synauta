@@ -45,8 +45,11 @@ const STAGE_GUIDE: Record<Stage, string> = {
   planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: the plan pauses there for the owner, and otherwise runs on.',
 };
 /** Connector features a role needs: every role needs `dispatch`; a planner also proposes items with a briefing. */
-/** Told to the maker when the reviewers' approval accepted the work, so the finish does not do what only the owner may (P10). */
-const AUTO_FINISH = 'The work was accepted on the reviewers\' approval, not by the owner. If the finish instruction would publish, deploy to production, merge into a protected branch, delete data, spend beyond the plan, or send messages to other people, do not do it: end with submit_turn_result type "blocked" saying what the owner must approve.';
+/**
+ * Told to the maker in every make and finish turn of a plan that asks at milestones, so the agents do not do
+ * what only the owner may decide: their plans and acceptances are not the owner's (P10).
+ */
+const OWNER_ONLY = 'This plan runs at milestones: plans and acceptances in it may come from the reviewers, not the owner. Unless the owner\'s notes approve it, do not publish, deploy to production, merge into a protected branch, delete data, spend beyond the plan, or send messages to other people: end with submit_turn_result type "blocked" saying what the owner must approve.';
 const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning']};
 
 export class WorkStore {
@@ -94,7 +97,7 @@ export class WorkStore {
     const result = last?.result as TurnResultInput | undefined;
     const plan = (await db.query<{id: string}>('SELECT plan_id AS id FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
     const criteria = (row.criteria as unknown[] | undefined)?.length ? row.criteria : uncheckedCriteria(row.acceptance as string[]);
-    const decision = itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
+    const decision = itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish', pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
       unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false}, await this.language(db as PoolClient, row.room_id));
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
@@ -321,11 +324,13 @@ export class WorkStore {
       // An older connector knows neither criteria nor the newer output kinds (P2).
       .map(r => ({stage: r.stage, role: r.role, round: r.round, result: withoutBriefing(features.includes('criteria-status') ? r.result as TurnResultInput : withoutOutcomes(TurnResult.parse(r.result)))}));
     const language = String(turn.briefing_language ?? turn.room_briefing_language ?? 'en');
+    // What only the owner may decide stays with the owner in a plan that runs at milestones, on every try of a turn (P10).
+    const guard = ['make', 'finish'].includes(String(turn.stage)) && await this.plans.autonomyOf(db as unknown as PoolClient, turn.work_item_id) === 'milestones' ? OWNER_ONLY : '';
     // A maker of a plan item may propose a split, through a connector that knows splits (P1).
     const splits = planning && turn.stage === 'make' && await this.plans.planOf(db as unknown as PoolClient, turn.work_item_id);
     const plan = planning && (turn.stage === 'planning' || splits) ? await this.plans.planningContext(db as unknown as PoolClient, String(turn.work_item_id), turn.stage === 'planning' ? 'planning' : 'split') : undefined;
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
-      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: turn.carry,
+      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
       ...(plan ? {planning: plan} : {})});
   }
@@ -461,7 +466,7 @@ export class WorkStore {
       if (await this.plans.autonomyOf(c, item.id) === 'milestones') {
         const verdicts = (await c.query<Row>(`SELECT DISTINCT ON (participant_id) result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review' ORDER BY participant_id,created_at DESC`, [item.id, round])).rows;
         if (verdicts.length && verdicts.every(v => (v.result as TurnResultInput | null)?.type === 'verdict' && (v.result as Extract<TurnResultInput, {type: 'verdict'}>).verdict === 'approve') && this.allMet(item)) {
-          await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewers\' approval, as the plan asks at milestones'); await this.accept(c, room, item, AUTO_FINISH, false); return;
+          await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewers\' approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return;
         }
       }
       const briefing = reviewers.length > 1 ? await this.reviewsBriefing(c, item, round) : await this.resultBriefing(c, item, turn, result, 'reviews_in');
@@ -470,7 +475,7 @@ export class WorkStore {
     }
     if (result.verdict === 'approve') {
       // Accepted on the review only when every acceptance criterion is met; otherwise the owner decides.
-      if (await this.plans.autonomyOf(c, item.id) === 'milestones' && this.allMet(item)) { await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewer\'s approval, as the plan asks at milestones'); await this.accept(c, room, item, AUTO_FINISH, false); return; }
+      if (await this.plans.autonomyOf(c, item.id) === 'milestones' && this.allMet(item)) { await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewer\'s approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return; }
       await this.ready(c, item, 'The reviewer approved. Accept, send back with a note, or stop.', await this.resultBriefing(c, item, turn, result, 'approve'));
       return;
     }

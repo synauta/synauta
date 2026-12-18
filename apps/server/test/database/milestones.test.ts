@@ -133,7 +133,7 @@ it('tells the maker its finish was not the owner\'s acceptance, and leaves unche
   await turn((await claim(b.executionTarget))!, approve);
   const w = (await claim(a.executionTarget))!;
   expect(w.task?.work).toMatchObject({stage: 'finish'});
-  expect(w.task?.work?.carry).toContain('not by the owner');
+  expect(w.task?.work?.carry).toContain('not the owner');
   expect(w.task?.work?.carry).toContain('"blocked"');
   await turn(w, {type: 'ready_for_review', summary: 'Posted.', checks: '', outputs: [], briefing} as never);
   // The next item: approved with a criterion not checked goes to the owner.
@@ -173,4 +173,24 @@ it('shows a second milestone reached while paused once the owner continues, and 
   // The thanks still wait for the stopped volunteers: continuing a milestone does not let them go on without it.
   expect(view.items[3]!.status).toBe('blocked');
   expect(view.items[3]!.waived).toBe(false);
+});
+
+it('reaches the milestone of a split item when every part is accepted', async () => {
+  const {room, a, b, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Organise the day'), spec(organiser.id, checker.id, 'Thank the volunteers')]});
+  const [day, thanks] = plan.items;
+  await store.work.plans.updateItem(plan.id, day!.id, {milestone: 'Walk the park on the day.'});
+  const parts = [];
+  for (const [n, t] of ['Book the park', 'Recruit volunteers'].entries()) parts.push((await pool.query<{id: string}>("INSERT INTO work_plan_items(plan_id,position,spec,origin) VALUES ($1,$2,$3,'split') RETURNING id", [plan.id, 3 + n, JSON.stringify(spec(organiser.id, checker.id, t))])).rows[0]!.id);
+  await pool.query('UPDATE work_plan_items SET waived=true,replaced_by=$2 WHERE id=$1', [day!.id, JSON.stringify(parts)]);
+  await pool.query('UPDATE work_plan_items SET position=10 WHERE id=$1', [thanks!.id]);
+  await store.work.plans.start(plan.id, [...parts, thanks!.id]);
+  for (let n = 0; n < 2; n++) {
+    await turn((await claim(a.executionTarget))!, ready);
+    await turn((await claim(b.executionTarget))!, approve);
+  }
+  const view = await store.work.plans.get(plan.id);
+  expect(view.state).toBe('paused');
+  expect(view.decision?.question).toBe('Milestone reached. Try this: Walk the park on the day.');
+  expect(view.items.find(i => i.id === thanks!.id)!.status).toBe('selected');
 });

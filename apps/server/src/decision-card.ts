@@ -11,13 +11,13 @@ type Pending = z.infer<typeof WorkPending>;
 type Action = Card['options'][number]['action'];
 type Lang = 'en' | 'zh';
 
-export type ItemFacts = {title: string; state: string; playbook: string; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean};
+export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean};
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean};
 
 const T = {
   en: {
     stop: ['Stop', 'The work ends here; what was done is kept.'],
-    accept: (finish: string | null) => ['Accept', finish ? `The maker carries out the finish: ${finish}` : 'The item is accepted and the plan goes on.'],
+    accept: (finish: string | null, finishing: boolean) => ['Accept as it is', finishing ? 'The item is accepted as it is; the finish is not run again.' : finish ? `The maker carries out the finish: ${finish}` : 'The item is accepted and the plan goes on.'],
     sendBack: ['Send back with a note', 'Another round: the maker works on your note.'],
     answer: ['Answer', 'The agent continues with your answer.'],
     approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve the plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
@@ -39,7 +39,7 @@ const T = {
   },
   zh: {
     stop: ['停止', '工作到此结束，已完成的内容会保留。'],
-    accept: (finish: string | null) => ['验收', finish ? `制作者执行收尾：${finish}` : '验收这一项，计划继续。'],
+    accept: (finish: string | null, finishing: boolean) => ['按现状验收', finishing ? '按现状验收这一项，不再执行收尾。' : finish ? `制作者执行收尾：${finish}` : '验收这一项，计划继续。'],
     sendBack: ['附说明退回', '再做一轮：制作者按你的说明修改。'],
     answer: ['回答', '代理根据你的回答继续。'],
     approve_plan: (t: string) => ({q: `批准制作者为"${t}"做的计划吗？`, accept: ['批准计划', '制作者按这个计划开始工作。'], back: ['附说明退回', '制作者修改计划。'], rec: '计划覆盖了任务说明和验收标准就批准。'}),
@@ -66,12 +66,12 @@ const opt = (action: Action, [label, leadsTo]: readonly [string, string] | reado
 /** The decision card for a work item that waits for the owner; null when it does not. */
 export function itemCard(f: ItemFacts, language: string): Card | null {
   if (!f.pending || !['waiting_for_you', 'ready_for_you'].includes(f.state)) return null;
-  const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang], stop = opt('stop', t.stop), accept = opt('accept', t.accept(f.finishInstruction));
+  const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang], stop = opt('stop', t.stop), accept = opt('accept', t.accept(f.finishInstruction, f.finishing));
   switch (f.pending.kind) {
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec}; }
     case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec}; }
     case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec}; }
-    case 'question': { const c = t.question(f.title); return {question: c.q, options: [opt('answer', t.answer), stop], recommendation: null}; }
+    case 'question': { const c = t.question(f.title); return {question: c.q, options: [opt('answer', t.answer), accept, stop], recommendation: null}; }
     case 'blocked': { const c = t.blocked(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec}; }
     case 'limit': { const c = t.limit(f.title); return {question: c.q, options: [opt('extend', c.extend), accept, stop], recommendation: c.rec}; }
     case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec}; }
