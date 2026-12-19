@@ -58,7 +58,7 @@ Released as 0.4.1 on 2026-12-19. See the [plan](specs/v0.4.1-plan.md), [work pla
 
 ## Direction after v0.4
 
-- **v0.4.2.** Parallel work on a shared resource, and accepting only 0.4 connectors.
+- **v0.4.2.** Develop and ship a small release through Synauta, with every sign-in and approval in the web app: the agent's browser and the agent's own tools signed in from the room, accepted items integrated and a preview published from the room, failure reasons and checks in the outcome, and only 0.4 connectors. See the draft [v0.4.2 plan](specs/v0.4.2-plan.md).
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 
