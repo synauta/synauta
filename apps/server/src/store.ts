@@ -508,15 +508,21 @@ export class RoomStore {
       const metered = model.billing === 'metered';
       const estimate = !metered || model.estimated_run_cost_usd == null ? null : Number(model.estimated_run_cost_usd);
       const family=await this.tasks.familyBudget(client,String(queued.chain_id),estimate ?? 0);
+      // A cost limit holds only a metered agent's run (P5).
+      if(family.reason==='task_family_cost_limit'&&!metered)family.reason=null;
       if(family.reason){await this.stopLocked(client,String(queued.chain_id),room,family.reason);return null;}
       // A plan's items share its time allowance (P5): a turn queued earlier gets what is left now, after the plan's
-      // other running turns. It waits while they hold all of it, and ends to wait for the plan when none is left.
-      const plan=await this.work.planClaim(client,String(queued.chain_id),String(queued.id));
+      // other running turns. It waits while they hold all of it, and ends to wait for the plan when none is left,
+      // or when its agent is metered and the plan's cost limit is used up.
+      const plan=await this.work.planClaim(client,String(queued.chain_id),String(queued.id),metered);
       if(plan&&'wait' in plan){if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');continue;}
-      if(plan&&'usedUp' in plan){await this.work.planTimeUsedUp(client,room,String(queued.chain_id));continue;}
+      if(plan&&'usedUp' in plan){await this.work.planUsedUp(client,room,String(queued.chain_id),plan.usedUp);continue;}
       const remainingSeconds = Math.min(family.remainingSeconds,plan?.seconds ?? Infinity,root.state.limits.maxChainSeconds - Math.max(0, await chainExecutionSeconds(client, String(queued.chain_id)) - root.state.executionBase));
+      const chainCost = costs.spent + costs.reserved - root.state.costBase;
+      // The chain's cost limit holds only a metered agent's run (P5): other agents' replies go on after an overrun.
       const reason = remainingSeconds <= 0 ? 'chain_duration_limit' : root.state.invocations >= root.state.limits.maxInvocations ? 'invocation_limit' :
-        metered && overCostLimit(costs.spent + costs.reserved - root.state.costBase + (estimate ?? 0), root.state.limits.maxChainCostUsd, estimate == null) ? 'cost_limit' : null;
+        !metered ? null : overCostLimit(chainCost, root.state.limits.maxChainCostUsd) ? 'cost_overrun' :
+        overCostLimit(chainCost + (estimate ?? 0), root.state.limits.maxChainCostUsd, estimate == null) ? 'cost_limit' : null;
       if (reason) { await this.pauseChain(client, root, String(room.id), reason); return null; }
       const trigger = messageView((await client.query<Row>('SELECT * FROM messages WHERE id=$1', [queued.trigger_message_id])).rows[0]!);
       // Only an explicit owner retry (and the retries before it) marks earlier attempts' notices.
@@ -704,7 +710,12 @@ export class RoomStore {
         catch(error){if(!(error instanceof DomainError))throw error;await client.query('ROLLBACK TO SAVEPOINT council_decisions');await client.query('RELEASE SAVEPOINT council_decisions');await this.event(client,claim.run.id,'governance_decision_rejected',{reason:error.code});}
       }
       const costs = await this.costs(client, claim.run.chainId);
-      if (root.state.status === 'active' && overCostLimit(costs.spent + costs.reserved - root.state.costBase, root.state.limits.maxChainCostUsd)) await this.pauseChain(client, root, claim.run.roomId, 'cost_overrun');
+      // After an overrun the chain pauses at once when only metered agents' runs wait in it; a reply of another
+      // agent still runs, and a metered run pauses the chain when it would start (P5).
+      if (root.state.status === 'active' && overCostLimit(costs.spent + costs.reserved - root.state.costBase, root.state.limits.maxChainCostUsd)) {
+        const waiting = (await client.query<{metered: boolean}>("SELECT t.billing='metered' AS metered FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE q.chain_id=$1 AND q.status='queued'", [claim.run.chainId])).rows;
+        if (waiting.length && waiting.every(w => w.metered)) await this.pauseChain(client, root, claim.run.roomId, 'cost_overrun');
+      }
       if (root.state.status === 'active' && ['run_timeout','chain_duration_limit','task_family_duration_limit','output_limit_exceeded','input_limit_exceeded'].includes(outcome.errorCode ?? '')) await this.pauseChain(client, root, claim.run.roomId, outcome.errorCode!);
       if (root.state.status === 'active') {
         const pending = await client.query("SELECT id FROM runs WHERE chain_id=$1 AND status IN ('queued','running') LIMIT 1", [claim.run.chainId]);

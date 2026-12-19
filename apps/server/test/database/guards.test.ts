@@ -96,6 +96,25 @@ it('counts only metered agents against the room cost limit, and has none unless 
   expect(await store.claim()).not.toBeNull();
 });
 
+it('lets a subscription agent reply after a metered agent passed the room cost limit, and holds the next metered call', async () => {
+  const room = await store.createRoom({title: 'Food drive', mode: 'collaborative', limits: {maxChainCostUsd: 1}});
+  const metered = await store.createModel({name: 'API organiser', providerRef: 'mock', model: 'a'});
+  const flat = await store.createModel({name: 'Subscription organiser', providerRef: 'mock', model: 'b'});
+  await store.updateModel(metered.id, {billing: 'metered'});
+  await store.updateModel(flat.id, {billing: 'subscription'});
+  await store.addParticipant(room.id, {modelId: metered.id, handle: 'alpha', displayName: 'Alpha', position: 0});
+  await store.addParticipant(room.id, {modelId: flat.id, handle: 'beta', displayName: 'Beta', position: 1});
+  await store.postMessage(room.id, '@alpha Draft the flyer', 'mixed');
+  // The metered agent reports $1.50 against the $1 limit and asks the subscription agent.
+  expect((await reply([followUp('beta')], 1.5)).model.id).toBe(metered.id);
+  expect((await store.listChains(room.id))[0]).toMatchObject({status: 'active'});
+  // The subscription agent still replies, and asks the metered agent again.
+  expect((await reply([followUp('alpha')])).model.id).toBe(flat.id);
+  // That metered call is held: the chain pauses for the owner.
+  expect(await store.claim()).toBeNull();
+  expect((await store.listChains(room.id))[0]).toMatchObject({status: 'paused', reason: 'cost_overrun'});
+});
+
 it('sends connectors limits in the shape released connectors accept', async () => {
   const {room, agent} = await chatRoom({maxChainMinutes: 45});
   const runner = agent.executionTarget.slice(7);
@@ -241,6 +260,35 @@ it('applies a plan cost limit to metered agents only, and starts no new item onc
   expect((await store.work.plans.get(plan.id)).limits.costUsd).toBeNull();
 });
 
+it('holds a queued metered turn once the plan\'s cost limit is used up, and runs it once after Extend', async () => {
+  const {room, a, b, maker, reviewer} = await workRoom();
+  await store.updateModel(a.id, {billing: 'metered'});
+  await store.updateModel(b.id, {billing: 'subscription'});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {costUsd: 1}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(maker.id, reviewer.id, 'Plan the routes')]});
+  await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {independent: true});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  // Both metered makers are queued; the first reports $1, the plan's whole cost limit.
+  const first = (await claim(a.executionTarget))!;
+  await turn(first, ready, {costUsd: 1});
+  // The second maker's queued turn does not start: the plan pauses for the owner.
+  expect(await claim(a.executionTarget)).toBeNull();
+  const paused = await store.work.plans.get(plan.id);
+  expect(paused).toMatchObject({state: 'paused', briefing: {reason: 'plan_limit'}});
+  expect(paused.pending).toContain('cost limit for metered agents ($1)');
+  const second = paused.items[1]!.workItemId!;
+  expect((await store.work.get(second)).item).toMatchObject({state: 'queued', stage: 'make'});
+  // The subscription reviewer of the first item is not held.
+  const review = (await claim(b.executionTarget))!;
+  expect(review.task?.work).toMatchObject({role: 'reviewer'});
+  await turn(review, {type: 'verdict', verdict: 'approve', summary: 'Clear.', findings: [], outputs: []});
+  // Raising the limit runs the held turn, once.
+  await store.work.plans.extend(plan.id, {costUsd: 5});
+  const again = (await claim(a.executionTarget))!;
+  expect(again.task?.work).toMatchObject({role: 'maker', round: 1});
+  expect((await store.work.get(second)).item.state).toBe('working');
+  expect(await claim(a.executionTarget)).toBeNull();
+});
+
 it('pauses the plan when a turn is cut off at the plan\'s deadline, and runs the turn again on Extend', async () => {
   const {room, a, b, maker, reviewer} = await workRoom();
   const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {seconds: 60}, items: [spec(maker.id, reviewer.id, 'Draft the flyer')]});
@@ -270,7 +318,7 @@ it('gives a turn queued in a plan only the time its other items have not used or
   const first = (await claim(a.executionTarget))!;
   // The first item's turn has run for 7.5 minutes; its deadline holds the 2.5 minutes left.
   await pool.query("UPDATE runs SET started_at=clock_timestamp()-interval '450 seconds',deadline_at=clock_timestamp()+interval '150 seconds' WHERE id=$1", [first.lease.runId]);
-  // The second item's maker waits: the running turn holds all that is left.
+  // The second item's maker waits while the first turn runs.
   expect(await claim(b.executionTarget)).toBeNull();
   // Once the first turn ends after 7.5 minutes, the second gets what is left, not the plan's full ten minutes.
   await pool.query("UPDATE runs SET deadline_at=clock_timestamp()+interval '1 day' WHERE id=$1", [first.lease.runId]);

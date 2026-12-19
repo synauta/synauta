@@ -491,6 +491,13 @@ export class WorkStore {
         await this.plans.limitReached(c, planTime.plan, planTime.timeStop!);
         continue;
       }
+      // A metered agent's turn that could not start because the plan's cost limit was used up waits for the plan (P5).
+      const planCost = !result && reason === 'work_cost_limit' ? (await this.plans.allowanceFor(c, item.id))?.costStop ?? null : null;
+      if (planCost) {
+        await this.holdForPlan(c, item, again);
+        await this.plans.limitReached(c, (await this.plans.allowanceFor(c, item.id))!.plan, planCost);
+        continue;
+      }
       if (!result) {
         await this.wait(c, item, {kind: 'turn_failed', detail: reason === 'no_result' ? 'The turn ended without a structured result. Answer to run it again, or stop the work.' : `The turn ended: ${reason}. Answer to run it again, or stop the work.`}, again,
           await this.system(c, item, {reason: 'turn_failed', code: String(reason), role: turn.role as Role}));
@@ -765,22 +772,28 @@ export class WorkStore {
   /**
    * What a run of a plan's item may use when its agent claims it (P5), or null outside a plan. The allowance was
    * known when the turn was queued; other items may have used it since, or hold it now: `seconds` is what is left
-   * after the plan's other running turns, `wait` when they hold all of it, `usedUp` when none is left.
+   * after the plan's other running turns, `wait` when they hold all of it, `usedUp` when no time is left or, for a
+   * metered agent, the plan's cost limit is used up.
    */
-  async planClaim(c: PoolClient, chainId: string, runId: string): Promise<{seconds: number} | {wait: true} | {usedUp: true} | null> {
+  async planClaim(c: PoolClient, chainId: string, runId: string, metered: boolean): Promise<{seconds: number} | {wait: true} | {usedUp: 'time' | 'cost'} | null> {
     const turn = await this.turnOfChain(c, chainId);
     if (!turn) return null;
     const plan = await this.plans.allowanceFor(c, turn.work_item_id);
     if (!plan) return null;
+    if (plan.timeStop) return {usedUp: 'time'};
+    if (metered && plan.costStop) return {usedUp: 'cost'};
     const committed = await this.plans.committedSeconds(c, plan.plan, runId);
     const seconds = Math.floor(plan.secondsLeft - committed);
-    return seconds >= 1 ? {seconds} : committed > 0 ? {wait: true} : {usedUp: true};
+    return seconds >= 1 ? {seconds} : committed > 0 ? {wait: true} : {usedUp: 'time'};
   }
-  /** The plan's time ran out before a turn's run could start (P5): the turn ends, and waits for the plan. */
-  async planTimeUsedUp(c: PoolClient, room: Row, chainId: string) {
+  /**
+   * The plan's time, or for a metered agent its cost limit, was used up before a turn's run could start (P5):
+   * the turn ends without running, and waits for the plan. Extend on the plan runs it again, once.
+   */
+  async planUsedUp(c: PoolClient, room: Row, chainId: string, limit: 'time' | 'cost') {
     const turn = await this.turnOfChain(c, chainId);
     if (!turn) return;
-    await this.tasks.cancelTree(c, room, String(turn.task_id), 'work_time_limit');
+    await this.tasks.cancelTree(c, room, String(turn.task_id), limit === 'time' ? 'work_time_limit' : 'work_cost_limit');
     await this.advance(c, String(room.id));
   }
   /** The work turn whose task runs in this chain, directly or through tasks it handed off. */
