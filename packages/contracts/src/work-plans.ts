@@ -29,13 +29,24 @@ export const WorkPlanCreate = z.strictObject({
   items: z.array(WorkItemCreate).max(WORK_PLAN_MAX_ITEMS).default([]),
   autonomy: WorkPlanAutonomy.default('milestones'),
   /**
+   * An agent of the room that owns the plan's result (P10): after each accepted item it integrates the work
+   * as `integration` says, turns findings into new items, settles items that run out of rounds, and asks
+   * the owner only what only the owner can decide.
+   */
+  lead: z.strictObject({participantId: EntityId, integration: z.string().trim().max(4000).default('')}).optional(),
+  /**
    * An agent of the room that proposes the items from the goal (P1), and room messages or files
    * holding a plan document the agents can read.
    */
   planner: z.strictObject({participantId: EntityId, messageIds: ids, attachmentIds: ids}).optional(),
 }).refine(v => !v.planner || v.goal.length > 0 || v.planner.messageIds.length > 0 || v.planner.attachmentIds.length > 0, 'A planner needs a goal or a plan document');
 /** Changes how much the plan asks the owner (P10). */
-export const WorkPlanUpdate = z.strictObject({autonomy: WorkPlanAutonomy});
+export const WorkPlanUpdate = z.strictObject({autonomy: WorkPlanAutonomy.optional(),
+  /** The plan's lead, or null for none (P10). */
+  lead: z.strictObject({participantId: EntityId, integration: z.string().trim().max(4000).default('')}).nullable().optional(),
+}).refine(v => v.autonomy !== undefined || v.lead !== undefined, 'Change the plan');
+/** The owner's answer to the lead's question (P10): the plan continues and the lead goes on with it. */
+export const WorkPlanAnswer = z.strictObject({note: z.string().trim().min(1).max(6000)});
 /** Asks the planner to propose the items again, with the owner's note. */
 export const WorkPlanRevise = z.strictObject({note: z.string().trim().min(1).max(6000)});
 export const WorkPlanStart = z.strictObject({
@@ -64,7 +75,7 @@ export const WorkPlanItemView = z.strictObject({
   workItemId: EntityId.nullable(), status: WorkPlanItemStatus,
   dependsOn: z.array(EntityId).default([]), independent: z.boolean().default(false),
   /** Who added the item: the owner, the planner, or a maker's approved split. */
-  origin: z.enum(['owner', 'planner', 'split']).default('owner'),
+  origin: z.enum(['owner', 'planner', 'split', 'lead']).default('owner'),
   /** The owner changed a proposed item, so a revision keeps it. */
   edited: z.boolean().default(false),
   /** The item ended without being accepted, and the owner let its dependants go on without it. */
@@ -91,10 +102,13 @@ export const WorkPlanView = z.strictObject({
   /** The planner, and the work item that runs its planning turns (P1). */
   plannerId: EntityId.nullable().default(null), planningItemId: EntityId.nullable().default(null),
   /** What the plan needs from the owner, for the Inbox: null when nothing. */
-  waitingFor: z.enum(['paused', 'proposal', 'split', 'blocked', 'acceptance']).nullable().default(null),
+  waitingFor: z.enum(['paused', 'proposal', 'split', 'lead', 'blocked', 'acceptance']).nullable().default(null),
   /** How the plan stands for the owner, as for a work item (P2). */
   outcome: WorkOutcome.nullable().default(null),
   autonomy: WorkPlanAutonomy.default('every_step'),
+  /** The plan's lead and how it integrates accepted work, and the lead's work items, newest first (P10). */
+  leadId: EntityId.nullable().default(null), integration: z.string().default(''),
+  leadItems: z.array(z.strictObject({id: EntityId, title: z.string(), state: WorkState})).default([]),
   /** What the owner is asked to decide about the plan, as a decision card (P10). */
   decision: DecisionCard.nullable().default(null),
   /**

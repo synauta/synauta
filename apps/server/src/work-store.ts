@@ -17,8 +17,8 @@ import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verd
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
-type Stage = 'plan' | 'make' | 'review' | 'finish' | 'planning';
-type Role = 'maker' | 'reviewer' | 'planner';
+type Stage = 'plan' | 'make' | 'review' | 'finish' | 'planning' | 'lead';
+type Role = 'maker' | 'reviewer' | 'planner' | 'lead';
 type Pending = z.infer<typeof WorkPending>;
 /** The next turn to start. `carry` is what the previous turn or the owner hands over. */
 type NextTurn = {stage: Stage; role: Role; participantId: string; round: number; carry: string};
@@ -35,9 +35,12 @@ export const PLAYBOOKS = {
   review: {version: 1, label: 'Review', stages: ['review']},
   // P1: a work plan's planner proposes its items; the owner reviews the proposal or asks for a revision.
   plan: {version: 1, label: 'Plan', stages: ['planning']},
+  // P10: a work plan's lead integrates accepted work, turns findings into items and settles items out of rounds.
+  lead: {version: 1, label: 'Lead', stages: ['lead']},
 } as const;
 
 const STAGE_GUIDE: Record<Stage, string> = {
+  lead: 'You are the lead of a work plan: you own its result. Do what the brief below asks: integrate accepted work as the plan says, turn findings that still need work into new items, settle an item that ran out of rounds with guidance for its maker, and ask the owner only what only the owner can decide. End with submit_turn_result type "lead".',
   plan: 'Propose a plan for the brief. Do not start the work yet. End with submit_turn_result type "plan".',
   make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is: list every output in "outputs" (a file or document by path, an attached file, a link, or a branch, commit or pull request).',
   review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round). Give every acceptance criterion, by number, a status (met, not_met or not_checked) and a short reason in "criteria". Approve only when no criterion is not met.',
@@ -50,7 +53,7 @@ const STAGE_GUIDE: Record<Stage, string> = {
  * what only the owner may decide: their plans and acceptances are not the owner's (P10).
  */
 const OWNER_ONLY = 'This plan runs at milestones: plans and acceptances in it may come from the reviewers, not the owner. Unless the owner\'s notes approve it, do not publish, deploy to production, merge into a protected branch, delete data, spend beyond the plan, or send messages to other people: end with submit_turn_result type "blocked" saying what the owner must approve.';
-const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning']};
+const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning'], lead: ['dispatch', 'owner-briefing', 'work-planning', 'plan-lead']};
 
 export class WorkStore {
   readonly plans: WorkPlanStore;
@@ -192,6 +195,44 @@ export class WorkStore {
     await this.start(c, room, row, {stage: 'planning', role: 'planner', participantId: input.plannerId, round: 1, carry: input.carry});
     return row;
   }
+  /**
+   * Starts a lead turn for a plan (P10): a work item of its own, so it has the same limits, visibility and
+   * briefings as other work. `lead` says why the lead is called. Caller holds the room lock.
+   */
+  async createLead(c: PoolClient, room: Row, input: {title: string; brief: string; leadId: string; carry: string; lead: {reason: 'accepted' | 'out_of_rounds' | 'owner_answered'; itemId: string | null; itemTitle: string; planId: string}}) {
+    const roomId = String(room.id);
+    await this.participant(c, roomId, input.leadId, 'lead');
+    const playbook = PLAYBOOKS.lead;
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, input.brief].join('\n\n'));
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round)
+      VALUES ($1,$2,$3,$4,'[]','lead',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1) RETURNING *`, [this.store.ownerId, roomId, input.title.slice(0, 200), input.brief.slice(0, 20000), JSON.stringify(playbook), input.leadId,
+      JSON.stringify({briefMessageId: brief.id, messageIds: [], attachmentIds: [], lead: input.lead}), JSON.stringify(WorkLimits.parse({rounds: 1}))])).rows[0]!;
+    await this.event(c, row, 'created', {playbook: 'lead', version: playbook.version});
+    await this.start(c, room, row, {stage: 'lead', role: 'lead', participantId: input.leadId, round: 1, carry: input.carry});
+    return row;
+  }
+  /**
+   * The lead settled an item that ran out of rounds (P10): two more rounds, and the maker continues with the
+   * lead's guidance. Once per item; the next time the rounds run out, the owner decides.
+   */
+  async settleByLead(c: PoolClient, room: Row, itemId: string, guidance: string) {
+    const item = await this.item(c, itemId);
+    const next = item.next_turn as NextTurn | null;
+    if (item.state !== 'waiting_for_agent' || (item.pending as Pending | null)?.kind !== 'with_lead' || !next) return false;
+    const limits = WorkLimits.parse(item.limits);
+    await this.set(c, item, {limits: {...item.limits as object, rounds: Math.min(limits.rounds + 2, 12)}});
+    await this.auto(c, item, 'lead_settled', 'the plan\'s lead settled the finding and gave the maker two more rounds');
+    await this.start(c, room, item, {...next, carry: `The plan's lead settles the finding:\n${guidance}\n\n${next.carry}`.slice(0, 3000)});
+    return true;
+  }
+  /** The lead could not settle an item out of rounds: the owner decides, as without a lead (P10). */
+  async escalateFromLead(c: PoolClient, itemId: string) {
+    const item = await this.item(c, itemId);
+    if (item.state !== 'waiting_for_agent' || (item.pending as Pending | null)?.kind !== 'with_lead') return;
+    const limits = WorkLimits.parse(item.limits);
+    await this.wait(c, item, {kind: 'limit', detail: `The round limit (${limits.rounds}) is reached and the plan's lead could not settle it. Extend the limits to continue, or accept or stop the work.`}, item.next_turn as NextTurn | null,
+      await this.system(c, item, {reason: 'limit', limit: 'rounds', value: String(limits.rounds)}));
+  }
   /** Checks that referenced messages and files belong to the room. */
   private async references(c: PoolClient, roomId: string, messageIds: string[], attachmentIds: string[]) {
     if (messageIds.length && (await c.query('SELECT id FROM messages WHERE room_id=$1 AND id=ANY($2::uuid[])', [roomId, messageIds])).rowCount !== messageIds.length) throw new DomainError('work_reference_unavailable', 409);
@@ -214,6 +255,13 @@ export class WorkStore {
       : limits.seconds - used.seconds < 1 ? `The execution time allowance (${allowance(limits.seconds)}) is used up.`
       : used.costUsd >= cost ? `The cost allowance ($${cost}) is used up.` : null;
     if (over && strict) throw new DomainError('work_allowance_used_up', 409);
+    // An item of a plan with a lead that runs out of rounds goes to the lead first, once (P10).
+    const leadPlan = over && stop?.limit === 'rounds' && next.role === 'maker' && !strict ? await this.plans.leadSettles(c, item) : null;
+    if (leadPlan) {
+      await this.set(c, item, {state: 'waiting_for_agent', pending: {kind: 'with_lead', detail: 'The round limit is reached; the plan\'s lead is settling the finding.'}, next_turn: next});
+      await this.plans.nextLead(c, room, leadPlan);
+      return;
+    }
     if (over) { await this.wait(c, item, {kind: 'limit', detail: over + ' Extend the limits to continue, or accept or stop the work.'}, next, await this.system(c, item, stop!)); return; }
     const request = await this.turnRequest(c, item, next, used);
     let task: Row;
@@ -328,11 +376,13 @@ export class WorkStore {
     const guard = ['make', 'finish'].includes(String(turn.stage)) && await this.plans.autonomyOf(db as unknown as PoolClient, turn.work_item_id) === 'milestones' ? OWNER_ONLY : '';
     // A maker of a plan item may propose a split, through a connector that knows splits (P1).
     const splits = planning && turn.stage === 'make' && await this.plans.planOf(db as unknown as PoolClient, turn.work_item_id);
-    const plan = planning && (turn.stage === 'planning' || splits) ? await this.plans.planningContext(db as unknown as PoolClient, String(turn.work_item_id), turn.stage === 'planning' ? 'planning' : 'split') : undefined;
+    const leading = turn.stage === 'lead' && features.includes('plan-lead');
+    const plan = planning && (turn.stage === 'planning' || splits || leading) ? await this.plans.planningContext(db as unknown as PoolClient, String(turn.work_item_id), turn.stage === 'planning' ? 'planning' : leading ? 'lead' : 'split') : undefined;
+    const lead = leading ? await this.plans.leadContext(db as unknown as PoolClient, String(turn.work_item_id)) : undefined;
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
-      ...(plan ? {planning: plan} : {})});
+      ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {})});
   }
   /** Records a turn result from the run event stream. One result per turn; a replay of the same result is accepted. */
   async recordResult(c: PoolClient, run: Row, result: TurnResultInput) {
@@ -348,6 +398,10 @@ export class WorkStore {
     if (parsed.type === 'proposal' || parsed.type === 'split') {
       if (!parsed.briefing || !features.includes('work-planning')) throw new DomainError(parsed.briefing ? 'result_not_allowed_for_stage' : 'briefing_required', 409);
       await this.plans.checkProposal(c, String(turn.work_item_id), parsed);
+    }
+    if (parsed.type === 'lead') {
+      if (!parsed.briefing || !features.includes('plan-lead')) throw new DomainError(parsed.briefing ? 'result_not_allowed_for_stage' : 'briefing_required', 409);
+      await this.plans.checkLead(c, String(turn.work_item_id), parsed);
     }
     // A connector that reports criteria must give every acceptance criterion a status and reason (P2).
     if (parsed.type === 'verdict') {
@@ -431,6 +485,12 @@ export class WorkStore {
       await this.announce(c, item, 'done', briefing);
       return;
     }
+    if (result.type === 'lead') {
+      // The lead's result applies first; the plan moves on when its item ends.
+      await this.plans.applyLead(c, room, item, result);
+      await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null, briefing: await this.resultBriefing(c, item, turn, result, 'finished')});
+      return;
+    }
     if (result.type === 'proposal') {
       await this.plans.applyProposal(c, item, result);
       await this.wait(c, item, {kind: 'review_proposal', detail: 'Review the proposed items in the work plan: edit, select and start them, or ask the planner to revise the list with a note. Accept to end planning.'},
@@ -462,6 +522,10 @@ export class WorkStore {
       const done = (await c.query<{participant_id: string}>("SELECT DISTINCT participant_id FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review'", [item.id, round])).rows.map(r => r.participant_id);
       const remaining = reviewers.find(id => !done.includes(id));
       if (remaining) { await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: remaining, round, carry: ''}); return; }
+      // In a plan that asks at milestones and has a lead, the reviews are in: the lead turns their findings into work (P10).
+      if (await this.plans.autonomyOf(c, item.id) === 'milestones' && await this.plans.hasLead(c, item.id)) {
+        await this.auto(c, item, 'accepted_on_review', 'the reviews are in; the plan\'s lead turns their findings into work, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return;
+      }
       // Every reviewer approved, in a plan that asks at milestones: the item is accepted (P10).
       if (await this.plans.autonomyOf(c, item.id) === 'milestones') {
         const verdicts = (await c.query<Row>(`SELECT DISTINCT ON (participant_id) result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review' ORDER BY participant_id,created_at DESC`, [item.id, round])).rows;

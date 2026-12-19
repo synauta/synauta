@@ -7,6 +7,7 @@ const GUIDE: Record<WorkTurnContextInput['stage'], string> = {
   make: 'Do the work with your own tools and permissions. When it is ready for review, submit "ready_for_review" with a summary, what you checked, and every output in "outputs": a link, a file you shared with synauta_room.publish_artifact ("attachment"), or for software a commit or pull request.',
   review: 'Review the work against the brief and its acceptance criteria with your own tools and access. Submit "verdict": "approve", or "changes_requested" with findings (severity, location, description). Mark a finding "repeated" when you raised it in the previous round.',
   finish: 'The work was accepted. Carry out the finish instruction, then submit "ready_for_review" summarizing what you did.',
+  lead: 'You are the lead of a work plan: you own its result, so the owner decides only at milestones and on what only the owner can decide. Do what the brief asks with your own tools and permissions, then submit "lead": a "summary" of what you integrated and found, the "outputs", new "items" for work that is still needed, "guidance" when you settle an item that ran out of rounds, and "ask" (a question, two or three options and your recommendation) only for a decision only the owner can make.',
   planning: 'You are the planner of a work plan. Read the goal (the brief below) and any plan document in the room, and propose the work items that reach it. Do not do the work yourself. Submit "proposal" with the items in order. Mark as a milestone the few items after which the owner can try something real, saying what to try.',
 };
 
@@ -56,6 +57,12 @@ export function planningPrompt(work: WorkTurnContextInput) {
   const people = plan.participants.filter(p => p.canWork).map(p => `@${p.handle} (${p.name})`).join(', ') || 'none';
   const items = plan.items.map(i => `- ${i.id}${i.key ? ` (key ${i.key})` : ''}: ${i.title} [${i.status}${i.kept ? ', kept' : ''}]${i.dependsOn.length ? ` depends on ${i.dependsOn.join(', ')}` : ''}`).join('\n');
   const fields = 'Each item has: "key" (a short name, unique in the list), "title", "brief", "acceptance" (criteria), "maker" (a handle, or null for a review-only item) and "reviewers" (one handle with a maker, or one or two without), "planFirst" (true when the owner should approve a plan before the work), "finishInstruction" (or null), "dependsOn" (keys of other items, or ids of the plan\'s existing items, that must be accepted first) and "independent" (true when it need not wait for the item before it). The maker cannot also be a reviewer. The work need not be software; write briefs and criteria in terms of the goal.';
+  if (work.stage === 'lead') return [
+    ...(work.lead ? [`Why you are called: ${work.lead.reason === 'accepted' ? `accepted work to integrate (${work.lead.itemTitle})` : work.lead.reason === 'out_of_rounds' ? `"${work.lead.itemTitle}" ran out of review rounds` : 'the owner answered your question'}.`,
+      `How the plan integrates accepted work: ${work.lead.integration || 'not set; check that the accepted work fits together'}.`] : []),
+    `The plan's items:\n${items || '(none)'}`,
+    `New "items" join the plan selected, after the items there; add at most ${plan.room}, only for work the goal still needs and the plan does not have. ${fields} Participants who can take roles: ${people}.`,
+  ].join('\n');
   return work.stage === 'planning' ? [
     `Participants who can take roles: ${people}. Use only these handles.`,
     plan.items.length ? `The plan's items so far. Kept items stay as they are; do not repeat them. The others are replaced by your proposal: give an item the same key as the one it replaces, so items that depended on the old one depend on yours. An item that a kept item or one of yours depends on, and that you do not replace, stays:\n${items}` : 'The plan has no items yet.',

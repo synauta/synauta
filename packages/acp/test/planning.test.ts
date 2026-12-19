@@ -36,6 +36,18 @@ it('offers a split to a maker of a plan item', () => {
   expect(prompt).toContain('"split"');
 });
 
+it('tells a lead why it is called, how the plan integrates work, and what it may add', () => {
+  const turn: WorkTurnContextInput = {...context('planning', ['lead', 'blocked', 'question']), playbook: 'lead', stage: 'lead', role: 'lead',
+    lead: {integration: 'Add every booking to the shared calendar.', reason: 'out_of_rounds', itemTitle: 'Book the park'}, planning: {...planning, room: 10}};
+  const prompt = workTurnPrompt(turn, ['dispatch', 'owner-briefing', 'work-planning', 'criteria-status', 'plan-lead']);
+  expect(prompt).toContain('You are the lead of a work plan');
+  expect(prompt).toContain('Why you are called: "Book the park" ran out of review rounds.');
+  expect(prompt).toContain('How the plan integrates accepted work: Add every booking to the shared calendar.');
+  expect(prompt).toContain('add at most 10');
+  expect(prompt).toContain('"lead"');
+  expect(prompt).not.toContain('"split" instead');
+});
+
 it('tells the planner within its turn what is wrong with a proposal', async () => {
   const tools = new RoomTools(); await tools.start();
   const submitted: TurnResultInput[] = [];

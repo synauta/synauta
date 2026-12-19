@@ -5,7 +5,7 @@ import { TaskRequest } from './tasks.js';
 import { ApprovalContinuation } from './approvals.js';
 import { WorkTurnContext } from './dispatch.js';
 
-export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status']);
+export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead']);
 export const WorkFeatures = z.array(WorkFeature).max(16).refine(v => new Set(v).size === v.length, 'Duplicate feature');
 export const HandoffRequest = TaskRequest.omit({participantId: true}).extend({requestId: EntityId, target: Handle});
 export const COUNCIL_AGENDA_PAGE_CHARS=16000;

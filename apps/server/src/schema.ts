@@ -334,9 +334,9 @@ export const workItems = pgTable('work_items', {
   outcome: text('outcome'), criteria: jsonb('criteria').default([]).notNull(),
 }, t => [index('work_items_room').on(t.roomId), index('work_items_owner_state').on(t.ownerId, t.state),
   check('work_items_outcome', sql`${t.outcome} IS NULL OR ${t.outcome} IN ('completed','blocked','needs_you','ended_unmet')`),
-  check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review','plan')`),
+  check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review','plan','lead')`),
   check('work_items_state', sql`${t.state} IN ('queued','working','waiting_for_agent','waiting_for_you','ready_for_you','finishing','accepted','stopped','failed')`),
-  check('work_items_stage', sql`${t.stage} IS NULL OR ${t.stage} IN ('plan','make','review','finish','planning')`)]);
+  check('work_items_stage', sql`${t.stage} IS NULL OR ${t.stage} IN ('plan','make','review','finish','planning','lead')`)]);
 export const workTurns = pgTable('work_turns', {
   id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
   taskId: uuid('task_id').notNull().unique().references(() => tasks.id), round: integer('round').notNull(), stage: text('stage').notNull(), role: text('role').notNull(),
@@ -363,6 +363,8 @@ export const workPlans = pgTable('work_plans', {
   // (pauses the owner made are not counted).
   autonomy: text('autonomy').default('every_step').notNull(), pausedAt: timestamp('paused_at', {withTimezone: true}),
   pauses: integer('pauses').default(0).notNull(), pausedSeconds: doublePrecision('paused_seconds').default(0).notNull(),
+  // P10: the lead that owns the plan's result, how it integrates accepted work, and its open question for the owner.
+  leadId: uuid('lead_id').references(() => roomParticipants.id), integration: text('integration').default('').notNull(), leadAsk: jsonb('lead_ask'),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
 }, t => [index('work_plans_room').on(t.roomId), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`),
   check('work_plans_autonomy', sql`${t.autonomy} IN ('milestones','every_step')`)]);
@@ -378,7 +380,7 @@ export const workPlanItems = pgTable('work_plan_items', {
   key: text('key'), replacedBy: jsonb('replaced_by').default([]).notNull(),
   // P10: what the owner can try once the item is accepted; the plan pauses there. Set when the owner was shown it.
   milestone: text('milestone'), milestoneAt: timestamp('milestone_at', {withTimezone: true}),
-}, t => [index('work_plan_items_plan').on(t.planId, t.position), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split')`)]);
+}, t => [index('work_plan_items_plan').on(t.planId, t.position), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split','lead')`)]);
 export const workEvents = pgTable('work_events', {
   id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
   type: text('type').notNull(), detail: jsonb('detail').default({}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
