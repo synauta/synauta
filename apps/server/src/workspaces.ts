@@ -181,9 +181,15 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
       // Query durable owners, not signed-in contexts: schedules survive logout
       // and restart and also run before the first browser request.
       const rows = (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows;
+      // P10: only owners with a decision past its room's time take defaults, found in one query.
+      const due = new Set((await pool.query<{id: string}>(`SELECT w.owner_id AS id FROM work_items w JOIN rooms r ON r.id=w.room_id
+          WHERE w.state='waiting_for_you' AND NOT w.paused AND r.decide_after_minutes IS NOT NULL AND w.pending->>'kind' IN ('approve_plan','turn_failed')
+            AND w.updated_at <= now() - make_interval(mins => r.decide_after_minutes)
+        UNION SELECT r.owner_id FROM work_plans p JOIN rooms r ON r.id=p.room_id WHERE p.state='paused' AND p.autonomy='milestones'
+          AND p.briefing->>'reason'='plan_milestone' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`)).rows.map(r => r.id));
       let failed = false;
       for (const row of rows) {
-        try { const store = new RoomStore(pool, row.id); await store.recoverExpired(); await store.skipOffline(); await store.approvals.expireDue(); await store.approvals.resumeResolved(); await store.tasks.tick(); }
+        try { const store = new RoomStore(pool, row.id); await store.recoverExpired(); await store.skipOffline(); await store.approvals.expireDue(); await store.approvals.resumeResolved(); await store.tasks.tick(); if (due.has(row.id)) { await store.work.takeDefaults(); await store.work.plans.takeDefaults(); } }
         catch { failed = true; }
       }
       if (failed) throw new Error('Workspace maintenance unavailable');

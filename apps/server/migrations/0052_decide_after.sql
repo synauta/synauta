@@ -1,0 +1,1 @@
+ALTER TABLE "rooms" ADD COLUMN "decide_after_minutes" integer DEFAULT 240;

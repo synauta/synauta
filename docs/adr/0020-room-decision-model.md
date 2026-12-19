@@ -64,15 +64,15 @@ rather than an orchestrator.
 
 - Plans without a lead keep the behaviour of P10 phase A: briefings, decision
   cards, milestones and approved reviews accepting items.
+- Waiting for the owner does not stop a plan that asks at milestones, and a
+  decision that can be undone takes its default after the room's time; both are
+  rules the server applies, not an agent's judgment. A room can make every
+  decision wait for the owner.
 - The lead's field on the plan page sits under an experimental section, closed
   unless the plan has a lead.
 - Further work on deciding less often goes first into reporting (the first
   kind) and rules and cross-checks (the second kind), not into a stronger lead.
 - Open questions:
   - How a planner proposes integration items, and where they go in the plan.
-  - Whether a decision the owner does not answer in time can take the card's
-    recommendation.
-  - How work that does not depend on a pending decision keeps going while the
-    owner decides.
   - Whether the lead should be removed if integration items and cross-checks
     cover what it does.

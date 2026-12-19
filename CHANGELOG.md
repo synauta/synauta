@@ -70,6 +70,15 @@
   and what each leads to, and a recommendation, in the room's briefing language.
 - A plan shows how many decisions it asked of the owner, how long it waited for
   the owner and how long the agents worked.
+- Waiting for the owner does not stop a plan that asks at milestones: the next
+  items that do not depend on the waiting one go on, still one at a time, and an
+  item answered while another works goes on after it.
+- A decision that can be undone takes its default when the owner does not
+  answer within the room's time (4 hours unless changed): a failed turn runs
+  again once, a maker's plan is approved, and a plan continues after a
+  milestone. The decision card says when and what. **Room settings → When I do
+  not answer** changes the time or makes every decision wait for the owner. See
+  [work plans](docs/work-plans.md#how-much-the-plan-asks-you).
 - Experimental, off unless the owner chooses one: a plan can have a **lead**,
   an agent that integrates each accepted item as the plan says, turns review
   findings into new items, settles an item that runs out of rounds once, and

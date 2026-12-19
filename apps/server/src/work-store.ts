@@ -13,7 +13,7 @@ import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './tu
 import { executionSecondsSql } from './execution.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore } from './work-plan-store.js';
-import { itemCard } from './decision-card.js';
+import { itemCard, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
@@ -101,8 +101,9 @@ export class WorkStore {
     const result = last?.result as TurnResultInput | undefined;
     const plan = (await db.query<{id: string}>('SELECT plan_id AS id FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
     const criteria = (row.criteria as unknown[] | undefined)?.length ? row.criteria : uncheckedCriteria(row.acceptance as string[]);
-    const decision = itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish', pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false}, await this.language(db as PoolClient, row.room_id));
+    const byDefault = await this.defaultOf(db as PoolClient, row);
+    const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish', pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, limits: row.limits, state: row.state, stage: row.stage ?? null,
@@ -244,6 +245,13 @@ export class WorkStore {
   /** Starts a turn, or parks the item when paused or out of allowance. Caller holds the room lock. */
   private async start(c: PoolClient, room: Row, item: Row, next: NextTurn, strict = false) {
     if (item.paused) { await this.set(c, item, {state: 'queued', next_turn: next, pending: null}); return; }
+    // P10: an item answered while another item of its plan works waits for it; items run one at a time.
+    if (item.state !== 'queued' && await this.plans.holds(c, item)) {
+      await this.set(c, item, {state: 'queued', next_turn: next, pending: null});
+      await this.event(c, item, 'held', {});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": your answer is kept. Another item of the plan is working, so this one goes on when that one finishes or stops for you.`);
+      return;
+    }
     const limits = WorkLimits.parse(item.limits), used = await this.usage(c, item.id);
     const roomLimits = RoomLimits.parse(room.limits);
     const cost = limits.costUsd ?? roomLimits.maxChainCostUsd;
@@ -300,15 +308,47 @@ export class WorkStore {
   private async wait(c: PoolClient, item: Row, pending: Pending, next: NextTurn | null, briefing: StoredBriefingValue) {
     await this.set(c, item, {state: 'waiting_for_you', pending, next_turn: next, briefing});
     await this.announce(c, item, 'item', briefing);
+    // While the owner decides, the plan goes on with what does not depend on this item (P10).
+    await this.plans.itemWaits(c, item);
   }
   /** Stops the item for the owner as ready to accept, with a briefing. */
   private async ready(c: PoolClient, item: Row, detail: string, briefing: StoredBriefingValue) {
     await this.set(c, item, {state: 'ready_for_you', pending: {kind: 'ready', detail}, next_turn: null, briefing});
     await this.announce(c, item, 'item', briefing);
+    await this.plans.itemWaits(c, item);
   }
   /** Posts the briefing to the room, first, with a pointer to the technical detail. */
   private async announce(c: PoolClient, item: Row, kind: 'item' | 'done', briefing: StoredBriefingValue) {
     await this.store.append(c, String(item.room_id), 'system', 'Work item', briefingMessage(kind, String(item.title), briefing));
+  }
+  /**
+   * P10: the default Synauta takes for an item waiting for the owner, and when; null when it waits for the owner.
+   * The wait counts from the item's last change, in the room's setting.
+   */
+  private async defaultOf(c: PoolClient, row: Row): Promise<{action: 'accept' | 'answer'; at: Date} | null> {
+    if (row.state !== 'waiting_for_you' || row.paused) return null;
+    const minutes = (await c.query<{m: number | null}>('SELECT decide_after_minutes AS m FROM rooms WHERE id=$1', [row.room_id])).rows[0]?.m;
+    if (minutes === null || minutes === undefined) return null;
+    // A plan that asks at every step keeps every gate with the owner.
+    if ((await c.query(`SELECT 1 FROM work_plans p WHERE p.autonomy<>'milestones' AND (p.planning_item_id=$1 OR p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=$1))`, [row.id])).rowCount) return null;
+    const rerun = Boolean((await c.query("SELECT 1 FROM work_events WHERE work_item_id=$1 AND type='default_taken' AND detail->>'decision'='answer' LIMIT 1", [row.id])).rowCount);
+    const action = itemDefault((row.pending as Pending | null) ?? null, String(row.state), rerun);
+    return action === 'accept' || action === 'answer' ? {action, at: new Date(new Date(iso(row.updated_at)).getTime() + minutes * 60_000)} : null;
+  }
+  /** P10: takes the default for every item of this owner that waited for the owner past its room's time. */
+  async takeDefaults() {
+    const due = (await this.store.pool.query<{id: string}>(`SELECT w.id FROM work_items w JOIN rooms r ON r.id=w.room_id
+      WHERE w.owner_id=$1 AND w.state='waiting_for_you' AND NOT w.paused AND r.decide_after_minutes IS NOT NULL AND r.status='active'
+        AND w.pending->>'kind' IN ('approve_plan','turn_failed') AND w.updated_at <= now() - make_interval(mins => r.decide_after_minutes)`, [this.store.ownerId])).rows;
+    for (const {id} of due) await this.locked(id, async (c, room, item) => {
+      const taken = await this.defaultOf(c, item);
+      if (!taken || taken.at.getTime() > Date.now()) return;
+      const minutes = Math.round((Date.now() - new Date(iso(item.updated_at)).getTime()) / 60_000);
+      const what = taken.action === 'accept' ? 'approved the maker\'s plan' : 'ran the failed turn again (once; another failure waits for the owner)';
+      await this.event(c, item, 'default_taken', {decision: taken.action, minutes});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": no answer after ${minutes} minutes, so Synauta ${what}, as the room's settings allow.`);
+      await this.decideIn(c, room, item, taken.action, '');
+    });
   }
   /** The room's briefing language (P6). */
   async language(c: PoolClient, roomId: unknown) {
@@ -724,6 +764,13 @@ export class WorkStore {
       made = GuidanceView.parse({id: row.id, text: row.text, state: 'pending', createdAt: iso(row.created_at), deliveredAt: null});
     });
     return made!;
+  }
+  /** Starts the next turn of an item held for its plan's one-at-a-time place (P10). Caller holds the room lock. */
+  async resumeHeld(c: PoolClient, room: Row, id: string) {
+    const item = await this.item(c, id);
+    if (item.state !== 'queued' || item.paused || !item.next_turn) return;
+    await this.event(c, item, 'released', {});
+    await this.start(c, room, item, item.next_turn as NextTurn);
   }
   async control(id: string, paused: boolean) {
     return this.locked(id, async (c, room, item) => {
