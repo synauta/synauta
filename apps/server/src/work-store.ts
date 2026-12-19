@@ -451,7 +451,8 @@ export class WorkStore {
       const reason = result ? null : turn.task_state === 'cancelled' ? String(turn.task_reason ?? 'cancelled') : turn.task_state === 'reply_received' ? 'no_result' : String(turn.task_reason ?? turn.task_state);
       await c.query('UPDATE work_turns SET state=$2,reason=$3,finished_at=now() WHERE id=$1', [turn.id, result ? 'done' : 'failed', reason]);
       await this.event(c, item, result ? 'turn_result' : 'turn_failed', {turnId: turn.id, stage: turn.stage, round: turn.round, ...(result ? {result: result.type} : {reason})});
-      const again: NextTurn = {stage: turn.stage as Stage, role: turn.role as Role, participantId: String(turn.participant_id), round: Number(turn.round), carry: ''};
+      // A lead turn run again keeps what it was handed, such as the owner's answer (P10).
+      const again: NextTurn = {stage: turn.stage as Stage, role: turn.role as Role, participantId: String(turn.participant_id), round: Number(turn.round), carry: turn.stage === 'lead' ? String(turn.carry ?? '') : ''};
       // A turn cut off by the item's time allowance waits as a limit, so Extend continues it.
       if (!result && DURATION_REASONS.includes(String(reason)) && await this.outOfTime(c, item)) {
         const seconds = allowance(WorkLimits.parse(item.limits).seconds);
@@ -487,7 +488,7 @@ export class WorkStore {
     }
     if (result.type === 'lead') {
       // The lead's result applies first; the plan moves on when its item ends.
-      await this.plans.applyLead(c, room, item, result);
+      await this.plans.applyLead(c, room, item, result, String(turn.participant_id));
       await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null, briefing: await this.resultBriefing(c, item, turn, result, 'finished')});
       return;
     }

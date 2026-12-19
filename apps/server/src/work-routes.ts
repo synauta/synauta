@@ -58,5 +58,5 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/control', security, request: {params: IdParam, body: body(WorkPlanControl)}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.control(c.req.valid('param').id, WorkPlanControl.parse(await c.req.json()).action), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/answer', security, request: {params: IdParam, body: body(WorkPlanAnswer)}, responses: {...errors, 200: plan()}}),
-    async c => c.json(await plans.answer(c.req.valid('param').id, WorkPlanAnswer.parse(await c.req.json()).note), 200));
+    async c => { const body = WorkPlanAnswer.parse(await c.req.json()); return c.json(await plans.answer(c.req.valid('param').id, body.note, body.questionId), 200); });
 }

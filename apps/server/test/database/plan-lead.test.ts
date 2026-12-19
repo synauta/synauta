@@ -235,3 +235,33 @@ it('leaves a review-only item with requested changes to the owner, even with a l
   await turn((await claim(b.executionTarget))!, changes);
   expect((await store.work.plans.get(plan.id)).items[0]!.status).toBe('ready_for_you');
 });
+
+it('pauses the plan when the lead cannot take a turn, and calls it again on resume', async () => {
+  const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  await pool.query('UPDATE room_participants SET enabled=false WHERE id=$1', [coordinator.id]);
+  await turn((await claim(a.executionTarget))!, ready);
+  await turn((await claim(b.executionTarget))!, approve);
+  const view = await store.work.plans.get(plan.id);
+  expect(view).toMatchObject({state: 'paused', briefing: {reason: 'plan_lead_cannot_start'}});
+  expect(view.items[1]!.status).toBe('selected');
+  await pool.query('UPDATE room_participants SET enabled=true WHERE id=$1', [coordinator.id]);
+  await store.work.plans.control(plan.id, 'resume');
+  expect((await claim(l.executionTarget))?.task?.work?.lead).toMatchObject({reason: 'accepted', itemTitle: 'Book the park'});
+});
+
+it('refuses an answer to an earlier question', async () => {
+  const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park')]});
+  await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await turn((await claim(a.executionTarget))!, ready);
+  await turn((await claim(b.executionTarget))!, approve);
+  await turn((await claim(l.executionTarget))!, lead({ask: {question: 'Pay 80 euros?', options: ['Yes', 'No'], recommendation: 'Yes.'}}));
+  const first = (await store.work.plans.get(plan.id)).leadQuestionId!;
+  await store.work.plans.answer(plan.id, 'Yes', first);
+  await turn((await claim(l.executionTarget))!, lead({ask: {question: 'Pay 200 euros for the stage?', options: ['Yes', 'No'], recommendation: 'No.'}}));
+  await expect(store.work.plans.answer(plan.id, 'Yes', first)).rejects.toMatchObject({code: 'work_plan_question_changed'});
+});

@@ -296,7 +296,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
     {(plan.pending || plan.briefing) && <div className="work-gate"><strong>{plan.state === 'paused' ? 'Waiting for you' : plan.briefing?.reason === 'plan_status' ? 'Where the plan stands' : plan.state === 'draft' && plan.planningItemId ? 'Proposed items' : 'An item is waiting for you'}</strong>
       {plan.decision?.options.some(o => o.action === 'answer') && <textarea className="decision-note" value={answer} onChange={e => setAnswer(e.target.value)} rows={2} maxLength={6000} placeholder="Answer in your own words, then choose the option it is closest to"/>}
       {plan.decision && <DecisionCardView card={plan.decision} busy={busy} note={revision} choose={(action, label) => {
-        if (action === 'answer') void act(() => api(`/v1/plans/${id}/answer`, 'POST', {note: answer.trim() ? `${label}: ${answer.trim()}` : label})).then(() => setAnswer(''));
+        if (action === 'answer') void act(() => api(`/v1/plans/${id}/answer`, 'POST', {note: answer.trim() ? `${label}: ${answer.trim()}` : label, ...plan.leadQuestionId ? {questionId: plan.leadQuestionId} : {}})).then(() => setAnswer(''));
         else if (action === 'resume' || action === 'accept') void act(() => api(`/v1/plans/${id}/control`, 'POST', {action}));
         else if (action === 'stop') { if (window.confirm('Stop this plan? No further items start.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop'})); }
         else if (action === 'revise') void act(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision})).then(() => setRevision(''));

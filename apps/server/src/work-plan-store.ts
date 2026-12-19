@@ -8,6 +8,7 @@
 // can propose to split its item; once the owner approves, the new items take its
 // place. Each started item is an ordinary work item, so turns, gates, limits and
 // accounting are the work item's own; planning runs as a work item too.
+import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { LEAD_MAX_ITEMS, StoredBriefing, WORK_PLAN_MAX_ITEMS, type WorkOutcome, WorkItemCreate, WorkPlanCreate, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
@@ -32,7 +33,7 @@ type References = {messageIds?: string[]; attachmentIds?: string[]; planningItem
   answer?: {carry: string; itemId: string | null; itemTitle: string}};
 type LeadCall = {reason: 'accepted' | 'out_of_rounds' | 'owner_answered'; itemId: string | null; itemTitle: string};
 /** The lead's question; itemId is the item out of rounds it asks about, which waits for the answer. */
-type LeadAsk = {question: string; options: string[]; recommendation: string; itemId?: string | null; itemTitle?: string};
+type LeadAsk = {id?: string; question: string; options: string[]; recommendation: string; itemId?: string | null; itemTitle?: string};
 
 export class WorkPlanStore {
   constructor(readonly work: WorkStore) {}
@@ -126,7 +127,7 @@ export class WorkPlanStore {
       milestone: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_milestone' ? String(row.pending) : null}, language);
     return WorkPlanView.parse({id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null, briefing: briefing ? StoredBriefing.parse(briefing) : null,
       autonomy: row.autonomy ?? 'every_step', decision, measures, leadId: row.lead_id ?? null, integration: row.integration ?? '',
-      leadItems: leadRows.slice(0, 10).map(r => ({id: r.id, title: r.title, state: r.state})),
+      leadItems: leadRows.slice(0, 10).map(r => ({id: r.id, title: r.title, state: r.state})), leadQuestionId: (row.lead_ask as LeadAsk | null)?.id ?? null,
       items: items.map(i => ({id: i.id, position: i.position, spec: i.spec, selected: i.selected, workItemId: i.work_item_id ?? null, status: status(i),
         dependsOn: i.depends_on ?? [], independent: i.independent, origin: i.origin, edited: i.edited, waived: i.waived, milestone: i.milestone ?? null, replacedBy: i.replaced_by ?? [], blockedBy: blocked.get(String(i.id)) ?? null, outcome: outcomes.get(String(i.id)) ?? null})),
       plannerId: row.planner_id ?? null, planningItemId: row.planning_item_id ?? null, totals, waitingFor, outcome,
@@ -342,7 +343,8 @@ export class WorkPlanStore {
         // Items that ended without being accepted no longer hold their dependants; continuing after a milestone
         // only continues: what ended meanwhile is decided when the plan pauses for it.
         const milestone = (plan.briefing as {reason?: string} | null)?.reason === 'plan_milestone';
-        const waived = milestone ? 0 : (await c.query<Row>(`UPDATE work_plan_items pi SET waived=true FROM work_items w WHERE w.id=pi.work_item_id AND pi.plan_id=$1 AND NOT pi.waived AND w.state IN ('stopped','failed') RETURNING pi.id`, [plan.id])).rowCount ?? 0;
+        const leadPause = ['plan_lead_ask', 'plan_lead_cannot_start'].includes(String((plan.briefing as {reason?: string} | null)?.reason));
+        const waived = milestone || leadPause ? 0 : (await c.query<Row>(`UPDATE work_plan_items pi SET waived=true FROM work_items w WHERE w.id=pi.work_item_id AND pi.plan_id=$1 AND NOT pi.waived AND w.state IN ('stopped','failed') RETURNING pi.id`, [plan.id])).rowCount ?? 0;
         const asked = plan.lead_ask as LeadAsk | null;
         if (asked) {
           await c.query('UPDATE work_plans SET lead_ask=NULL WHERE id=$1', [plan.id]);
@@ -528,13 +530,16 @@ export class WorkPlanStore {
     const rows = (await c.query<Row>(`SELECT DISTINCT ON (w.work_item_id,w.stage,CASE WHEN w.stage='review' THEN w.participant_id END) i.title,w.stage,w.result FROM work_turns w JOIN work_items i ON i.id=w.work_item_id
       WHERE w.work_item_id=ANY($1::uuid[]) AND w.state='done' AND (w.stage='review' AND w.result->>'type'='verdict' OR w.stage IN ('make','finish') AND w.result->>'type'='ready_for_review')
       ORDER BY w.work_item_id,w.stage,CASE WHEN w.stage='review' THEN w.participant_id END,w.created_at DESC`, [workItemIds])).rows;
-    const where = (o: {kind: string; url?: string; path?: string; repository?: string; branch?: string; label?: string; attachmentId?: string}) => o.url ?? o.path ?? (o.branch ? `${o.repository ?? ''} ${o.branch}`.trim() : o.label ?? o.attachmentId ?? o.kind);
+    const where = (o: {kind: string; url?: string; path?: string; repository?: string; branch?: string; commit?: string; label?: string; attachmentId?: string}) => o.url ?? o.path
+      ?? (o.commit ? `${o.repository ?? ''}${o.branch ? ` ${o.branch}` : ''} @${o.commit}`.trim() : o.branch ? `${o.repository ?? ''} ${o.branch}`.trim() : o.label ?? (o.attachmentId ? `attachment ${o.attachmentId}` : o.kind));
+    // Every item gets its share of the brief, so none is cut off.
+    const share = Math.max(300, Math.floor(9000 / Math.max(1, rows.length)));
     return rows.map(r => {
       const v = r.result as {verdict?: string; summary?: string; findings?: {severity: string; description: string}[]; outputs?: Parameters<typeof where>[0][]};
       const outs = v.outputs?.length ? `\nOutputs: ${v.outputs.slice(0, 8).map(where).join('; ')}` : '';
-      if (r.stage !== 'review') return `"${r.title}" (${r.stage === 'finish' ? 'finish' : 'maker'}): ${String(v.summary ?? '').slice(0, 400)}${outs}`;
-      return `"${r.title}" (review: ${v.verdict ?? 'reviewed'}): ${String(v.summary ?? '').slice(0, 600)}${v.findings?.length ? `\nFindings: ${v.findings.slice(0, 8).map(f => `[${f.severity}] ${f.description.slice(0, 200)}`).join('; ')}` : ''}${outs}`;
-    }).join('\n\n').slice(0, 9000);
+      if (r.stage !== 'review') return `"${r.title}" (${r.stage === 'finish' ? 'finish' : 'maker'}): ${String(v.summary ?? '').slice(0, 400)}${outs}`.slice(0, share);
+      return `"${r.title}" (review: ${v.verdict ?? 'reviewed'}): ${String(v.summary ?? '').slice(0, 600)}${v.findings?.length ? `\nFindings: ${v.findings.slice(0, 8).map(f => `[${f.severity}] ${f.description.slice(0, 200)}`).join('; ')}` : ''}${outs}`.slice(0, share);
+    }).join('\n\n');
   }
   private async startLead(c: PoolClient, room: Row, plan: Row, call: LeadCall, carry: string, accepted: string[] = [], refsAfter: References = (plan.references ?? {}) as References) {
     const integration = String(plan.integration ?? '') || 'The plan gives no integration instruction: check that the accepted work fits together and is where the plan needs it.';
@@ -554,9 +559,10 @@ export class WorkPlanStore {
     } catch (error) {
       if (!(error instanceof DomainError)) throw error;
       await c.query('ROLLBACK TO SAVEPOINT work_plan_lead');
-      await this.say(c, plan, `the lead cannot take a turn (${error.code}); the owner decides instead.`);
-      if (call.itemId) await this.work.escalateFromLead(c, call.itemId);
-      return false;
+      if (call.itemId && call.reason === 'out_of_rounds') { await this.work.escalateFromLead(c, call.itemId); return false; }
+      // Accepted work or the owner's answer stays for the lead: the plan waits rather than go on without it.
+      if (plan.state === 'running' || plan.state === 'done') await this.pause(c, plan, `The plan's lead could not take a turn (${error.code}). Check its agent and resume, or change the lead.`, {reason: 'plan_lead_cannot_start', code: error.code});
+      return true;
     }
     await c.query('RELEASE SAVEPOINT work_plan_lead');
     // What the lead was handed is recorded only once its turn exists.
@@ -590,14 +596,14 @@ export class WorkPlanStore {
    * and a question pauses the plan for the owner. Caller holds the room lock; the plan moves on when the
    * lead's item ends.
    */
-  async applyLead(c: PoolClient, room: Row, leadItem: Row, result: Extract<TurnResultInput, {type: 'lead'}>) {
+  async applyLead(c: PoolClient, room: Row, leadItem: Row, result: Extract<TurnResultInput, {type: 'lead'}>, participantId: string) {
     const call = ((leadItem.references ?? {}) as {lead?: LeadCall & {planId: string}}).lead;
     if (!call) return;
     const plan = (await c.query<Row>('SELECT * FROM work_plans WHERE id=$1 FOR UPDATE', [call.planId])).rows[0];
     if (!plan) return;
-    const handle = (await c.query<{handle: string}>('SELECT handle FROM room_participants WHERE id=$1', [leadItem.maker_id])).rows[0]?.handle ?? 'lead';
-    // A lead that no longer leads the plan changes nothing.
-    if (String(plan.lead_id ?? '') !== String(leadItem.maker_id)) { await this.say(c, plan, `@${handle} no longer leads the plan; its result was not applied.`); return; }
+    const handle = (await c.query<{handle: string}>('SELECT handle FROM room_participants WHERE id=$1', [participantId])).rows[0]?.handle ?? 'lead';
+    // A lead that no longer leads the plan, or whose turn was reassigned, changes nothing.
+    if (String(plan.lead_id ?? '') !== participantId || String(leadItem.maker_id) !== participantId) { await this.say(c, plan, `@${handle} no longer leads the plan; its result was not applied.`); return; }
     let added: string[] = [], skipped: string[] = [];
     if (result.items.length && !['stopped', 'completed'].includes(String(plan.state))) {
       // An item whose prerequisite left the plan meanwhile is left out with what needs it; the rest run in dependency order.
@@ -618,7 +624,7 @@ export class WorkPlanStore {
     const asking = Boolean(result.ask) && !['stopped', 'completed'].includes(String(plan.state)) && !plan.lead_ask;
     await this.say(c, plan, `the lead @${handle} ${call.itemId ? (settled ? `settled "${call.itemTitle}"` : asking ? `asks the owner about "${call.itemTitle}"` : `could not settle "${call.itemTitle}"; the owner decides`) : 'reported'}: ${result.summary.slice(0, 400)}${added.length ? ` Added ${added.length} item${added.length === 1 ? '' : 's'}: ${added.map(t => `"${t}"`).join(', ')}.` : ''}${skipped.length ? ` Left out because their roles are not available or the plan is full: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''}`);
     if (asking && result.ask) {
-      const ask: LeadAsk = {...result.ask, itemId: settled ? null : call.itemId, itemTitle: call.itemTitle};
+      const ask: LeadAsk = {...result.ask, id: randomUUID(), itemId: settled ? null : call.itemId, itemTitle: call.itemTitle};
       await c.query('UPDATE work_plans SET lead_ask=$2 WHERE id=$1', [plan.id, JSON.stringify(ask)]);
       plan.lead_ask = ask;
       // A plan the owner already holds keeps its pause; the question shows with it.
@@ -627,11 +633,13 @@ export class WorkPlanStore {
     }
   }
   /** The owner answers the lead's question (P10): the plan continues and the lead goes on with the answer. */
-  async answer(id: string, note: string) {
+  async answer(id: string, note: string, questionId?: string) {
     return this.locked(id, async (c, room, plan) => {
       this.open(plan);
       const ask = plan.lead_ask as LeadAsk | null;
       if (!ask || plan.state !== 'paused') throw new DomainError('work_plan_no_question', 409);
+      // An answer given to an earlier question does not answer this one.
+      if (questionId && ask.id && questionId !== ask.id) throw new DomainError('work_plan_question_changed', 409);
       const refs = {...(plan.references ?? {}) as References, answer: {carry: `The lead asked: ${ask.question}\n\nThe owner answered: ${note}`.slice(0, 8000), itemId: ask.itemId ?? null, itemTitle: ask.itemTitle ?? ''}};
       await c.query('UPDATE work_plans SET lead_ask=NULL,"references"=$2 WHERE id=$1', [plan.id, JSON.stringify(refs)]);
       Object.assign(plan, {lead_ask: null, references: refs});

@@ -27,6 +27,8 @@ export type SystemStop =
   | {reason: 'plan_milestone'; item: string; tryout: string; next: string[]}
   /** The plan's lead asks what only the owner can decide (P10). */
   | {reason: 'plan_lead_ask'; question: string; options: string[]; recommendation: string}
+  /** The plan's lead cannot take a turn, so the plan waits rather than go on without it (P10). */
+  | {reason: 'plan_lead_cannot_start'; code: string}
   /** Nothing can start: items ended without being accepted, and the items that depend on them wait. */
   | {reason: 'plan_blocked'; ended: {title: string; state: string}[]; blocked: string[]; circle?: boolean}
   /** Where a plan stands, when nothing else waits for the owner. */
@@ -115,6 +117,12 @@ function en(stop: SystemStop, title: string): Parts {
       problems: 'The ended item\'s result was not accepted. Later items may depend on it.',
       decision: 'Resume the plan to continue with the next selected item, or stop the plan.',
       next: 'If you resume, the next selected item starts. If you stop, nothing else starts.',
+    };
+    case 'plan_lead_cannot_start': return {
+      done: `The plan's lead could not take a turn (${stop.code}), so the plan paused rather than go on without it.`,
+      problems: 'Accepted work is not integrated yet. The lead\'s agent may be missing, disabled or need an update.',
+      decision: 'Check the lead\'s agent, then resume the plan. Or choose another lead, or none, on the plan page.',
+      next: 'When you resume, the lead is called again.',
     };
     case 'plan_item_cannot_start': return {
       done: `Item ${stop.number}, "${stop.item}", could not start (${stop.code}), so the plan paused.`,
@@ -245,6 +253,12 @@ function zh(stop: SystemStop, title: string): Parts {
       problems: '没有报告问题。试用正是为了发现评审没发现的问题。',
       decision: `请试用：${stop.tryout}。然后继续计划，或者附上说明要求修改。`,
       next: stop.next.length ? `继续后，接下来是：${list(stop.next.map(t => `"${t}"`), 'zh')}。` : '继续后，正在运行的项目结束时计划也就结束了。',
+    };
+    case 'plan_lead_cannot_start': return {
+      done: `计划的负责人无法接手回合（${stop.code}），所以计划暂停，没有跳过它继续。`,
+      problems: '已验收的工作还没有整合。负责人的代理可能不存在、已停用或需要更新。',
+      decision: '请检查负责人的代理，然后恢复计划。也可以在计划页面换一个负责人，或者不设负责人。',
+      next: '恢复后会再次叫负责人。',
     };
     case 'plan_lead_ask': return {
       done: '计划的负责人暂停了计划，有一个只有你能做的决定。正在运行的项目会继续。',

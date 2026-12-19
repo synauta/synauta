@@ -46,7 +46,7 @@ export const WorkPlanUpdate = z.strictObject({autonomy: WorkPlanAutonomy.optiona
   lead: z.strictObject({participantId: EntityId, integration: z.string().trim().max(4000).default('')}).nullable().optional(),
 }).refine(v => v.autonomy !== undefined || v.lead !== undefined, 'Change the plan');
 /** The owner's answer to the lead's question (P10): the plan continues and the lead goes on with it. */
-export const WorkPlanAnswer = z.strictObject({note: z.string().trim().min(1).max(6000)});
+export const WorkPlanAnswer = z.strictObject({note: z.string().trim().min(1).max(6000), questionId: EntityId.optional()});
 /** Asks the planner to propose the items again, with the owner's note. */
 export const WorkPlanRevise = z.strictObject({note: z.string().trim().min(1).max(6000)});
 export const WorkPlanStart = z.strictObject({
@@ -109,6 +109,8 @@ export const WorkPlanView = z.strictObject({
   /** The plan's lead and how it integrates accepted work, and the lead's work items, newest first (P10). */
   leadId: EntityId.nullable().default(null), integration: z.string().default(''),
   leadItems: z.array(z.strictObject({id: EntityId, title: z.string(), state: WorkState})).default([]),
+  /** The lead's open question, to send with the answer. */
+  leadQuestionId: EntityId.nullable().default(null),
   /** What the owner is asked to decide about the plan, as a decision card (P10). */
   decision: DecisionCard.nullable().default(null),
   /**
