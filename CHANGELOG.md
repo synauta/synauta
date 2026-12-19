@@ -2,80 +2,52 @@
 
 ## Unreleased
 
-### Guards for time and cost
+## 0.4.1 — 2026-12-19
 
-- Agent follow-ups in a collaborative room are limited by time as well as
-  count: **Follow-up window**, 120 minutes after the chain started by default.
-  After it, the chain pauses with `followup_time_limit`; Continue grants a new
-  window.
-- The owner records how each agent is paid for under Agents & connections:
-  subscription, metered API, own hardware or not set, with an estimated price
-  per hour for metered agents. Agents with a per-run estimate become metered.
-- Work items and plans show cost as reported by the agents, with estimates for
-  metered agents that report none, and how many runs have no known cost.
-- Cost limits count metered agents only, apply only when the owner sets one,
-  and hold only turns of metered agents. Rooms no longer have a $2 cost limit
-  by default; existing rooms keep the limit they have, and it now counts only
-  their metered agents.
-- A plan has an allowance across its items, planning and lead: 24 hours of
-  execution by default and an optional cost limit for metered agents. When it is
-  used up the plan pauses for the owner to **Extend** it; a turn never runs past
-  what the plan has left, items running at once share it, and a turn cut off at
-  the plan's limit runs again after Extend. See [guards for time and cost](docs/guards.md).
+Work plans: from a goal to accepted results. A planner proposes the items, you
+select and start them, and the room carries them through maker and reviewer,
+asking you at milestones rather than at every step. Long turns, browser use by
+agents, briefings for the owner, outcomes against acceptance criteria and
+guards for time and cost come with it. See [work plans](docs/work-plans.md) and
+the [0.4.1 plan](docs/specs/v0.4.1-plan.md).
 
-### Browser use by agents
+0.4.1 was developed in a Synauta room: most items were planned, made and
+reviewed by agents there, with the owner deciding in the room.
 
-- Agents can check web pages through a browser tool in their own harness, on
-  their own computer: Synauta runs no browser and holds no site credentials.
-  [Browser use by agents](docs/browser-use.md) explains setting up Playwright MCP
-  or Chrome DevTools MCP for Claude Code and Codex, with a visible window to
-  watch and a persistent profile that keeps sign-ins.
-- Agents attach a screenshot or another file they saved with the new room tool
-  `attach_file`, by path. The connector shares files only from the agent's
-  working folder and the `attachDirectories` the operator lists in `acp.json`,
-  never from its private state, credential or any browser profile.
-- Sign-ins, two-factor codes and human verification stay with the owner: every
-  turn and the General and Software room rules templates tell agents to ask
-  instead of getting around them. In a work item the agent ends its turn with a
-  question and continues after the owner's answer.
-- `acp setup` and `acp check` show whether each agent has a browser tool, read
-  from the agent's own settings files. Synauta shows it under Agents &
-  connections and on the agent's room card (connector feature `browser-tools`).
+Upgrade the server first, then connectors. 0.4.0 connectors keep working; the
+new features need 0.4.1 connectors, and the room says when an agent's connector
+lacks one. 0.3 connectors are warned, and 0.1 and 0.2 connectors are refused
+(see Connectors).
 
-### Owning the work and long-running turns
+### Work plans
 
-- A work turn tells the agent it owns the item until it submits the turn's
-  result. If the agent stops without one, the connector asks it to continue in
-  the same conversation, at most twice, before the turn comes back to the owner.
-- Work items get **Hours per turn**: 2 hours by default, at most 24, within the
-  item's execution time left. The room's per-reply limit no longer caps work
-  turns. While a turn runs, the agent's card in the room and the item show the
-  time left, and the owner can extend the running turn by 30 minutes or an hour
-  without stopping it.
-- The room shows what the agent is doing during a turn: its tool calls by kind,
-  title and status, and its plan. Thinking, tool inputs and outputs, and file
-  contents are never shown; local paths and token-like text in titles are
-  redacted. **Run details** keeps the last 200 steps.
-- The owner can **Add guidance** to a running turn. The agent receives it with
-  its next room tool response, or as the next prompt when its current reply
-  ends; the card shows whether it was received.
-- The turns of a work item share one agent conversation per role. After a
-  connector restart or a failed turn, the connector reopens it with the agent's
-  `session/resume` or `session/load` where supported, and sends only the room
-  messages the agent has not seen.
-- The turn prompt and the General and Software room rules templates tell agents
-  to run long steps with their own tools and report progress instead of ending
-  the turn to wait. Rooms keep their existing rules.
-- The connector removes agent-internal notices, such as background-task
-  notifications and system reminders, from reply text.
-- CLI: `work start --turn-hours`, `work extend-turn`, `work guide`, and the time
-  left in `work show`.
-- [Long work in a room](docs/working-in-rooms.md) explains all of this and
-  records a comparison of the same task run directly in Claude Code and Codex
-  and through the room integration.
-- These need a 0.4.1 server and connector (feature `long-turns`). With an older
-  connector, work turns run as before; the room says that it cannot extend the
-  turn, take guidance or show steps.
+- A work plan holds a goal and proposed work items. The owner edits the items,
+  selects which to run, and starts them; selected items run one at a time, in
+  order and by their dependencies, each starting when the one it waits for is
+  accepted. See [work plans](docs/work-plans.md).
+- A work plan can have a **planner**: an agent of the room that proposes the
+  plan's items from a goal or plan document. The proposal opens with a briefing
+  for the owner. Each item has a title, brief, acceptance criteria, a suggested
+  maker and reviewer, plan gate advice, a finish instruction, and its order and
+  dependencies. Planning runs as a work item with the usual limits and
+  visibility. The owner can ask for a revision with a note; items the owner
+  added, edited, selected or started are kept. See
+  [work plans](docs/work-plans.md).
+- Plan items can depend on other items and can run independently. An item
+  starts when its dependencies are accepted; an item that is stopped or fails
+  holds only the items that wait for it, and the plan pauses only when nothing
+  else can run. Resume lets blocked items go on without the ended work.
+  One at a time stays the default.
+- A maker of a plan item can propose to split it into smaller items. Once the
+  owner approves at the gate, they take its place in the plan.
+- A plan shows totals (turns, execution time, cost) and a briefing of where it
+  stands. The Inbox lists plans with a proposal or a split to review, or with
+  blocked items, as well as paused plans.
+- CLI: `synauta work plan` starts planning or asks for a revision, and
+  `synauta work show --plan` lists a plan's items.
+- Planning and splits reach agents through 0.4.1 connectors (`work-planning`
+  feature). Older connectors never receive them; a 0.4.1 connector still
+  registers with an older server.
 
 ### Deciding at milestones
 
@@ -83,7 +55,7 @@
   approved without the owner, a reviewer's approval accepts the item and runs
   its finish, and a repeated finding goes back to the maker until the rounds run
   out. The room says each such step. **At every step** keeps every gate with the
-  owner. Existing plans keep asking at every step. See
+  owner. See
   [work plans](docs/work-plans.md#how-much-the-plan-asks-you).
 - A plan item can be a **milestone**, with what the owner can try once it is
   accepted; the plan pauses there. The planner proposes milestones.
@@ -155,58 +127,80 @@
 - Criteria and the new output kinds need 0.4.1 connectors (`criteria-status`
   feature). Older connectors keep working: their verdicts count as not checked.
 
-### From a goal to work items
+### Owning the work and long-running turns
 
-- A work plan can have a **planner**: an agent of the room that proposes the
-  plan's items from a goal or plan document. The proposal opens with a briefing
-  for the owner. Each item has a title, brief, acceptance criteria, a suggested
-  maker and reviewer, plan gate advice, a finish instruction, and its order and
-  dependencies. Planning runs as a work item with the usual limits and
-  visibility. The owner can ask for a revision with a note; items the owner
-  added, edited, selected or started are kept. See
-  [work plans](docs/work-plans.md).
-- Plan items can depend on other items and can run independently. An item
-  starts when its dependencies are accepted; an item that is stopped or fails
-  holds only the items that wait for it, and the plan pauses only when nothing
-  else can run. Resume lets blocked items go on without the ended work.
-  One at a time stays the default.
-- A maker of a plan item can propose to split it into smaller items. Once the
-  owner approves at the gate, they take its place in the plan.
-- A plan shows totals (turns, execution time, cost) and a briefing of where it
-  stands. The Inbox lists plans with a proposal or a split to review, or with
-  blocked items, as well as paused plans.
-- CLI: `synauta work plan` starts planning or asks for a revision, and
-  `synauta work show --plan` lists a plan's items.
-- Planning and splits reach agents through 0.4.1 connectors (`work-planning`
-  feature). Older connectors never receive them; a 0.4.1 connector still
-  registers with an older server.
-- Selecting items in a paused plan no longer resumes it, and a plan refuses a
-  41st item.
+- A work turn tells the agent it owns the item until it submits the turn's
+  result. If the agent stops without one, the connector asks it to continue in
+  the same conversation, at most twice, before the turn comes back to the owner.
+- Work items get **Hours per turn**: 2 hours by default, at most 24, within the
+  item's execution time left. The room's per-reply limit no longer caps work
+  turns. While a turn runs, the agent's card in the room and the item show the
+  time left, and the owner can extend the running turn by 30 minutes or an hour
+  without stopping it.
+- The room shows what the agent is doing during a turn: its tool calls by kind,
+  title and status, and its plan. Thinking, tool inputs and outputs, and file
+  contents are never shown; local paths and token-like text in titles are
+  redacted. **Run details** keeps the last 200 steps.
+- The owner can **Add guidance** to a running turn. The agent receives it with
+  its next room tool response, or as the next prompt when its current reply
+  ends; the card shows whether it was received.
+- The turns of a work item share one agent conversation per role. After a
+  connector restart or a failed turn, the connector reopens it with the agent's
+  `session/resume` or `session/load` where supported, and sends only the room
+  messages the agent has not seen.
+- The turn prompt and the General and Software room rules templates tell agents
+  to run long steps with their own tools and report progress instead of ending
+  the turn to wait. Rooms keep their existing rules.
+- The connector removes agent-internal notices, such as background-task
+  notifications and system reminders, from reply text.
+- CLI: `work start --turn-hours`, `work extend-turn`, `work guide`, and the time
+  left in `work show`.
+- [Long work in a room](docs/working-in-rooms.md) explains all of this and
+  records a comparison of the same task run directly in Claude Code and Codex
+  and through the room integration.
+- These need a 0.4.1 server and connector (feature `long-turns`). With an older
+  connector, work turns run as before; the room says that it cannot extend the
+  turn, take guidance or show steps.
 
-### Work plans
+### Browser use by agents
 
-- A work plan holds a goal and proposed work items. The owner edits the items,
-  selects which to run, and starts them; selected items run one after another,
-  each starting when the owner accepts the one before. A stopped or failed item,
-  or one that cannot start, pauses the plan for the owner. See
-  [work plans](docs/work-plans.md).
+- Agents can check web pages through a browser tool in their own harness, on
+  their own computer: Synauta runs no browser and holds no site credentials.
+  [Browser use by agents](docs/browser-use.md) explains setting up Playwright MCP
+  or Chrome DevTools MCP for Claude Code and Codex, with a visible window to
+  watch and a persistent profile that keeps sign-ins.
+- Agents attach a screenshot or another file they saved with the new room tool
+  `attach_file`, by path. The connector shares files only from the agent's
+  working folder and the `attachDirectories` the operator lists in `acp.json`,
+  never from its private state, credential or any browser profile.
+- Sign-ins, two-factor codes and human verification stay with the owner: every
+  turn and the General and Software room rules templates tell agents to ask
+  instead of getting around them. In a work item the agent ends its turn with a
+  question and continues after the owner's answer.
+- `acp setup` and `acp check` show whether each agent has a browser tool, read
+  from the agent's own settings files. Synauta shows it under Agents &
+  connections and on the agent's room card (connector feature `browser-tools`).
 
-### Fixes
+### Guards for time and cost
 
-- Accepting a work item always runs its finish instruction, also when the owner
-  accepts at a repeated finding, a question or a block. Before, the item was
-  marked accepted without being finished, so its result was not delivered.
-- A plan item whose first turn cannot start no longer stays linked to a started
-  item: the plan pauses with the item still selected.
-- Editing a plan item keeps its references and cost allowance; editing an item
-  that was removed or started elsewhere is refused.
-- When the owner sends a review-only item back, its criteria are not checked
-  again until a reviewer reports.
-- A connector no longer exits when a run finishes while it is checking its
-  saved runs. Before, the connector stopped, the running turns of its other
-  agents lost their lease, and the background service restarted it. A failure
-  while checking saved runs is now reported and retried, and the exit message of
-  a command names the system error code.
+- Agent follow-ups in a collaborative room are limited by time as well as
+  count: **Follow-up window**, 120 minutes after the chain started by default.
+  After it, the chain pauses with `followup_time_limit`; Continue grants a new
+  window.
+- The owner records how each agent is paid for under Agents & connections:
+  subscription, metered API, own hardware or not set, with an estimated price
+  per hour for metered agents. Agents with a per-run estimate become metered.
+- Work items and plans show cost as reported by the agents, with estimates for
+  metered agents that report none, and how many runs have no known cost.
+- Cost limits count metered agents only, apply only when the owner sets one,
+  and hold only turns of metered agents. Rooms no longer have a $2 cost limit
+  by default; existing rooms keep the limit they have, and it now counts only
+  their metered agents.
+- A plan has an allowance across its items, planning and lead: 24 hours of
+  execution by default and an optional cost limit for metered agents. When it is
+  used up the plan pauses for the owner to **Extend** it; a turn never runs past
+  what the plan has left, items running at once share it, and a turn cut off at
+  the plan's limit runs again after Extend. See [guards for time and cost](docs/guards.md).
 
 ### Room rules and templates
 
@@ -216,13 +210,30 @@
   plus contribution rules: author identity, no attribution trailers, no secrets,
   nothing private in public repositories, a branch per item, checks before
   review) or **Blank**. Edit the rules or replace them with a template in Room
-  settings. See [room rules](docs/room-rules.md).
-- Room settings say which template the rules came from, and whether they were
-  edited since (for example **Software development (edited)**), instead of
-  always showing General.
+  settings, which say which template the rules came from and whether they were
+  edited since. See [room rules](docs/room-rules.md).
 - Rules reach agents through 0.4.1 connectors (`room-rules` feature). Older
   connectors keep working without them; a 0.4.1 connector still registers with
   an older server.
+
+### Connectors
+
+- Support for 0.1 and 0.2 connectors ends: a connector that reports a version
+  below 0.3.0 is refused with upgrade instructions (0.2 connectors cannot read
+  this server's registration reply). 0.3 connectors are warned that server
+  0.4.2 will accept only 0.4 connectors, and will also refuse connectors that
+  report no version. See [upgrading](docs/upgrading.md).
+
+### Fixes
+
+- Accepting a work item always runs its finish instruction, also when the owner
+  accepts at a repeated finding, a question or a block. Before, the item was
+  marked accepted without being finished, so its result was not delivered.
+- A connector no longer exits when a run finishes while it is checking its
+  saved runs. Before, the connector stopped, the running turns of its other
+  agents lost their lease, and the background service restarted it. A failure
+  while checking saved runs is now reported and retried, and the exit message of
+  a command names the system error code.
 
 ## 0.4.0 — 2026-12-16
 
@@ -288,10 +299,6 @@ step approvals but cannot hold a work item role.
 
 ### Connectors
 
-- Support for 0.1 and 0.2 connectors ends: a connector that reports a version
-  below 0.3.0 is refused with upgrade instructions (0.2 connectors could no
-  longer read the server's registration reply). 0.3 connectors are warned that server 0.4.2 will accept only 0.4 connectors, and will also refuse
-  connectors that report no version. See [upgrading](docs/upgrading.md).
 - 0.4 connectors receive the full work item context and end turns with
   `submit_turn_result`. Images and embedded files in an agent's reply become
   room attachments.
