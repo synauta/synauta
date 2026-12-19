@@ -21,14 +21,13 @@ models, credentials, permissions or billing.
   It includes the expected web build, minimum runner version and recommended
   runner version. Hosts and per-user connections require authentication.
 
-Pre-0.2.1 connectors do not report their version. They show **Version unknown**;
-this does not mean they are running 0.1 or are incompatible. Upgrade and restart
-once to enable reporting. Versioned 0.1 connectors retain v1 compatibility, with
-a warning that support is planned to end at server 0.3.0. No existing unknown-v1
-connector is rejected simply for lacking telemetry in 0.2.1. Explicitly reported
-versions below 0.1.0-rc.1, or incompatible protocols, are refused with upgrade
-instructions. Future support removal must follow at least one minor release of
-warning, not an unannounced patch increase of the minimum.
+Server 0.4.1 refuses connectors that report a version below 0.2.0, or an
+incompatible protocol, with upgrade instructions. Connectors from 0.2.0 up to
+0.4.0 are accepted with a warning: **server 0.4.2 accepts only 0.4 connectors**,
+and also refuses connectors that report no version (those before 0.2.1).
+Upgrade with `npm install -g synauta@latest` and restart the connector. Before
+1.0, support for old connectors ends after one release of warning, and the
+changelog says so.
 
 ## Upgrade a connector on its own computer
 
