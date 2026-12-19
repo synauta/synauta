@@ -41,3 +41,11 @@ export async function readAttachable(path: string, scope: AttachScope, maxBytes:
     return {name: basename(target), bytes};
   } finally { await handle.close(); }
 }
+
+/**
+ * Where an agent may share files from, for one working folder (P4): that folder and the folders its local operator
+ * listed. Browser settings never add a folder; every browser profile they configure is excluded.
+ */
+export function attachScope(agent: {cwd: string; attachDirectories?: string[] | undefined}, connection: {stateDirectory: string; credentialFile: string}, profiles: string[]): AttachScope {
+  return {cwd: agent.cwd, roots: [agent.cwd, ...agent.attachDirectories ?? []], denied: [connection.stateDirectory, connection.credentialFile, ...profiles]};
+}

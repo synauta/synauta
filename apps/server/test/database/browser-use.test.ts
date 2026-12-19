@@ -9,6 +9,16 @@ import { CompletePost, EventPost, WorkItemCreate, type Feature, type RemoteWork,
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
+import { RoomStore } from '../../src/store.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AttachmentService } from '../../src/attachments.js';
+import { LocalAttachmentStorage } from '../../src/attachment-storage.js';
+import { createApp } from '../../src/app.js';
+import { RunnerClient } from '../../../../packages/runner/src/client.js';
+import { AcpExecutor } from '../../../../packages/acp/dist/adapter.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
@@ -55,4 +65,29 @@ it('a sign-in the agent cannot do ends its turn with a question; the owner signs
   expect(next.task?.work?.carry).toContain('Signed in now; please continue.');
   await finish(next, {type: 'ready_for_review', summary: 'Booked the hall for 12 May.', checks: 'The confirmation page shows 12 May.', outputs: []} as TurnResultInput);
   expect((await store.work.get(item.id)).item.stage).toBe('review');
+});
+
+it('a screenshot the agent saved reaches the room as an attachment of its reply, byte for byte', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'synauta-browser-flow-'));
+  const registration = await runners.create('Browser flow');
+  const credentialFile = join(root, 'credential');
+  const {writeFile} = await import('node:fs/promises'); await writeFile(credentialFile, registration.credential, {mode: 0o600});
+  // The plain store's createModel: the protocol fixture would bind the agent to a connection of its own.
+  const model = await RoomStore.prototype.createModel.call(store, {name: 'Booker', kind: 'agent', adapter: 'external-agent', providerRef: 'external', model: 'fixture', executionTarget: 'runner:' + registration.runner.id});
+  const connection = {server: 'http://localhost', credentialFile, stateDirectory: join(root, 'state'), instances: [{id: model.id}]};
+  const executor = new AcpExecutor({connection, agents: [{instanceId: model.id, command: process.execPath, args: [fileURLToPath(new URL('../../../../packages/acp/test/fixture.mjs', import.meta.url))], cwd: root}]}, async () => ({outcome: {outcome: 'cancelled'}}));
+  const files = new AttachmentService(pool, store.ownerId, new LocalAttachmentStorage(join(root, 'files')));
+  const app = createApp({ownerToken: 'f'.repeat(64), store, attachments: files, ready: async () => {}});
+  const client = new RunnerClient(connection, executor, async (input, init) => app.request(String(input), init));
+  try {
+    await executor.start(); await client.register();
+    const room = await store.createRoom({title: 'Hall booking', mode: 'human_only'});
+    await store.addParticipant(room.id, {modelId: model.id, handle: 'booker', displayName: 'Booker', position: 0});
+    await store.postMessage(room.id, '@booker fixture:attach', randomUUID());
+    expect(await client.once()).toBe(true);
+    const reply = (await store.history(room.id, 0, 200)).messages.find(m => m.authorKind === 'participant')!;
+    expect(reply.body).toBe('Screenshot attached.');
+    expect(reply.attachments.map(a => a.filename)).toEqual(['screenshot.png']);
+    expect((await files.bytes(reply.attachments[0]!.id)).bytes.toString('base64')).toBe('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+  } finally { client.stop(); await executor.close(); await rm(root, {recursive: true, force: true}); }
 });

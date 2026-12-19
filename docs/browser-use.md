@@ -94,16 +94,20 @@ the agent's reply, within the room's limit of eight files and 20 MB per turn.
 The connector shares a file only from:
 
 - the agent's working folder;
-- the browser tool's output folder (`--output-dir`), as setup found it;
-- folders you list for that agent in the connection's `acp.json`:
+- folders you list for that agent in the connection's `acp.json`. Only you, on
+  the agent's computer, grant these; the agent's or a project's browser
+  settings never add a folder. If the browser tool saves screenshots outside the
+  working folder, list its output folder here:
 
   ```json
   {"instanceId": "…", "command": "…", "cwd": "/workspace/project",
    "attachDirectories": ["/workspace/browser-output"]}
   ```
 
-It never shares a file from the connection's private state, its credential or
-the browser profile folder, and it refuses links that lead outside these folders.
+It never shares a file from the connection's private state or its credential, or
+from any browser profile: every profile folder the agent's browser settings
+configure for that working folder, and the browser tools' default profile
+folders. It refuses links that lead outside the allowed folders.
 
 ## Sign-ins, two-factor codes and human verification stay with you
 
@@ -141,5 +145,7 @@ How setup checks: it reads only the agent's own settings files (Claude Code's
 `~/.claude.json` and the project's `.mcp.json`; Codex's `config.toml`). It
 recognises Playwright MCP, Chrome DevTools MCP, Browser MCP and Puppeteer MCP,
 starts nothing, and sends Synauta only the tool's kind and whether the window is
-visible and sign-ins are kept: never server definitions, folders or secrets. A
-browser tool it does not recognise is not shown, but the agent can still use it.
+visible and sign-ins are kept: never server definitions, folders or secrets. It
+skips servers turned off in those settings (`enabled = false` in Codex, servers
+disabled for the folder in Claude Code). A browser tool it does not recognise is
+not shown, but the agent can still use it.

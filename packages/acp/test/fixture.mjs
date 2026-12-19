@@ -117,7 +117,7 @@ async function handle(message) {
       // A browser tool saved a screenshot in the working folder; the agent attaches it by path (P4).
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
       const {writeFile:write}=await import('node:fs/promises');
-      await write('screenshot.png',Buffer.from('89504e470d0a1a0a','hex'));
+      await write('screenshot.png',Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64'));
       const ok=await session.client.callTool({name:'attach_file',arguments:{turnId,requestId:randomUUID(),path:'screenshot.png'}});
       const outside=await session.client.callTool({name:'attach_file',arguments:{turnId,requestId:randomUUID(),path:'/etc/hosts'}});
       await record({type:'attach',ok:ok.isError??false,okText:ok.content[0].text,outside:outside.isError??false,outsideText:outside.content[0].text,signIn:input.includes('never try to get around it')});

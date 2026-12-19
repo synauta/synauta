@@ -11,9 +11,8 @@
   watch and a persistent profile that keeps sign-ins.
 - Agents attach a screenshot or another file they saved with the new room tool
   `attach_file`, by path. The connector shares files only from the agent's
-  working folder, its browser tool's output folder and the `attachDirectories`
-  the operator lists in `acp.json`, never from its private state, credential or
-  browser profile.
+  working folder and the `attachDirectories` the operator lists in `acp.json`,
+  never from its private state, credential or any browser profile.
 - Sign-ins, two-factor codes and human verification stay with the owner: every
   turn and the General and Software room rules templates tell agents to ask
   instead of getting around them. In a work item the agent ends its turn with a

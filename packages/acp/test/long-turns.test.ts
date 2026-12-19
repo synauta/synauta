@@ -30,6 +30,8 @@ beforeEach(async () => {
 afterEach(async () => { await executor?.close(); await rm(root, {recursive: true, force: true}); });
 const events = async () => (await readFile(join(root, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
 
+/** A valid 1×1 PNG, as a browser tool's screenshot. */
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const ITEM = randomUUID(), ROOM = randomUUID(), SEAT = randomUUID();
 const turnContext = (): WorkTurnContextInput => ({itemId: ITEM, turnId: randomUUID(), title: 'Summarise the survey', playbook: 'make_and_review', stage: 'make', role: 'maker', round: 1,
   allowedResults: ['ready_for_review', 'blocked', 'question'], brief: 'Summarise the neighbourhood survey in three points.', acceptance: ['Three points'], finishInstruction: null, notes: [], previous: [], carry: ''});
@@ -253,7 +255,7 @@ it('attaches a screenshot the agent saved, by path, and refuses a file outside i
   await start();
   const {result} = await run(work('fixture:attach'));
   expect(result.files).toMatchObject([{filename: 'screenshot.png'}]);
-  expect(Buffer.from(result.files[0]!.bytes).toString('hex')).toBe('89504e470d0a1a0a');
+  expect(Buffer.from(result.files[0]!.bytes).toString('base64')).toBe(PNG);
   const record = (await events()).find(e => e.type === 'attach') as {ok: boolean; okText: string; outside: boolean; outsideText: string; signIn: boolean};
   expect(record).toMatchObject({ok: false, outside: true, signIn: true});
   expect(record.outsideText).toContain('outside the folders this agent may share from');

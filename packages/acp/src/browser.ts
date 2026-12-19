@@ -11,7 +11,7 @@ import type { BrowserTool as BrowserToolSchema } from '@synauta/contracts';
 export type BrowserTool = z.infer<typeof BrowserToolSchema>;
 /** What detection found, with the local folders the tool uses; the folders never leave this computer. */
 export type FoundBrowser = BrowserTool & {server: string; profileDir: string | null; outputDir: string | null};
-type Server = {name: string; command: string; args: string[]; url: string};
+type Server = {name: string; command: string; args: string[]; url: string; disabled?: boolean};
 
 const KNOWN: {tool: BrowserTool['tool']; match: RegExp}[] = [
   {tool: 'playwright', match: /@playwright\/mcp|\bplaywright-mcp\b/},
@@ -65,23 +65,29 @@ function servers(value: unknown): Server[] {
 }
 /** Claude Code: the project's .mcp.json, local scope for the folder, and user scope in ~/.claude.json. */
 async function claudeServers(cwd: string, env: NodeJS.ProcessEnv, home: string): Promise<Server[]> {
-  const user = await json(join(env.CLAUDE_CONFIG_DIR || home, '.claude.json')) as {mcpServers?: unknown; projects?: Record<string, {mcpServers?: unknown}>} | null;
+  const user = await json(join(env.CLAUDE_CONFIG_DIR || home, '.claude.json')) as {mcpServers?: unknown; projects?: Record<string, {mcpServers?: unknown; disabledMcpServers?: unknown; disabledMcpjsonServers?: unknown}>} | null;
   const project = await json(join(cwd, '.mcp.json')) as {mcpServers?: unknown} | null;
-  return [...servers(project?.mcpServers), ...servers(user?.projects?.[cwd]?.mcpServers), ...servers(user?.mcpServers)];
+  const local = user?.projects?.[cwd];
+  const names = (value: unknown) => new Set(Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
+  // Servers the owner turned off for this folder are not the agent's tools.
+  const off = names(local?.disabledMcpServers), offJson = names(local?.disabledMcpjsonServers);
+  return [...servers(project?.mcpServers).filter(s => !offJson.has(s.name)), ...servers(local?.mcpServers), ...servers(user?.mcpServers)].filter(s => !off.has(s.name));
 }
 /** The [mcp_servers.NAME] tables of a Codex config.toml: command and args only. */
 export function codexServers(toml: string): Server[] {
   const list: Server[] = [];
   const sections = toml.split(/^\s*\[/m);
   for (const section of sections) {
-    const header = /^mcp_servers\.("?)([^\]"]+)\1\]\s*$/m.exec(section.split('\n')[0] ?? '');
+    // Only a server's own table, [mcp_servers.NAME]: nested tables such as [mcp_servers.NAME.env] are not servers.
+    const header = /^mcp_servers\.(?:"([^"\]]+)"|([A-Za-z0-9_-]+))\]\s*$/.exec((section.split('\n')[0] ?? '').trim());
     if (!header) continue;
     const body = section.slice(section.indexOf('\n') + 1);
     const command = /^\s*command\s*=\s*"((?:[^"\\]|\\.)*)"/m.exec(body)?.[1] ?? /^\s*command\s*=\s*'([^']*)'/m.exec(body)?.[1] ?? '';
     const array = /^\s*args\s*=\s*\[([\s\S]*?)\]/m.exec(body)?.[1] ?? '';
     const args = [...array.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map(m => (m[1] ?? m[2] ?? '').replace(/\\(.)/g, '$1'));
     const url = /^\s*url\s*=\s*"([^"]*)"/m.exec(body)?.[1] ?? '';
-    list.push({name: header[2]!, command, args, url});
+    const disabled = /^\s*enabled\s*=\s*false\b/m.test(body);
+    list.push({name: (header[1] ?? header[2])!, command, args, url, disabled});
   }
   return list;
 }
@@ -95,9 +101,22 @@ async function codexConfig(env: NodeJS.ProcessEnv, home: string): Promise<Server
  */
 export async function detectBrowser(kind: 'claude' | 'codex' | undefined, cwd: string, env: NodeJS.ProcessEnv = process.env, home = homedir()): Promise<FoundBrowser | null | undefined> {
   if (!kind) return undefined;
+  return (await detectBrowsers(kind, cwd, env, home))[0] ?? null;
+}
+/** Every enabled browser tool the agent's settings configure, for this working folder. */
+export async function detectBrowsers(kind: 'claude' | 'codex' | undefined, cwd: string, env: NodeJS.ProcessEnv = process.env, home = homedir()): Promise<FoundBrowser[]> {
+  if (!kind) return [];
   const list = kind === 'claude' ? await claudeServers(cwd, env, home) : await codexConfig(env, home);
-  for (const server of list) { const found = browserServer(server, cwd, home); if (found) return found; }
-  return null;
+  return list.filter(server => !server.disabled).flatMap(server => { const found = browserServer(server, cwd, home); return found ? [found] : []; });
+}
+/**
+ * Browser profile folders that attach_file never reads from: every configured profile and the tools' default
+ * profile locations, whichever tool is shown. Only ever narrows what may be shared.
+ */
+export function profileExclusions(found: FoundBrowser[], home = homedir()): string[] {
+  const defaults = [join(home, 'Library', 'Caches', 'ms-playwright'), join(home, '.cache', 'ms-playwright'), join(home, 'AppData', 'Local', 'ms-playwright'),
+    join(home, '.cache', 'chrome-devtools-mcp')];
+  return [...new Set([...found.flatMap(f => f.profileDir ? [f.profileDir] : []), ...defaults])];
 }
 /** The capability Synauta stores and shows: no names, folders or definitions. */
 export const browserCapability = (found: FoundBrowser | null): BrowserTool | null => found ? {tool: found.tool, visible: found.visible, persistentProfile: found.persistentProfile} : null;

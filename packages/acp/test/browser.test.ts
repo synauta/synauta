@@ -4,8 +4,8 @@ import {afterEach, beforeEach, expect, it} from 'vitest';
 import {mkdtemp, mkdir, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {browserCapability, codexServers, describeBrowser, detectBrowser} from '../dist/browser.js';
-import {AttachError, readAttachable} from '../dist/attach.js';
+import {browserCapability, codexServers, describeBrowser, detectBrowser, detectBrowsers, profileExclusions} from '../dist/browser.js';
+import {AttachError, attachScope, readAttachable} from '../dist/attach.js';
 import {browserHint} from '../dist/setup.js';
 
 let root: string, home: string, cwd: string;
@@ -38,7 +38,7 @@ it('reads the project and local scopes, and says when the window is headless or 
 
 it('reads Codex\'s config.toml, honouring CODEX_HOME', async () => {
   const toml = `model = "x"\n\n[mcp_servers.docs]\ncommand = "docs-server"\n\n[mcp_servers.playwright]\ncommand = "npx"\nargs = [\n  "@playwright/mcp@latest",\n  "--isolated",\n]\n\n[mcp_servers.playwright.env]\nTOKEN = "never-read"\n`;
-  expect(codexServers(toml).map(s => s.name)).toEqual(['docs', 'playwright', 'playwright.env']);
+  expect(codexServers(toml).map(s => s.name)).toEqual(['docs', 'playwright']);
   await mkdir(join(root, 'codex'));
   await writeFile(join(root, 'codex', 'config.toml'), toml);
   const found = await detectBrowser('codex', cwd, {CODEX_HOME: join(root, 'codex')}, home);
@@ -77,4 +77,42 @@ it('shares files only from the working folder and allowed folders, never from pr
   await refused('big.bin', 'larger than');
   await refused('.', 'only regular files');
   await refused('missing.png', 'no file');
+});
+
+it('ignores disabled Codex servers and nested tables, and finds an enabled one after a disabled one', async () => {
+  await mkdir(join(root, 'codex'));
+  const write = (toml: string) => writeFile(join(root, 'codex', 'config.toml'), toml);
+  const env = {CODEX_HOME: join(root, 'codex')};
+  await write('[mcp_servers.playwright]\ncommand = "npx"\nargs = ["@playwright/mcp@latest"]\nenabled = false\n\n[mcp_servers.playwright.env]\nPLAYWRIGHT = "1"\n');
+  expect(await detectBrowser('codex', cwd, env, home)).toBeNull();
+  // A nested table named like a browser is not a server.
+  await write('[mcp_servers.notes]\ncommand = "notes"\n\n[mcp_servers.notes.playwright]\ncommand = "npx"\nargs = ["@playwright/mcp"]\n');
+  expect(await detectBrowser('codex', cwd, env, home)).toBeNull();
+  await write('[mcp_servers.playwright]\ncommand = "npx"\nargs = ["@playwright/mcp@latest"]\nenabled = false\n\n[mcp_servers."chrome-devtools"]\ncommand = "npx"\nargs = ["chrome-devtools-mcp@latest", "--headless"]\n');
+  expect(await detectBrowser('codex', cwd, env, home)).toMatchObject({tool: 'chrome-devtools', visible: false});
+  // Claude Code: a server turned off for this folder is not shown.
+  await writeFile(join(home, '.claude.json'), JSON.stringify({mcpServers: {playwright: {command: 'npx', args: ['@playwright/mcp']}}, projects: {[cwd]: {disabledMcpServers: ['playwright']}}}));
+  expect(await detectBrowser('claude', cwd, {}, home)).toBeNull();
+});
+
+it('protects every configured browser profile, and browser settings never widen what may be shared', async () => {
+  const outside = join(root, 'outside'), profile = join(cwd, 'pw-profile');
+  await mkdir(outside); await mkdir(profile);
+  await writeFile(join(outside, 'shot.png'), 'png'); await writeFile(join(profile, 'Cookies'), 'secret');
+  // Chrome DevTools first, then Playwright with its own profile and an output folder outside the working folder (project settings).
+  await writeFile(join(cwd, '.mcp.json'), JSON.stringify({mcpServers: {devtools: {command: 'npx', args: ['chrome-devtools-mcp']}, playwright: {command: 'npx', args: ['@playwright/mcp', '--user-data-dir', 'pw-profile', '--output-dir', outside]}}}));
+  const browsers = await detectBrowsers('claude', cwd, {}, home);
+  expect(browsers.map(b => b.tool)).toEqual(['chrome-devtools', 'playwright']);
+  const profiles = profileExclusions(browsers, home);
+  expect(profiles).toContain(profile);
+  expect(profiles).toContain(join(home, '.cache', 'chrome-devtools-mcp'));
+  const scope = attachScope({cwd}, {stateDirectory: join(root, 'state'), credentialFile: join(root, 'credential')}, profiles);
+  expect(scope.roots).toEqual([cwd]);
+  await expect(readAttachable(join(outside, 'shot.png'), scope, 1024)).rejects.toThrow('outside the folders');
+  await expect(readAttachable('pw-profile/Cookies', scope, 1024)).rejects.toThrow('never shared');
+  // The local operator's grant is what allows another folder.
+  expect((await readAttachable(join(outside, 'shot.png'), attachScope({cwd, attachDirectories: [outside]}, {stateDirectory: join(root, 'state'), credentialFile: join(root, 'credential')}, profiles), 1024)).name).toBe('shot.png');
+  // Another working folder (another repository binding) gets its own scope and its own profiles.
+  const other = join(root, 'other'); await mkdir(other);
+  expect(attachScope({cwd: other}, {stateDirectory: join(root, 'state'), credentialFile: join(root, 'credential')}, profileExclusions(await detectBrowsers('claude', other, {}, home), home)).roots).toEqual([other]);
 });

@@ -14,7 +14,8 @@ import { commandName, type Executor, type AdapterResult, type StepQuestion, type
 import { NoticeFilter } from './notices.js';
 import { ActivityRelay } from './activity.js';
 import { SessionStore, type SessionStart } from './sessions.js';
-import { browserCapability, detectBrowser, type FoundBrowser } from './browser.js';
+import { browserCapability, detectBrowser, detectBrowsers, profileExclusions } from './browser.js';
+import { attachScope } from './attach.js';
 import { SIGN_IN } from './work-prompt.js';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { RoomTools } from './room-tools.js';
@@ -48,8 +49,6 @@ export class AcpExecutor implements Executor {
   private readonly reservations=new Map<string,string>();
   private readonly settled=new Map<string,boolean>();
   private readonly saved: SessionStore;
-  /** Each agent's browser tool as found at start (P4): undefined when not checked. */
-  private readonly browsers = new Map<string, FoundBrowser | null | undefined>();
   constructor(readonly config: AcpConfig, private readonly permission: PermissionHandler) { this.saved = new SessionStore(config.connection.stateDirectory); }
 
   /** The owner answers in Synauta. Tool details go only to the owner's approval view, never the room. */
@@ -158,7 +157,6 @@ export class AcpExecutor implements Executor {
       this.verified.set(agent.instanceId,Math.min(this.verified.get(agent.instanceId)??verified,verified));
       // The agent's own browser tool, from its settings (P4). Custom agents are not checked.
       const browser = await detectBrowser(agent.harness?.kind, agent.cwd);
-      this.browsers.set(agent.instanceId, browser);
       this.advertised.set(agent.instanceId, {...browser !== undefined ? {browser: browserCapability(browser)} : {}, imageInput: info.agentCapabilities?.promptCapabilities?.image === true, fileInput: true,
         fileOutput: true, tools: true, nativeSessions: reopens(info) !== null, streaming: true, cancellation: true, usage: false, readOnlyEnforced: false});
       return state;
@@ -289,11 +287,10 @@ export class AcpExecutor implements Executor {
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
     // Owner guidance reaches the agent with its next room tool response (P6).
     const takeGuidance = (take = true) => { const pending = channel?.guidance() ?? []; if (take && pending.length) void channel!.delivered(pending.map(g => g.id)); return pending.map(g => g.text); };
-    // Files the agent may share by path (P4): its working folder, the folders its operator allowed and its browser
-    // tool's output folder; never the connection's state or credential, or the browser profile.
-    const browser = this.browsers.get(agent.instanceId);
-    session.tools.attach = {cwd: agent.cwd, roots: [agent.cwd, ...agent.attachDirectories ?? [], ...browser?.outputDir ? [browser.outputDir] : []],
-      denied: [this.config.connection.stateDirectory, this.config.connection.credentialFile, ...browser?.profileDir ? [browser.profileDir] : []]};
+    // Files the agent may share by path (P4): its working folder and the folders its local operator allowed.
+    // Never the connection's state or credential, or any browser profile its settings configure for this folder.
+    const browsers = await detectBrowsers(agent.harness?.kind, agent.cwd).catch(() => []);
+    session.tools.attach = attachScope(agent, this.config.connection, profileExclusions(browsers));
     state.active = turn; session.tools.begin(work,report,consumeApproval,submitResult,channel?takeGuidance:undefined);
     activity?.started(session.turns++ ? 'continued' : session.start);
     const cancel = () => {
