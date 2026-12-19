@@ -57,7 +57,9 @@ plan, the card shows it with the entries done. **Run details** keeps the last
 200 steps of a finished turn.
 
 What is never shown: the agent's thinking, thinking steps (including any later
-update to one), tool inputs and outputs, and file contents. A tool title is the agent's own one-line
+update to one), tool inputs and outputs, and file contents. A step's title appears
+only once the agent has said what kind of tool call it is; until then the step
+shows without a title, so a call that turns out to be thinking never shows one. A tool title is the agent's own one-line
 description, which can include a command line. The connector shows the agent's
 working directory as `.` and the home directory as `~`, redacts other local
 paths and anything that looks like a token, and cuts each title to 200

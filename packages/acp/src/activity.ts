@@ -34,6 +34,10 @@ export class ActivityRelay {
   private readonly changed = new Set<string>();
   /** Calls of kind think: never shown. */
   private readonly private = new Set<string>();
+  /** Calls whose public kind the agent named; only their titles are shown. */
+  private readonly classified = new Set<string>();
+  /** Titles of calls, held until their kind is known. */
+  private readonly titles = new Map<string, string>();
   private plan: ActivityUpdateInput['plan'];
   private session: ActivityUpdateInput['session'];
   private hidden = 0;
@@ -48,22 +52,25 @@ export class ActivityRelay {
   update(update: acp.SessionUpdate): boolean {
     if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       const kind = (ACTIVITY_KINDS as readonly string[]).includes(update.kind ?? '') ? update.kind as Kind : undefined;
-      const prior = this.steps.get(update.toolCallId);
       if (update.toolCallId.length > 100 || this.private.has(update.toolCallId)) return true;
+      const prior = this.steps.get(update.toolCallId);
       // A thinking step's title can carry private reasoning: leave it and every later update for it out.
       if (kind === 'think') {
-        this.private.add(update.toolCallId);
-        // A step shown before it said it was thinking loses its title.
+        this.private.add(update.toolCallId); this.titles.delete(update.toolCallId);
+        // Its title was never shown (see below); a step already listed stays as a thinking step without a title.
         if (prior) { this.steps.set(prior.id, {...prior, kind: 'think', title: ''}); this.changed.add(prior.id); this.schedule(); }
         return true;
       }
       // An update for a call this relay never saw, without its kind, is not shown: it may belong to a thinking step.
       if (!prior && update.sessionUpdate === 'tool_call_update' && !kind) return true;
-      const title = update.title != null ? stepTitle(update.title, this.cwd) : prior?.title ?? '';
+      // A title is shown only once the agent named a public kind for the call; until then it is kept here, unsent.
+      if (kind) this.classified.add(update.toolCallId);
+      if (update.title != null) this.titles.set(update.toolCallId, stepTitle(update.title, this.cwd));
+      const title = this.classified.has(update.toolCallId) ? this.titles.get(update.toolCallId) ?? '' : '';
       const step: ActivityStepInput = {id: update.toolCallId, kind: kind ?? prior?.kind ?? 'other', title, status: update.status ?? prior?.status ?? 'pending'};
       if (prior && JSON.stringify(prior) === JSON.stringify(step)) return true;
       // Bounded: the oldest finished steps drop off locally; the server keeps the latest 200.
-      if (!prior && this.steps.size >= 500) { const oldest = [...this.steps.keys()].find(id => !this.changed.has(id)); if (oldest) this.steps.delete(oldest); }
+      if (!prior && this.steps.size >= 500) { const oldest = [...this.steps.keys()].find(id => !this.changed.has(id)); if (oldest) { this.steps.delete(oldest); this.titles.delete(oldest); this.classified.delete(oldest); } }
       this.steps.set(step.id, step); this.changed.add(step.id); this.schedule();
       return true;
     }

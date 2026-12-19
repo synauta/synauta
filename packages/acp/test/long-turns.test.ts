@@ -177,13 +177,26 @@ it('never shows a thinking step, also when a later update for it carries a title
   // An update for a call never announced, without a kind, is not shown either.
   relay.update({sessionUpdate: 'tool_call_update', toolCallId: 'unknown', title: 'PRIVATE_C'});
   relay.update({sessionUpdate: 'tool_call', toolCallId: 'read-1', title: 'Read ./a.md', kind: 'read', status: 'completed'});
-  // A step that turns out to be thinking loses its title.
+  // A call announced without a kind and classified as thinking later: its title is never sent, in any batch.
   relay.update({sessionUpdate: 'tool_call', toolCallId: 'late', title: 'PRIVATE_D', status: 'pending'});
+  await relay.flush();
+  relay.update({sessionUpdate: 'tool_call_update', toolCallId: 'late', title: 'PRIVATE_D2'});
+  await relay.flush();
   relay.update({sessionUpdate: 'tool_call_update', toolCallId: 'late', kind: 'think', title: 'PRIVATE_E'});
+  await relay.flush();
+  // A call announced without a kind and classified as public later shows its title from then on.
+  relay.update({sessionUpdate: 'tool_call', toolCallId: 'later', title: 'Search ./notes', status: 'in_progress'});
+  await relay.flush();
+  relay.update({sessionUpdate: 'tool_call_update', toolCallId: 'later', kind: 'search', status: 'completed'});
   await relay.close();
-  const json = JSON.stringify(sent);
-  for (const hidden of ['PRIVATE_A', 'PRIVATE_B', 'PRIVATE_C', 'PRIVATE_E']) expect(json).not.toContain(hidden);
-  expect(sent.flatMap(u => u.steps)).toEqual([{id: 'read-1', kind: 'read', title: 'Read ./a.md', status: 'completed'}, {id: 'late', kind: 'think', title: '', status: 'pending'}]);
+  for (const [index, batch] of sent.entries()) for (const hidden of ['PRIVATE_A', 'PRIVATE_B', 'PRIVATE_C', 'PRIVATE_D', 'PRIVATE_E']) expect(JSON.stringify(batch), `batch ${index}`).not.toContain(hidden);
+  expect(sent.flatMap(u => u.steps)).toEqual([
+    {id: 'read-1', kind: 'read', title: 'Read ./a.md', status: 'completed'},
+    {id: 'late', kind: 'other', title: '', status: 'pending'},
+    {id: 'late', kind: 'think', title: '', status: 'pending'},
+    {id: 'later', kind: 'other', title: '', status: 'in_progress'},
+    {id: 'later', kind: 'search', title: 'Search ./notes', status: 'completed'},
+  ]);
 });
 
 it('removes a notice that opens the reply to a continuation prompt', async () => {
