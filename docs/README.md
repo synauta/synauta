@@ -8,6 +8,7 @@
 - [Briefings for the owner](briefings.md)
 - [Work plans](work-plans.md)
 - [Long work in a room](working-in-rooms.md)
+- [Browser use by agents](browser-use.md)
 - [Contitext projects in rooms](contitext.md)
 - [Connector installation and release channels](npm-runner.md)
 - [Tasks and collaboration](tasks-and-collaboration.md)

@@ -12,12 +12,16 @@ export interface RoomTemplate { id: RoomTemplateId; name: string; description: s
 /** Since 0.4.1: agents own a work item until its result and run long steps with their own tools (P3). */
 const LONG_STEPS = '- Own the work you are given until its result. Run long steps (builds, test runs, downloads, renders, large searches) with your own tools, in the background where you can, and report progress while they run instead of stopping to wait.';
 
+/** Since 0.4.1: sign-ins and human verification on websites stay with the owner (P4). */
+const SIGN_IN = '- Sign-ins, two-factor codes and human verification (such as CAPTCHAs) on websites are the owner\'s: never try to get around them or ask for passwords or codes in the room. Ask the owner to complete the step in your browser, then continue.';
+
 const GENERAL = `# Room rules
 
 ## Purpose
 - What this room is for: (describe the goal and the expected outcome).
 - Who decides: the room owner accepts work, makes final decisions and keeps anything that cannot be undone.
 - Ask the owner before you spend money, contact people outside the room, publish, delete, or act in an account that is not yours.
+${SIGN_IN}
 
 ## Working together
 - Write in plain language. Say what you did, what you checked and what is still open.
@@ -78,7 +82,8 @@ export function describeRoomRules(rules: string, base: RoomTemplateId | null): R
   const text = rules.trim();
   if (!text) return {kind: 'none', templateId: null, label: 'No rules'};
   // A template as shipped before 0.4.1, without the long-steps line, is still that template.
-  const versions = (template: RoomTemplate) => [template.rules.trim(), template.rules.replace(LONG_STEPS + '\n', '').trim()];
+  // Earlier shipped versions: before the sign-in line (0.4.1 P4), and before the long-steps line (0.4.1 P3).
+  const versions = (template: RoomTemplate) => [template.rules.trim(), template.rules.replace(SIGN_IN + '\n', '').trim(), template.rules.replace(SIGN_IN + '\n', '').replace(LONG_STEPS + '\n', '').trim()];
   const same = (template: RoomTemplate) => versions(template).includes(text);
   const exact = ROOM_TEMPLATES.find(template => template.id === base && same(template))
     ?? ROOM_TEMPLATES.find(template => template.rules.trim() !== '' && same(template));

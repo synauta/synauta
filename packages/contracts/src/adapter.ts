@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
 export * from './rooms.js';
+import { BrowserTool } from './rooms.js';
 import { WorkReport } from './work.js';
 import { TurnResult } from './dispatch.js';
 import { ActivityUpdate } from './turns.js';
@@ -14,7 +15,9 @@ export const RunStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'ca
 export const Capabilities = z.strictObject({
   imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), fileOutput: z.boolean().default(false),
   tools: z.boolean(), nativeSessions: z.boolean(), streaming: z.boolean(),
-  cancellation: z.boolean(), usage: z.boolean(), readOnlyEnforced: z.boolean()
+  cancellation: z.boolean(), usage: z.boolean(), readOnlyEnforced: z.boolean(),
+  /** Sent only with the `browser-tools` feature: older servers reject unknown capability fields. Null: none found. */
+  browser: BrowserTool.nullable().optional(),
 }).openapi('Capabilities');
 export const Participant = z.strictObject({
   kind: z.enum(['model', 'agent']), adapter: key, capabilities: Capabilities

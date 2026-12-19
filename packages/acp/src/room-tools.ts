@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createServer, type Server } from 'node:http';
+import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, briefingRequired, criteriaProblem, proposalProblem, withoutBriefing, withoutOutcomes, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
@@ -10,6 +11,8 @@ export class RoomTools {
   private server: Server | undefined;
   private active: {guidance?:(take:boolean)=>string[];submitted:boolean;approval?:Completion['approval'];submit:(result:TurnResultInput)=>Promise<string|null>;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
+  /** Where attach_file may read from for the current agent (P4); unset means it is unavailable. */
+  attach: AttachScope | undefined;
   url = '';
   begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false,submit:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable',
     /** Owner guidance not yet given to the agent; it rides on the next room tool response (P6). `take` marks it delivered. */
@@ -46,7 +49,7 @@ export class RoomTools {
         }) as typeof res.end;
         const chunks: Buffer[] = []; let length = 0;
         for await (const bytes of req) { length += bytes.length; if (length > (active.work.features?.includes('artifacts')?29*1024*1024:128*1024)) throw new Error(); chunks.push(bytes); }
-        const value=z.union([z.strictObject({type:z.literal('submit_turn_result'),turnId:EntityId,result:TurnResult}),z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const value=z.union([z.strictObject({type:z.literal('submit_turn_result'),turnId:EntityId,result:TurnResult}),z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId}),z.strictObject({type:z.literal('attach_file'),turnId:EntityId,requestId:EntityId,path:z.string().min(1).max(4096),filename:ArtifactRequest.shape.filename.optional()})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         kind=('type' in value?String(value.type):'request_reply');
         if(this.active!==active || value.turnId!==active.work.lease.runId)throw new Error();
         if(value.type==='submit_turn_result') {
@@ -108,6 +111,22 @@ export class RoomTools {
           const prior=active.files.find(f=>f.uploadKey===value.requestId);
           if(prior&&(prior.filename!==value.filename||!prior.bytes.equals(bytes)))throw new Error();
           if(!prior){if(active.files.length>=8||active.fileBytes+bytes.length>20*1024*1024)throw new Error();active.files.push({filename:value.filename,bytes,uploadKey:value.requestId});active.fileBytes+=bytes.length;}
+          res.writeHead(200,{'content-type':'application/json'}).end('{"queued":true}');return;
+        }
+        if(value.type==='attach_file') {
+          // A file the agent saved, such as a screenshot, shared by path from the folders it may share from (P4).
+          if(!active.work.features?.includes('artifacts')||!this.attach)throw new Error();
+          let file:{name:string;bytes:Buffer};
+          try {file=await readAttachable(value.path,this.attach,Math.min(20,active.work.limits.maxAttachmentMb)*1024*1024);}
+          catch(error){res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:error instanceof AttachError?error.message:'the file cannot be read'}));return;}
+          const named=ArtifactRequest.shape.filename.safeParse(value.filename??file.name);
+          if(!named.success){res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:'give a filename without folders or control characters'}));return;}
+          const prior=active.files.find(f=>f.uploadKey===value.requestId);
+          if(prior&&(prior.filename!==named.data||!prior.bytes.equals(file.bytes)))throw new Error();
+          if(!prior){
+            if(active.files.length>=8||active.fileBytes+file.bytes.length>20*1024*1024){res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:'this turn already has eight files or 20 MB of attachments'}));return;}
+            active.files.push({filename:named.data,bytes:file.bytes,uploadKey:value.requestId});active.fileBytes+=file.bytes.length;
+          }
           res.writeHead(200,{'content-type':'application/json'}).end('{"queued":true}');return;
         }
         if(value.type==='work_status') {

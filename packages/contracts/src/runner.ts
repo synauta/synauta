@@ -75,7 +75,7 @@ export const RunnerRegister = z.strictObject({
   repositoryBindings: z.array(RepositoryBinding).max(32),
 });
 /** The agent as a connector sees it. Fixed shape: released connectors reject unknown keys, so web-only fields such as `retired` stay out. */
-export const RunnerInstance = ModelView.omit({retired: true});
+export const RunnerInstance = ModelView.omit({retired: true, browser: true});
 export const RunnerRegistered = z.strictObject({
   compatibility:z.strictObject({status:z.enum(['unknown','unsupported','update_available','current']),message:z.string().max(1000)}).optional(),
   features: WorkFeatures.optional(),

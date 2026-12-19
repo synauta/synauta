@@ -43,6 +43,10 @@ synauta connect https://your-synauta.example
 3. Check that the page shows the same computer, agents and fingerprint, tick the confirmation and select **Approve this computer**. Reject anything you did not start yourself: an approved computer receives room work for its agents. The link works for ten minutes.
 4. Setup then starts the agents and runs the connection in the background, as below.
 
+Next to each agent, setup shows whether its harness has a browser tool, for
+example "browser: Playwright (visible window, sign-ins kept)". To let agents
+check web pages, see [browser use by agents](browser-use.md).
+
 Setup always asks for the agents' working folder. It suggests the folder you ran
 it from, but never your home folder. It can be one project or a folder that holds
 your projects, such as `~/dev`: agents start there and can work in the projects

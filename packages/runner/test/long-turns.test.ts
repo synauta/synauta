@@ -79,3 +79,21 @@ it('gives no channel without long-turns, and stops sending steps that the server
     }
   }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+it('sends an agent\'s browser tool only with browser-tools, and drops both for an older server (P4)',async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'synauta-browser-')),credential=join(directory,'credential');
+  await writeFile(credential,'a'.repeat(64),{mode:0o600});
+  try {
+    const id=randomUUID(),calls:{features?:string[];instances:{capabilities:Record<string,unknown>}[]}[]=[];
+    const fetcher:typeof fetch=async(_url,init)=>{const body=JSON.parse(String(init?.body)) as (typeof calls)[number];calls.push(body);
+      return body.features?.includes('browser-tools')?Response.json({error:'invalid'},{status:400}):Response.json({features:body.features,runner:{id:randomUUID(),name:'Fixture',status:'active',online:true,lastHeartbeat:null,rotatedAt:new Date().toISOString()},instances:[]});};
+    const executor:Executor={features:()=>['task-handoff','browser-tools'],capabilities:()=>({...capabilities,browser:{tool:'playwright',visible:true,persistentProfile:true}}),execute:async()=>{throw new Error('Must not execute');}};
+    await new RunnerClient({server:'http://127.0.0.1:1',credentialFile:credential,stateDirectory:directory,instances:[{id}]},executor,fetcher).register();
+    expect(calls[0]?.features).toContain('browser-tools');
+    expect(calls[0]?.instances[0]?.capabilities.browser).toEqual({tool:'playwright',visible:true,persistentProfile:true});
+    expect(calls.at(-1)?.features).not.toContain('browser-tools');
+    expect(calls.at(-1)?.instances[0]?.capabilities).not.toHaveProperty('browser');
+    // No registration without the feature ever carries the field.
+    expect(calls.filter(c=>!c.features?.includes('browser-tools')).every(c=>!('browser' in (c.instances[0]?.capabilities??{})))).toBe(true);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});

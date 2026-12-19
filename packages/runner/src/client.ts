@@ -250,7 +250,10 @@ export class RunnerClient {
       if(variant.features.includes('contitext-project'))return [variant,...[{...variant,features:variant.features.filter(feature=>feature!=='contitext-project')}].flatMap(older=>{const without={...older,features:older.features.filter(feature=>feature!=='action-approvals')};return [older,...(older.features.includes('action-approvals')?[without]:[]),...(older.features.includes('governance-decisions')?[{...without,features:without.features.filter(feature=>feature!=='governance-decisions')}]:[])];})];
       return [variant,...(variant.features.includes('action-approvals')?[withoutApproval]:[]),...(variant.features.includes('governance-decisions')?[{...withoutApproval,features:withoutApproval.features.filter(feature=>feature!=='governance-decisions')}]:[])];
     // Newest feature (0.4.1): tried first, and dropped first against an older server.
-    }).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('long-turns')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='long-turns')}]:[variant]);
+    }).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('long-turns')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='long-turns')}]:[variant])
+    // P4: an agent's browser tool is a capability field that older servers reject, so it goes only with browser-tools.
+    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='browser-tools')}]:[variant])
+    .map(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?variant:{...variant,instances:variant.instances.map(instance=>{const {browser:_browser,...capabilities}=instance.capabilities;void _browser;return {...instance,capabilities};})});
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}
       catch(error) {if(!(error instanceof ProtocolError) || error.status!==400 || i===variants.length-1)throw error;}

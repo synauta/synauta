@@ -13,7 +13,18 @@ const HistoricModelFields = z.strictObject({name: z.string().trim().min(1).max(1
 export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.literal('agent').default('agent'), adapter: z.literal('external-agent').default('external-agent'), executionTarget: z.string().regex(/^runner:[0-9a-f-]{36}$/), providerRef: z.literal('external').default('external'), model: z.literal('external').default('external'), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.null().default(null)});
 export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional(), name: z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u).optional(), enabled: z.boolean().optional()});
 /** `retired`: the integration this was made with is no longer supported (for example the server-run models before 0.0.5). It cannot be enabled, added or used; its past messages keep their author. */
-export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('Model');
+/**
+ * A browser tool configured in the agent's own harness (P4), as the connector found it in the agent's settings.
+ * Synauta runs no browser: this only describes what the agent can use on its own computer.
+ * visible: the window shows (not headless); persistentProfile: sign-ins are kept between runs. Null when unknown.
+ */
+export const BrowserTool = z.strictObject({
+  tool: z.enum(['playwright', 'chrome-devtools', 'browsermcp', 'puppeteer']),
+  visible: z.boolean().nullable(), persistentProfile: z.boolean().nullable(),
+}).openapi('BrowserTool');
+export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false),
+  /** The agent's browser tool as its connector last reported it (P4); null when none was found or not reported. */
+  browser: BrowserTool.nullable().default(null)}).openapi('Model');
 export const RoomLimits = z.strictObject({
   maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
   maxRunSeconds: z.number().int().min(1).max(86400).default(defaults.maxRunSeconds),

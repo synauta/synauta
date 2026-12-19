@@ -30,12 +30,14 @@ beforeEach(async () => {
 afterEach(async () => { await executor?.close(); await rm(root, {recursive: true, force: true}); });
 const events = async () => (await readFile(join(root, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
 
+/** A valid 1×1 PNG, as a browser tool's screenshot. */
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const ITEM = randomUUID(), ROOM = randomUUID(), SEAT = randomUUID();
 const turnContext = (): WorkTurnContextInput => ({itemId: ITEM, turnId: randomUUID(), title: 'Summarise the survey', playbook: 'make_and_review', stage: 'make', role: 'maker', round: 1,
   allowedResults: ['ready_for_review', 'blocked', 'question'], brief: 'Summarise the neighbourhood survey in three points.', acceptance: ['Three points'], finishInstruction: null, notes: [], previous: [], carry: ''});
 let seq = 0;
 const history: {id: string; seq: number; author: string; body: string; late: boolean; attachments: never[]}[] = [];
-function work(body: string, features = ['dispatch', 'work-status', 'long-turns']): RemoteWork {
+function work(body: string, features = ['dispatch', 'work-status', 'long-turns', 'artifacts']): RemoteWork {
   const message = {id: randomUUID(), seq: ++seq, author: 'Owner', body, late: false, attachments: []};
   history.push(message);
   return {lease: {runId: randomUUID(), fencingToken: 1, expiresAt: new Date(Date.now() + 45000).toISOString()}, instance, capabilities: executor.capabilities(instance.id), roomId: ROOM, participantId: SEAT, handle: 'agent', collaborative: true,
@@ -247,4 +249,27 @@ it('saves a new item conversation at once, so a first turn that fails can be reo
   await run(work('fixture:submit'), turn.value);
   expect((await events()).filter(e => e.type === 'session').at(-1)).toMatchObject({method: 'session/resume', sessionId: first});
   expect(turn.updates[0]).toMatchObject({session: 'resumed'});
+});
+
+it('attaches a screenshot the agent saved, by path, and refuses a file outside its folders (P4)', async () => {
+  await start();
+  const {result} = await run(work('fixture:attach'));
+  expect(result.files).toMatchObject([{filename: 'screenshot.png'}]);
+  expect(Buffer.from(result.files[0]!.bytes).toString('base64')).toBe(PNG);
+  const record = (await events()).find(e => e.type === 'attach') as {ok: boolean; okText: string; outside: boolean; outsideText: string; signIn: boolean};
+  expect(record).toMatchObject({ok: false, outside: true, signIn: true});
+  expect(record.outsideText).toContain('outside the folders this agent may share from');
+});
+
+it('asks the owner when a site needs a sign-in, and continues in the same conversation after the answer (P4)', async () => {
+  await start();
+  const first = await run(work('fixture:signin'), channel().value);
+  expect(first.results).toMatchObject([{type: 'question'}]);
+  expect(String(first.results[0] && 'question' in first.results[0] ? first.results[0].question : '')).toContain('sign in to example.com in my browser window');
+  const next = work('fixture:signin');
+  next.task!.work!.carry = 'The owner answered: Signed in now, please continue.';
+  const turn = channel();
+  const second = await run(next, turn.value);
+  expect(second.results).toMatchObject([{type: 'ready_for_review', summary: 'Booked after the owner signed in'}]);
+  expect(turn.updates[0]).toMatchObject({session: 'continued'});
 });
