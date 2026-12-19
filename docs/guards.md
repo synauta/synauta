@@ -49,15 +49,16 @@ takes its turns; only the next turn of a metered agent waits.
 
 - **Room**: **Cost limit for metered agents** in the room's limits applies to
   each chain of replies. When the metered agents' cost would pass it, or a
-  reply reported more than was left, the chain pauses before the next call of a
-  metered agent; replies of other agents still run. **Continue** grants a new
-  allowance.
+  reply reported more than was left, the next calls of metered agents wait;
+  replies of other agents in the chain still run. Once only metered calls are
+  left, the chain pauses. **Continue** grants a new allowance, and the waiting
+  calls run.
 - **Work item**: an item's cost limit, if set, otherwise the room's. When the
   metered agents' cost reaches it, the item waits for you with **Extend**.
 - **Plan**: an optional cost limit across all the plan's items (below). A
   metered agent's turn that is already queued when the limit is used up does
   not start: the plan pauses, and the turn runs once you extend or remove the
-  limit.
+  limit. A turn held before it started does not count toward the item's turns.
 
 Connectors before 0.4.1 still receive a number for the room's cost limit; a room
 without one sends them the largest allowed, which they do not enforce.

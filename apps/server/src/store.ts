@@ -18,7 +18,7 @@ import { chainExecutionSeconds, meteredCostSql, overCostLimit, tighterLimits, de
 import { TaskStore } from './task-store.js';
 import { WorkStore } from './work-store.js';
 import {AdmissionStore, admissionLock} from './admission.js';
-import {FairAdmissionStore,targetOnlineSql} from './fair-admission.js';
+import {FairAdmissionStore,METERED_COST_HOLD,targetOnlineSql} from './fair-admission.js';
 import {cachedHandoff} from './contitext.js';
 
 /** G6: how long a queued reply waits for an offline agent before it is skipped. */
@@ -307,6 +307,8 @@ export class RoomStore {
       if (room.status !== 'active' || root.state.status !== 'paused') throw new DomainError('chain_not_paused', 409);
       if(root.state.reason==='approval_pending')throw new DomainError('use_approval_inbox',409);
       const costs = await this.costs(client, id);
+      // Metered replies held for the cost limit wait no longer: the chain has a new allowance.
+      await client.query("UPDATE runs SET error_code=NULL WHERE chain_id=$1 AND status='queued' AND error_code=$2", [id, METERED_COST_HOLD]);
       root.state = {...root.state, status: 'active', reason: null, followups: 0, invocations: 0, costBase: costs.spent + costs.reserved, executionBase: await chainExecutionSeconds(client, id), limits: RoomLimits.parse(room.limits), startedAt: new Date().toISOString()};
       await this.admitPending(client, room, id, root);
       const queued = await client.query("SELECT id FROM runs WHERE chain_id=$1 AND status IN ('queued','running') LIMIT 1", [id]);
@@ -523,6 +525,14 @@ export class RoomStore {
       const reason = remainingSeconds <= 0 ? 'chain_duration_limit' : root.state.invocations >= root.state.limits.maxInvocations ? 'invocation_limit' :
         !metered ? null : overCostLimit(chainCost, root.state.limits.maxChainCostUsd) ? 'cost_overrun' :
         overCostLimit(chainCost + (estimate ?? 0), root.state.limits.maxChainCostUsd, estimate == null) ? 'cost_limit' : null;
+      // A metered reply over the cost limit waits on its own while replies of other agents in the chain can still
+      // run: it leaves the queue until the owner continues the chain. The chain pauses once nothing else is left.
+      if ((reason === 'cost_overrun' || reason === 'cost_limit') && !admittedTask && (await client.query(`SELECT 1 FROM runs q JOIN room_participants p ON p.id=q.participant_id
+          JOIN participant_templates t ON t.id=p.template_id WHERE q.chain_id=$1 AND q.id<>$2 AND q.status='queued' AND t.billing<>'metered'`, [queued.chain_id, queued.id])).rowCount) {
+        await client.query("UPDATE runs SET error_code=$2 WHERE id=$1", [queued.id, METERED_COST_HOLD]);
+        await this.event(client, String(queued.id), 'waiting', {code: METERED_COST_HOLD, reason});
+        continue;
+      }
       if (reason) { await this.pauseChain(client, root, String(room.id), reason); return null; }
       const trigger = messageView((await client.query<Row>('SELECT * FROM messages WHERE id=$1', [queued.trigger_message_id])).rows[0]!);
       // Only an explicit owner retry (and the retries before it) marks earlier attempts' notices.
@@ -713,8 +723,13 @@ export class RoomStore {
       // After an overrun the chain pauses at once when only metered agents' runs wait in it; a reply of another
       // agent still runs, and a metered run pauses the chain when it would start (P5).
       if (root.state.status === 'active' && overCostLimit(costs.spent + costs.reserved - root.state.costBase, root.state.limits.maxChainCostUsd)) {
-        const waiting = (await client.query<{metered: boolean}>("SELECT t.billing='metered' AS metered FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE q.chain_id=$1 AND q.status='queued'", [claim.run.chainId])).rows;
+        const waiting = (await client.query<{id: string; metered: boolean}>("SELECT q.id,t.billing='metered' AS metered FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id WHERE q.chain_id=$1 AND q.status='queued'", [claim.run.chainId])).rows;
         if (waiting.length && waiting.every(w => w.metered)) await this.pauseChain(client, root, claim.run.roomId, 'cost_overrun');
+        // Other agents' replies go first, whichever connector asks first: the metered ones wait for Continue.
+        else for (const w of waiting.filter(w => w.metered)) {
+          await client.query('UPDATE runs SET error_code=$2 WHERE id=$1', [w.id, METERED_COST_HOLD]);
+          await this.event(client, w.id, 'waiting', {code: METERED_COST_HOLD, reason: 'cost_overrun'});
+        }
       }
       if (root.state.status === 'active' && ['run_timeout','chain_duration_limit','task_family_duration_limit','output_limit_exceeded','input_limit_exceeded'].includes(outcome.errorCode ?? '')) await this.pauseChain(client, root, claim.run.roomId, outcome.errorCode!);
       if (root.state.status === 'active') {

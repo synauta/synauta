@@ -793,7 +793,20 @@ export class WorkStore {
   async planUsedUp(c: PoolClient, room: Row, chainId: string, limit: 'time' | 'cost') {
     const turn = await this.turnOfChain(c, chainId);
     if (!turn) return;
-    await this.tasks.cancelTree(c, room, String(turn.task_id), limit === 'time' ? 'work_time_limit' : 'work_cost_limit');
+    // A turn whose agent never started it is taken back whole: it does not count as one of the item's turns,
+    // and Extend on the plan starts it as it was.
+    const item = (await c.query<Row>('SELECT * FROM work_items WHERE id=$1 FOR UPDATE', [turn.work_item_id])).rows[0]!;
+    const next = await this.withdrawUnstarted(c, room, item);
+    const plan = next ? await this.plans.allowanceFor(c, item.id) : null;
+    const stop = plan ? (limit === 'time' ? plan.timeStop : plan.costStop) : null;
+    if (next) {
+      await this.holdForPlan(c, item, next);
+      if (plan && stop) await this.plans.limitReached(c, plan.plan, stop);
+      else await this.restartHeld(c, room, String(item.id));
+      return;
+    }
+    // A turn already under way, such as one whose handed-off part could not start, ends and waits for the plan.
+    if (!next) await this.tasks.cancelTree(c, room, String(turn.task_id), limit === 'time' ? 'work_time_limit' : 'work_cost_limit');
     await this.advance(c, String(room.id));
   }
   /** The work turn whose task runs in this chain, directly or through tasks it handed off. */

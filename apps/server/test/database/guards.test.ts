@@ -115,6 +115,40 @@ it('lets a subscription agent reply after a metered agent passed the room cost l
   expect((await store.listChains(room.id))[0]).toMatchObject({status: 'paused', reason: 'cost_overrun'});
 });
 
+it.each(['metered', 'subscription'] as const)('holds only the metered reply after a cost overrun when the %s connector asks first', async first => {
+  const room = await store.createRoom({title: 'Food drive', mode: 'collaborative', limits: {maxChainCostUsd: 1}});
+  const metered = await store.createModel({name: 'API organiser', providerRef: 'mock', model: 'a'});
+  const flat = await store.createModel({name: 'Subscription organiser', providerRef: 'mock', model: 'b'});
+  await store.updateModel(metered.id, {billing: 'metered'});
+  await store.updateModel(flat.id, {billing: 'subscription'});
+  await store.addParticipant(room.id, {modelId: metered.id, handle: 'alpha', displayName: 'Alpha', position: 0});
+  await store.addParticipant(room.id, {modelId: flat.id, handle: 'beta', displayName: 'Beta', position: 1});
+  await store.addParticipant(room.id, {modelId: metered.id, handle: 'gamma', displayName: 'Gamma', position: 2});
+  const runnerOf = (m: typeof metered) => m.executionTarget.slice(7);
+  for (const m of [metered, flat]) await runners.register(runnerOf(m), {protocol: 'v1', features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await store.postMessage(room.id, '@alpha Draft the flyer', `mixed-${first}`);
+  // The metered agent reports $1.50 against the $1 limit and invites a metered and a subscription agent.
+  const start = (await runners.claim(runnerOf(metered), randomUUID())).work!;
+  await runners.complete(runnerOf(metered), CompletePost.parse({runId: start.lease.runId, fencingToken: start.lease.fencingToken, status: 'succeeded', text: 'Synthetic reply', replyRequests: [followUp('gamma'), followUp('beta')], usage: {costUsd: 1.5}}));
+  // Whichever connector asks first, the metered reply waits and the subscription reply runs.
+  if (first === 'metered') expect((await runners.claim(runnerOf(metered), randomUUID())).work).toBeNull();
+  const reply = (await runners.claim(runnerOf(flat), randomUUID())).work!;
+  expect(reply.instance.id).toBe(flat.id);
+  expect((await runners.claim(runnerOf(metered), randomUUID())).work).toBeNull();
+  await runners.complete(runnerOf(flat), CompletePost.parse({runId: reply.lease.runId, fencingToken: reply.lease.fencingToken, status: 'succeeded', text: 'Synthetic reply', usage: null}));
+  // Only the metered reply is left: the chain pauses for the owner.
+  const paused = (await store.listChains(room.id))[0]!;
+  expect(paused).toMatchObject({status: 'paused', reason: 'cost_overrun'});
+  expect((await runners.claim(runnerOf(metered), randomUUID())).work).toBeNull();
+  // Continue grants a new allowance: the held metered reply runs, once.
+  await store.continueChain(room.id, paused.id, `continue-${first}`);
+  const held = (await runners.claim(runnerOf(metered), randomUUID())).work!;
+  expect(held.instance.id).toBe(metered.id);
+  await runners.complete(runnerOf(metered), CompletePost.parse({runId: held.lease.runId, fencingToken: held.lease.fencingToken, status: 'succeeded', text: 'Synthetic reply', usage: {costUsd: 0.1}}));
+  expect((await runners.claim(runnerOf(metered), randomUUID())).work).toBeNull();
+  expect((await store.listChains(room.id))[0]?.status).toBe('completed');
+});
+
 it('sends connectors limits in the shape released connectors accept', async () => {
   const {room, agent} = await chatRoom({maxChainMinutes: 45});
   const runner = agent.executionTarget.slice(7);
@@ -264,7 +298,8 @@ it('holds a queued metered turn once the plan\'s cost limit is used up, and runs
   const {room, a, b, maker, reviewer} = await workRoom();
   await store.updateModel(a.id, {billing: 'metered'});
   await store.updateModel(b.id, {billing: 'subscription'});
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {costUsd: 1}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(maker.id, reviewer.id, 'Plan the routes')]});
+  // The second item allows one turn: a turn held before it started must not use it up.
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {costUsd: 1}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(maker.id, reviewer.id, 'Plan the routes', {turns: 1})]});
   await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {independent: true});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   // Both metered makers are queued; the first reports $1, the plan's whole cost limit.
@@ -276,7 +311,7 @@ it('holds a queued metered turn once the plan\'s cost limit is used up, and runs
   expect(paused).toMatchObject({state: 'paused', briefing: {reason: 'plan_limit'}});
   expect(paused.pending).toContain('cost limit for metered agents ($1)');
   const second = paused.items[1]!.workItemId!;
-  expect((await store.work.get(second)).item).toMatchObject({state: 'queued', stage: 'make'});
+  expect((await store.work.get(second)).item).toMatchObject({state: 'queued', stage: 'make', used: {turns: 0}});
   // The subscription reviewer of the first item is not held.
   const review = (await claim(b.executionTarget))!;
   expect(review.task?.work).toMatchObject({role: 'reviewer'});
