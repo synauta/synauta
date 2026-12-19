@@ -187,11 +187,18 @@ leads to, and a recommendation. The card is in the room's briefing language.
 for you, other than the ones you made, and every stop of its items and planning
 for you), how long it waited for you, and how long the agents worked.
 
-## The plan's lead
+## The plan's lead (experimental)
+
+The lead is experimental and off unless you choose one. Without a lead, a plan
+works as described above: the server reports where the plan stands, rules and
+reviews settle what they can, and you decide what needs judgment. A lead takes
+over part of that judgment and holds the plan while it works, so it puts one
+agent back in the middle of the plan. See
+[ADR-0020](adr/0020-room-decision-model.md) for why it is not the default.
 
 A plan can have a **lead**: an agent of the room that owns the plan's result,
 so you decide only at milestones and on what only you can decide. Choose it on
-the plan page, with how it integrates accepted work, for example "merge each
+the plan page, under **Experimental: a lead for this plan**, with how it integrates accepted work, for example "merge each
 accepted branch into release/next and run the tests" or "add each booking to
 the shared calendar". The lead's connector must support leading (0.4.1 or
 later).
