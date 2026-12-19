@@ -165,3 +165,73 @@ it('takes a lead when the plan is created', async () => {
   expect(plan).toMatchObject({leadId: coordinator.id, integration: 'Keep the calendar.'});
   expect(await said(room.id)).toContain("the owner made @coordinator the plan's lead.");
 });
+
+it('keeps the settlement with the lead while it asks the owner, and settles with the answer', async () => {
+  const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
+  await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await turn((await claim(a.executionTarget))!, ready);
+  await turn((await claim(b.executionTarget))!, changes);
+  await turn((await claim(l.executionTarget))!, lead({ask: {question: 'Saturday or Sunday?', options: ['Saturday', 'Sunday'], recommendation: 'Saturday.'}}));
+  const itemId = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
+  expect(await work(itemId)).toMatchObject({state: 'waiting_for_agent', pending: {kind: 'with_lead'}});
+  await store.work.plans.answer(plan.id, 'Sunday');
+  const w = (await claim(l.executionTarget))!;
+  expect(w.task?.work?.lead).toMatchObject({reason: 'owner_answered', itemTitle: 'Book the park'});
+  await turn(w, lead({guidance: 'Book Sunday the 13th.'}));
+  expect((await claim(a.executionTarget))?.task?.work?.carry).toContain('Book Sunday the 13th.');
+});
+
+it('gives the item to the owner when the plan resumes without an answer, and waits for the plan to resume before calling the lead', async () => {
+  const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
+  await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await turn((await claim(a.executionTarget))!, ready);
+  await store.work.plans.control(plan.id, 'pause');
+  await turn((await claim(b.executionTarget))!, changes);
+  const itemId = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
+  expect(await work(itemId)).toMatchObject({pending: {kind: 'with_lead'}});
+  expect(await claim(l.executionTarget)).toBeNull();
+  await store.work.plans.control(plan.id, 'resume');
+  await turn((await claim(l.executionTarget))!, lead({ask: {question: 'Saturday or Sunday?', options: ['Saturday', 'Sunday'], recommendation: 'Saturday.'}}));
+  await store.work.plans.control(plan.id, 'resume');
+  expect(await work(itemId)).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
+});
+
+it('runs the lead\'s new items in dependency order', async () => {
+  const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park')]});
+  await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await turn((await claim(a.executionTarget))!, ready);
+  await turn((await claim(b.executionTarget))!, approve);
+  const item = (key: string, title: string, dependsOn: string[] = []) => ({key, title, brief: `${title}.`, acceptance: [], maker: 'organiser', reviewers: ['checker'], dependsOn});
+  await turn((await claim(l.executionTarget))!, lead({items: [item('print', 'Print the poster', ['date']), item('date', 'Date the poster')]}));
+  const view = await store.work.plans.get(plan.id);
+  expect(view.items.slice(1).map(i => [i.spec.title, i.status])).toEqual([['Date the poster', 'queued'], ['Print the poster', 'selected']]);
+});
+
+it('gives what waits for a removed lead to the owner, and stops its open turn', async () => {
+  const {room, a, b, organiser, checker, lead: coordinator} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
+  await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await turn((await claim(a.executionTarget))!, ready);
+  await turn((await claim(b.executionTarget))!, changes);
+  expect((await store.work.plans.get(plan.id)).leadItems[0]).toMatchObject({state: 'queued'});
+  const view = await store.work.plans.update(plan.id, {lead: null});
+  expect(await work(view.items[0]!.workItemId!)).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
+  expect(view.leadItems[0]).toMatchObject({state: 'stopped'});
+});
+
+it('leaves a review-only item with requested changes to the owner, even with a lead', async () => {
+  const {room, b, organiser, checker, lead: coordinator} = await setup();
+  void organiser;
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [WorkItemCreate.parse({title: 'Check the route', brief: 'Walk it.', acceptance: ['Safe'], playbook: 'review', reviewerIds: [checker.id]})]});
+  await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await turn((await claim(b.executionTarget))!, changes);
+  expect((await store.work.plans.get(plan.id)).items[0]!.status).toBe('ready_for_you');
+});

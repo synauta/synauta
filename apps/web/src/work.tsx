@@ -268,7 +268,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
   const [plan, setPlan] = useState<WorkPlan | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<'new' | string | null>(null), [open, setOpen] = useState<string | null>(null);
-  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [revision, setRevision] = useState('');
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [revision, setRevision] = useState(''), [answer, setAnswer] = useState('');
   const load = useCallback(async () => setPlan(await api<WorkPlan>(`/v1/plans/${id}`)), [id]);
   useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load]);
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
@@ -294,9 +294,9 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
     {plan.leadItems.length > 0 && <p className="muted plan-lead-turns">Lead turns: {plan.leadItems.slice(0, 3).map((l, n) => <span key={l.id}>{n ? ', ' : ''}<button type="button" className="text-button" onClick={() => openItem(l.id)}>{ITEM_STATUS(l.state)}</button></span>)}</p>}
     {plan.goal && <details className="work-brief"><summary>Goal</summary><p className="pre">{plan.goal}</p></details>}
     {(plan.pending || plan.briefing) && <div className="work-gate"><strong>{plan.state === 'paused' ? 'Waiting for you' : plan.briefing?.reason === 'plan_status' ? 'Where the plan stands' : plan.state === 'draft' && plan.planningItemId ? 'Proposed items' : 'An item is waiting for you'}</strong>
-      {plan.decision?.options.some(o => o.action === 'answer') && <textarea className="decision-note" value={revision} onChange={e => setRevision(e.target.value)} rows={2} maxLength={6000} placeholder="Answer in your own words, or choose an option below"/>}
+      {plan.decision?.options.some(o => o.action === 'answer') && <textarea className="decision-note" value={answer} onChange={e => setAnswer(e.target.value)} rows={2} maxLength={6000} placeholder="Answer in your own words, then choose the option it is closest to"/>}
       {plan.decision && <DecisionCardView card={plan.decision} busy={busy} note={revision} choose={(action, label) => {
-        if (action === 'answer') void act(() => api(`/v1/plans/${id}/answer`, 'POST', {note: revision.trim() || label})).then(() => setRevision(''));
+        if (action === 'answer') void act(() => api(`/v1/plans/${id}/answer`, 'POST', {note: answer.trim() ? `${label}: ${answer.trim()}` : label})).then(() => setAnswer(''));
         else if (action === 'resume' || action === 'accept') void act(() => api(`/v1/plans/${id}/control`, 'POST', {action}));
         else if (action === 'stop') { if (window.confirm('Stop this plan? No further items start.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop'})); }
         else if (action === 'revise') void act(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision})).then(() => setRevision(''));
@@ -313,7 +313,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
       {editable && <button className="primary" disabled={busy || !startable.length} onClick={() => void act(async () => { await api(`/v1/plans/${id}/start`, 'POST', {itemIds: startable.map(i => i.id)}); setChecked(new Set()); })}>Start selected{startable.length ? ` (${startable.length})` : ''}</button>}
       {editable && <button disabled={busy} onClick={() => setEditing('new')}>Add item</button>}
       {plan.state === 'running' && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'pause'}))}>Pause</button>}
-      {plan.state === 'paused' && !plan.decision && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'resume'}))}>Resume</button>}
+      {plan.state === 'paused' && (!plan.decision || plan.decision.options.some(o => o.action === 'answer')) && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'resume'}))}>{plan.decision ? 'Resume without answering' : 'Resume'}</button>}
       {plan.waitingFor === 'acceptance' && !plan.decision && <button className="primary" disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'accept'}))}>Accept plan</button>}
       {editable && plan.state !== 'draft' && <button className="danger-outline" disabled={busy} onClick={() => { if (window.confirm('Stop this plan? No further items start. An item already running continues until you accept or stop it.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop'})); }}>Stop plan</button>}
     </div>
@@ -384,6 +384,8 @@ function ResultView({result, plan, acceptance = []}: {result: TurnResultInput; p
     case 'question': return <div className="work-result"><strong>Question</strong><p className="pre">{result.question}</p>{result.options.length > 0 && <ol>{result.options.map(o => <li key={o}>{o}</li>)}</ol>}</div>;
     case 'proposal': return <div className="work-result"><strong>Proposed items</strong>{result.summary && <p className="pre">{result.summary}</p>}<ProposedList items={result.items} plan={plan}/></div>;
     case 'split': return <div className="work-result"><strong>Proposed split</strong><p className="pre">{result.reason}</p><ProposedList items={result.items} plan={plan}/></div>;
+    case 'lead': return <div className="work-result"><strong>Lead</strong><p className="pre">{result.summary}</p>{result.guidance && <p className="pre"><strong>Guidance for the maker:</strong> {result.guidance}</p>}
+      {result.items.length > 0 && <><p><strong>Added items</strong></p><ProposedList items={result.items} plan={plan}/></>}{result.ask && <p className="pre"><strong>Asked you:</strong> {result.ask.question}</p>}<Outputs outputs={result.outputs}/></div>;
   }
 }
 /** Each acceptance criterion with its status and reason (P2). */
@@ -409,7 +411,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
   const [detail, setDetail] = useState<Detail | null>(null);
   const [note, setNote] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [extend, setExtend] = useState<{rounds: number; turns: number; hours: number} | null>(null);
-  const [reassign, setReassign] = useState<{role: 'maker' | 'reviewer' | 'planner'; participantId: string; previousId?: string} | null>(null);
+  const [reassign, setReassign] = useState<{role: 'maker' | 'reviewer' | 'planner' | 'lead'; participantId: string; previousId?: string} | null>(null);
   const [plan, setPlan] = useState<WorkPlan | null>(null);
   const load = useCallback(async () => { const value = await api<Detail>(`/v1/work/${id}`); setDetail(value); if (value.item.planId) setPlan(await api<WorkPlan>(`/v1/plans/${value.item.planId}`).catch(() => null)); }, [id]);
   useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load]);
@@ -437,7 +439,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
       {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && unmetCriteria(item).length > 0 && <div className="work-unmet">
         <strong>If you accept now, you mark these criteria as met yourself:</strong>
         <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
-      {pending?.kind === 'approval_pending' ? <p className="muted">Answer it in the Inbox; the turn continues afterwards.</p> : <>
+      {pending?.kind === 'approval_pending' ? <p className="muted">Answer it in the Inbox; the turn continues afterwards.</p> : pending?.kind === 'with_lead' ? <p className="muted">The plan's lead is settling the finding. The maker continues with its guidance, or the item comes to you.</p> : <>
         <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>
         {item.decision ? <DecisionCardView card={item.decision} busy={busy} note={note} choose={action => {
           if (action === 'extend') setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)});
@@ -468,7 +470,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
     {open && !extend && !reassign && <div className="work-actions">
       <button disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/control`, 'POST', {paused: !item.paused}))}>{item.paused ? 'Resume' : 'Pause'}</button>
       <button disabled={busy} onClick={() => setExtend({rounds: item.limits.rounds, turns: item.limits.turns, hours: item.limits.seconds / 3600})}>Extend</button>
-      {free && item.makerId && <button disabled={busy} onClick={() => { const free = participants.find(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id)); setReassign({role: item.playbook === 'plan' ? 'planner' : 'maker', participantId: free?.id ?? ''}); }}>Reassign {item.playbook === 'plan' ? 'planner' : 'maker'}</button>}
+      {free && item.makerId && <button disabled={busy} onClick={() => { const free = participants.find(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id)); setReassign({role: item.playbook === 'plan' ? 'planner' : item.playbook === 'lead' ? 'lead' : 'maker', participantId: free?.id ?? ''}); }}>Reassign {item.playbook === 'plan' ? 'planner' : item.playbook === 'lead' ? 'lead' : 'maker'}</button>}
       {free && item.reviewerIds.length > 0 && <button disabled={busy} onClick={() => { const free = participants.find(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id)); setReassign({role: 'reviewer', participantId: free?.id ?? '', previousId: item.reviewerIds[0]!}); }}>Reassign reviewer</button>}
       {!(pending || item.state === 'ready_for_you') && <button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop</button>}
     </div>}

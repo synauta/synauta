@@ -522,10 +522,6 @@ export class WorkStore {
       const done = (await c.query<{participant_id: string}>("SELECT DISTINCT participant_id FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review'", [item.id, round])).rows.map(r => r.participant_id);
       const remaining = reviewers.find(id => !done.includes(id));
       if (remaining) { await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: remaining, round, carry: ''}); return; }
-      // In a plan that asks at milestones and has a lead, the reviews are in: the lead turns their findings into work (P10).
-      if (await this.plans.autonomyOf(c, item.id) === 'milestones' && await this.plans.hasLead(c, item.id)) {
-        await this.auto(c, item, 'accepted_on_review', 'the reviews are in; the plan\'s lead turns their findings into work, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return;
-      }
       // Every reviewer approved, in a plan that asks at milestones: the item is accepted (P10).
       if (await this.plans.autonomyOf(c, item.id) === 'milestones') {
         const verdicts = (await c.query<Row>(`SELECT DISTINCT ON (participant_id) result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review' ORDER BY participant_id,created_at DESC`, [item.id, round])).rows;
@@ -629,6 +625,12 @@ export class WorkStore {
     if (item.finish_instruction && item.maker_id && !began) await this.start(c, room, item, {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry});
     else await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
   }
+  /** Stops an open work item for the system, such as the turn of a lead that no longer leads (P10). Caller holds the room lock. */
+  async stopIn(c: PoolClient, id: string) {
+    const item = await this.item(c, id);
+    if (!OPEN.includes(String(item.state))) return;
+    await this.stop(c, await this.store.room(c, String(item.room_id)), item, '');
+  }
   private async stop(c: PoolClient, room: Row, item: Row, note: string) {
     if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
     const turn = (await c.query<Row>("SELECT * FROM work_turns WHERE work_item_id=$1 AND state='open'", [item.id])).rows[0];
@@ -698,8 +700,8 @@ export class WorkStore {
       await this.participant(c, String(item.room_id), participantId, role);
       const reviewers = item.reviewer_ids as string[];
       // The planner of a planning item is held like a maker.
-      if (role === 'planner' && item.playbook !== 'plan' || role === 'maker' && item.playbook !== 'make_and_review') throw new DomainError('work_role_conflict', 409);
-      if (role === 'maker' || role === 'planner') {
+      if (role === 'planner' && item.playbook !== 'plan' || role === 'lead' && item.playbook !== 'lead' || role === 'maker' && item.playbook !== 'make_and_review') throw new DomainError('work_role_conflict', 409);
+      if (role === 'maker' || role === 'planner' || role === 'lead') {
         if (reviewers.includes(participantId)) throw new DomainError('work_role_conflict', 409);
         await c.query('UPDATE work_items SET maker_id=$2 WHERE id=$1', [item.id, participantId]);
       } else {
@@ -708,6 +710,8 @@ export class WorkStore {
         await c.query('UPDATE work_items SET reviewer_ids=$2 WHERE id=$1', [item.id, JSON.stringify(reviewers.map(r => r === replaced ? participantId : r))]);
       }
       if (role === 'planner') await c.query('UPDATE work_plans SET planner_id=$2 WHERE planning_item_id=$1', [item.id, participantId]);
+      // A lead turn's new holder becomes the plan's lead (P10).
+      if (role === 'lead') await c.query(`UPDATE work_plans SET lead_id=$2 WHERE id=($1::jsonb->'lead'->>'planId')::uuid`, [JSON.stringify(item.references), participantId]);
       await this.event(c, item, 'reassigned', {role, participantId});
       // A waiting next turn goes to the new holder.
       const next = item.next_turn as NextTurn | null;
