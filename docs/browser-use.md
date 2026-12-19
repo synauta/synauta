@@ -106,8 +106,8 @@ The connector shares a file only from:
 
 It never shares a file from the connection's private state or its credential, or
 from any browser profile: every profile folder the agent's browser settings
-configure for that working folder, and the browser tools' default profile
-folders. It refuses links that lead outside the allowed folders.
+configure for that working folder, including tools that are turned off, and the
+browser tools' default profile folders. It refuses links that lead outside the allowed folders.
 
 ## Sign-ins, two-factor codes and human verification stay with you
 

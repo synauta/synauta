@@ -14,7 +14,7 @@ import { commandName, type Executor, type AdapterResult, type StepQuestion, type
 import { NoticeFilter } from './notices.js';
 import { ActivityRelay } from './activity.js';
 import { SessionStore, type SessionStart } from './sessions.js';
-import { browserCapability, detectBrowser, detectBrowsers, profileExclusions } from './browser.js';
+import { browserCapability, configuredBrowsers, detectBrowser, profileExclusions } from './browser.js';
 import { attachScope } from './attach.js';
 import { SIGN_IN } from './work-prompt.js';
 import type { AcpConfig, AgentConfig } from './config.js';
@@ -289,7 +289,7 @@ export class AcpExecutor implements Executor {
     const takeGuidance = (take = true) => { const pending = channel?.guidance() ?? []; if (take && pending.length) void channel!.delivered(pending.map(g => g.id)); return pending.map(g => g.text); };
     // Files the agent may share by path (P4): its working folder and the folders its local operator allowed.
     // Never the connection's state or credential, or any browser profile its settings configure for this folder.
-    const browsers = await detectBrowsers(agent.harness?.kind, agent.cwd).catch(() => []);
+    const browsers = await configuredBrowsers(agent.harness?.kind, agent.cwd).catch(() => []);
     session.tools.attach = attachScope(agent, this.config.connection, profileExclusions(browsers));
     state.active = turn; session.tools.begin(work,report,consumeApproval,submitResult,channel?takeGuidance:undefined);
     activity?.started(session.turns++ ? 'continued' : session.start);

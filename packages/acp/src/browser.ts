@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { z } from 'zod';
+import { parseToml } from './toml.js';
 import type { BrowserTool as BrowserToolSchema } from '@synauta/contracts';
 
 export type BrowserTool = z.infer<typeof BrowserToolSchema>;
@@ -71,25 +72,15 @@ async function claudeServers(cwd: string, env: NodeJS.ProcessEnv, home: string):
   const names = (value: unknown) => new Set(Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
   // Servers the owner turned off for this folder are not the agent's tools.
   const off = names(local?.disabledMcpServers), offJson = names(local?.disabledMcpjsonServers);
-  return [...servers(project?.mcpServers).filter(s => !offJson.has(s.name)), ...servers(local?.mcpServers), ...servers(user?.mcpServers)].filter(s => !off.has(s.name));
+  return [...servers(project?.mcpServers).map(s => ({...s, disabled: offJson.has(s.name) || off.has(s.name)})), ...[...servers(local?.mcpServers), ...servers(user?.mcpServers)].map(s => ({...s, disabled: off.has(s.name)}))];
 }
-/** The [mcp_servers.NAME] tables of a Codex config.toml: command and args only. */
+/** The MCP servers of a Codex config.toml: command, args, url and whether it is turned off. Unreadable TOML gives none. */
 export function codexServers(toml: string): Server[] {
-  const list: Server[] = [];
-  const sections = toml.split(/^\s*\[/m);
-  for (const section of sections) {
-    // Only a server's own table, [mcp_servers.NAME]: nested tables such as [mcp_servers.NAME.env] are not servers.
-    const header = /^mcp_servers\.(?:"([^"\]]+)"|([A-Za-z0-9_-]+))\]\s*$/.exec((section.split('\n')[0] ?? '').trim());
-    if (!header) continue;
-    const body = section.slice(section.indexOf('\n') + 1);
-    const command = /^\s*command\s*=\s*"((?:[^"\\]|\\.)*)"/m.exec(body)?.[1] ?? /^\s*command\s*=\s*'([^']*)'/m.exec(body)?.[1] ?? '';
-    const array = /^\s*args\s*=\s*\[([\s\S]*?)\]/m.exec(body)?.[1] ?? '';
-    const args = [...array.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)].map(m => (m[1] ?? m[2] ?? '').replace(/\\(.)/g, '$1'));
-    const url = /^\s*url\s*=\s*"([^"]*)"/m.exec(body)?.[1] ?? '';
-    const disabled = /^\s*enabled\s*=\s*false\b/m.test(body);
-    list.push({name: (header[1] ?? header[2])!, command, args, url, disabled});
-  }
-  return list;
+  let parsed: Record<string, unknown>;
+  try { parsed = parseToml(toml); } catch { return []; }
+  const table = parsed.mcp_servers;
+  if (!table || typeof table !== 'object' || Array.isArray(table)) return [];
+  return servers(table).map(server => ({...server, disabled: (table as Record<string, {enabled?: unknown}>)[server.name]?.enabled === false}));
 }
 async function codexConfig(env: NodeJS.ProcessEnv, home: string): Promise<Server[]> {
   try { return codexServers(await readFile(join(env.CODEX_HOME || join(home, '.codex'), 'config.toml'), 'utf8')); } catch { return []; }
@@ -105,9 +96,16 @@ export async function detectBrowser(kind: 'claude' | 'codex' | undefined, cwd: s
 }
 /** Every enabled browser tool the agent's settings configure, for this working folder. */
 export async function detectBrowsers(kind: 'claude' | 'codex' | undefined, cwd: string, env: NodeJS.ProcessEnv = process.env, home = homedir()): Promise<FoundBrowser[]> {
+  return (await configuredBrowsers(kind, cwd, env, home)).filter(found => !found.disabled).map(({disabled: _disabled, ...found}) => found);
+}
+/**
+ * Every browser tool the agent's settings configure for this folder, turned off or not. Turning a tool off does
+ * not remove its profile, so attachment exclusions use this list; only the display skips disabled tools.
+ */
+export async function configuredBrowsers(kind: 'claude' | 'codex' | undefined, cwd: string, env: NodeJS.ProcessEnv = process.env, home = homedir()): Promise<(FoundBrowser & {disabled: boolean})[]> {
   if (!kind) return [];
   const list = kind === 'claude' ? await claudeServers(cwd, env, home) : await codexConfig(env, home);
-  return list.filter(server => !server.disabled).flatMap(server => { const found = browserServer(server, cwd, home); return found ? [found] : []; });
+  return list.flatMap(server => { const found = browserServer(server, cwd, home); return found ? [{...found, disabled: server.disabled === true}] : []; });
 }
 /**
  * Browser profile folders that attach_file never reads from: every configured profile and the tools' default

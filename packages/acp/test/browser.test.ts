@@ -4,7 +4,8 @@ import {afterEach, beforeEach, expect, it} from 'vitest';
 import {mkdtemp, mkdir, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {browserCapability, codexServers, describeBrowser, detectBrowser, detectBrowsers, profileExclusions} from '../dist/browser.js';
+import {browserCapability, codexServers, configuredBrowsers, describeBrowser, detectBrowser, detectBrowsers, profileExclusions} from '../dist/browser.js';
+import {parseToml} from '../dist/toml.js';
 import {AttachError, attachScope, readAttachable} from '../dist/attach.js';
 import {browserHint} from '../dist/setup.js';
 
@@ -115,4 +116,49 @@ it('protects every configured browser profile, and browser settings never widen 
   // Another working folder (another repository binding) gets its own scope and its own profiles.
   const other = join(root, 'other'); await mkdir(other);
   expect(attachScope({cwd: other}, {stateDirectory: join(root, 'state'), credentialFile: join(root, 'credential')}, profileExclusions(await detectBrowsers('claude', other, {}, home), home)).roots).toEqual([other]);
+});
+
+it('reads Codex settings as TOML: comments after headers, quoted names, inline tables, dotted keys, disabled and nested entries', async () => {
+  const toml = [
+    'model = "x" # default model',
+    '[mcp_servers.playwright] # the browser',
+    'command = "npx"',
+    "args = [ # with a profile",
+    '  "@playwright/mcp@latest", \'--user-data-dir\', "/workspace/profile-a", # kept',
+    ']',
+    '[mcp_servers.playwright.env]',
+    'TOKEN = "never-read"',
+    '[ mcp_servers . "chrome devtools" ]',
+    'command = "npx"',
+    'args = ["chrome-devtools-mcp", "--userDataDir=/workspace/profile-b"]',
+    'enabled = false',
+    '[mcp_servers]',
+    'puppet = { command = "npx", args = ["@modelcontextprotocol/server-puppeteer"] }',
+    '[other]',
+    'mcp_servers.notes.command = "notes"',
+  ].join('\n');
+  expect(parseToml(toml)).toMatchObject({model: 'x', mcp_servers: {playwright: {command: 'npx', args: ['@playwright/mcp@latest', '--user-data-dir', '/workspace/profile-a'], env: {TOKEN: 'never-read'}}, 'chrome devtools': {enabled: false}, puppet: {command: 'npx'}}});
+  expect(codexServers(toml).map(s => [s.name, s.disabled])).toEqual([['playwright', false], ['chrome devtools', true], ['puppet', false]]);
+  await mkdir(join(root, 'codex')); await writeFile(join(root, 'codex', 'config.toml'), toml);
+  const env = {CODEX_HOME: join(root, 'codex')};
+  expect((await detectBrowsers('codex', cwd, env, home)).map(b => b.tool)).toEqual(['playwright', 'puppeteer']);
+  // The disabled tool is not shown, but its profile stays protected.
+  expect(profileExclusions(await configuredBrowsers('codex', cwd, env, home), home)).toEqual(expect.arrayContaining(['/workspace/profile-a', '/workspace/profile-b']));
+  // Unreadable TOML shows nothing rather than guessing.
+  expect(codexServers('[mcp_servers.playwright\ncommand = "npx"')).toEqual([]);
+});
+
+it('keeps a disabled browser tool\'s profile unshareable while setup no longer shows the tool', async () => {
+  const profile = join(cwd, 'profile'); await mkdir(profile); await writeFile(join(profile, 'Cookies'), 'secret');
+  const scope = async (kind: 'claude' | 'codex', env: NodeJS.ProcessEnv) => attachScope({cwd}, {stateDirectory: join(root, 'state'), credentialFile: join(root, 'credential')}, profileExclusions(await configuredBrowsers(kind, cwd, env, home), home));
+  // Claude Code: the server is turned off for this folder.
+  await writeFile(join(home, '.claude.json'), JSON.stringify({mcpServers: {pw: {command: 'npx', args: ['@playwright/mcp', '--user-data-dir', 'profile']}}, projects: {[cwd]: {disabledMcpServers: ['pw']}}}));
+  expect(await detectBrowser('claude', cwd, {}, home)).toBeNull();
+  await expect(readAttachable('profile/Cookies', await scope('claude', {}), 1024)).rejects.toThrow('never shared');
+  // Codex: enabled = false.
+  await mkdir(join(root, 'codex'));
+  await writeFile(join(root, 'codex', 'config.toml'), `[mcp_servers.pw]\ncommand = "npx"\nargs = ["@playwright/mcp", "--user-data-dir", "${profile}"]\nenabled = false\n`);
+  const env = {CODEX_HOME: join(root, 'codex')};
+  expect(await detectBrowser('codex', cwd, env, home)).toBeNull();
+  await expect(readAttachable('profile/Cookies', await scope('codex', env), 1024)).rejects.toThrow('never shared');
 });
