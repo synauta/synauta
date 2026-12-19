@@ -192,8 +192,9 @@ room always waits, in a plan that asks at milestones:
   works, your answer is kept and the item goes on once that one finishes or
   stops for you.
 - **A decision that can be undone takes its default** once the room's time
-  passes without an answer: a failed turn runs again (once per item; a second
-  failure waits for you), a maker's plan is approved, and the plan continues
+  passes without an answer: a failed plan, make or review turn runs again (once
+  per item; a second failure waits for you; a finish or lead turn, or one you
+  cancelled, always waits), a maker's plan is approved, and the plan continues
   after a milestone. The card says when and what; the room says when it
   happens. Accepting work, extending limits, answering questions, a split, the
   planner's proposal and approvals of actions always wait for you.

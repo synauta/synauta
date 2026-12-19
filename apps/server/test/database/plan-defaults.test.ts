@@ -104,6 +104,34 @@ it('holds an answer while the next item\'s turn is queued but not yet claimed', 
   expect(await claim(a.executionTarget)).toBeNull();
 });
 
+it('lets a held item go on when the item ahead of it is paused', async () => {
+  const {room, a, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  await turn((await claim(a.executionTarget))!, question);
+  const [first, second] = (await store.work.plans.get(plan.id)).items.map(i => i.workItemId!);
+  await store.work.decide(first!, 'answer', 'The big park.');
+  expect((await work(first!)).state).toBe('queued');
+  await store.work.control(second!, true);
+  expect((await claim(a.executionTarget))!.task?.work?.title).toBe('Book the park');
+});
+
+it('does not run a turn again by default when the owner cancelled it', async () => {
+  const {room, a, organiser, checker} = await setup(60);
+  const item = await store.work.create(room.id, spec(organiser.id, checker.id, 'Book the park'));
+  const w = (await claim(a.executionTarget))!;
+  await store.tasks.action(room.id, w.task!.id, 'cancel', randomUUID());
+  await runners.complete(w.instance.executionTarget.slice(7), CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'cancelled', text: ''})).catch(() => {});
+  const view = await work(item.id);
+  if (view.state === 'waiting_for_you') {
+    expect(view.decision?.byDefault).toBeNull();
+    await age('work_items', item.id, 61);
+    await store.work.takeDefaults();
+    expect((await work(item.id)).state).toBe('waiting_for_you');
+  }
+  expect(await claim(a.executionTarget)).toBeNull();
+});
+
 it('keeps the gates of a plan that asks at every step, and of a room where every decision waits', async () => {
   for (const [after, autonomy] of [[240, 'every_step'], [null, 'milestones']] as const) {
     const {room, a, organiser, checker} = await setup(after);

@@ -9,6 +9,7 @@ import { ContitextIntegration, CONTITEXT_DEFAULT_API } from './contitext.js';
 import { createApp, type AppDependencies } from './app.js';
 import { BrowserAuth, RateLimit } from './browser-auth.js';
 import { RoomStore } from './store.js';
+import { DEFAULTABLE, DEFAULT_AT } from './work-store.js';
 import { AttachmentService } from './attachments.js';
 import type { AttachmentStorage } from './attachment-storage.js';
 import { RunStreams } from './live.js';
@@ -182,10 +183,8 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
       // and restart and also run before the first browser request.
       const rows = (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows;
       // P10: only owners with a decision past its room's time take defaults, found in one query.
-      const due = new Set((await pool.query<{id: string}>(`SELECT w.owner_id AS id FROM work_items w JOIN rooms r ON r.id=w.room_id
-          WHERE w.state='waiting_for_you' AND NOT w.paused AND r.decide_after_minutes IS NOT NULL AND w.pending->>'kind' IN ('approve_plan','turn_failed')
-            AND w.updated_at <= now() - make_interval(mins => r.decide_after_minutes)
-        UNION SELECT r.owner_id FROM work_plans p JOIN rooms r ON r.id=p.room_id WHERE p.state='paused' AND p.autonomy='milestones'
+      const due = new Set((await pool.query<{id: string}>(`SELECT w.owner_id AS id FROM work_items w JOIN rooms r ON r.id=w.room_id WHERE ${DEFAULTABLE} AND ${DEFAULT_AT} <= now()
+        UNION SELECT r.owner_id FROM work_plans p JOIN rooms r ON r.id=p.room_id WHERE p.state='paused' AND p.autonomy='milestones' AND p.lead_ask IS NULL AND r.status='active'
           AND p.briefing->>'reason'='plan_milestone' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`)).rows.map(r => r.id));
       let failed = false;
       for (const row of rows) {

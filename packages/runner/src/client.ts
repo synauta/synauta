@@ -301,8 +301,10 @@ export class RunnerClient {
       await mkdir(this.config.stateDirectory,{recursive:true,mode:0o700});
       // Migrate the old single completion journal without replaying its execution.
       const legacy=join(this.config.stateDirectory,'completion.json');
-      let old:unknown=null;try{old=JSON.parse(await readFile(legacy,'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-      if(old){const value=CompletePost.parse(old);try{await this.deliver(value);await this.persist(legacy,null);}catch{console.error('A saved completion is awaiting acknowledgement; its journal is retained.');}}
+      let old:unknown=null;try{old=JSON.parse(await readFile(legacy,'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')console.error(`The saved completion journal cannot be read (${journalProblem(error)}); it is kept for inspection.`);}
+      const value=old?CompletePost.safeParse(old):null;
+      if(value&&!value.success)console.error('The saved completion journal is not valid; it is kept for inspection.');
+      if(value?.success){try{await this.deliver(value.data);await this.persist(legacy,null);}catch{console.error('A saved completion is awaiting acknowledgement; its journal is retained.');}}
       const files=(await readdir(this.config.stateDirectory)).filter(f=>/^run-[a-f0-9-]{36}\.json$/.test(f));
       for(const file of files){
         const path=join(this.config.stateDirectory,file);if(this.inFlight.has(path))continue;
@@ -310,7 +312,7 @@ export class RunnerClient {
         // One unreadable journal is reported and kept; the others are still recovered.
         let record:{phase:string;requestId:string;work?:RemoteWork;completion?:Completion};
         try{record=JSON.parse(await readFile(path,'utf8')) as typeof record;}
-        catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;console.error(`A saved run journal cannot be read (${failureText(error)}); it is kept for inspection.`);continue;}
+        catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;console.error(`A saved run journal cannot be read (${journalProblem(error)}); it is kept for inspection.`);continue;}
         let completion:Completion;
         try {
         if(record.phase==='complete')completion=CompletePost.parse(record.completion);
@@ -624,6 +626,11 @@ export class RunnerClient {
   }
 }
 
+/** Why a journal could not be read, without its content: a system error code, or invalid JSON. */
+function journalProblem(error: unknown) {
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(code) ? code : error instanceof SyntaxError ? 'invalid JSON' : 'unreadable';
+}
 /** One line naming an error and its causes, without message content. */
 export function failureText(error: unknown): string {
   const parts: string[] = [];
