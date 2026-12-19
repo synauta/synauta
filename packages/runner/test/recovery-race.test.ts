@@ -33,3 +33,19 @@ it('skips a journal whose run finished after the listing', async () => {
     await expect(client.recover()).resolves.toBeUndefined();
   } finally { gone.path = ''; await rm(root, {recursive: true, force: true}); }
 });
+
+it('reports an unreadable journal and still recovers the others', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'synauta-journals-')), credentialFile = join(root, 'credential');
+  try {
+    await writeFile(credentialFile, 'a'.repeat(64), {mode: 0o600});
+    await writeFile(join(root, `run-${randomUUID()}.json`), '{not json');
+    const done = join(root, `run-${randomUUID()}.json`), runId = randomUUID();
+    await writeFile(done, JSON.stringify({phase: 'complete', requestId: randomUUID(), completion: {runId, fencingToken: 1, status: 'failed', errorCode: 'runner_restarted'}}));
+    const sent: string[] = [];
+    const client = new RunnerClient({server: 'http://127.0.0.1:1', credentialFile, stateDirectory: root, instances: []},
+      {capabilities: () => caps, execute: async () => { throw new Error('Must never execute during recovery'); }},
+      (async (url: string | URL | Request) => { sent.push(String(url)); return Response.json({ok: true}); }) as typeof fetch);
+    await client.recover();
+    expect(sent.some(u => u.endsWith(`/v1/runs/${runId}/complete`))).toBe(true);
+  } finally { await rm(root, {recursive: true, force: true}); }
+});

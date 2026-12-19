@@ -71,6 +71,39 @@ it('goes on with the next item while one waits for the owner, and holds the answ
   expect(resumed.task?.work?.carry).toContain('The big park.');
 });
 
+it('releases a held item after the room stops keeping plans going, and holds an item the owner resumes', async () => {
+  const {room, a, b, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  await turn((await claim(a.executionTarget))!, question);
+  const [first, second] = (await store.work.plans.get(plan.id)).items.map(i => i.workItemId!);
+  const working = (await claim(a.executionTarget))!;
+  // Paused and resumed by the owner while the second works: still held.
+  await store.work.control(first!, true);
+  await store.work.decide(first!, 'answer', 'The big park.');
+  await store.work.control(first!, false);
+  expect((await work(first!)).state).toBe('queued');
+  expect(await claim(a.executionTarget)).toBeNull();
+  // The room now makes every decision wait; the held item still goes on once the place is free.
+  await store.updateRoom(room.id, {decideAfterMinutes: null});
+  await turn(working, ready);
+  await turn((await claim(b.executionTarget))!, approve);
+  expect((await work(second!)).state).toBe('accepted');
+  expect((await claim(a.executionTarget))!.task?.work?.title).toBe('Book the park');
+});
+
+it('holds an answer while the next item\'s turn is queued but not yet claimed', async () => {
+  const {room, a, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  await turn((await claim(a.executionTarget))!, question);
+  const first = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
+  await store.work.decide(first, 'answer', 'The big park.');
+  expect((await work(first)).state).toBe('queued');
+  expect((await claim(a.executionTarget))!.task?.work?.title).toBe('Recruit volunteers');
+  expect(await claim(a.executionTarget)).toBeNull();
+});
+
 it('keeps the gates of a plan that asks at every step, and of a room where every decision waits', async () => {
   for (const [after, autonomy] of [[240, 'every_step'], [null, 'milestones']] as const) {
     const {room, a, organiser, checker} = await setup(after);

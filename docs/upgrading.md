@@ -21,9 +21,10 @@ models, credentials, permissions or billing.
   It includes the expected web build, minimum runner version and recommended
   runner version. Hosts and per-user connections require authentication.
 
-Server 0.4.1 refuses connectors that report a version below 0.2.0, or an
-incompatible protocol, with upgrade instructions. Connectors from 0.2.0 up to
-0.4.0 are accepted with a warning: **server 0.4.2 accepts only 0.4 connectors**,
+Server 0.4.1 refuses connectors that report a version below 0.3.0, or an
+incompatible protocol, with upgrade instructions; 0.2 connectors could not read
+this server's registration reply already. 0.3 connectors are accepted with a
+warning: **server 0.4.2 accepts only 0.4 connectors**,
 and also refuses connectors that report no version (those before 0.2.1).
 Upgrade with `npm install -g synauta@latest` and restart the connector. Before
 1.0, support for old connectors ends after one release of warning, and the

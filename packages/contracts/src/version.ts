@@ -14,8 +14,8 @@ export const RunnerSoftware = z.strictObject({
   latestStable:SoftwareVersion.nullable().optional(),
 });
 export const RUNNER_POLICY = {
-  protocol:{min:1,max:1}, minimumVersion:'0.2.0', recommendedVersion:ROOMS_VERSION,
-  // Server 0.4.1 refuses 0.1 connectors and warns older than 0.4.0; 0.4.2 accepts only 0.4 connectors.
+  protocol:{min:1,max:1}, minimumVersion:'0.3.0', recommendedVersion:ROOMS_VERSION,
+  // 0.2 connectors cannot read this server's registration reply; 0.3 is warned; 0.4.2 accepts only 0.4 connectors.
   deprecatedBelow:'0.4.0', supportEnds:'0.4.2',
 } as const;
 export const UPGRADE_GUIDE = 'https://github.com/synauta/synauta/blob/main/docs/upgrading.md';

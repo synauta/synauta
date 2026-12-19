@@ -9,10 +9,11 @@ describe('version and protocol compatibility',()=>{
     expect(compareVersions('0.2.1+build.1','0.2.1+build.2')).toBe(0);
     expect(compareVersions('0.10.0','0.9.9')).toBe(1);
   });
-  it('refuses 0.1 connectors, warns those below 0.4.0, and does not invent old versions',()=>{
+  it('refuses connectors below 0.3.0, warns those below 0.4.0, and does not invent old versions',()=>{
     expect(runnerCompatibility(null).status).toBe('unknown');
     expect(runnerCompatibility(software('0.1.0')).status).toBe('unsupported');
-    expect(runnerCompatibility(software('0.1.0')).message).toContain('0.2.0 or later');
+    expect(runnerCompatibility(software('0.1.0')).message).toContain('0.3.0 or later');
+    expect(runnerCompatibility(software('0.2.2')).status).toBe('unsupported');
     expect(runnerCompatibility(software('0.3.0')).status).toBe('update_available');
     expect(runnerCompatibility(software('0.3.0')).message).toContain('0.4.2');
     expect(runnerCompatibility(software('0.0.0-stage')).status).toBe('unsupported');

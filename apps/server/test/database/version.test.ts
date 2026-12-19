@@ -20,7 +20,7 @@ it('keeps legacy v1 responses valid, stores actual process telemetry, refuses un
   expect(oldResponse.runner).not.toHaveProperty('software');expect(oldResponse).not.toHaveProperty('compatibility');
   expect((await runners.list())[0]?.software).toBeNull();
   const software={version:'0.3.0',commit:BUILD_INFO.commit,buildTime:BUILD_INFO.buildTime,host:'test-computer',protocol:{min:1,max:1},installMethod:'npm' as const};
-  // Server 0.4.1 refuses 0.1 connectors and warns those older than 0.4.0 that 0.4.2 will refuse them.
+  // Server 0.4.1 refuses connectors older than 0.3.0 and warns those older than 0.4.0 that 0.4.2 will refuse them.
   await expect(runners.register(connection.runner.id,{...legacy,software:{...software,version:'0.1.0'}})).rejects.toMatchObject({code:'runner_unsupported'});
   const warning=RunnerRegistered.parse(await runners.register(connection.runner.id,{...legacy,software}));
   expect(warning.compatibility?.status).toBe('update_available');expect(warning.compatibility?.message).toContain('0.4.2');
@@ -30,7 +30,7 @@ it('keeps legacy v1 responses valid, stores actual process telemetry, refuses un
   expect((await runners.list())[0]?.software?.version).toBe(BUILD_INFO.version);
   const app=createApp({ownerToken:'a'.repeat(64),ready:async()=>{},store});
   const response=await app.request('/v1/runners/register',{method:'POST',headers:{authorization:'Bearer '+connection.credential,'content-type':'application/json'},body:JSON.stringify({...legacy,software:{...software,version:'0.0.0-stage'}})});
-  expect(response.status).toBe(409);expect(await response.json()).toMatchObject({error:'runner_unsupported',minimumVersion:'0.2.0',message:expect.stringContaining('npm install -g synauta@latest')});
+  expect(response.status).toBe(409);expect(await response.json()).toMatchObject({error:'runner_unsupported',minimumVersion:'0.3.0',message:expect.stringContaining('npm install -g synauta@latest')});
   expect((await runners.list())[0]?.online).toBe(false);
   expect(await new RunnerStore(new RoomStore(pool,randomUUID())).list()).toEqual([]);
   await runners.register(connection.runner.id,legacy);

@@ -267,9 +267,9 @@ step approvals but cannot hold a work item role.
 
 ### Connectors
 
-- Support for 0.1 connectors ends: a connector that reports a version below
-  0.2.0 is refused with upgrade instructions. Connectors older than 0.4.0 are
-  warned that server 0.4.2 will accept only 0.4 connectors, and will also refuse
+- Support for 0.1 and 0.2 connectors ends: a connector that reports a version
+  below 0.3.0 is refused with upgrade instructions (0.2 connectors could no
+  longer read the server's registration reply). 0.3 connectors are warned that server 0.4.2 will accept only 0.4 connectors, and will also refuse
   connectors that report no version. See [upgrading](docs/upgrading.md).
 - 0.4 connectors receive the full work item context and end turns with
   `submit_turn_result`. Images and embedded files in an agent's reply become

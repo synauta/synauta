@@ -307,8 +307,10 @@ export class RunnerClient {
       for(const file of files){
         const path=join(this.config.stateDirectory,file);if(this.inFlight.has(path))continue;
         // A run that finishes after the listing removes its journal: nothing is left to recover.
-        let text:string;try{text=await readFile(path,'utf8');}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
-        const record=JSON.parse(text) as {phase:string;requestId:string;work?:RemoteWork;completion?:Completion};
+        // One unreadable journal is reported and kept; the others are still recovered.
+        let record:{phase:string;requestId:string;work?:RemoteWork;completion?:Completion};
+        try{record=JSON.parse(await readFile(path,'utf8')) as typeof record;}
+        catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;console.error(`A saved run journal cannot be read (${failureText(error)}); it is kept for inspection.`);continue;}
         let completion:Completion;
         try {
         if(record.phase==='complete')completion=CompletePost.parse(record.completion);

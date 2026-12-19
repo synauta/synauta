@@ -246,7 +246,7 @@ export class WorkStore {
   private async start(c: PoolClient, room: Row, item: Row, next: NextTurn, strict = false) {
     if (item.paused) { await this.set(c, item, {state: 'queued', next_turn: next, pending: null}); return; }
     // P10: an item answered while another item of its plan works waits for it; items run one at a time.
-    if (item.state !== 'queued' && await this.plans.holds(c, item)) {
+    if (await this.plans.holds(c, item)) {
       await this.set(c, item, {state: 'queued', next_turn: next, pending: null});
       await this.event(c, item, 'held', {});
       await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": your answer is kept. Another item of the plan is working, so this one goes on when that one finishes or stops for you.`);
@@ -330,9 +330,10 @@ export class WorkStore {
     const minutes = (await c.query<{m: number | null}>('SELECT decide_after_minutes AS m FROM rooms WHERE id=$1', [row.room_id])).rows[0]?.m;
     if (minutes === null || minutes === undefined) return null;
     // A plan that asks at every step keeps every gate with the owner.
-    if ((await c.query(`SELECT 1 FROM work_plans p WHERE p.autonomy<>'milestones' AND (p.planning_item_id=$1 OR p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=$1))`, [row.id])).rowCount) return null;
+    if ((await c.query(`SELECT 1 FROM work_plans p WHERE p.autonomy<>'milestones' AND (p.planning_item_id=$1 OR p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=$1)
+      OR p.id::text=$2)`, [row.id, String((row.references as {lead?: {planId?: string}} | null)?.lead?.planId ?? '')])).rowCount) return null;
     const rerun = Boolean((await c.query("SELECT 1 FROM work_events WHERE work_item_id=$1 AND type='default_taken' AND detail->>'decision'='answer' LIMIT 1", [row.id])).rowCount);
-    const action = itemDefault((row.pending as Pending | null) ?? null, String(row.state), rerun);
+    const action = itemDefault((row.pending as Pending | null) ?? null, String(row.state), rerun, (row.next_turn as NextTurn | null)?.stage ?? null);
     return action === 'accept' || action === 'answer' ? {action, at: new Date(new Date(iso(row.updated_at)).getTime() + minutes * 60_000)} : null;
   }
   /** P10: takes the default for every item of this owner that waited for the owner past its room's time. */
@@ -781,7 +782,11 @@ export class WorkStore {
         // A turn its agent has not started yet waits for Resume; a running turn may finish.
         const held = await this.withdrawUnstarted(c, room, item);
         if (held) await this.set(c, item, {state: 'queued', next_turn: held, pending: null});
-      } else if (item.state === 'queued' && item.next_turn) await this.start(c, room, item, item.next_turn as NextTurn);
+      } else if (item.state === 'queued' && item.next_turn) {
+        // Resumed while another item of its plan works: it waits for that one, one at a time (P10).
+        if (await this.plans.holds(c, item)) { await this.event(c, item, 'held', {}); return; }
+        await this.start(c, room, item, item.next_turn as NextTurn);
+      }
     });
   }
   async reassign(id: string, role: Role, participantId: string, previousId?: string) {

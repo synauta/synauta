@@ -68,10 +68,11 @@ const T = {
  * have one: approving the maker's plan, running a failed turn again (once per item) and continuing after a
  * milestone. Accepting work, extending limits, answering questions and approving actions always wait.
  */
-export function itemDefault(pending: Pending | null, state: string, rerunTaken: boolean): Action | null {
+export function itemDefault(pending: Pending | null, state: string, rerunTaken: boolean, nextStage: string | null): Action | null {
   if (state !== 'waiting_for_you' || !pending) return null;
   if (pending.kind === 'approve_plan') return 'accept';
-  if (pending.kind === 'turn_failed' && !rerunTaken) return 'answer';
+  // A finish or a lead turn may have delivered before it failed: running it again could deliver twice.
+  if (pending.kind === 'turn_failed' && !rerunTaken && ['plan', 'make', 'review', 'planning'].includes(String(nextStage))) return 'answer';
   return null;
 }
 export const planDefault = (f: Pick<PlanFacts, 'state' | 'milestone' | 'ask'>): Action | null => f.state === 'paused' && f.milestone && !f.ask ? 'resume' : null;
