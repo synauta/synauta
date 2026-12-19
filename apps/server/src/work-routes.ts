@@ -2,7 +2,7 @@
 // v0.4 Dispatch: work item API. Only the owner creates and steers work items.
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { EntityId, ErrorResponse, IdParam, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanUpdate, WorkPlanView, WorkReassign } from '@synauta/contracts';
+import { EntityId, ErrorResponse, IdParam, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanAnswer, WorkPlanUpdate, WorkPlanView, WorkReassign } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
 
 const security = [{ownerBearer: []}, {browserSession: []}];
@@ -57,4 +57,6 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => c.json(await plans.update(c.req.valid('param').id, WorkPlanUpdate.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/control', security, request: {params: IdParam, body: body(WorkPlanControl)}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.control(c.req.valid('param').id, WorkPlanControl.parse(await c.req.json()).action), 200));
+  app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/answer', security, request: {params: IdParam, body: body(WorkPlanAnswer)}, responses: {...errors, 200: plan()}}),
+    async c => { const body = WorkPlanAnswer.parse(await c.req.json()); return c.json(await plans.answer(c.req.valid('param').id, body.note, body.questionId), 200); });
 }

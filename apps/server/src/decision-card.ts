@@ -12,7 +12,9 @@ type Action = Card['options'][number]['action'];
 type Lang = 'en' | 'zh';
 
 export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean};
-export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean};
+export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
+  /** The lead's question, when the lead paused the plan (P10). */
+  ask?: {question: string; options: string[]; recommendation: string} | null};
 
 const T = {
   en: {
@@ -85,6 +87,10 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
 /** The decision card for a plan that waits for the owner; null when it does not. */
 export function planCard(f: PlanFacts, language: string): Card | null {
   const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang].plan, stop = opt('stop', t.stop);
+  if (f.state === 'paused' && f.ask) {
+    const leads = lang === 'zh' ? '计划继续，负责人按这个回答往下做。' : 'The plan continues and the lead goes on with this answer.';
+    return {question: f.ask.question, options: [...f.ask.options.slice(0, 3).map(o => opt('answer', [o, leads])), stop].slice(0, 4), recommendation: f.ask.recommendation};
+  }
   if (f.state === 'paused' && f.milestone) {
     const c = t.milestone(f.milestone);
     return {question: c.q, options: [opt('resume', c.resume), ...f.planner ? [opt('revise', c.revise)] : [], stop], recommendation: c.rec};

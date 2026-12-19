@@ -187,6 +187,37 @@ leads to, and a recommendation. The card is in the room's briefing language.
 for you, other than the ones you made, and every stop of its items and planning
 for you), how long it waited for you, and how long the agents worked.
 
+## The plan's lead
+
+A plan can have a **lead**: an agent of the room that owns the plan's result,
+so you decide only at milestones and on what only you can decide. Choose it on
+the plan page, with how it integrates accepted work, for example "merge each
+accepted branch into release/next and run the tests" or "add each booking to
+the shared calendar". The lead's connector must support leading (0.4.1 or
+later).
+
+- **After an item is accepted**, the lead takes a turn: it integrates the work
+  as the plan says, reads the item's reviews, and adds new items for findings
+  that still need work. They join the plan selected, after the items there.
+  Items accepted while the lead works wait for its next turn. The next items
+  start once the lead's turn ends, and a milestone waits for it too, so you try
+  the integrated result.
+- **When an item runs out of review rounds**, it goes to the lead first. The
+  lead gives the maker guidance that settles the finding, and the item gets two
+  more rounds; the next time it runs out, you decide. If the lead cannot settle
+  it, you decide at once.
+- **When only you can decide**, the lead asks: a question, two or three options
+  and its recommendation. The plan pauses with a decision card; choose an
+  option or answer in your own words, and the lead goes on with your answer.
+  Resuming the plan instead continues without an answer.
+
+The lead's turns are work items of their own, listed on the plan page. Their
+time counts in the plan's measures. A lead turn that stops for you holds the
+plan until you answer it. Work accepted before you chose the lead is not handed
+to it. The lead is told not to publish, deploy to production, merge into a
+protected branch, delete data or message other people unless your notes approve
+it.
+
 ## Totals and briefing
 
 The plan shows its totals across all its work items, planning included: turns,
@@ -225,13 +256,18 @@ API.
   (work item fields), or with `planner` (`participantId`, and `messageIds` and
   `attachmentIds` for a plan document) to have the planner propose the items.
 - `GET /v1/plans/{id}` returns the plan with each item's status, `dependsOn`,
-  `independent`, `origin` (`owner`, `planner` or `split`), `edited`, `waived`,
+  `independent`, `origin` (`owner`, `planner`, `split` or `lead`), `edited`, `waived`,
   `milestone`, `replacedBy`, `blockedBy` and `outcome`, and the plan's
   `plannerId`, `planningItemId`, `briefing`, `totals`, `outcome`, `autonomy`,
-  `decision`, `measures` and `waitingFor` (`paused`, `proposal`, `split`,
-  `blocked`, `acceptance` or null). Work items carry `decision` too.
+  `decision`, `measures`, `leadId`, `integration`, `leadItems` and `waitingFor`
+  (`paused`, `proposal`, `split`, `lead`, `blocked`, `acceptance` or null). Work
+  items carry `decision` too.
 - `POST /v1/rooms/{id}/plans` takes `autonomy` (`milestones`, the default, or
-  `every_step`); `PATCH /v1/plans/{id}` (`autonomy`) changes it.
+  `every_step`) and `lead` (`participantId`, `integration`);
+  `PATCH /v1/plans/{id}` (`autonomy`, `lead`, or `lead: null` to remove it)
+  changes them.
+- `POST /v1/plans/{id}/answer` (`note`) answers the lead's question; without one,
+  `work_plan_no_question`.
 - Change items with `POST /v1/plans/{id}/items`,
   `PATCH /v1/plans/{id}/items/{itemId}` (`spec`, `selected`, `dependsOn`,
   `independent`) and `DELETE /v1/plans/{id}/items/{itemId}` before they start.
@@ -250,4 +286,7 @@ Connectors with `work-planning` receive `planning` in the work turn: the goal,
 the participants who can take roles, the plan's items (kept or not) and how
 many more items fit. A planner returns `proposal` (`items`, `briefing`,
 optional `summary`); a maker of a plan item may return `split` (`reason`,
-`items`, `briefing`).
+`items`, `briefing`). Connectors with `plan-lead` can be a plan's lead: a lead
+turn carries `planning` and `lead` (`integration`, `reason`: `accepted`,
+`out_of_rounds` or `owner_answered`, and `itemTitle`), and returns `lead`
+(`summary`, `outputs`, `items`, `guidance`, `ask`, `briefing`).
