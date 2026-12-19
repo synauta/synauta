@@ -242,6 +242,17 @@ export class RoomStore {
     root.state.status = 'paused'; root.state.reason = reason;
     await this.saveChain(client, root.id, root.state);
   }
+  /**
+   * A chain whose only waiting replies are metered ones held for its cost limit pauses for the owner (P5), so
+   * Continue can release them. Called whenever another reply ends or leaves the queue.
+   */
+  private async settleHolds(client: PoolClient, chainId: string, root: {id: string; state: ChainStateData}, roomId: string) {
+    if (root.state.status !== 'active') return;
+    const rows = (await client.query<{status: string; error_code: string | null}>("SELECT status,error_code FROM runs WHERE chain_id=$1 AND status IN ('queued','running')", [chainId])).rows;
+    if (!rows.length || !rows.every(r => r.status === 'queued' && r.error_code === METERED_COST_HOLD)) return;
+    const costs = await this.costs(client, chainId);
+    await this.pauseChain(client, root, roomId, overCostLimit(costs.spent + costs.reserved - root.state.costBase, root.state.limits.maxChainCostUsd) ? 'cost_overrun' : 'cost_limit');
+  }
   async stopLocked(client: PoolClient, id: string, room: Row, reason: string) {
     const root = await this.chain(client, id, room);
     if (root.state.status === 'stopped') return;
@@ -401,6 +412,7 @@ export class RoomStore {
         await this.event(client, String(run.id), 'cancelled', {code: 'agent_offline'});
         await this.append(client, String(run.room_id), 'system', 'System', `@${String(run.handle)} has been offline for more than ${windowMinutes} minutes, so its queued reply was skipped. Ask again when it is back.`, {runId: String(run.id)});
         const root = await this.chain(client, String(run.chain_id), room);
+        await this.settleHolds(client, String(run.chain_id), root, String(run.room_id));
         if (root.state.status === 'active' && !root.state.pending.length && !(await client.query("SELECT 1 FROM runs WHERE chain_id=$1 AND status IN ('queued','running') LIMIT 1", [run.chain_id])).rowCount) {
           root.state.status = 'completed'; await this.saveChain(client, root.id, root.state);
         }
@@ -732,6 +744,7 @@ export class RoomStore {
         }
       }
       if (root.state.status === 'active' && ['run_timeout','chain_duration_limit','task_family_duration_limit','output_limit_exceeded','input_limit_exceeded'].includes(outcome.errorCode ?? '')) await this.pauseChain(client, root, claim.run.roomId, outcome.errorCode!);
+      await this.settleHolds(client, claim.run.chainId, root, claim.run.roomId);
       if (root.state.status === 'active') {
         const pending = await client.query("SELECT id FROM runs WHERE chain_id=$1 AND status IN ('queued','running') LIMIT 1", [claim.run.chainId]);
         if (!pending.rowCount) { root.state.status = 'completed'; await this.saveChain(client, root.id, root.state); }

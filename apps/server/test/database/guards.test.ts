@@ -149,6 +149,49 @@ it.each(['metered', 'subscription'] as const)('holds only the metered reply afte
   expect((await store.listChains(room.id))[0]?.status).toBe('completed');
 });
 
+it.each([
+  {name: 'cost reaches the limit exactly', spent: 1, estimate: undefined, offline: false, reason: 'cost_limit'},
+  {name: 'the next call\'s estimate would pass the limit', spent: 0.75, estimate: 0.5, offline: false, reason: 'cost_limit'},
+  {name: 'the subscription reply is skipped as offline', spent: 1.5, estimate: undefined, offline: true, reason: 'cost_overrun'},
+] as const)('pauses a chain left with only held metered replies when $name, and Continue runs them once', async ({spent, estimate, offline, reason}) => {
+  const room = await store.createRoom({title: 'Food drive', mode: 'collaborative', limits: {maxChainCostUsd: 1}});
+  const metered = await store.createModel({name: 'API organiser', providerRef: 'mock', model: 'a', ...estimate ? {estimatedRunCostUsd: estimate} : {}});
+  const flat = await store.createModel({name: 'Subscription organiser', providerRef: 'mock', model: 'b'});
+  await store.updateModel(metered.id, {billing: 'metered'});
+  await store.updateModel(flat.id, {billing: 'subscription'});
+  await store.addParticipant(room.id, {modelId: metered.id, handle: 'alpha', displayName: 'Alpha', position: 0});
+  await store.addParticipant(room.id, {modelId: flat.id, handle: 'beta', displayName: 'Beta', position: 1});
+  await store.addParticipant(room.id, {modelId: metered.id, handle: 'gamma', displayName: 'Gamma', position: 2});
+  const runnerOf = (m: typeof metered) => m.executionTarget.slice(7);
+  for (const m of [metered, flat]) await runners.register(runnerOf(m), {protocol: 'v1', features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await store.postMessage(room.id, '@alpha Draft the flyer', randomUUID());
+  const start = (await runners.claim(runnerOf(metered), randomUUID())).work!;
+  await runners.complete(runnerOf(metered), CompletePost.parse({runId: start.lease.runId, fencingToken: start.lease.fencingToken, status: 'succeeded', text: 'Synthetic reply', replyRequests: [followUp('gamma'), followUp('beta')], usage: {costUsd: spent}}));
+  // The metered connector asks first: its reply is held, as the subscription reply can still run.
+  expect((await runners.claim(runnerOf(metered), randomUUID())).work).toBeNull();
+  if (offline) {
+    // The subscription agent is gone long enough for its reply to be skipped.
+    await pool.query("UPDATE runs SET created_at=now()-interval '1 hour' WHERE room_id=$1 AND status='queued'", [room.id]);
+    await pool.query("UPDATE runners SET last_heartbeat=now()-interval '1 hour' WHERE id=$1", [runnerOf(flat)]);
+    await store.skipOffline();
+  } else {
+    const reply = (await runners.claim(runnerOf(flat), randomUUID())).work!;
+    expect(reply.instance.id).toBe(flat.id);
+    await runners.complete(runnerOf(flat), CompletePost.parse({runId: reply.lease.runId, fencingToken: reply.lease.fencingToken, status: 'succeeded', text: 'Synthetic reply', usage: null}));
+  }
+  // Only the held metered reply is left: the chain pauses for the owner.
+  const paused = (await store.listChains(room.id))[0]!;
+  expect(paused).toMatchObject({status: 'paused', reason});
+  expect((await runners.claim(runnerOf(metered), randomUUID())).work).toBeNull();
+  // Continue releases it, once.
+  await store.continueChain(room.id, paused.id, randomUUID());
+  const held = (await runners.claim(runnerOf(metered), randomUUID())).work!;
+  expect(held.instance.id).toBe(metered.id);
+  await runners.complete(runnerOf(metered), CompletePost.parse({runId: held.lease.runId, fencingToken: held.lease.fencingToken, status: 'succeeded', text: 'Synthetic reply', usage: {costUsd: 0.1}}));
+  expect((await runners.claim(runnerOf(metered), randomUUID())).work).toBeNull();
+  expect((await store.listChains(room.id))[0]?.status).toBe('completed');
+});
+
 it('sends connectors limits in the shape released connectors accept', async () => {
   const {room, agent} = await chatRoom({maxChainMinutes: 45});
   const runner = agent.executionTarget.slice(7);
