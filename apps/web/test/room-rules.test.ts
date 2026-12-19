@@ -24,3 +24,10 @@ it('keeps edited rules when the owner cancels, and asks again on retry', () => {
   expect(questions).toHaveLength(2);
   expect(rulesForTemplate(roomTemplate('general').rules, 'blank', () => { throw new Error('No question for unchanged template text'); })).toBe('');
 });
+
+it('replaces template text as shipped before 0.4.1 without asking', () => {
+  const general = roomTemplate('general').rules, software = roomTemplate('software').rules;
+  const earlier = general.split('\n').filter(l => !l.startsWith('- Own the work you are given')).join('\n');
+  expect(replacingNeedsConfirmation(earlier, software)).toBe(false);
+  expect(replacingNeedsConfirmation(earlier + '\n- My own rule.', software)).toBe(true);
+});

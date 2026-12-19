@@ -2,7 +2,7 @@
 // v0.4 Dispatch: work item API. Only the owner creates and steers work items.
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { EntityId, ErrorResponse, IdParam, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanUpdate, WorkPlanView, WorkReassign } from '@synauta/contracts';
+import { EntityId, ErrorResponse, IdParam, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
 
 const security = [{ownerBearer: []}, {browserSession: []}];
@@ -28,6 +28,11 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => c.json(await work.note(c.req.valid('param').id, WorkNote.parse(await c.req.json()).note), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/extend', security, request: {params: IdParam, body: body(WorkExtend)}, responses: {...errors, 200: json(WorkItemView)}}),
     async c => c.json(await work.extend(c.req.valid('param').id, WorkExtend.parse(await c.req.json())), 200));
+  // P3 and P6: give a running turn more time, or guidance, without stopping it.
+  app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/extend-turn', security, request: {params: IdParam, body: body(TurnExtend)}, responses: {...errors, 200: json(WorkItemView)}}),
+    async c => c.json(await work.extendTurn(c.req.valid('param').id, TurnExtend.parse(await c.req.json()).minutes), 200));
+  app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/guidance', security, request: {params: IdParam, body: body(TurnGuidance)}, responses: {...errors, 200: json(GuidanceView, 'Guidance for the running turn')}}),
+    async c => c.json(await work.guide(c.req.valid('param').id, TurnGuidance.parse(await c.req.json()).text), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/control', security, request: {params: IdParam, body: body(WorkControl)}, responses: {...errors, 200: json(WorkItemView)}}),
     async c => c.json(await work.control(c.req.valid('param').id, WorkControl.parse(await c.req.json()).paused), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/reassign', security, request: {params: IdParam, body: body(WorkReassign)}, responses: {...errors, 200: json(WorkItemView)}}),

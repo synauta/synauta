@@ -152,6 +152,8 @@ export const runs = pgTable('runs', {
   idempotencyKey: text('idempotency_key').notNull().unique(), queueSeq: integer('queue_seq').notNull(), status: text('status').default('queued').notNull(),
   deadlineAt: timestamp('deadline_at', {withTimezone:true}), deadlineReason: text('deadline_reason'), runnerId: uuid('runner_id'), claimRequestId: uuid('claim_request_id'), completionHash: text('completion_hash'), runnerEventSeq: integer('runner_event_seq').default(0).notNull(), runnerCapabilities: jsonb('runner_capabilities'), runnerFeatures: jsonb('runner_features').default([]).notNull(),
   contextFromSeq: integer('context_from_seq'), contextUptoSeq: integer('context_upto_seq'), contextSnapshot: jsonb('context_snapshot'), workReport:jsonb('work_report'), workReportedAt:timestamp('work_reported_at',{withTimezone:true}),
+  /** v0.4.1 (P6): the agent's steps and plan during the run, bounded; never reasoning or tool contents. */
+  activity: jsonb('activity'),
   leaseExpiresAt: timestamp('lease_expires_at', {withTimezone: true}), fencingToken: integer('fencing_token').default(0).notNull(),
   usage: jsonb('usage'), metering: text('metering').default('unmetered').notNull(), errorCode: text('error_code'), resultMessageId: uuid('result_message_id'),
   chainState: jsonb('chain_state'), cancelRequested: boolean('cancel_requested').default(false).notNull(), reservedCostUsd: numeric('reserved_cost_usd', {precision: 18, scale: 8}),
@@ -379,6 +381,13 @@ export const workPlanItems = pgTable('work_plan_items', {
   // P10: what the owner can try once the item is accepted; the plan pauses there. Set when the owner was shown it.
   milestone: text('milestone'), milestoneAt: timestamp('milestone_at', {withTimezone: true}),
 }, t => [index('work_plan_items_plan').on(t.planId, t.position), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split')`)]);
+// v0.4.1 (P6): the owner's guidance to a running turn, given to its agent without stopping it.
+export const runGuidance = pgTable('run_guidance', {
+  id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  runId: uuid('run_id').notNull().references(() => runs.id), workItemId: uuid('work_item_id').references(() => workItems.id),
+  text: text('text').notNull(), state: text('state').default('pending').notNull(),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), deliveredAt: timestamp('delivered_at', {withTimezone: true}),
+}, t => [index('run_guidance_run').on(t.runId), check('run_guidance_state', sql`${t.state} IN ('pending','delivered')`)]);
 export const workEvents = pgTable('work_events', {
   id: uuid('id').defaultRandom().primaryKey(), workItemId: uuid('work_item_id').notNull().references(() => workItems.id),
   type: text('type').notNull(), detail: jsonb('detail').default({}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),

@@ -6,20 +6,23 @@ import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { BUILD_INFO, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@synauta/contracts';
 import { planRequest, planSummary, seatId } from './plan.js';
+import { turnSeconds, withTimeLeft } from './turns.js';
 
 const help = `Synauta room and runner commands
 
   login URL
   logout
-  work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--plan-first] [--finish TEXT]
+  work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--plan-first] [--finish TEXT] [--turn-hours HOURS]
   work start --room ROOM --playbook review --reviewer HANDLE[,HANDLE] --brief FILE [--title TITLE]
   work list [--room ROOM]
-  work show --item ID | --plan ID   a work item, or a plan's items with status, outcome, roles and dependencies
+  work show --item ID | --plan ID   a work item with its running turn's time left, or a plan's items with status, outcome, roles and dependencies
   work plan --room ROOM --planner HANDLE --goal FILE [--title TITLE]   a planner agent proposes the items for a goal or plan document
   work plan --plan ID --text NOTE   ask the planner to revise the proposed items
   work note --item ID --text TEXT
   work accept|send-back|answer --item ID [--text TEXT]
   work stop --item ID
+  work extend-turn --item ID --minutes N   give the running turn more time, without stopping it
+  work guide --item ID --text TEXT   add guidance to the running turn; the agent receives it while it works
   connect [URL] [--approvals synauta|terminal] [--foreground]
   acp connect --config FILE
   acp check --config FILE [--reply]   --reply also asks each agent for a one-word reply
@@ -64,7 +67,7 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}
+    config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}, 'turn-hours': {type: 'string'}, minutes: {type: 'string'}
   }});
   if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
@@ -189,7 +192,7 @@ async function main() {
     const allowed = (...keys: string[]) => { const extra = Object.keys(values).filter(k => !keys.includes(k)); if (extra.length) throw new Error(`work ${action} does not take --${extra[0]}`); };
     switch (action) {
       case 'start': {
-        allowed('room', 'maker', 'reviewer', 'brief', 'title', 'playbook', 'plan-first', 'finish');
+        allowed('room', 'maker', 'reviewer', 'brief', 'title', 'playbook', 'plan-first', 'finish', 'turn-hours');
         const playbook = (values.playbook ?? 'make-and-review').replaceAll('-', '_');
         if (!['make_and_review', 'review'].includes(playbook)) throw new Error('--playbook must be make-and-review or review');
         const roomId = await room();
@@ -199,13 +202,14 @@ async function main() {
         if (!brief) throw new Error('The brief file is empty');
         const title = values.title ?? brief.split('\n')[0]!.replace(/^#+\s*/, '').slice(0, 200);
         return request(`/v1/rooms/${roomId}/work`, {title, brief, playbook, reviewerIds: required('reviewer').split(',').map(seat),
-          ...(playbook === 'make_and_review' ? {makerId: seat(required('maker')), planFirst: Boolean(values['plan-first']), finishInstruction: values.finish ?? null} : {})});
+          ...(playbook === 'make_and_review' ? {makerId: seat(required('maker')), planFirst: Boolean(values['plan-first']), finishInstruction: values.finish ?? null} : {}),
+          ...(values['turn-hours'] ? {limits: {turnSeconds: turnSeconds(values['turn-hours'])}} : {})});
       }
       case 'list': allowed('room'); return request(values.room ? `/v1/rooms/${await room()}/work` : '/v1/work');
       case 'show': {
         allowed('item', 'plan');
         if (values.plan && values.item) throw new Error('Use --item or --plan, not both');
-        if (!values.plan) return request(`/v1/work/${item()}`);
+        if (!values.plan) return withTimeLeft(await request(`/v1/work/${item()}`) as Parameters<typeof withTimeLeft>[0]);
         const plan = await request(`/v1/plans/${EntityId.parse(values.plan)}`) as Parameters<typeof planSummary>[0] & {roomId: string};
         return planSummary(plan, (await request(`/v1/rooms/${plan.roomId}/participants`)) as Parameters<typeof planSummary>[1]);
       }
@@ -218,6 +222,13 @@ async function main() {
       }
       case 'note': allowed('item', 'text'); return request(`/v1/work/${item()}/notes`, {note: required('text')});
       case 'stop': allowed('item'); return request(`/v1/work/${item()}/stop`, {});
+      case 'extend-turn': {
+        allowed('item', 'minutes');
+        const minutes = Number(required('minutes'));
+        if (!Number.isInteger(minutes) || minutes < 5 || minutes > 240) throw new Error('--minutes must be a whole number from 5 to 240');
+        return withTimeLeft({item: await request(`/v1/work/${item()}/extend-turn`, {minutes}) as Parameters<typeof withTimeLeft>[0]['item']});
+      }
+      case 'guide': allowed('item', 'text'); return request(`/v1/work/${item()}/guidance`, {text: required('text')});
       case 'accept': case 'send-back': case 'answer':
         allowed('item', 'text');
         return request(`/v1/work/${item()}/decision`, {decision: action.replace('-', '_'), note: values.text ?? ''});

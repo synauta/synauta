@@ -16,6 +16,7 @@ import type {
 import { RunnerView, RunnerWork, Capabilities, WorkFeatures } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import type { RoomStore } from './store.js';
+import { hasLongTurns, mergeActivity } from './turns.js';
 import { DomainError } from './errors.js';
 import type { RunStreams } from './live.js';
 import type { AttachmentService } from './attachments.js';
@@ -254,6 +255,8 @@ export class RunnerStore {
         [id, input.software ? JSON.stringify(input.software) : null,input.acceptingWork??null],
       );
       const cancellations: string[] = [];
+      // With long-turns (P3, P6): each leased run's deadline, which the owner may extend, and undelivered guidance.
+      const deadlines: {runId: string; deadlineAt: string}[] = [], guidance: {id: string; runId: string; text: string}[] = [];
       const leases: {
         runId: string;
         fencingToken: number;
@@ -292,8 +295,13 @@ export class RunnerStore {
           fencingToken: lease.fencingToken,
           expiresAt: iso(updated.lease_expires_at),
         });
+        if (hasLongTurns(row)) {
+          deadlines.push({runId: String(row.id), deadlineAt: iso(row.deadline_at)});
+          if (!row.cancel_requested && !timedOut) for (const g of (await client.query<Row>("SELECT id,text FROM run_guidance WHERE run_id=$1 AND state='pending' ORDER BY created_at,id LIMIT 16", [row.id])).rows) guidance.push({id: String(g.id), runId: String(row.id), text: String(g.text)});
+        }
       }
-      return { cancellations, leases };
+      // Older connectors reject unknown fields, so these go only to runs that negotiated long-turns.
+      return { cancellations, leases, ...(deadlines.length ? {deadlines, guidance: guidance.slice(0, 32)} : {}) };
     });
   }
   async claim(id: string, requestId: string, recover = false) {
@@ -376,6 +384,13 @@ export class RunnerStore {
         if (row.cancel_requested || row.status !== 'running') throw new DomainError('work_turn_closed', 409);
         await this.store.work.recordResult(client, row, input.event.result);
         await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'turn_result',$2)", [input.runId, JSON.stringify({type: input.event.result.type})]);
+      }
+      if (input.event.type === 'activity' || input.event.type === 'guidance_delivered') {
+        if (!hasLongTurns(row)) throw new DomainError('feature_not_negotiated', 409);
+        if (input.event.type === 'activity') {
+          const {type: _type, ...update} = input.event; void _type;
+          await client.query('UPDATE runs SET activity=$2 WHERE id=$1', [input.runId, JSON.stringify(mergeActivity(row.activity, update))]);
+        } else await client.query("UPDATE run_guidance SET state='delivered',delivered_at=now() WHERE run_id=$1 AND id=ANY($2::uuid[]) AND state='pending'", [input.runId, input.event.ids]);
       }
       if (input.event.type === 'tool_activity')
         await client.query(

@@ -5,6 +5,7 @@ import type { Room, RoomParticipant, TurnResultInput, WorkItem, WorkItemInput, W
 import { api, errorText } from './api.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
+import { timeLeft } from './work-status.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; createdAt: string};
 type Detail = {item: WorkItem; turns: WorkTurn[]; events: WorkEvent[]};
@@ -144,14 +145,14 @@ function ItemForm({participants, initial, cancel, submit, submitLabel, busyLabel
   const [playbook, setPlaybook] = useState<'make_and_review' | 'review'>(initial?.playbook ?? 'make_and_review');
   const [maker, setMaker] = useState(initial?.makerId ?? agents[0]?.id ?? ''), [reviewer, setReviewer] = useState(initial?.reviewerIds[0] ?? agents[1]?.id ?? ''), [second, setSecond] = useState(initial?.reviewerIds[1] ?? '');
   const [planFirst, setPlanFirst] = useState(initial?.planFirst ?? false), [finish, setFinish] = useState(initial?.finishInstruction ?? '');
-  const [rounds, setRounds] = useState(initial?.limits.rounds ?? 4), [turns, setTurns] = useState(initial?.limits.turns ?? 12), [hours, setHours] = useState((initial?.limits.seconds ?? 10800) / 3600);
+  const [rounds, setRounds] = useState(initial?.limits.rounds ?? 4), [turns, setTurns] = useState(initial?.limits.turns ?? 12), [hours, setHours] = useState((initial?.limits.seconds ?? 10800) / 3600), [turnHours, setTurnHours] = useState((initial?.limits.turnSeconds ?? 7200) / 3600);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const send = async () => {
     setBusy(true); setError('');
     try {
       await submit({title, brief, acceptance: acceptance.split('\n').map(s => s.trim()).filter(Boolean), playbook,
         ...(playbook === 'make_and_review' ? {makerId: maker, planFirst, finishInstruction: finish.trim() || null} : {}),
-        reviewerIds: [reviewer, ...(playbook === 'review' && second ? [second] : [])], limits: {rounds, turns, seconds: Math.round(hours * 3600)}});
+        reviewerIds: [reviewer, ...(playbook === 'review' && second ? [second] : [])], limits: {rounds, turns, seconds: Math.round(hours * 3600), turnSeconds: Math.round(turnHours * 3600)}});
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const pick = (value: string, set: (v: string) => void, exclude: string[], optional = false) => <select value={value} onChange={e => set(e.target.value)} required={!optional}>
@@ -177,6 +178,7 @@ function ItemForm({participants, initial, cancel, submit, submitLabel, busyLabel
       <label>Review rounds<input type="number" min={1} max={12} value={rounds} onChange={e => setRounds(Number(e.target.value))}/></label>
       <label>Turns<input type="number" min={1} max={40} value={turns} onChange={e => setTurns(Number(e.target.value))}/></label>
       <label>Execution hours<input type="number" min={0.1} max={24} step="any" value={hours} onChange={e => setHours(Number(e.target.value))}/></label>
+      <label>Hours per turn<input type="number" min={0.1} max={24} step="any" value={turnHours} onChange={e => setTurnHours(Number(e.target.value))}/></label>
     </fieldset>
     <p className="muted">Each agent keeps its own tools and permissions. Agents need a connector from Synauta 0.4 or later.</p>
     {error && <p className="error" role="alert">{error}</p>}
@@ -394,7 +396,7 @@ export function Outputs({outputs}: {outputs: Output[]}) {
 export function WorkItemDetail({id, participants, back, openRoom}: {id: string; participants: RoomParticipant[]; back: () => void; openRoom?: () => void}) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [note, setNote] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const [extend, setExtend] = useState<{rounds: number; turns: number; hours: number} | null>(null);
+  const [extend, setExtend] = useState<{rounds: number; turns: number; hours: number; turnHours?: number} | null>(null);
   const [reassign, setReassign] = useState<{role: 'maker' | 'reviewer' | 'planner'; participantId: string; previousId?: string} | null>(null);
   const [plan, setPlan] = useState<WorkPlan | null>(null);
   const load = useCallback(async () => { const value = await api<Detail>(`/v1/work/${id}`); setDetail(value); if (value.item.planId) setPlan(await api<WorkPlan>(`/v1/plans/${value.item.planId}`).catch(() => null)); }, [id]);
@@ -414,6 +416,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
     <h2>{item.title}</h2>
     <p className="muted"><OutcomeBadge outcome={item.outcome}/> {PLAYBOOK[item.playbook]} · {STATE[item.state]}{item.paused ? ' · paused' : ''}{item.stage ? ` · ${item.stage}, round ${item.round}` : ''}{item.currentParticipantId ? ` · ${name(item.currentParticipantId)}` : ''}</p>
     <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : `Maker ${name(item.makerId) || '—'} · Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{item.used.costUsd ? `, $${item.used.costUsd.toFixed(2)}` : ''}</p>
+    {item.turn && <p className="muted">Turn running · {timeLeft(Date.parse(item.turn.deadlineAt) - Date.now())} (until {new Date(item.turn.deadlineAt).toLocaleTimeString()}; up to {minutes(item.limits.turnSeconds)} per turn){item.turn.controls ? ' · Extend it or add guidance on the agent\'s card in the room.' : ''}</p>}
     {error && <p className="error" role="alert">{error}</p>}
     {(pending || item.state === 'ready_for_you') && <div className="work-gate">
       <strong>{pending ? PENDING[pending.kind] : 'Ready for you'}</strong>
@@ -439,11 +442,12 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
         </div>}</>}
     </div>}
     {!open && item.briefing && <div className="work-gate done"><BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></div>}
-    {extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600)})).then(() => setExtend(null)); }}>
+    {extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600), turnSeconds: Math.round((extend.turnHours ?? item.limits.turnSeconds / 3600) * 3600)})).then(() => setExtend(null)); }}>
       <strong>Extend limits</strong>
       <div className="work-limits"><label>Rounds<input type="number" min={1} max={12} value={extend.rounds} onChange={e => setExtend({...extend, rounds: Number(e.target.value)})}/></label>
         <label>Turns<input type="number" min={1} max={40} value={extend.turns} onChange={e => setExtend({...extend, turns: Number(e.target.value)})}/></label>
-        <label>Hours<input type="number" min={0.1} max={24} step="any" value={extend.hours} onChange={e => setExtend({...extend, hours: Number(e.target.value)})}/></label></div>
+        <label>Hours<input type="number" min={0.1} max={24} step="any" value={extend.hours} onChange={e => setExtend({...extend, hours: Number(e.target.value)})}/></label>
+        <label>Hours per turn<input type="number" min={0.1} max={24} step="any" value={extend.turnHours ?? item.limits.turnSeconds / 3600} onChange={e => setExtend({...extend, turnHours: Number(e.target.value)})}/></label></div>
       <div className="form-actions"><button type="button" onClick={() => setExtend(null)}>Cancel</button><button className="primary" disabled={busy}>Extend</button></div>
     </form>}
     {reassign && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/reassign`, 'POST', reassign)).then(() => setReassign(null)); }}>
