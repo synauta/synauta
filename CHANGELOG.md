@@ -51,6 +51,11 @@
   and what each leads to, and a recommendation, in the room's briefing language.
 - A plan shows how many decisions it asked of the owner, how long it waited for
   the owner and how long the agents worked.
+- A plan can have a **lead**: an agent that integrates each accepted item as
+  the plan says, turns review findings into new items, settles an item that
+  runs out of rounds once, and asks the owner only what only the owner can
+  decide. Needs connectors with the new `plan-lead` feature. See
+  [the plan's lead](docs/work-plans.md#the-plans-lead).
 
 ### Briefings for the owner
 

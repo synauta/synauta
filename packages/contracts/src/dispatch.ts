@@ -9,9 +9,9 @@ const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size ===
 
 export const Playbook = z.enum(['make_and_review', 'review']);
 /** Playbooks of stored work items: the owner's two, and `plan`, which runs a work plan's planner (P1). */
-export const WorkPlaybook = z.enum(['make_and_review', 'review', 'plan']);
-export const WorkStage = z.enum(['plan', 'make', 'review', 'finish', 'planning']);
-export const WorkRole = z.enum(['maker', 'reviewer', 'planner']);
+export const WorkPlaybook = z.enum(['make_and_review', 'review', 'plan', 'lead']);
+export const WorkStage = z.enum(['plan', 'make', 'review', 'finish', 'planning', 'lead']);
+export const WorkRole = z.enum(['maker', 'reviewer', 'planner', 'lead']);
 export const WorkState = z.enum(['queued', 'working', 'waiting_for_agent', 'waiting_for_you', 'ready_for_you', 'finishing', 'accepted', 'stopped', 'failed']);
 export const ACTIVE_WORK_STATES = ['queued', 'working', 'waiting_for_agent', 'finishing'] as const;
 
@@ -127,6 +127,8 @@ export const ProposedItem = z.strictObject({
   /** Whether the item may run beside others instead of waiting its turn in order. */
   independent: z.boolean().default(false),
 });
+/** How many new items a lead can add in one turn (P10). */
+export const LEAD_MAX_ITEMS = 10;
 export const TurnResult = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
   z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]), briefing}),
@@ -140,12 +142,26 @@ export const TurnResult = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('proposal'), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing}),
   /** A maker's proposal to replace its plan item with smaller items, for the owner to approve (P1). */
   z.strictObject({type: z.literal('split'), reason: text(4000), items: z.array(ProposedItem).min(2).max(SPLIT_MAX_ITEMS), briefing}),
+  /**
+   * A plan lead's turn (P10): what it integrated and found, new items for the plan, guidance that settles
+   * an item out of rounds, and a question only the owner can answer.
+   */
+  z.strictObject({type: z.literal('lead'), summary: text(8000), outputs: z.array(OutputReference).max(8).default([]),
+    /** New work, for example from review findings: added to the plan and selected. */
+    items: z.array(ProposedItem).max(LEAD_MAX_ITEMS).default([]),
+    /** For an item out of rounds: how the maker should settle the finding; the item gets two more rounds. */
+    guidance: z.string().trim().max(4000).nullable().default(null),
+    /** A decision only the owner can make: the plan pauses with it. */
+    ask: z.strictObject({question: text(2000), options: z.array(text(300)).min(2).max(3), recommendation: text(1000)}).nullable().default(null),
+    briefing}),
 ]);
 /**
  * Result types that only connectors with the `work-planning` feature know. They always need a briefing:
  * the schema leaves it optional only so earlier results can reach agents without it.
  */
 export const PLANNING_RESULTS = ['proposal', 'split'] as const;
+/** Result types that only connectors with the `plan-lead` feature know (P10). */
+export const LEAD_RESULTS = ['lead'] as const;
 
 /** A room participant as a planner sees it: who can take a role in proposed items. */
 export const PlanningParticipant = z.strictObject({handle: z.string().max(40), name: z.string().max(100), agent: z.boolean(), canWork: z.boolean()});
@@ -261,6 +277,11 @@ export const WorkTurnContext = z.strictObject({
     /** How many more items the plan can take. */
     room: z.number().int().min(0).max(40),
   }).optional(),
+  /**
+   * For a plan lead, through connectors that negotiated `plan-lead` (P10): how the plan integrates accepted
+   * work, and why the lead is called: an item was accepted, or an item ran out of rounds.
+   */
+  lead: z.strictObject({integration: z.string().max(4000), reason: z.enum(['accepted', 'out_of_rounds', 'owner_answered']), itemTitle: z.string().max(200)}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;
@@ -270,6 +291,7 @@ export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof Tur
   review: ['verdict', 'blocked', 'question'],
   finish: ['ready_for_review', 'blocked', 'question'],
   planning: ['proposal', 'blocked', 'question'],
+  lead: ['lead', 'blocked', 'question'],
 };
 
 /** What the owner is asked to decide while the item waits for them. */
@@ -284,7 +306,7 @@ export const DecisionCard = z.strictObject({
   recommendation: z.string().nullable(),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead']),
   detail: z.string().max(4000).default(''),
 });
 export const WorkTurnView = z.strictObject({

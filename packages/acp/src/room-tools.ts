@@ -59,7 +59,7 @@ export class RoomTools {
           // Criteria and the newer output kinds reach only a server that negotiated them (P2); compatible outputs stay.
           const result=active.work.features?.includes('criteria-status')?briefed:withoutOutcomes(briefed);
           // A planner's proposal or a maker's split is checked here too, so the agent learns what to correct (P1).
-          const proposal=(result.type==='proposal'||result.type==='split')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.map(i=>i.id),room:turn.planning.room}):null;
+          const proposal=(result.type==='proposal'||result.type==='split'||result.type==='lead')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.map(i=>i.id),room:turn.planning.room}):null;
           // A verdict gives every acceptance criterion a status and reason (P2).
           const criteria=result.type==='verdict'&&active.work.features?.includes('criteria-status')?criteriaProblem(result.criteria??[],turn.acceptance.length,result.verdict):null;
           const error=!turn.allowedResults.includes(result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`

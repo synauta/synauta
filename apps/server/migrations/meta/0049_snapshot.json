@@ -1,5 +1,5 @@
 {
-  "id": "c033ec86-d016-4373-92f3-1e5e5592edc8",
+  "id": "ae2a01f7-a8d3-4327-905e-a103c6ccf9b2",
   "prevId": "2343110a-5308-4332-8d67-c44aa6cf5a03",
   "version": "7",
   "dialect": "postgresql",
@@ -4355,131 +4355,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.run_guidance": {
-      "name": "run_guidance",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "owner_id": {
-          "name": "owner_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "run_id": {
-          "name": "run_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "work_item_id": {
-          "name": "work_item_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "text": {
-          "name": "text",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "state": {
-          "name": "state",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'pending'"
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "delivered_at": {
-          "name": "delivered_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {
-        "run_guidance_run": {
-          "name": "run_guidance_run",
-          "columns": [
-            {
-              "expression": "run_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "run_guidance_owner_id_owners_id_fk": {
-          "name": "run_guidance_owner_id_owners_id_fk",
-          "tableFrom": "run_guidance",
-          "tableTo": "owners",
-          "columnsFrom": [
-            "owner_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "run_guidance_run_id_runs_id_fk": {
-          "name": "run_guidance_run_id_runs_id_fk",
-          "tableFrom": "run_guidance",
-          "tableTo": "runs",
-          "columnsFrom": [
-            "run_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "run_guidance_work_item_id_work_items_id_fk": {
-          "name": "run_guidance_work_item_id_work_items_id_fk",
-          "tableFrom": "run_guidance",
-          "tableTo": "work_items",
-          "columnsFrom": [
-            "work_item_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "run_guidance_state": {
-          "name": "run_guidance_state",
-          "value": "\"run_guidance\".\"state\" IN ('pending','delivered')"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "public.runners": {
       "name": "runners",
       "schema": "",
@@ -4761,12 +4636,6 @@
         "work_reported_at": {
           "name": "work_reported_at",
           "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "activity": {
-          "name": "activity",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -6571,7 +6440,7 @@
         },
         "work_items_playbook": {
           "name": "work_items_playbook",
-          "value": "\"work_items\".\"playbook\" IN ('make_and_review','review','plan')"
+          "value": "\"work_items\".\"playbook\" IN ('make_and_review','review','plan','lead')"
         },
         "work_items_state": {
           "name": "work_items_state",
@@ -6579,7 +6448,7 @@
         },
         "work_items_stage": {
           "name": "work_items_stage",
-          "value": "\"work_items\".\"stage\" IS NULL OR \"work_items\".\"stage\" IN ('plan','make','review','finish','planning')"
+          "value": "\"work_items\".\"stage\" IS NULL OR \"work_items\".\"stage\" IN ('plan','make','review','finish','planning','lead')"
         }
       },
       "isRLSEnabled": false
@@ -6759,7 +6628,7 @@
       "checkConstraints": {
         "work_plan_items_origin": {
           "name": "work_plan_items_origin",
-          "value": "\"work_plan_items\".\"origin\" IN ('owner','planner','split')"
+          "value": "\"work_plan_items\".\"origin\" IN ('owner','planner','split','lead')"
         }
       },
       "isRLSEnabled": false
@@ -6865,6 +6734,25 @@
           "notNull": true,
           "default": 0
         },
+        "lead_id": {
+          "name": "lead_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "integration": {
+          "name": "integration",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "lead_ask": {
+          "name": "lead_ask",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -6943,6 +6831,19 @@
           "tableTo": "work_items",
           "columnsFrom": [
             "planning_item_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "work_plans_lead_id_room_participants_id_fk": {
+          "name": "work_plans_lead_id_room_participants_id_fk",
+          "tableFrom": "work_plans",
+          "tableTo": "room_participants",
+          "columnsFrom": [
+            "lead_id"
           ],
           "columnsTo": [
             "id"
