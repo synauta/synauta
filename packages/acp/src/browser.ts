@@ -80,7 +80,7 @@ export function codexServers(toml: string): Server[] {
   try { parsed = parseToml(toml); } catch { return []; }
   const table = parsed.mcp_servers;
   if (!table || typeof table !== 'object' || Array.isArray(table)) return [];
-  return servers(table).map(server => ({...server, disabled: (table as Record<string, {enabled?: unknown}>)[server.name]?.enabled === false}));
+  return servers(table).map(server => { const entry = Object.prototype.hasOwnProperty.call(table, server.name) ? (table as Record<string, {enabled?: unknown}>)[server.name] : undefined; return {...server, disabled: entry?.enabled === false}; });
 }
 async function codexConfig(env: NodeJS.ProcessEnv, home: string): Promise<Server[]> {
   try { return codexServers(await readFile(join(env.CODEX_HOME || join(home, '.codex'), 'config.toml'), 'utf8')); } catch { return []; }

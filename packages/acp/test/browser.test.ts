@@ -162,3 +162,24 @@ it('keeps a disabled browser tool\'s profile unshareable while setup no longer s
   expect(await detectBrowser('codex', cwd, env, home)).toBeNull();
   await expect(readAttachable('profile/Cookies', await scope('codex', env), 1024)).rejects.toThrow('never shared');
 });
+
+it('reads tables named like built-in object keys as ordinary names, so a browser and its profile are never lost', async () => {
+  const profile = join(cwd, 'profile'); await mkdir(profile); await writeFile(join(profile, 'Cookies'), 'secret');
+  const toml = [
+    `[mcp_servers.playwright] # browser`,
+    `command = "npx"`,
+    `args = ["@playwright/mcp", "--user-data-dir", "${profile}"]`,
+    `[mcp_servers.constructor]`, `command = "reports"`,
+    `[mcp_servers.__proto__]`, `command = "notes"`,
+    `[mcp_servers.toString.env]`, `X = "1"`,
+  ].join('\n');
+  expect(Object.getPrototypeOf(parseToml(toml))).toBeNull();
+  expect(codexServers(toml).map(s => s.name)).toEqual(['playwright', 'constructor', '__proto__', 'toString']);
+  await mkdir(join(root, 'codex')); await writeFile(join(root, 'codex', 'config.toml'), toml);
+  const env = {CODEX_HOME: join(root, 'codex')};
+  expect(await detectBrowser('codex', cwd, env, home)).toMatchObject({tool: 'playwright', visible: true});
+  const scope = attachScope({cwd}, {stateDirectory: join(root, 'state'), credentialFile: join(root, 'credential')}, profileExclusions(await configuredBrowsers('codex', cwd, env, home), home));
+  await expect(readAttachable('profile/Cookies', scope, 1024)).rejects.toThrow('never shared');
+  // Nothing leaks onto shared prototypes.
+  expect(({} as Record<string, unknown>).command).toBeUndefined();
+});

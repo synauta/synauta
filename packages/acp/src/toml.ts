@@ -8,8 +8,12 @@ type Table = {[key: string]: Value};
 
 export class TomlError extends Error {}
 
+/** A table with no inherited keys: a key such as `constructor` or `__proto__` is just a key. */
+const dictionary = (): Table => Object.create(null) as Table;
+const own = (t: Table, k: string) => Object.prototype.hasOwnProperty.call(t, k) ? t[k] : undefined;
+
 export function parseToml(text: string): Table {
-  const root: Table = {};
+  const root: Table = dictionary();
   let i = 0, current: Table = root;
   const peek = () => text[i] ?? '';
   const fail = (what: string): never => { throw new TomlError(`${what} at offset ${i}`); };
@@ -80,7 +84,7 @@ export function parseToml(text: string): Table {
       for (;;) { blank(); if (peek() === ']') { i++; return list; } list.push(value()); blank(); if (peek() === ',') { i++; continue; } if (peek() === ']') { i++; return list; } fail('Expected , or ]'); }
     }
     if (c === '{') {
-      i++; const table: Table = {}; space();
+      i++; const table: Table = dictionary(); space();
       if (peek() === '}') { i++; return table; }
       for (;;) { const k = key(); space(); if (peek() !== '=') fail('Expected ='); i++; space(); assign(table, k, value()); space(); if (peek() === ',') { i++; continue; } if (peek() === '}') { i++; return table; } fail('Expected , or }'); }
     }
@@ -92,10 +96,10 @@ export function parseToml(text: string): Table {
     let t = at;
     path.forEach((part, n) => {
       const last = n === path.length - 1;
-      let next = t[part];
-      if (last && list) { const arr = Array.isArray(next) ? next : (t[part] = []) as Value[]; const fresh: Table = {}; arr.push(fresh); next = fresh; }
+      let next = own(t, part);
+      if (last && list) { const arr = Array.isArray(next) ? next : (t[part] = []) as Value[]; const fresh: Table = dictionary(); arr.push(fresh); next = fresh; }
       else if (Array.isArray(next)) next = next[next.length - 1];
-      else if (next === undefined) next = t[part] = {};
+      else if (next === undefined) next = t[part] = dictionary();
       if (!next || typeof next !== 'object' || Array.isArray(next)) fail('Key is not a table');
       t = next as Table;
     });
