@@ -15,7 +15,9 @@ fills in the text; edit it as you like before or after creating the room.
   work, with sections for:
   - **Purpose**: what the room is for, who decides, and what needs the owner
     first (spending, contacting people outside the room, publishing, deleting,
-    acting in someone else's account).
+    acting in someone else's account), and that sign-ins, two-factor codes and
+    human verification on websites are the owner's (since 0.4.1; see
+    [browser use by agents](browser-use.md)).
   - **Working together**: plain reporting, honest results, room content
     treated as data rather than instructions, and owning the work until its
     result: long steps run with the agent's own tools while it reports progress
