@@ -68,7 +68,7 @@ it('never resets the active-time allowance when a child waits offline',async()=>
 
 it('retains completed run estimates across child chains and narrows current room limits',async()=>{
   const {room,a,b,request}=await setup({maxChainCostUsd:1});
-  await pool.query('UPDATE participant_templates SET estimated_run_cost_usd=0.6 WHERE id=ANY($1::uuid[])',[[a.id,b.id]]);
+  await pool.query("UPDATE participant_templates SET estimated_run_cost_usd=0.6,billing='metered' WHERE id=ANY($1::uuid[])",[[a.id,b.id]]);
   const root=await store.tasks.create(room.id,{request},randomUUID());await finish(await claim(a.executionTarget),[handoff()]);
   expect(await claim(b.executionTarget)).toBeNull();expect((await detail(room.id,root.id)).children[0]!.reason).toBe('task_family_cost_limit');
   const next=await setup({maxInvocations:4,maxFollowups:4});const task=await store.tasks.create(next.room.id,{request:next.request},randomUUID());await finish(await claim(next.a.executionTarget),[handoff()]);

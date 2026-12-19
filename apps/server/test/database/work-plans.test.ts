@@ -133,7 +133,9 @@ it('pauses with no linked item when the first turn of an item cannot start', asy
 });
 
 it('pauses with no linked item when an item has no allowance to start', async () => {
-  const {room, maker, reviewer} = await setup();
+  const {room, a, maker, reviewer} = await setup();
+  // A cost limit holds only a metered agent (P5).
+  await store.updateModel(a.id, {billing: 'metered'});
   const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Offsite', items: [WorkItemCreate.parse({...spec(maker.id, reviewer.id, 'Choose a venue'), limits: {costUsd: 0}})]});
   const paused = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   expect(paused).toMatchObject({state: 'paused'});

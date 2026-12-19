@@ -149,7 +149,7 @@ import {join,dirname} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const installed=process.argv[2];const root=process.argv[3];const load=path=>import(pathToFileURL(join(installed,'runtime',path)).href);
 const {RunnerClient}=await load('runner/client.js');const {loadConfig}=await load('runner/main.js');
-const {RunnerInstance,RoomLimits,CompletePost}=await load('contracts/index.js');
+const {RunnerInstance,RoomLimits,connectorLimits,CompletePost}=await load('contracts/index.js');
 const ids=Object.fromEntries(['runner','instance','room','participant','run','message'].map(key=>[key,randomUUID()]));
 const credential='a'.repeat(64);const file=join(root,'credential');await writeFile(file,credential,{mode:0o600});
 const instance=RunnerInstance.parse({id:ids.instance,name:'Installed model',providerRef:'local',model:'synthetic',kind:'agent',adapter:'external-agent',executionTarget:'runner:'+ids.runner,enabled:true});
@@ -159,7 +159,7 @@ const server=createServer(async(req,res)=>{try{
  let raw='';for await(const chunk of req)raw+=chunk;const body=raw?JSON.parse(raw):{};let value;
  {assert.equal(req.headers.authorization,'Bearer '+credential);
  if(req.url==='/v1/runners/register'){advertised=body.instances[0].capabilities;value={runner:{id:ids.runner,name:'Installed runner',status:'active',online:true,lastHeartbeat:new Date().toISOString(),rotatedAt:new Date().toISOString(),repositoryBindings:[]},instances:[instance]};}
- else if(req.url==='/v1/runs/claim'){const work=claimed?null:{lease:{runId:ids.run,fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance,capabilities:advertised,roomId:ids.room,participantId:ids.participant,handle:'model',collaborative:false,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({maxRunSeconds:60}),context:{fromSeq:1,uptoSeq:1,triggerMessageId:ids.message,roomTitle:'Package acceptance',participants:['model'],messages:[{id:ids.message,seq:1,author:'Owner',body:'Reply once',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};claimed=true;value={work,cancellations:[]};}
+ else if(req.url==='/v1/runs/claim'){const work=claimed?null:{lease:{runId:ids.run,fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance,capabilities:advertised,roomId:ids.room,participantId:ids.participant,handle:'model',collaborative:false,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:connectorLimits(RoomLimits.parse({maxRunSeconds:60})),context:{fromSeq:1,uptoSeq:1,triggerMessageId:ids.message,roomTitle:'Package acceptance',participants:['model'],messages:[{id:ids.message,seq:1,author:'Owner',body:'Reply once',late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};claimed=true;value={work,cancellations:[]};}
  else if(req.url.endsWith('/events')){deltas++;value=control;}
  else if(req.url.endsWith('/heartbeat'))value=control;
  else if(req.url.endsWith('/complete')){completed=CompletePost.parse(body);value={ok:true};}

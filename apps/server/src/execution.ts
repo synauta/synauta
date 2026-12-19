@@ -6,6 +6,39 @@ import type { Pool, PoolClient } from 'pg';
 export const executionSecondsSql = (alias: string, until = 'clock_timestamp()') =>
   `greatest(0,extract(epoch FROM least(${alias}.finished_at,${alias}.lease_expires_at,${alias}.deadline_at,${until})-${alias}.started_at))`;
 
+/**
+ * Cost of a run (P5). What the agent reported counts first. A metered run without a report is estimated:
+ * from the agent's estimate per run, else from its estimated hourly price and the run's execution time.
+ * Other runs without a report have no known cost.
+ */
+export const reportedCostSql = (q: string) => `(${q}.usage->>'costUsd')::numeric`;
+export const estimatedCostSql = (q: string) => `CASE WHEN ${q}.billing='metered' AND ${q}.started_at IS NOT NULL THEN coalesce(${q}.reserved_cost_usd,${q}.hourly_usd*${executionSecondsSql(q)}/3600) END`;
+/** Reported or estimated cost of a run, or null when unknown. */
+export const knownCostSql = (q: string) => `coalesce(${reportedCostSql(q)},${estimatedCostSql(q)})`;
+/** What cost limits count: metered runs only. */
+export const meteredCostSql = (q: string) => `CASE WHEN ${q}.billing='metered' THEN coalesce(${knownCostSql(q)},0) ELSE 0 END`;
+/** Sums for WorkUsage over runs `q`: cost, its estimated part, metered cost, and started runs with no known cost. */
+export const costColumnsSql = (q: string) => `coalesce(sum(${knownCostSql(q)}),0)::text AS cost,
+  coalesce(sum(CASE WHEN ${reportedCostSql(q)} IS NULL THEN ${estimatedCostSql(q)} END),0)::text AS estimated,
+  coalesce(sum(${meteredCostSql(q)}),0)::text AS metered,
+  (count(*) FILTER (WHERE ${q}.started_at IS NOT NULL AND ${knownCostSql(q)} IS NULL))::text AS unpriced`;
+export const costColumns = (row: {cost: string; estimated: string; metered: string; unpriced: string}) =>
+  ({costUsd: Number(row.cost), estimatedUsd: Number(row.estimated), meteredUsd: Number(row.metered), unpricedRuns: Number(row.unpriced)});
+
+/**
+ * Whether an amount passes a cost limit (P5); there is none when it is null. `atLimit` also stops at the
+ * limit itself, for a run whose cost is not known up front.
+ */
+export function overCostLimit(amount: number, limit: number | null | undefined, atLimit = false): boolean {
+  return limit != null && (atLimit ? amount >= limit - 1e-9 : amount > limit + 1e-9);
+}
+/** The tighter of two sets of limits: the lower of each, where null (no limit) is the loosest. */
+export function tighterLimits<T extends Record<string, number | null>>(a: T, b: T): T {
+  const out: Record<string, number | null> = {...a};
+  for (const key of Object.keys(a)) { const x = a[key] ?? null, y = b[key] ?? null; out[key] = x == null ? y : y == null ? x : Math.min(x, y); }
+  return out as T;
+}
+
 export async function chainExecutionSeconds(client: Pool | PoolClient, chainId: string, through?: string): Promise<number> {
   const result = await client.query<{seconds: string}>(`SELECT coalesce(sum(${executionSecondsSql('q',through?'$2::timestamptz':'clock_timestamp()')}) FILTER (WHERE started_at IS NOT NULL),0)::text AS seconds FROM runs q WHERE chain_id=$1`, through?[chainId,through]:[chainId]);
   return Number(result.rows[0]!.seconds);

@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID, createHash} from 'node:crypto';
-import {ActionApprovalRequest, canonicalActionJson, RunnerInstance, RoomLimits, type RemoteWork} from '@synauta/contracts';
+import {ActionApprovalRequest, canonicalActionJson, RunnerInstance, RoomLimits, connectorLimits, type RemoteWork} from '@synauta/contracts';
 import {AcpExecutor, agentErrorReply, captureReplyContent} from '../dist/adapter.js';
 import {agentFix, checkReplies} from '../dist/setup.js';
 import {describeUnavailable, loadAcpConfig, type AcpConfig} from '../dist/config.js';
@@ -27,7 +27,7 @@ afterEach(async()=>{await executor.close();await rm(root,{recursive:true,force:t
 const events=async()=> (await readFile(join(root,'events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line) as Record<string,unknown>);
 function work(body='Hello'): RemoteWork {
   const messageId=randomUUID();
-  return {lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance,capabilities:executor.capabilities(instance.id),roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:true,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({}),context:{participants:['agent','peer'],fromSeq:1,uptoSeq:1,triggerMessageId:messageId,roomTitle:'Synthetic room',messages:[{id:messageId,seq:1,author:'Owner',body,late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
+  return {lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance,capabilities:executor.capabilities(instance.id),roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:true,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:connectorLimits(RoomLimits.parse({})),context:{participants:['agent','peer'],fromSeq:1,uptoSeq:1,triggerMessageId:messageId,roomTitle:'Synthetic room',messages:[{id:messageId,seq:1,author:'Owner',body,late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
 }
 it('queues exact approval requests, excludes other actions, and consumes only a matching fresh single-use continuation',async()=>{
   const tools=new RoomTools();await tools.start();

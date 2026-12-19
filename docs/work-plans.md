@@ -247,7 +247,16 @@ it.
 ## Totals and briefing
 
 The plan shows its totals across all its work items, planning included: turns,
-execution time and cost.
+execution time against the plan's allowance, and cost, with estimates for
+metered agents.
+
+## Allowance
+
+A plan has an allowance across all its items, its planning and its lead: 24 hours
+of execution by default, and optionally a cost limit for metered agents. When it
+is used up, the plan pauses and offers **Extend the allowance**; running turns
+finish and nothing else starts until you extend it or stop the plan. See
+[guards for time and cost](guards.md#plan-allowance).
 
 It also shows a briefing first:
 

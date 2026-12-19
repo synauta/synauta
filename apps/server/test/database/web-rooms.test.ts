@@ -195,7 +195,8 @@ describe('Web room controls and bounded collaboration', () => {
     expect(await store.claim()).toBeNull();
     expect((await store.listRuns(room.id)).map(run => run.status)).toEqual(['cancelled', 'cancelled']);
     expect((await store.history(room.id)).messages.filter(message => message.late)).toHaveLength(1);
-    expect((await store.listChains(room.id))[0]).toMatchObject({status: 'stopped', spentUsd: 0.1});
+    // The agent is not marked metered, so its reported cost does not count toward the room's cost limit (P5).
+    expect((await store.listChains(room.id))[0]).toMatchObject({status: 'stopped', spentUsd: 0, unknownCost: false});
   });
 
   it('archives a room by cancelling active chains and rejects cross-owner controls', async () => {

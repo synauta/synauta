@@ -127,10 +127,12 @@ export const participantTemplates = pgTable('participant_templates', {
   imageInput: boolean('image_input').default(false).notNull(), fileInput: boolean('file_input').default(false).notNull(),
   /** v0.4.1 (P4): the agent's browser tool as its connector reported it; null when none or not reported. */
   browser: jsonb('browser'),
+  /** v0.4.1 (P5): how the owner pays for the agent, and for a metered agent its estimated price per hour of work. */
+  billing: text('billing').default('unknown').notNull(), estimatedHourlyUsd: numeric('estimated_hourly_usd', {precision: 18, scale: 8}),
   name: text('name').notNull(), kind: text('kind').default('model').notNull(), adapter: text('adapter').default('openai-compatible').notNull(),
   executionTarget: text('execution_target').default('server').notNull(),
   providerRef: text('provider_ref').notNull(), model: text('model').notNull(), enabled: boolean('enabled').default(true).notNull(), estimatedRunCostUsd: numeric('estimated_run_cost_usd', {precision: 18, scale: 8})
-}, t => [check('template_adapter_kind', sql`(${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible') OR (${t.kind} = 'agent' AND ${t.adapter} IN ('claude-agent','codex','external-agent') AND ${t.executionTarget} <> 'server')`)]);
+}, t => [check('template_billing', sql`${t.billing} IN ('subscription','metered','own_hardware','unknown')`), check('template_adapter_kind', sql`(${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible') OR (${t.kind} = 'agent' AND ${t.adapter} IN ('claude-agent','codex','external-agent') AND ${t.executionTarget} <> 'server')`)]);
 export const rooms = pgTable('rooms', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
   status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), pinned: boolean('pinned').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
@@ -161,6 +163,8 @@ export const runs = pgTable('runs', {
   leaseExpiresAt: timestamp('lease_expires_at', {withTimezone: true}), fencingToken: integer('fencing_token').default(0).notNull(),
   usage: jsonb('usage'), metering: text('metering').default('unmetered').notNull(), errorCode: text('error_code'), resultMessageId: uuid('result_message_id'),
   chainState: jsonb('chain_state'), cancelRequested: boolean('cancel_requested').default(false).notNull(), reservedCostUsd: numeric('reserved_cost_usd', {precision: 18, scale: 8}),
+  /** v0.4.1 (P5): the agent's billing mode and hourly estimate when the run started; cost limits count only metered runs. */
+  billing: text('billing'), hourlyUsd: numeric('hourly_usd', {precision: 18, scale: 8}),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), startedAt: timestamp('started_at', {withTimezone: true}), finishedAt: timestamp('finished_at', {withTimezone: true})
 }, t => [uniqueIndex('runs_room_order').on(t.roomId, t.queueSeq), uniqueIndex('one_running_run_per_room').on(t.roomId).where(sql`${t.status} = 'running'`), index('runs_dispatch').on(t.status, t.roomId, t.queueSeq),
   check('runs_status', sql`${t.status} IN ('queued','running','succeeded','failed','cancelled','interrupted')`)]);
@@ -371,6 +375,8 @@ export const workPlans = pgTable('work_plans', {
   pauses: integer('pauses').default(0).notNull(), pausedSeconds: doublePrecision('paused_seconds').default(0).notNull(),
   // P10: the lead that owns the plan's result, how it integrates accepted work, and its open question for the owner.
   leadId: uuid('lead_id').references(() => roomParticipants.id), integration: text('integration').default('').notNull(), leadAsk: jsonb('lead_ask'),
+  // P5: the plan's allowance across its items (execution seconds, and an optional cost limit for metered agents).
+  limits: jsonb('limits').default({}).notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
 }, t => [index('work_plans_room').on(t.roomId), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`),
   check('work_plans_autonomy', sql`${t.autonomy} IN ('milestones','every_step')`)]);

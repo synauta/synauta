@@ -75,7 +75,7 @@ export const RunnerRegister = z.strictObject({
   repositoryBindings: z.array(RepositoryBinding).max(32),
 });
 /** The agent as a connector sees it. Fixed shape: released connectors reject unknown keys, so web-only fields such as `retired` stay out. */
-export const RunnerInstance = ModelView.omit({retired: true, browser: true});
+export const RunnerInstance = ModelView.omit({retired: true, browser: true, billing: true, estimatedHourlyUsd: true});
 export const RunnerRegistered = z.strictObject({
   compatibility:z.strictObject({status:z.enum(['unknown','unsupported','update_available','current']),message:z.string().max(1000)}).optional(),
   features: WorkFeatures.optional(),
@@ -127,6 +127,17 @@ export const TranscriptContext = z.strictObject({
     .max(129),
   summary: z.unknown().nullable(),
 });
+/**
+ * Room limits as connectors receive them, in the shape released connectors accept (P5): without the
+ * follow-up window, which only the server enforces, and with a number for the cost limit.
+ */
+export const ConnectorLimits = RoomLimits.omit({ maxChainMinutes: true }).extend({ maxChainCostUsd: z.number().finite().positive().max(100), maxRunSeconds: z.number().positive().max(86400) });
+/** Room limits for a connector: a room without a cost limit sends the largest one allowed. */
+export function connectorLimits(limits: z.infer<typeof RoomLimits>): z.infer<typeof ConnectorLimits> {
+  const { maxChainMinutes, ...rest } = limits;
+  void maxChainMinutes;
+  return { ...rest, maxChainCostUsd: rest.maxChainCostUsd ?? 100 };
+}
 export const RunnerWork = z.strictObject({
   features: WorkFeatures.optional(),
   task: WorkTask.nullable().optional(),
@@ -139,7 +150,7 @@ export const RunnerWork = z.strictObject({
   collaborative: z.boolean(),
   deadlineAt: z.iso.datetime(),
   deadlineReason: z.enum(['run_timeout','chain_duration_limit','task_family_duration_limit']).optional(),
-  limits: RoomLimits.extend({ maxRunSeconds: z.number().positive().max(86400) }),
+  limits: ConnectorLimits,
   context: TranscriptContext,
   nativeSession: z
     .strictObject({

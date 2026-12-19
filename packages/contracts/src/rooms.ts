@@ -11,7 +11,14 @@ export const ExecutionTarget = z.union([z.literal('server'), z.string().regex(/^
 const HistoricModelFields = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.enum(['model', 'agent']).default('model'), adapter: z.enum(['openai-compatible', 'claude-agent', 'codex', 'external-agent']).default('openai-compatible'), executionTarget: ExecutionTarget.default('server'), providerRef: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), model: z.string().min(1).max(200), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.number().finite().min(0.000001).max(100).nullable().default(null)});
 // Only externally operated agents can be registered. Historical rows remain readable.
 export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.literal('agent').default('agent'), adapter: z.literal('external-agent').default('external-agent'), executionTarget: z.string().regex(/^runner:[0-9a-f-]{36}$/), providerRef: z.literal('external').default('external'), model: z.literal('external').default('external'), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.null().default(null)});
-export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional(), name: z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u).optional(), enabled: z.boolean().optional()});
+/**
+ * How an agent is paid for (P5): a subscription, a metered API, the owner's own hardware, or unknown.
+ * Only metered agents count against cost limits; the others are limited by time and turns.
+ */
+export const Billing = z.enum(['subscription', 'metered', 'own_hardware', 'unknown']);
+export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional(), name: z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u).optional(), enabled: z.boolean().optional(),
+  /** How the agent is paid for, and for a metered agent its estimated price per hour of work (P5). Set by the owner. */
+  billing: Billing.optional(), estimatedHourlyUsd: z.number().finite().min(0).max(10000).nullable().optional()});
 /** `retired`: the integration this was made with is no longer supported (for example the server-run models before 0.0.5). It cannot be enabled, added or used; its past messages keep their author. */
 /**
  * A browser tool configured in the agent's own harness (P4), as the connector found it in the agent's settings.
@@ -24,7 +31,8 @@ export const BrowserTool = z.strictObject({
 }).openapi('BrowserTool');
 export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false),
   /** The agent's browser tool as its connector last reported it (P4); null when none was found or not reported. */
-  browser: BrowserTool.nullable().default(null)}).openapi('Model');
+  browser: BrowserTool.nullable().default(null),
+  billing: Billing.default('unknown'), estimatedHourlyUsd: z.number().nonnegative().nullable().default(null)}).openapi('Model');
 export const RoomLimits = z.strictObject({
   maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
   maxRunSeconds: z.number().int().min(1).max(86400).default(defaults.maxRunSeconds),
@@ -33,7 +41,10 @@ export const RoomLimits = z.strictObject({
   maxFollowups: z.number().int().min(0).max(20).default(defaults.maxFollowups),
   maxInvocations: z.number().int().min(1).max(100).default(defaults.maxInvocations),
   maxChainSeconds: z.number().int().min(1).max(86400).default(defaults.maxChainSeconds),
-  maxChainCostUsd: z.number().finite().min(0.000001).max(100).default(defaults.maxChainCostUsd)
+  /** Agent follow-ups may be invited only this long after the chain started, besides their count (P5). */
+  maxChainMinutes: z.number().int().min(1).max(1440).default(defaults.maxChainMinutes),
+  /** A cost limit for metered agents only; null means none (P5). Other agents are limited by time and turns. */
+  maxChainCostUsd: z.number().finite().min(0.000001).max(100).nullable().default(defaults.maxChainCostUsd)
 });
 export const RoomMode = z.enum(['human_only', 'collaborative']);
 /**
@@ -76,6 +87,7 @@ export const RunView = z.strictObject({
   executionSeconds: z.number().nonnegative().optional(), waitingSeconds: z.number().nonnegative().optional(),
   cancelRequested: z.boolean().default(false), reservedCostUsd: z.number().nonnegative().nullable().default(null)
 }).openapi('Run');
+/** spentUsd and reservedUsd count metered agents only, as the room's cost limit does (P5); unknownCost: some run reported no cost. */
 export const ChainView = z.strictObject({id: EntityId, roomId: EntityId, status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(), followups: z.number().int(), invocations: z.number().int(), spentUsd: z.number().nonnegative(), reservedUsd: z.number().nonnegative(), unknownCost: z.boolean(), limits: RoomLimits, startedAt: z.iso.datetime()}).openapi('Chain');
 export const MessageAccepted = z.strictObject({message: MessageView, runs: z.array(RunView), replayed: z.boolean()}).openapi('MessageAccepted');
 export const HistoryView = z.strictObject({messages: z.array(MessageView), nextAfterSeq: z.number().int().nonnegative(), hasMore: z.boolean()}).openapi('History');

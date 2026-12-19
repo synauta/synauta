@@ -12,12 +12,14 @@ const entry = (id: string, position: number, extra: object = {}) => ({id, positi
 const plan = {id: 'p1', roomId: 'r1', title: 'Clean-up day', goal: 'A clean park.', state: 'running', pending: null, plannerId: 'm', planningItemId: 'w0',
   briefing: {done: 'Accepted: "Step 1".', problems: 'Blocked: "Step 3".', decision: 'Decide.', next: 'Next: "Step 2".', source: 'system', participantId: null, language: 'en', fallback: false, reason: 'plan_status', createdAt: now},
   items: [entry('a', 1, {status: 'stopped', workItemId: 'w1'}), entry('b', 2, {dependsOn: ['c'], independent: true}), entry('c', 3, {status: 'blocked', dependsOn: ['a'], blockedBy: '"Step 1" ended as stopped'})],
-  totals: {turns: 7, seconds: 5400, costUsd: 1.25}, waitingFor: 'blocked', createdAt: now, updatedAt: now} as unknown as WorkPlan;
+  totals: {turns: 7, seconds: 5400, costUsd: 1.25, estimatedUsd: 0.25, meteredUsd: 0.25, unpricedRuns: 2}, limits: {seconds: 86400, costUsd: null}, waitingFor: 'blocked', createdAt: now, updatedAt: now} as unknown as WorkPlan;
 
 it('shows dependencies by position, totals, and why a plan needs the owner', () => {
   expect(dependencies(plan, plan.items[1]!)).toBe(' · depends on 3');
   expect(dependencies(plan, plan.items[0]!)).toBe('');
-  expect(planTotals(plan)).toBe('7 turns, 1.5 h, $1.25');
+  // P5: time against the plan's allowance, reported cost with estimates for metered agents, and runs of unknown cost.
+  expect(planTotals(plan)).toBe('7 turns, 1.5 h of 24.0 h, $1.25 (incl. $0.25 estimated), 2 runs without a known cost');
+  expect(planTotals({...plan, limits: {seconds: 7200, costUsd: 5}})).toBe('7 turns, 1.5 h of 2.0 h, $1.25 (incl. $0.25 estimated), 2 runs without a known cost (metered $0.25 of $5)');
   expect(planNeeds(plan)).toBe('Items blocked');
   expect(planNeeds({...plan, waitingFor: 'proposal'})).toBe('Proposal to review');
   expect(planNeeds({...plan, waitingFor: 'split'})).toBe('Split to approve');

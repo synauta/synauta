@@ -24,7 +24,7 @@ export const WorkLimits = z.strictObject({
   seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).default(WORK_LIMIT_DEFAULTS.seconds),
   /** The longest one turn may run (P3), within the execution time left. The owner can extend a running turn. */
   turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).default(WORK_LIMIT_DEFAULTS.turnSeconds),
-  /** Known cost allowance in USD; null uses the room's chain cost limit. */
+  /** Cost allowance in USD for metered agents (P5); null uses the room's cost limit, if it has one. */
   costUsd: z.number().min(0).max(10000).nullable().default(null),
 });
 
@@ -330,12 +330,19 @@ export const CriterionView = z.strictObject({
   /** reviewer: the last verdict; owner: the owner accepted the work with it unmet or unchecked; synauta: no verdict reported it. */
   by: z.enum(['reviewer', 'owner', 'synauta']),
 });
+/**
+ * Turns, execution and cost of work (P5). costUsd: the cost agents reported, and for metered agents that
+ * report none an estimate; estimatedUsd is the estimated part. meteredUsd: what metered agents cost, which
+ * is what cost limits count. unpricedRuns: runs whose cost is not known (not reported, not metered).
+ */
+export const WorkUsage = z.strictObject({turns: z.number().int(), seconds: z.number(), costUsd: z.number(),
+  estimatedUsd: z.number().default(0), meteredUsd: z.number().default(0), unpricedRuns: z.number().int().default(0)});
 export const WorkItemView = z.strictObject({
   id: EntityId, roomId: EntityId, title: z.string(), brief: z.string(), acceptance: z.array(z.string()),
   playbook: WorkPlaybook, playbookVersion: z.number().int(), makerId: EntityId.nullable(), reviewerIds: z.array(EntityId),
   planFirst: z.boolean(), finishInstruction: z.string().nullable(), limits: WorkLimits,
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
-  used: z.strictObject({turns: z.number().int(), seconds: z.number(), costUsd: z.number()}),
+  used: WorkUsage,
   currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
   /** What the owner is asked to decide, as a decision card (P10); null when nothing. */
   decision: DecisionCard.nullable().default(null),
