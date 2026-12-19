@@ -306,7 +306,9 @@ export class RunnerClient {
       const files=(await readdir(this.config.stateDirectory)).filter(f=>/^run-[a-f0-9-]{36}\.json$/.test(f));
       for(const file of files){
         const path=join(this.config.stateDirectory,file);if(this.inFlight.has(path))continue;
-        const record=JSON.parse(await readFile(path,'utf8')) as {phase:string;requestId:string;work?:RemoteWork;completion?:Completion};
+        // A run that finishes after the listing removes its journal: nothing is left to recover.
+        let text:string;try{text=await readFile(path,'utf8');}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
+        const record=JSON.parse(text) as {phase:string;requestId:string;work?:RemoteWork;completion?:Completion};
         let completion:Completion;
         try {
         if(record.phase==='complete')completion=CompletePost.parse(record.completion);
@@ -610,7 +612,8 @@ export class RunnerClient {
         await new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);this.lifecycle.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,5000);this.lifecycle.signal.addEventListener('abort',done,{once:true});});
         if(!this.stopping){
           try{await this.syncReadiness();}catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}}
-          try{await this.recover();}catch(error){this.stop();throw error;}
+          // Recovery is retried on the next pass; one failure must not end the connection and its running turns.
+          try{await this.recover();}catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}console.error(`Recovering saved runs failed: ${failureText(error)}. Retrying.`);}
         }
       }
     };

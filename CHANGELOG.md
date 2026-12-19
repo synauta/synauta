@@ -172,6 +172,11 @@
   that was removed or started elsewhere is refused.
 - When the owner sends a review-only item back, its criteria are not checked
   again until a reviewer reports.
+- A connector no longer exits when a run finishes while it is checking its
+  saved runs. Before, the connector stopped, the running turns of its other
+  agents lost their lease, and the background service restarted it. A failure
+  while checking saved runs is now reported and retried, and the exit message of
+  a command names the system error code.
 
 ### Room rules and templates
 
