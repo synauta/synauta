@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { RunnerSoftware } from './version.js';
+import { ROOM_RULES_MAX_LENGTH } from './room-templates.js';
 import { z } from '@hono/zod-openapi';
 import {
   Capabilities,
@@ -74,7 +75,7 @@ export const RunnerRegister = z.strictObject({
   repositoryBindings: z.array(RepositoryBinding).max(32),
 });
 /** The agent as a connector sees it. Fixed shape: released connectors reject unknown keys, so web-only fields such as `retired` stay out. */
-export const RunnerInstance = ModelView.omit({retired: true});
+export const RunnerInstance = ModelView.omit({retired: true, browser: true, billing: true, estimatedHourlyUsd: true});
 export const RunnerRegistered = z.strictObject({
   compatibility:z.strictObject({status:z.enum(['unknown','unsupported','update_available','current']),message:z.string().max(1000)}).optional(),
   features: WorkFeatures.optional(),
@@ -90,6 +91,10 @@ export const Heartbeat = z.strictObject({
 export const RunnerControl = z.strictObject({
   cancellations: z.array(EntityId).max(32),
   leases: z.array(Lease).max(32),
+  /** With `long-turns`: the current deadline of each leased run, which the owner may have extended. */
+  deadlines: z.array(z.strictObject({runId: EntityId, deadlineAt: z.iso.datetime()})).max(32).optional(),
+  /** With `long-turns`: the owner's guidance not yet delivered to the agent of a leased run. */
+  guidance: z.array(z.strictObject({id: EntityId, runId: EntityId, text: z.string().max(4000)})).max(32).optional(),
 });
 export const Claim = z.strictObject({
   runnerId: EntityId,
@@ -102,6 +107,8 @@ export const TranscriptContext = z.strictObject({
   participants: z.array(z.string()).optional(),
   /** The room's Contitext project, sent only to connectors with the contitext-project feature. */
   contitext: z.strictObject({project: z.string().max(200), handoff: z.string().max(4000).nullable()}).optional(),
+  /** The room owner's rules, sent only to connectors with the room-rules feature and only when not empty. */
+  rules: z.string().min(1).max(ROOM_RULES_MAX_LENGTH).optional(),
   fromSeq: z.number().int().nonnegative(),
   uptoSeq: z.number().int().nonnegative(),
   triggerMessageId: EntityId,
@@ -120,6 +127,17 @@ export const TranscriptContext = z.strictObject({
     .max(129),
   summary: z.unknown().nullable(),
 });
+/**
+ * Room limits as connectors receive them, in the shape released connectors accept (P5): without the
+ * follow-up window, which only the server enforces, and with a number for the cost limit.
+ */
+export const ConnectorLimits = RoomLimits.omit({ maxChainMinutes: true }).extend({ maxChainCostUsd: z.number().finite().positive().max(100), maxRunSeconds: z.number().positive().max(86400) });
+/** Room limits for a connector: a room without a cost limit sends the largest one allowed. */
+export function connectorLimits(limits: z.infer<typeof RoomLimits>): z.infer<typeof ConnectorLimits> {
+  const { maxChainMinutes, ...rest } = limits;
+  void maxChainMinutes;
+  return { ...rest, maxChainCostUsd: rest.maxChainCostUsd ?? 100 };
+}
 export const RunnerWork = z.strictObject({
   features: WorkFeatures.optional(),
   task: WorkTask.nullable().optional(),
@@ -132,7 +150,7 @@ export const RunnerWork = z.strictObject({
   collaborative: z.boolean(),
   deadlineAt: z.iso.datetime(),
   deadlineReason: z.enum(['run_timeout','chain_duration_limit','task_family_duration_limit']).optional(),
-  limits: RoomLimits.extend({ maxRunSeconds: z.number().positive().max(86400) }),
+  limits: ConnectorLimits,
   context: TranscriptContext,
   nativeSession: z
     .strictObject({

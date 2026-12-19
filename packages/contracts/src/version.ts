@@ -14,8 +14,9 @@ export const RunnerSoftware = z.strictObject({
   latestStable:SoftwareVersion.nullable().optional(),
 });
 export const RUNNER_POLICY = {
-  protocol:{min:1,max:1}, minimumVersion:'0.1.0-rc.1', recommendedVersion:ROOMS_VERSION,
-  deprecatedBelow:'0.2.0', supportEnds:'0.3.0',
+  protocol:{min:1,max:1}, minimumVersion:'0.3.0', recommendedVersion:ROOMS_VERSION,
+  // 0.2 connectors cannot read this server's registration reply; 0.3 is warned; 0.4.2 accepts only 0.4 connectors.
+  deprecatedBelow:'0.4.0', supportEnds:'0.4.2',
 } as const;
 export const UPGRADE_GUIDE = 'https://github.com/synauta/synauta/blob/main/docs/upgrading.md';
 export const BuildInfo = z.strictObject({version:SoftwareVersion,commit:z.string(),buildTime:z.iso.datetime(),dirty:z.boolean()});

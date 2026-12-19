@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+// v0.4.1 work plans: a goal with proposed work items that the owner selects and
+// starts. A planner agent can propose the items (P1). Selected items run one after
+// another unless the owner marks them independent; an item with dependencies starts
+// when they are accepted, and an item that ends unaccepted holds only its dependants.
+import { z } from '@hono/zod-openapi';
+import { EntityId } from './rooms.js';
+import { DecisionCard, StoredBriefing, WorkItemCreate, WorkOutcome, WorkState, WorkUsage } from './dispatch.js';
+
+const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
+
+export const WORK_PLAN_MAX_ITEMS = 40;
+/**
+ * done: every selected item has ended. completed: the owner accepted the plan once every selected item
+ * was completed (P2).
+ */
+export const WorkPlanState = z.enum(['draft', 'running', 'paused', 'done', 'completed', 'stopped']);
+/**
+ * How much a plan asks the owner (P10). milestones: an item's plan is approved without the owner, a
+ * reviewer's approval accepts the item, a repeated finding goes back to the maker, and the plan pauses at
+ * milestones; the owner still decides questions, blockers, limits and failures. every_step: every gate
+ * goes to the owner.
+ */
+export const WorkPlanAutonomy = z.enum(['milestones', 'every_step']);
+export const WORK_PLAN_LIMIT_DEFAULTS = {seconds: 24 * 3600} as const;
+export const WORK_PLAN_LIMIT_MAXIMUMS = {seconds: 14 * 24 * 3600, costUsd: 100000} as const;
+/**
+ * A plan's allowance across its items, planning and lead included (P5): execution time, and optionally a
+ * cost limit for metered agents. When it is used up the plan pauses and no further turn starts; Extend adds to it.
+ */
+export const WorkPlanLimits = z.strictObject({
+  seconds: z.number().int().min(60).max(WORK_PLAN_LIMIT_MAXIMUMS.seconds).default(WORK_PLAN_LIMIT_DEFAULTS.seconds),
+  costUsd: z.number().min(0).max(WORK_PLAN_LIMIT_MAXIMUMS.costUsd).nullable().default(null),
+});
+/** Changes a plan's allowance (P5): the plan continues if it waited for it. A null `costUsd` removes the cost limit. */
+export const WorkPlanExtend = z.strictObject({seconds: z.number().int().min(60).max(WORK_PLAN_LIMIT_MAXIMUMS.seconds).optional(), costUsd: z.number().min(0).max(WORK_PLAN_LIMIT_MAXIMUMS.costUsd).nullable().optional()})
+  .refine(v => Object.keys(v).length > 0, 'Extend at least one limit');
+export const WorkPlanCreate = z.strictObject({
+  title: z.string().trim().min(1).max(200),
+  /** The goal or plan the items come from, in the owner's words. */
+  goal: z.string().trim().max(20000).default(''),
+  items: z.array(WorkItemCreate).max(WORK_PLAN_MAX_ITEMS).default([]),
+  autonomy: WorkPlanAutonomy.default('milestones'),
+  limits: WorkPlanLimits.partial().default({}),
+  /**
+   * An agent of the room that owns the plan's result (P10): after each accepted item it integrates the work
+   * as `integration` says, turns findings into new items, settles items that run out of rounds, and asks
+   * the owner only what only the owner can decide.
+   */
+  lead: z.strictObject({participantId: EntityId, integration: z.string().trim().max(4000).default('')}).optional(),
+  /**
+   * An agent of the room that proposes the items from the goal (P1), and room messages or files
+   * holding a plan document the agents can read.
+   */
+  planner: z.strictObject({participantId: EntityId, messageIds: ids, attachmentIds: ids}).optional(),
+}).refine(v => !v.planner || v.goal.length > 0 || v.planner.messageIds.length > 0 || v.planner.attachmentIds.length > 0, 'A planner needs a goal or a plan document');
+/** Changes how much the plan asks the owner (P10). */
+export const WorkPlanUpdate = z.strictObject({autonomy: WorkPlanAutonomy.optional(),
+  /** The plan's lead, or null for none (P10). */
+  lead: z.strictObject({participantId: EntityId, integration: z.string().trim().max(4000).default('')}).nullable().optional(),
+}).refine(v => v.autonomy !== undefined || v.lead !== undefined, 'Change the plan');
+/** The owner's answer to the lead's question (P10): the plan continues and the lead goes on with it. */
+export const WorkPlanAnswer = z.strictObject({note: z.string().trim().min(1).max(6000), questionId: EntityId.optional()});
+/** Asks the planner to propose the items again, with the owner's note. */
+export const WorkPlanRevise = z.strictObject({note: z.string().trim().min(1).max(6000)});
+export const WorkPlanStart = z.strictObject({
+  itemIds: z.array(EntityId).min(1).max(WORK_PLAN_MAX_ITEMS).refine(v => new Set(v).size === v.length, 'Duplicate item'),
+});
+/** Changes an item that has not started. */
+export const WorkPlanItemUpdate = z.strictObject({
+  spec: WorkItemCreate.optional(), selected: z.boolean().optional(),
+  /** Items of the same plan that must be accepted before this one starts. */
+  dependsOn: z.array(EntityId).max(WORK_PLAN_MAX_ITEMS).refine(v => new Set(v).size === v.length, 'Duplicate dependency').optional(),
+  /** Runs beside the one-at-a-time order, as soon as its dependencies are accepted. */
+  independent: z.boolean().optional(),
+  /** What the owner can try once the item is accepted; the plan pauses there (P10). Null clears it. */
+  milestone: z.string().trim().max(1000).nullable().optional(),
+}).refine(v => v.spec !== undefined || v.selected !== undefined || v.dependsOn !== undefined || v.independent !== undefined || v.milestone !== undefined, 'Change the item or its selection');
+/** `accept` completes a plan whose selected items have all completed (P2). */
+export const WorkPlanControl = z.strictObject({action: z.enum(['pause', 'resume', 'stop', 'accept'])});
+/**
+ * A proposed item is not selected; a selected item waits for its turn; a blocked item waits for an
+ * item that ended without being accepted; a started item has its work item's state.
+ */
+export const WorkPlanItemStatus = z.enum(['proposed', 'selected', 'blocked', ...WorkState.options]);
+export const WorkPlanItemView = z.strictObject({
+  id: EntityId, position: z.number().int().min(1), spec: WorkItemCreate, selected: z.boolean(),
+  workItemId: EntityId.nullable(), status: WorkPlanItemStatus,
+  dependsOn: z.array(EntityId).default([]), independent: z.boolean().default(false),
+  /** Who added the item: the owner, the planner, or a maker's approved split. */
+  origin: z.enum(['owner', 'planner', 'split', 'lead']).default('owner'),
+  /** The owner changed a proposed item, so a revision keeps it. */
+  edited: z.boolean().default(false),
+  /** The item ended without being accepted, and the owner let its dependants go on without it. */
+  waived: z.boolean().default(false),
+  /** What the owner can try once the item is accepted; the plan pauses there (P10). */
+  milestone: z.string().nullable().default(null),
+  /** The items an approved split replaced this one with; it is met when all of them are. */
+  replacedBy: z.array(EntityId).default([]),
+  /** Why a blocked item cannot start. */
+  blockedBy: z.string().nullable().default(null),
+  /** The item's outcome; for an item replaced by a split, its parts' (P2). */
+  outcome: WorkOutcome.nullable().default(null),
+});
+export const WorkPlanView = z.strictObject({
+  id: EntityId, roomId: EntityId, title: z.string(), goal: z.string(), state: WorkPlanState,
+  /** Why the plan waits for the owner, when it is paused. */
+  pending: z.string().nullable(),
+  /**
+   * A briefing for the owner: the plan's own when it is paused, otherwise the briefing of
+   * its current item while that item waits for the owner.
+   */
+  briefing: StoredBriefing.nullable().default(null),
+  items: z.array(WorkPlanItemView),
+  /** The planner, and the work item that runs its planning turns (P1). */
+  plannerId: EntityId.nullable().default(null), planningItemId: EntityId.nullable().default(null),
+  /** What the plan needs from the owner, for the Inbox: null when nothing. */
+  waitingFor: z.enum(['paused', 'proposal', 'split', 'lead', 'blocked', 'acceptance']).nullable().default(null),
+  /** How the plan stands for the owner, as for a work item (P2). */
+  outcome: WorkOutcome.nullable().default(null),
+  autonomy: WorkPlanAutonomy.default('every_step'),
+  /** The plan's lead and how it integrates accepted work, and the lead's work items, newest first (P10). */
+  leadId: EntityId.nullable().default(null), integration: z.string().default(''),
+  leadItems: z.array(z.strictObject({id: EntityId, title: z.string(), state: WorkState})).default([]),
+  /** The lead's open question, to send with the answer. */
+  leadQuestionId: EntityId.nullable().default(null),
+  /** What the owner is asked to decide about the plan, as a decision card (P10). */
+  decision: DecisionCard.nullable().default(null),
+  /**
+   * How much the plan asked of the owner (P10): decisions asked, and how long it waited for the owner
+   * against how long the agents worked, in seconds.
+   */
+  measures: z.strictObject({decisions: z.number().int(), waitedSeconds: z.number(), workedSeconds: z.number()}).default({decisions: 0, waitedSeconds: 0, workedSeconds: 0}),
+  /** Turns, execution time and cost across the plan's work items, planning included. */
+  totals: WorkUsage.default({turns: 0, seconds: 0, costUsd: 0, estimatedUsd: 0, meteredUsd: 0, unpricedRuns: 0}),
+  /** The plan's allowance (P5). */
+  limits: WorkPlanLimits.default({seconds: WORK_PLAN_LIMIT_DEFAULTS.seconds, costUsd: null}),
+  createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
+}).openapi('WorkPlan');
+
+export type WorkPlan = z.infer<typeof WorkPlanView>;
+export type WorkPlanItem = z.infer<typeof WorkPlanItemView>;
+export type WorkPlanInput = z.infer<typeof WorkPlanCreate>;

@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// P10 decision cards: every question to the owner says what to decide, the options with what
+// each leads to, and a recommendation. Built from what the item or plan waits for, in the room's
+// briefing language where Synauta has text for it.
+import type { z } from '@hono/zod-openapi';
+import type { DecisionCard, WorkPending } from '@synauta/contracts';
+import { builtInLanguage } from './briefing.js';
+
+type Card = z.infer<typeof DecisionCard>;
+type Pending = z.infer<typeof WorkPending>;
+type Action = Card['options'][number]['action'];
+type Lang = 'en' | 'zh';
+
+export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean};
+export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
+  /** The lead's question, when the lead paused the plan (P10). */
+  ask?: {question: string; options: string[]; recommendation: string} | null;
+  /** The plan paused because its allowance is used up (P5). */
+  limit?: boolean};
+
+const T = {
+  en: {
+    stop: ['Stop', 'The work ends here; what was done is kept.'],
+    accept: (finish: string | null, finishing: boolean) => ['Accept as it is', finishing ? 'The item is accepted as it is; the finish is not run again.' : finish ? `The maker carries out the finish: ${finish}` : 'The item is accepted and the plan goes on.'],
+    sendBack: ['Send back with a note', 'Another round: the maker works on your note.'],
+    answer: ['Answer', 'The agent continues with your answer.'],
+    approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve the plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
+    ready: (t: string, unmet: number, reviews: boolean) => ({q: `Accept "${t}"?`, rec: reviews ? 'Read the reviews: accept if their findings need no more work, otherwise send it back with a note.' : unmet ? `${unmet} acceptance criteri${unmet === 1 ? 'on is' : 'a are'} not met or not checked: read ${unmet === 1 ? 'it' : 'them'} before accepting.` : 'Accept: the review found every acceptance criterion met.'}),
+    repeated_finding: (t: string) => ({q: `The reviewer raised the same finding twice on "${t}". How should it go on?`, answer: ['Answer with guidance', 'The maker continues with your guidance.'], rec: 'Tell the maker how to settle the finding, or accept the work if the finding does not matter.'}),
+    question: (t: string) => ({q: `The agent working on "${t}" asks you a question.`}),
+    blocked: (t: string) => ({q: `The agent working on "${t}" cannot continue.`, answer: ['Answer when it has what it needs', 'The agent tries again.'], rec: 'Provide what it needs, or stop the work if it is not worth it.'}),
+    limit: (t: string) => ({q: `"${t}" reached a limit.`, extend: ['Extend the limits', 'The work continues where it stopped.'], rec: 'Extend if the work is close to done; otherwise accept it as it is or stop it.'}),
+    turn_failed: (t: string) => ({q: `A turn of "${t}" could not run.`, answer: ['Run it again', 'The same step starts over.'], rec: 'Check that the agent is connected, then run it again.'}),
+    review_proposal: (t: string) => ({q: `The planner proposed the items of "${t}". Are they right?`, accept: ['Accept the proposal', 'Planning ends; select and start the items in the plan.'], back: ['Ask for a revision with a note', 'The planner proposes again.'], rec: 'Accept if the items reach the goal; select the ones to run.'}),
+    approve_split: (t: string) => ({q: `The maker proposes to split "${t}" into smaller items.`, accept: ['Split it', 'The parts replace this item in the plan.'], back: ['Keep it whole', 'The maker continues the item as it is.'], rec: 'Split it if the parts are each small enough to review on their own.'}),
+    approval_pending: () => ({q: 'An agent asks for your approval before an action.', rec: 'Approve or reject it in the Inbox.'}),
+    plan: {
+      milestone: (m: string) => ({q: `Milestone reached. Try this: ${m}`, resume: ['Continue the plan', 'The next items start.'], revise: ['Ask for changes', 'The planner revises the plan with your note.'], rec: 'Try it first; continue if it works as you expect.'}),
+      paused: {q: 'The plan is paused. Why, and what to decide, is in the briefing below.', resume: ['Resume the plan', 'The next selected items start when their turn comes.']},
+      limit: {q: 'The plan used up its allowance.', extend: ['Extend the allowance', 'The turns that waited start and the plan goes on.'], rec: 'Extend if the remaining work is worth it; otherwise stop the plan.'},
+      acceptance: {q: 'Every selected item is completed. Accept the plan?', accept: ['Accept the plan', 'The plan is completed.'], rec: 'Accept once you have tried the results.'},
+      stop: ['Stop the plan', 'No further items start.'],
+    },
+  },
+  zh: {
+    stop: ['停止', '工作到此结束，已完成的内容会保留。'],
+    accept: (finish: string | null, finishing: boolean) => ['按现状验收', finishing ? '按现状验收这一项，不再执行收尾。' : finish ? `制作者执行收尾：${finish}` : '验收这一项，计划继续。'],
+    sendBack: ['附说明退回', '再做一轮：制作者按你的说明修改。'],
+    answer: ['回答', '代理根据你的回答继续。'],
+    approve_plan: (t: string) => ({q: `批准制作者为"${t}"做的计划吗？`, accept: ['批准计划', '制作者按这个计划开始工作。'], back: ['附说明退回', '制作者修改计划。'], rec: '计划覆盖了任务说明和验收标准就批准。'}),
+    ready: (t: string, unmet: number, reviews: boolean) => ({q: `验收"${t}"吗？`, rec: reviews ? '先看评审意见：如果发现的问题不需要再处理就验收，否则附说明退回。' : unmet ? `有 ${unmet} 条验收标准未达到或未检查，验收前请先看一下。` : '可以验收：评审认为每条验收标准都已达到。'}),
+    repeated_finding: (t: string) => ({q: `评审在"${t}"上连续两轮提出了同一个问题，接下来怎么办？`, answer: ['给出指导', '制作者按你的指导继续。'], rec: '告诉制作者如何解决这个问题；如果这个问题不重要，也可以直接验收。'}),
+    question: (t: string) => ({q: `负责"${t}"的代理向你提了一个问题。`}),
+    blocked: (t: string) => ({q: `负责"${t}"的代理无法继续。`, answer: ['提供所需后回答', '代理再试一次。'], rec: '提供它需要的东西；如果不值得，就停止这项工作。'}),
+    limit: (t: string) => ({q: `"${t}"达到了限额。`, extend: ['提高限额', '工作从停下的地方继续。'], rec: '如果快做完了就提高限额；否则按现状验收或停止。'}),
+    turn_failed: (t: string) => ({q: `"${t}"的一个回合没能运行。`, answer: ['重新运行', '同一步骤重新开始。'], rec: '先确认代理已连接，再重新运行。'}),
+    review_proposal: (t: string) => ({q: `规划者为"${t}"提出了工作项，对吗？`, accept: ['接受提议', '规划结束；在计划里选择并开始工作项。'], back: ['附说明要求修改', '规划者重新提出。'], rec: '这些工作项能达成目标就接受，再选择要运行的项目。'}),
+    approve_split: (t: string) => ({q: `制作者提议把"${t}"拆成几个更小的项目。`, accept: ['拆分', '拆出的部分替换计划中的这一项。'], back: ['不拆分', '制作者按原样继续这一项。'], rec: '如果每个部分都小到可以单独评审，就拆分。'}),
+    approval_pending: () => ({q: '一个代理在执行操作前请求你的批准。', rec: '请在收件箱中批准或拒绝。'}),
+    plan: {
+      milestone: (m: string) => ({q: `到达里程碑。请试用：${m}`, resume: ['继续计划', '接下来的项目开始。'], revise: ['要求修改', '规划者按你的说明修改计划。'], rec: '先试用；符合预期就继续。'}),
+      paused: {q: '计划已暂停。原因和需要你决定的事见下面的简报。', resume: ['恢复计划', '轮到时，已选的项目会开始。']},
+      limit: {q: '计划用完了额度。', extend: ['提高额度', '等待中的回合开始，计划继续。'], rec: '剩下的工作值得做就提高额度；否则停止计划。'},
+      acceptance: {q: '所有已选项目都已完成。验收整个计划吗？', accept: ['验收计划', '计划完成。'], rec: '试用过结果后再验收。'},
+      stop: ['停止计划', '不再开始任何项目。'],
+    },
+  },
+} as const;
+
+/**
+ * P10: the default Synauta takes when the owner does not answer in time. Only decisions that can be undone
+ * have one: approving the maker's plan, running a failed turn again (once per item) and continuing after a
+ * milestone. Accepting work, extending limits, answering questions and approving actions always wait.
+ */
+export function itemDefault(pending: Pending | null, state: string, rerunTaken: boolean, nextStage: string | null): Action | null {
+  if (state !== 'waiting_for_you' || !pending) return null;
+  if (pending.kind === 'approve_plan') return 'accept';
+  // A finish or a lead turn may have delivered before it failed: running it again could deliver twice.
+  if (pending.kind === 'turn_failed' && !rerunTaken && ['plan', 'make', 'review', 'planning'].includes(String(nextStage))) return 'answer';
+  return null;
+}
+export const planDefault = (f: Pick<PlanFacts, 'state' | 'milestone' | 'ask'>): Action | null => f.state === 'paused' && f.milestone && !f.ask ? 'resume' : null;
+/** The card with when and how Synauta decides by default; the label is the matching option's. */
+export function withDefault(card: Card | null, action: Action | null, at: Date | null): Card | null {
+  if (!card || !action || !at) return card;
+  const option = card.options.find(o => o.action === action);
+  return option ? {...card, byDefault: {action, label: option.label, at: at.toISOString()}} : card;
+}
+
+const opt = (action: Action, [label, leadsTo]: readonly [string, string] | readonly string[]) => ({action, label: label!, leadsTo: leadsTo!});
+
+/** The decision card for a work item that waits for the owner; null when it does not. */
+export function itemCard(f: ItemFacts, language: string): Card | null {
+  if (!f.pending || !['waiting_for_you', 'ready_for_you'].includes(f.state)) return null;
+  const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang], stop = opt('stop', t.stop), accept = opt('accept', t.accept(f.finishInstruction, f.finishing));
+  switch (f.pending.kind) {
+    case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
+    case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec, byDefault: null}; }
+    case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'question': { const c = t.question(f.title); return {question: c.q, options: [opt('answer', t.answer), accept, stop], recommendation: null, byDefault: null}; }
+    case 'blocked': { const c = t.blocked(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'limit': { const c = t.limit(f.title); return {question: c.q, options: [opt('extend', c.extend), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'review_proposal': { const c = t.review_proposal(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
+    case 'approve_split': { const c = t.approve_split(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
+    case 'approval_pending': { const c = t.approval_pending(); return {question: c.q, options: [], recommendation: c.rec, byDefault: null}; }
+  }
+  return null;
+}
+
+/** The decision card for a plan that waits for the owner; null when it does not. */
+export function planCard(f: PlanFacts, language: string): Card | null {
+  const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang].plan, stop = opt('stop', t.stop);
+  if (f.state === 'paused' && f.ask) {
+    const leads = lang === 'zh' ? '计划继续，负责人按这个回答往下做。' : 'The plan continues and the lead goes on with this answer.';
+    return {question: f.ask.question, options: [...f.ask.options.slice(0, 3).map(o => opt('answer', [o, leads])), stop].slice(0, 4), recommendation: f.ask.recommendation, byDefault: null};
+  }
+  if (f.state === 'paused' && f.milestone) {
+    const c = t.milestone(f.milestone);
+    return {question: c.q, options: [opt('resume', c.resume), ...f.planner ? [opt('revise', c.revise)] : [], stop], recommendation: c.rec, byDefault: null};
+  }
+  if (f.state === 'paused' && f.limit) return {question: t.limit.q, options: [opt('extend', t.limit.extend), stop], recommendation: t.limit.rec, byDefault: null};
+  if (f.state === 'paused') return {question: t.paused.q, options: [opt('resume', t.paused.resume), stop], recommendation: null, byDefault: null};
+  if (f.waitingFor === 'acceptance') return {question: t.acceptance.q, options: [opt('accept', t.acceptance.accept)], recommendation: t.acceptance.rec, byDefault: null};
+  return null;
+}

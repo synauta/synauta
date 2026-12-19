@@ -17,6 +17,7 @@ import {
   type Feature,
   type WorkReportInput,
   type RunEvent,
+  type ActivityUpdateInput,
   publicWorkSummary,
 } from '@synauta/contracts';
 import type { z } from 'zod';
@@ -55,6 +56,20 @@ export type AdapterResult = {
   approval?: Completion['approval'];
   files: { filename: string; bytes: Uint8Array; uploadKey?:string }[];
 };
+/**
+ * With `long-turns` (P3, P6): what an executor exchanges with Synauta while a turn runs. The owner may extend
+ * the turn's deadline and add guidance; the executor reports the agent's steps.
+ */
+export type TurnChannel = {
+  /** Sends the agent's steps and plan to the room. Never rejects; a server that refuses them stops receiving them. */
+  activity(update: ActivityUpdateInput): Promise<void>;
+  /** The turn's deadline now, in epoch milliseconds. */
+  deadline(): number;
+  /** Guidance from the owner that the agent has not received yet, oldest first. */
+  guidance(): {id: string; text: string}[];
+  /** Records that the agent received this guidance; the room shows it as delivered. */
+  delivered(ids: string[]): Promise<void>;
+};
 /** One agent step the owner answers in Synauta, with the agent's own options. */
 export type StepQuestion = {requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
 export type StepAnswer = {status:'selected'|'expired'|'cancelled';optionId:string|null};
@@ -77,6 +92,8 @@ export interface Executor {
     askOwner?: (request:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,
     /** Sends a work turn's structured result; resolves to null when accepted, or the server's reason. */
     submitResult?: (result:TurnResultInput)=>Promise<string|null>,
+    /** Present only when the server negotiated `long-turns`. */
+    turn?: TurnChannel,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -226,13 +243,17 @@ export class RunnerClient {
     const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
     const concurrent={...modern,features:[...new Set([...modern.features,'concurrent-execution'])],capacity:{...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),connector:this.config.maximum??6,agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]}))}};
     // Negotiate only schema incompatibility. Never hide authentication or policy errors.
-    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('dispatch')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='dispatch')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('step-approvals')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='step-approvals')}]:[variant]).flatMap(variant=>{
+    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('criteria-status')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='criteria-status')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('work-planning')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='work-planning')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('owner-briefing')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='owner-briefing')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('room-rules')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='room-rules')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('dispatch')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='dispatch')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('step-approvals')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='step-approvals')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('plan-lead')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='plan-lead')}]:[variant]).flatMap(variant=>{
       if(!('features' in variant)||!Array.isArray(variant.features))return [variant];
       const withoutApproval={...variant,features:variant.features.filter(feature=>feature!=='action-approvals')};
       // A server older than this connector rejects features it does not know; retry without the newest ones.
       if(variant.features.includes('contitext-project'))return [variant,...[{...variant,features:variant.features.filter(feature=>feature!=='contitext-project')}].flatMap(older=>{const without={...older,features:older.features.filter(feature=>feature!=='action-approvals')};return [older,...(older.features.includes('action-approvals')?[without]:[]),...(older.features.includes('governance-decisions')?[{...without,features:without.features.filter(feature=>feature!=='governance-decisions')}]:[])];})];
       return [variant,...(variant.features.includes('action-approvals')?[withoutApproval]:[]),...(variant.features.includes('governance-decisions')?[{...withoutApproval,features:withoutApproval.features.filter(feature=>feature!=='governance-decisions')}]:[])];
-    });
+    // Newest feature (0.4.1): tried first, and dropped first against an older server.
+    }).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('long-turns')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='long-turns')}]:[variant])
+    // P4: an agent's browser tool is a capability field that older servers reject, so it goes only with browser-tools.
+    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='browser-tools')}]:[variant])
+    .map(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?variant:{...variant,instances:variant.instances.map(instance=>{const {browser:_browser,...capabilities}=instance.capabilities;void _browser;return {...instance,capabilities};})});
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}
       catch(error) {if(!(error instanceof ProtocolError) || error.status!==400 || i===variants.length-1)throw error;}
@@ -280,12 +301,18 @@ export class RunnerClient {
       await mkdir(this.config.stateDirectory,{recursive:true,mode:0o700});
       // Migrate the old single completion journal without replaying its execution.
       const legacy=join(this.config.stateDirectory,'completion.json');
-      let old:unknown=null;try{old=JSON.parse(await readFile(legacy,'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
-      if(old){const value=CompletePost.parse(old);try{await this.deliver(value);await this.persist(legacy,null);}catch{console.error('A saved completion is awaiting acknowledgement; its journal is retained.');}}
+      let old:unknown=null;try{old=JSON.parse(await readFile(legacy,'utf8'));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')console.error(`The saved completion journal cannot be read (${journalProblem(error)}); it is kept for inspection.`);}
+      const value=old?CompletePost.safeParse(old):null;
+      if(value&&!value.success)console.error('The saved completion journal is not valid; it is kept for inspection.');
+      if(value?.success){try{await this.deliver(value.data);await this.persist(legacy,null);}catch{console.error('A saved completion is awaiting acknowledgement; its journal is retained.');}}
       const files=(await readdir(this.config.stateDirectory)).filter(f=>/^run-[a-f0-9-]{36}\.json$/.test(f));
       for(const file of files){
         const path=join(this.config.stateDirectory,file);if(this.inFlight.has(path))continue;
-        const record=JSON.parse(await readFile(path,'utf8')) as {phase:string;requestId:string;work?:RemoteWork;completion?:Completion};
+        // A run that finishes after the listing removes its journal: nothing is left to recover.
+        // One unreadable journal is reported and kept; the others are still recovered.
+        let record:{phase:string;requestId:string;work?:RemoteWork;completion?:Completion};
+        try{record=JSON.parse(await readFile(path,'utf8')) as typeof record;}
+        catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')continue;console.error(`A saved run journal cannot be read (${journalProblem(error)}); it is kept for inspection.`);continue;}
         let completion:Completion;
         try {
         if(record.phase==='complete')completion=CompletePost.parse(record.completion);
@@ -340,9 +367,22 @@ export class RunnerClient {
     // The server holds the run until this time; each heartbeat extends it.
     let leaseUntil = Date.parse(work.lease.expiresAt);
     let interrupted = false;
+    const longTurns = work.features?.includes('long-turns') === true;
+    let deadline = Date.parse(work.deadlineAt);
+    const guidance = new Map<string, string>(), handed = new Set<string>();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (timeout) clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(work.deadlineReason ?? 'run_timeout'), Math.max(1, deadline - Date.now()));
+    };
     const apply = (response: unknown) => {
       const control = RunnerControl.parse(response);
       for (const lease of control.leases) if (lease.runId === work.lease.runId) leaseUntil = Date.parse(lease.expiresAt);
+      if (longTurns) {
+        // The owner extended the turn: the local timer follows the server's deadline.
+        for (const item of control.deadlines ?? []) if (item.runId === work.lease.runId && Date.parse(item.deadlineAt) !== deadline) { deadline = Date.parse(item.deadlineAt); if (timeout) arm(); }
+        for (const item of control.guidance ?? []) if (item.runId === work.lease.runId && !handed.has(item.id)) guidance.set(item.id, item.text);
+      }
       if (interrupted) { interrupted = false; console.error('Connection to Synauta restored; the reply continues.'); }
       if (control.cancellations.includes(work.lease.runId)) controller.abort('server_cancelled');
     };
@@ -374,10 +414,7 @@ export class RunnerClient {
           heartbeatBusy = false;
         });
     }, 15000);
-    const timeout = setTimeout(
-      () => controller.abort(work.deadlineReason ?? 'run_timeout'),
-      Math.max(1, Date.parse(work.deadlineAt) - Date.now()),
-    );
+    arm();
     let eventQueue=Promise.resolve(),eventsUnavailable=false;let reportCount=0;
     const event=(value:z.infer<typeof RunEvent>)=> {
       const next=eventQueue.then(async()=>{
@@ -388,6 +425,24 @@ export class RunnerClient {
       });
       eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next;
     };
+    // Optional events (P6): a refusal consumes no sequence and only stops that kind of event.
+    let activityUnavailable=false;
+    const optional=(value:z.infer<typeof RunEvent>)=>{
+      const next=eventQueue.then(async()=>{
+        if(eventsUnavailable||activityUnavailable||controller.signal.aborted)return;
+        try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:value},controller.signal)));sequence++;}
+        catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){activityUnavailable=true;return;}throw error;}
+      });
+      eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next.catch(()=>{});
+    };
+    const secret=()=>{try{return readSecret(this.config.credentialFile);}catch{return '';}};
+    const channel:TurnChannel|undefined=longTurns?{
+      activity:async update=>{const hide=(text:string)=>{const value=secret();return value?text.replaceAll(value,'[redacted]'):text;};
+        await optional({type:'activity',...update,steps:update.steps.map(step=>({...step,title:hide(step.title)})),...(update.plan?{plan:update.plan.map(entry=>({...entry,content:hide(entry.content)}))}:{})});},
+      deadline:()=>deadline,
+      guidance:()=>[...guidance].map(([id,text])=>({id,text})),
+      delivered:async ids=>{const fresh=ids.filter(id=>guidance.delete(id));for(const id of fresh)handed.add(id);for(let i=0;i<fresh.length;i+=16)await optional({type:'guidance_delivered',ids:fresh.slice(i,i+16)});},
+    }:undefined;
     let pendingDelta = '';
     let lastDelta = 0;
     // Batch deltas, but never hold a tail: an agent may pause mid-sentence to think or use tools.
@@ -448,6 +503,7 @@ export class RunnerClient {
           eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));
           await next;return outcome;
         },
+        channel,
       );
       finished=true;
       if(!result.text)throw new Error('Agent returned no public reply');
@@ -503,7 +559,7 @@ export class RunnerClient {
       });
     } finally {
       clearInterval(heartbeat);
-      clearTimeout(timeout);
+      if (timeout) clearTimeout(timeout);
       if (trailing) clearTimeout(trailing);
       this.active.delete(work.lease.runId);
     }
@@ -560,7 +616,8 @@ export class RunnerClient {
         await new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);this.lifecycle.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,5000);this.lifecycle.signal.addEventListener('abort',done,{once:true});});
         if(!this.stopping){
           try{await this.syncReadiness();}catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}}
-          try{await this.recover();}catch(error){this.stop();throw error;}
+          // Recovery is retried on the next pass; one failure must not end the connection and its running turns.
+          try{await this.recover();}catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}console.error(`Recovering saved runs failed: ${failureText(error)}. Retrying.`);}
         }
       }
     };
@@ -569,6 +626,11 @@ export class RunnerClient {
   }
 }
 
+/** Why a journal could not be read, without its content: a system error code, or invalid JSON. */
+function journalProblem(error: unknown) {
+  const code = (error as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(code) ? code : error instanceof SyntaxError ? 'invalid JSON' : 'unreadable';
+}
 /** One line naming an error and its causes, without message content. */
 export function failureText(error: unknown): string {
   const parts: string[] = [];

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
 export * from './rooms.js';
+import { BrowserTool } from './rooms.js';
 import { WorkReport } from './work.js';
 import { TurnResult } from './dispatch.js';
+import { ActivityUpdate } from './turns.js';
 
 export const API_VERSION = 'v1' as const;
-export const ROOMS_VERSION = '0.4.0' as const;
+export const ROOMS_VERSION = '0.4.1' as const;
 const id = z.uuid();
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const key = z.string().min(1).max(200);
@@ -13,7 +15,9 @@ export const RunStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'ca
 export const Capabilities = z.strictObject({
   imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), fileOutput: z.boolean().default(false),
   tools: z.boolean(), nativeSessions: z.boolean(), streaming: z.boolean(),
-  cancellation: z.boolean(), usage: z.boolean(), readOnlyEnforced: z.boolean()
+  cancellation: z.boolean(), usage: z.boolean(), readOnlyEnforced: z.boolean(),
+  /** Sent only with the `browser-tools` feature: older servers reject unknown capability fields. Null: none found. */
+  browser: BrowserTool.nullable().optional(),
 }).openapi('Capabilities');
 export const Participant = z.strictObject({
   kind: z.enum(['model', 'agent']), adapter: key, capabilities: Capabilities
@@ -40,6 +44,9 @@ export const RunEvent = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('error'), error: RedactedError}), ReplyRequest,
   // v0.4: the structured result that ends a work item turn.
   z.strictObject({type: z.literal('turn_result'), result: TurnResult}),
+  // v0.4.1, with `long-turns`: the agent's steps during the turn, and which owner guidance it received.
+  ActivityUpdate.extend({type: z.literal('activity')}),
+  z.strictObject({type: z.literal('guidance_delivered'), ids: z.array(id).min(1).max(16)}),
 ]);
 export const RunInput = z.strictObject({
   runId: id, roomId: id, participantId: id, idempotencyKey: key,

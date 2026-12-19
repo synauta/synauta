@@ -295,6 +295,90 @@
       "when": 1797040296412,
       "tag": "0041_lowly_storm",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797455655246,
+      "tag": "0042_room_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797462137600,
+      "tag": "0043_room_rules_template",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797463208817,
+      "tag": "0044_work_plans",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797466855147,
+      "tag": "0045_owner_briefing",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1797474226851,
+      "tag": "0046_plan_planning",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797542687592,
+      "tag": "0047_work_outcomes",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797572918057,
+      "tag": "0048_plan_milestones",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797648689965,
+      "tag": "0049_plan_lead",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797650861948,
+      "tag": "0050_turn_activity_guidance",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797651284597,
+      "tag": "0051_agent_browser_tool",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797677603894,
+      "tag": "0052_decide_after",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797691630747,
+      "tag": "0053_agent_billing_and_guards",
+      "breakpoints": true
     }
   ]
 }

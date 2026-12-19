@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
 import { DEFAULT_ROOM_LIMITS as defaults } from './defaults.js';
+import { ROOM_RULES_MAX_LENGTH, ROOM_TEMPLATE_IDS } from './room-templates.js';
+import { BRIEFING_LANGUAGE_PATTERN, DEFAULT_BRIEFING_LANGUAGE } from './briefing-language.js';
 
 export const EntityId = z.uuid();
 export const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).refine(value => value !== 'all', 'Reserved handle');
@@ -9,9 +11,28 @@ export const ExecutionTarget = z.union([z.literal('server'), z.string().regex(/^
 const HistoricModelFields = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.enum(['model', 'agent']).default('model'), adapter: z.enum(['openai-compatible', 'claude-agent', 'codex', 'external-agent']).default('openai-compatible'), executionTarget: ExecutionTarget.default('server'), providerRef: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), model: z.string().min(1).max(200), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.number().finite().min(0.000001).max(100).nullable().default(null)});
 // Only externally operated agents can be registered. Historical rows remain readable.
 export const ModelCreate = z.strictObject({name: z.string().trim().min(1).max(100), kind: z.literal('agent').default('agent'), adapter: z.literal('external-agent').default('external-agent'), executionTarget: z.string().regex(/^runner:[0-9a-f-]{36}$/), providerRef: z.literal('external').default('external'), model: z.literal('external').default('external'), imageInput: z.boolean().default(false), fileInput: z.boolean().default(false), estimatedRunCostUsd: z.null().default(null)});
-export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional(), name: z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u).optional(), enabled: z.boolean().optional()});
+/**
+ * How an agent is paid for (P5): a subscription, a metered API, the owner's own hardware, or unknown.
+ * Only metered agents count against cost limits; the others are limited by time and turns.
+ */
+export const Billing = z.enum(['subscription', 'metered', 'own_hardware', 'unknown']);
+export const ModelPatch = z.strictObject({imageInput: z.boolean().optional(), fileInput: z.boolean().optional(), name: z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u).optional(), enabled: z.boolean().optional(),
+  /** How the agent is paid for, and for a metered agent its estimated price per hour of work (P5). Set by the owner. */
+  billing: Billing.optional(), estimatedHourlyUsd: z.number().finite().min(0).max(10000).nullable().optional()});
 /** `retired`: the integration this was made with is no longer supported (for example the server-run models before 0.0.5). It cannot be enabled, added or used; its past messages keep their author. */
-export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('Model');
+/**
+ * A browser tool configured in the agent's own harness (P4), as the connector found it in the agent's settings.
+ * Synauta runs no browser: this only describes what the agent can use on its own computer.
+ * visible: the window shows (not headless); persistentProfile: sign-ins are kept between runs. Null when unknown.
+ */
+export const BrowserTool = z.strictObject({
+  tool: z.enum(['playwright', 'chrome-devtools', 'browsermcp', 'puppeteer']),
+  visible: z.boolean().nullable(), persistentProfile: z.boolean().nullable(),
+}).openapi('BrowserTool');
+export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false),
+  /** The agent's browser tool as its connector last reported it (P4); null when none was found or not reported. */
+  browser: BrowserTool.nullable().default(null),
+  billing: Billing.default('unknown'), estimatedHourlyUsd: z.number().nonnegative().nullable().default(null)}).openapi('Model');
 export const RoomLimits = z.strictObject({
   maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
   maxRunSeconds: z.number().int().min(1).max(86400).default(defaults.maxRunSeconds),
@@ -20,14 +41,29 @@ export const RoomLimits = z.strictObject({
   maxFollowups: z.number().int().min(0).max(20).default(defaults.maxFollowups),
   maxInvocations: z.number().int().min(1).max(100).default(defaults.maxInvocations),
   maxChainSeconds: z.number().int().min(1).max(86400).default(defaults.maxChainSeconds),
-  maxChainCostUsd: z.number().finite().min(0.000001).max(100).default(defaults.maxChainCostUsd)
+  /** Agent follow-ups may be invited only this long after the chain started, besides their count (P5). */
+  maxChainMinutes: z.number().int().min(1).max(1440).default(defaults.maxChainMinutes),
+  /** A cost limit for metered agents only; null means none (P5). Other agents are limited by time and turns. */
+  maxChainCostUsd: z.number().finite().min(0.000001).max(100).nullable().default(defaults.maxChainCostUsd)
 });
 export const RoomMode = z.enum(['human_only', 'collaborative']);
-export const RoomCreate = z.strictObject({contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only')});
+/**
+ * P10: how long a decision that can be undone waits for the owner before Synauta takes its default,
+ * in minutes; while one waits, other work of a plan goes on. Null: every decision waits for the owner.
+ */
+export const DECIDE_AFTER_DEFAULT = 240;
+export const DecideAfter = z.number().int().min(15).max(10080).nullable();
+/** The owner's rules for every turn in the room, as Markdown text. Empty means no rules. */
+export const RoomRules = z.string().trim().max(ROOM_RULES_MAX_LENGTH);
+/** The template the rules started from; the text may have been edited since. Null when unknown or written from scratch. */
+export const RoomRulesTemplate = z.enum(ROOM_TEMPLATE_IDS);
+/** The language of briefings for the owner (P6), as a BCP 47 tag. Code, commits, docs and agent handoffs keep the project's language. */
+export const BriefingLanguage = z.string().trim().regex(BRIEFING_LANGUAGE_PATTERN, 'Use a language tag such as en or zh-CN');
+export const RoomCreate = z.strictObject({decideAfterMinutes: DecideAfter.optional(), contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only'), rules: RoomRules.default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: BriefingLanguage.default(DEFAULT_BRIEFING_LANGUAGE)});
 /** A Contitext project reference: NAME for your own project, OWNER/NAME for a shared one. */
 export const ContitextProjectRef = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/);
-export const RoomPatch = z.strictObject({contitextProject: ContitextProjectRef.nullable().optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
-export const RoomView = z.strictObject({id: EntityId, title: z.string(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
+export const RoomPatch = z.strictObject({decideAfterMinutes: DecideAfter.optional(), contitextProject: ContitextProjectRef.nullable().optional(), rules: RoomRules.optional(), rulesTemplate: RoomRulesTemplate.nullable().optional(), briefingLanguage: BriefingLanguage.optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
+export const RoomView = z.strictObject({id: EntityId, title: z.string(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), rules: z.string().default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: z.string().default(DEFAULT_BRIEFING_LANGUAGE), decideAfterMinutes: DecideAfter.default(DECIDE_AFTER_DEFAULT), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
 export const ParticipantAdd = z.strictObject({modelId: EntityId, handle: Handle, displayName: z.string().trim().min(1).max(100), position: z.number().int().min(0).max(1000).default(0)});
 export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('RoomParticipant');
 export const ParticipantPatch = z.strictObject({displayName: z.string().trim().min(1).max(100).optional(), position: z.number().int().min(0).max(1000).optional(), enabled: z.boolean().optional()});
@@ -51,6 +87,7 @@ export const RunView = z.strictObject({
   executionSeconds: z.number().nonnegative().optional(), waitingSeconds: z.number().nonnegative().optional(),
   cancelRequested: z.boolean().default(false), reservedCostUsd: z.number().nonnegative().nullable().default(null)
 }).openapi('Run');
+/** spentUsd and reservedUsd count metered agents only, as the room's cost limit does (P5); unknownCost: some run reported no cost. */
 export const ChainView = z.strictObject({id: EntityId, roomId: EntityId, status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(), followups: z.number().int(), invocations: z.number().int(), spentUsd: z.number().nonnegative(), reservedUsd: z.number().nonnegative(), unknownCost: z.boolean(), limits: RoomLimits, startedAt: z.iso.datetime()}).openapi('Chain');
 export const MessageAccepted = z.strictObject({message: MessageView, runs: z.array(RunView), replayed: z.boolean()}).openapi('MessageAccepted');
 export const HistoryView = z.strictObject({messages: z.array(MessageView), nextAfterSeq: z.number().int().nonnegative(), hasMore: z.boolean()}).openapi('History');

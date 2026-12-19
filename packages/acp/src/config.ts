@@ -11,6 +11,8 @@ export const agentConfigSchema = z.strictObject({
   cwd: z.string().min(1).max(4096),
   verifiedParallelRuns:z.number().int().min(1).max(5).optional(),
   verifiedAgent:z.strictObject({name:z.string().min(1).max(200),version:z.string().min(1).max(200)}).optional(),
+  /** Folders, besides the working folder, the agent may share files from with attach_file (P4). Chosen by the local operator. */
+  attachDirectories:z.array(z.string().min(1).max(4096)).max(16).optional(),
   repositoryBindings:z.array(z.strictObject({id:z.uuid(),name:z.string().trim().min(1).max(100),cwd:z.string().min(1).max(4096)})).max(32).optional(),
   harness: z.strictObject({kind: z.enum(['codex', 'claude']), executable: z.string().min(1).max(4096)}).optional(),
 });
@@ -34,6 +36,7 @@ export function loadAcpConfig(file: string): AcpConfig {
     for (const item of config.agents) {
       if ([item.command, item.cwd, ...item.args].some(value => value.includes('\0')) || !isAbsolute(item.cwd) ||
           (item.repositoryBindings ?? []).some(binding => !isAbsolute(binding.cwd) || binding.cwd.includes('\0')) ||
+          (item.attachDirectories ?? []).some(dir => !isAbsolute(dir) || dir.includes('\0')) ||
           item.harness && (!isAbsolute(item.harness.executable) || item.harness.executable.includes('\0'))) throw new Error();
       // Only the local operator chooses executable, arguments and working directory.
       // Room messages and server responses cannot change these or inject environment.

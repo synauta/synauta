@@ -1,25 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 // v0.4 Dispatch: work items carried between agents by a built-in playbook.
 import { z } from '@hono/zod-openapi';
-import { EntityId } from './rooms.js';
+import { EntityId, Handle } from './rooms.js';
+import { RunningTurnView } from './turns.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
 
 export const Playbook = z.enum(['make_and_review', 'review']);
-export const WorkStage = z.enum(['plan', 'make', 'review', 'finish']);
-export const WorkRole = z.enum(['maker', 'reviewer']);
+/** Playbooks of stored work items: the owner's two, and `plan`, which runs a work plan's planner (P1). */
+export const WorkPlaybook = z.enum(['make_and_review', 'review', 'plan', 'lead']);
+export const WorkStage = z.enum(['plan', 'make', 'review', 'finish', 'planning', 'lead']);
+export const WorkRole = z.enum(['maker', 'reviewer', 'planner', 'lead']);
 export const WorkState = z.enum(['queued', 'working', 'waiting_for_agent', 'waiting_for_you', 'ready_for_you', 'finishing', 'accepted', 'stopped', 'failed']);
 export const ACTIVE_WORK_STATES = ['queued', 'working', 'waiting_for_agent', 'finishing'] as const;
 
 /** Defaults and maximums from the specification (F7). */
-export const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600} as const;
-export const WORK_LIMIT_MAXIMUMS = {rounds: 12, turns: 40, seconds: 24 * 3600} as const;
+export const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600, turnSeconds: 2 * 3600} as const;
+export const WORK_LIMIT_MAXIMUMS = {rounds: 12, turns: 40, seconds: 24 * 3600, turnSeconds: 24 * 3600} as const;
 export const WorkLimits = z.strictObject({
   rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).default(WORK_LIMIT_DEFAULTS.rounds),
   turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).default(WORK_LIMIT_DEFAULTS.turns),
   seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).default(WORK_LIMIT_DEFAULTS.seconds),
-  /** Known cost allowance in USD; null uses the room's chain cost limit. */
+  /** The longest one turn may run (P3), within the execution time left. The owner can extend a running turn. */
+  turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).default(WORK_LIMIT_DEFAULTS.turnSeconds),
+  /** Cost allowance in USD for metered agents (P5); null uses the room's cost limit, if it has one. */
   costUsd: z.number().min(0).max(10000).nullable().default(null),
 });
 
@@ -44,7 +49,38 @@ export const OutputReference = z.discriminatedUnion('kind', [
   z.strictObject({kind: z.literal('commit'), repository: z.string().trim().min(1).max(300), branch: z.string().trim().max(300).optional(), commit: z.string().trim().regex(/^[0-9a-f]{7,64}$/i)}),
   z.strictObject({kind: z.literal('pull_request'), url: z.url().max(2000), label: z.string().trim().max(200).optional()}),
   z.strictObject({kind: z.literal('attachment'), attachmentId: EntityId}),
+  /** A document or file the agent produced where the owner can reach it, by path or name (P2). */
+  z.strictObject({kind: z.literal('file'), path: z.string().trim().min(1).max(1000), label: z.string().trim().max(200).optional()}),
+  /** A branch of a repository, when there is no single commit to point to (P2). */
+  z.strictObject({kind: z.literal('branch'), repository: z.string().trim().min(1).max(300), branch: z.string().trim().min(1).max(300)}),
 ]);
+/** Output kinds that only connectors with the `criteria-status` feature know (P2). */
+export const OUTCOME_OUTPUT_KINDS = ['file', 'branch'] as const;
+/** How a reviewer judged one acceptance criterion (P2). */
+export const CriterionStatus = z.enum(['met', 'not_met', 'not_checked']);
+export const CriterionCheck = z.strictObject({
+  /** The criterion's number in the item's list, starting at 1. */
+  criterion: z.number().int().min(1).max(20),
+  status: CriterionStatus,
+  /** A short reason: what was checked and what was found, or why it was not checked. */
+  reason: text(1000),
+});
+/**
+ * Why a verdict's criteria do not fit the item, or null: every criterion once, each with a reason,
+ * and no approval with a criterion not met. Shared by the connector and the server.
+ */
+export function criteriaProblem(criteria: z.infer<typeof CriterionCheck>[], count: number, verdict: 'approve' | 'changes_requested'): string | null {
+  const seen = new Set<number>();
+  for (const c of criteria) {
+    if (c.criterion > count) return `criterion ${c.criterion} does not exist: the item has ${count} acceptance criteri${count === 1 ? 'on' : 'a'}`;
+    if (seen.has(c.criterion)) return `criterion ${c.criterion} is listed twice`;
+    seen.add(c.criterion);
+  }
+  const missing = Array.from({length: count}, (_, i) => i + 1).filter(n => !seen.has(n));
+  if (missing.length) return `give a status and reason for criteri${missing.length === 1 ? 'on' : 'a'} ${missing.join(', ')}`;
+  if (verdict === 'approve' && criteria.some(c => c.status === 'not_met')) return 'an approval cannot have a criterion that is not met: request changes instead';
+  return null;
+}
 export const Finding = z.strictObject({
   severity: z.enum(['high', 'medium', 'low']),
   location: z.string().trim().max(500).default(''),
@@ -52,14 +88,168 @@ export const Finding = z.strictObject({
   /** Marked by the reviewer when the same finding was raised in the previous round. */
   repeated: z.boolean().default(false),
 });
+/**
+ * A briefing for the owner (P6), in the room's briefing language and in terms of the brief,
+ * not files and code. Technical detail stays in the rest of the result.
+ */
+export const Briefing = z.strictObject({
+  /** What was done and what it means for the owner. */
+  done: text(2000),
+  /** Problems, risks and what was not checked. */
+  problems: text(2000),
+  /** What the owner needs to do now, with the choices available. */
+  decision: text(2000),
+  /** What happens after that decision. */
+  next: text(2000),
+});
+const briefing = Briefing.optional();
+/** At most this many items in one split. */
+export const SPLIT_MAX_ITEMS = 10;
+/**
+ * An item proposed by a planner, or by a maker splitting its item (P1). Roles are room handles.
+ * A maker and one reviewer make a "make and review" item; no maker and one or two reviewers a "review" item.
+ */
+export const ProposedItem = z.strictObject({
+  /** A short name for the item within the proposal, used by `dependsOn`. */
+  key: z.string().trim().regex(/^[A-Za-z0-9_-]{1,40}$/),
+  title: text(200),
+  brief: text(8000),
+  acceptance: z.array(text(1000)).max(20).default([]),
+  maker: z.preprocess(v => typeof v === 'string' ? v.replace(/^@/, '') : v, Handle.nullable()).default(null),
+  reviewers: z.array(z.preprocess(v => typeof v === 'string' ? v.replace(/^@/, '') : v, Handle)).min(1).max(2),
+  /** Whether the maker should propose a plan for the owner to approve before the work. */
+  planFirst: z.boolean().default(false),
+  finishInstruction: z.string().trim().max(2000).nullable().default(null),
+  /** A milestone: what the owner can try once this item is accepted; the plan pauses there for the owner (P10). */
+  milestone: z.string().trim().max(1000).nullable().optional(),
+  /** Keys of other proposed items, or ids of the plan's existing items, that must be accepted first. */
+  dependsOn: z.array(z.string().trim().min(1).max(64)).max(40).default([]),
+  /** Whether the item may run beside others instead of waiting its turn in order. */
+  independent: z.boolean().default(false),
+});
+/** How many new items a lead can add in one turn (P10). */
+export const LEAD_MAX_ITEMS = 10;
 export const TurnResult = z.discriminatedUnion('type', [
-  z.strictObject({type: z.literal('plan'), plan: text(20000)}),
-  z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([])}),
-  z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([])})
+  z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
+  z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]), briefing}),
+  z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]),
+    /** A status and reason for every acceptance criterion, from connectors with `criteria-status` (P2). */
+    criteria: z.array(CriterionCheck).max(20).optional(), briefing})
     .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
-  z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000)}),
-  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([])}),
+  z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000), briefing}),
+  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing}),
+  /** A planner's proposed items for a work plan, in order, with a briefing for the owner (P1). */
+  z.strictObject({type: z.literal('proposal'), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing}),
+  /** A maker's proposal to replace its plan item with smaller items, for the owner to approve (P1). */
+  z.strictObject({type: z.literal('split'), reason: text(4000), items: z.array(ProposedItem).min(2).max(SPLIT_MAX_ITEMS), briefing}),
+  /**
+   * A plan lead's turn (P10): what it integrated and found, new items for the plan, guidance that settles
+   * an item out of rounds, and a question only the owner can answer.
+   */
+  z.strictObject({type: z.literal('lead'), summary: text(8000), outputs: z.array(OutputReference).max(8).default([]),
+    /** New work, for example from review findings: added to the plan and selected. */
+    items: z.array(ProposedItem).max(LEAD_MAX_ITEMS).default([]),
+    /** For an item out of rounds: how the maker should settle the finding; the item gets two more rounds. */
+    guidance: z.string().trim().max(4000).nullable().default(null),
+    /** A decision only the owner can make: the plan pauses with it. */
+    ask: z.strictObject({question: text(2000), options: z.array(text(300)).min(2).max(3), recommendation: text(1000)}).nullable().default(null),
+    briefing}),
 ]);
+/**
+ * Result types that only connectors with the `work-planning` feature know. They always need a briefing:
+ * the schema leaves it optional only so earlier results can reach agents without it.
+ */
+export const PLANNING_RESULTS = ['proposal', 'split'] as const;
+/** Result types that only connectors with the `plan-lead` feature know (P10). */
+export const LEAD_RESULTS = ['lead'] as const;
+
+/** A room participant as a planner sees it: who can take a role in proposed items. */
+export const PlanningParticipant = z.strictObject({handle: z.string().max(40), name: z.string().max(100), agent: z.boolean(), canWork: z.boolean()});
+/**
+ * Why a proposal or split cannot be applied, or null. Shared by the connector, which tells the
+ * agent within its turn, and the server, which checks again before applying it.
+ */
+export function proposalProblem(items: z.infer<typeof ProposedItem>[], context: {participants: z.infer<typeof PlanningParticipant>[]; existing?: string[]; room?: number}): string | null {
+  const keys = new Set<string>(), existing = new Set(context.existing ?? []);
+  if (context.room !== undefined && items.length > context.room) return `too many items: the plan has room for ${context.room} more`;
+  for (const item of items) {
+    if (keys.has(item.key) || existing.has(item.key)) return `duplicate key "${item.key}"`;
+    keys.add(item.key);
+  }
+  const role = (handle: string) => {
+    const p = context.participants.find(x => x.handle === handle);
+    return !p ? `unknown participant @${handle}` : !p.canWork ? `@${handle} cannot take work roles in this room` : null;
+  };
+  for (const item of items) {
+    const at = `item "${item.key}"`;
+    if (new Set(item.reviewers).size !== item.reviewers.length) return `${at}: duplicate reviewer`;
+    if (item.maker) {
+      if (item.reviewers.length !== 1) return `${at}: an item with a maker needs exactly one reviewer`;
+      if (item.reviewers.includes(item.maker)) return `${at}: the maker cannot also review`;
+    } else if (item.planFirst || item.finishInstruction) return `${at}: an item without a maker is a review and takes no plan gate or finish instruction`;
+    for (const handle of [...item.maker ? [item.maker] : [], ...item.reviewers]) { const problem = role(handle); if (problem) return `${at}: ${problem}`; }
+    for (const dep of item.dependsOn) {
+      if (dep === item.key) return `${at}: depends on itself`;
+      if (!keys.has(dep) && !existing.has(dep)) return `${at}: depends on unknown item "${dep}"`;
+    }
+  }
+  const cycle = dependencyCycle(items.map(i => ({id: i.key, dependsOn: i.dependsOn})));
+  return cycle ? `circular dependency: ${cycle.join(' -> ')}` : null;
+}
+/** A dependency cycle among items, as the ids along it, or null. Unknown ids are ignored. */
+export function dependencyCycle(items: {id: string; dependsOn: string[]}[]): string[] | null {
+  const deps = new Map(items.map(i => [i.id, i.dependsOn])), state = new Map<string, 'open' | 'done'>(), path: string[] = [];
+  const visit = (id: string): string[] | null => {
+    if (state.get(id) === 'done' || !deps.has(id)) return null;
+    if (state.get(id) === 'open') return [...path.slice(path.indexOf(id)), id];
+    state.set(id, 'open'); path.push(id);
+    for (const dep of deps.get(id)!) { const found = visit(dep); if (found) return found; }
+    path.pop(); state.set(id, 'done');
+    return null;
+  };
+  for (const i of items) { const found = visit(i.id); if (found) return found; }
+  return null;
+}
+/**
+ * Whether a result needs a briefing: every result that can stop the item for the owner.
+ * A maker's `ready_for_review` in the make stage goes to the reviewer and does not.
+ * Every verdict does: an approval goes to the owner, and a repeated finding or a used-up
+ * round limit can also stop the item after a request for changes.
+ */
+export function briefingRequired(stage: z.infer<typeof WorkStage>, type: z.infer<typeof TurnResult>['type']): boolean {
+  return type !== 'ready_for_review' || stage === 'finish';
+}
+/** A turn result without its briefing: what agents receive as earlier results. */
+export function withoutBriefing<T extends {briefing?: unknown}>(result: T): Omit<T, 'briefing'> {
+  const {briefing: _briefing, ...rest} = result; void _briefing;
+  return rest;
+}
+/**
+ * A result as an agent whose connector lacks `criteria-status` can read it (P2): an older connector's strict
+ * schema knows neither criteria nor the newer output kinds.
+ */
+export function withoutOutcomes(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
+  if (result.type !== 'verdict' && result.type !== 'ready_for_review') return result;
+  const outputs = result.outputs.filter(o => !(OUTCOME_OUTPUT_KINDS as readonly string[]).includes(o.kind));
+  if (result.type === 'ready_for_review') return {...result, outputs};
+  const {criteria: _criteria, ...rest} = result; void _criteria;
+  return {...rest, outputs};
+}
+/** A briefing as stored and shown: who wrote it, and in which language. */
+export const StoredBriefing = Briefing.extend({
+  // Stored parts may combine several reviewers' briefings, so they can be longer than one agent's.
+  done: z.string().max(12000), problems: z.string().max(12000), decision: z.string().max(12000), next: z.string().max(12000),
+  /** `agent`: written by the maker or reviewer. `system`: built by Synauta from what is known. */
+  source: z.enum(['agent', 'system']),
+  participantId: EntityId.nullable().default(null),
+  /** The room's briefing language when the briefing was made. */
+  language: z.string().max(40),
+  /** True when Synauta has no built-in text for that language and wrote this system briefing in English. */
+  fallback: z.boolean().default(false),
+  /** Why the system made it, for example `limit`, `turn_failed` or `legacy_connector`. Null for agent briefings. */
+  reason: z.string().max(60).nullable().default(null),
+  createdAt: z.iso.datetime(),
+});
 /** Which results a turn may return at each stage. */
 /** What a connector that negotiated `dispatch` receives with a work item turn, in full. */
 export const WorkTurnContext = z.strictObject({
@@ -70,6 +260,28 @@ export const WorkTurnContext = z.strictObject({
   notes: z.array(z.string().max(4000)).max(20),
   previous: z.array(z.strictObject({stage: WorkStage, role: WorkRole, round: z.number().int(), result: z.lazy(() => TurnResult)})).max(24),
   carry: z.string().max(8000),
+  /** The room's briefing language, for connectors that negotiated `owner-briefing`. */
+  briefingLanguage: z.strictObject({tag: z.string().max(40), name: z.string().max(100)}).optional(),
+  /**
+   * For connectors that negotiated `work-planning`: who can take roles, for a planner's proposal or a
+   * maker's split, and for a planner the plan's goal and its items so far (P1).
+   */
+  planning: z.strictObject({
+    goal: z.string().max(20000).default(''),
+    participants: z.array(PlanningParticipant).max(64),
+    /**
+     * The plan's items. Kept items stay; a revision proposes the others again, and a new item with the same
+     * key replaces one. Their ids can be used in `dependsOn`; an item a kept or new item depends on stays.
+     */
+    items: z.array(z.strictObject({id: z.string().max(64), key: z.string().max(40).optional(), title: z.string().max(200), status: z.string().max(40), kept: z.boolean(), dependsOn: z.array(z.string().max(64)).max(40)})).max(40).default([]),
+    /** How many more items the plan can take. */
+    room: z.number().int().min(0).max(40),
+  }).optional(),
+  /**
+   * For a plan lead, through connectors that negotiated `plan-lead` (P10): how the plan integrates accepted
+   * work, and why the lead is called: an item was accepted, or an item ran out of rounds.
+   */
+  lead: z.strictObject({integration: z.string().max(4000), reason: z.enum(['accepted', 'out_of_rounds', 'owner_answered']), itemTitle: z.string().max(200)}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;
@@ -78,11 +290,25 @@ export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof Tur
   make: ['ready_for_review', 'blocked', 'question'],
   review: ['verdict', 'blocked', 'question'],
   finish: ['ready_for_review', 'blocked', 'question'],
+  planning: ['proposal', 'blocked', 'question'],
+  lead: ['lead', 'blocked', 'question'],
 };
 
 /** What the owner is asked to decide while the item waits for them. */
+/**
+ * A decision for the owner (P10): what to decide, the options with what each leads to, and a
+ * recommendation. Item options name a work decision; plan options name a plan action.
+ */
+export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend']);
+export const DecisionCard = z.strictObject({
+  question: z.string(),
+  options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(4),
+  recommendation: z.string().nullable(),
+  /** P10: what Synauta does when the owner has not answered by `at`; null when the decision waits for the owner. */
+  byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
+}).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead']),
   detail: z.string().max(4000).default(''),
 });
 export const WorkTurnView = z.strictObject({
@@ -90,13 +316,48 @@ export const WorkTurnView = z.strictObject({
   state: z.enum(['open', 'done', 'failed', 'cancelled']), result: TurnResult.nullable(), reason: z.string().nullable(),
   createdAt: z.iso.datetime(), finishedAt: z.iso.datetime().nullable(),
 });
+/**
+ * How a work item stands for the owner (P2). Null while the work goes on normally.
+ * - completed: accepted by the owner, with every acceptance criterion met;
+ * - blocked: an agent reported a blocker, or the item waits for plan work that ended without being accepted;
+ * - needs_you: it waits for the owner's decision;
+ * - ended_unmet: stopped, failed or at a limit with criteria unmet.
+ */
+export const WorkOutcome = z.enum(['completed', 'blocked', 'needs_you', 'ended_unmet']);
+/** Where an acceptance criterion stands: from the last verdict, or from the owner's acceptance. */
+export const CriterionView = z.strictObject({
+  criterion: z.string(), status: CriterionStatus, reason: z.string(),
+  /** reviewer: the last verdict; owner: the owner accepted the work with it unmet or unchecked; synauta: no verdict reported it. */
+  by: z.enum(['reviewer', 'owner', 'synauta']),
+});
+/**
+ * Turns, execution and cost of work (P5). costUsd: the cost agents reported, and for metered agents that
+ * report none an estimate; estimatedUsd is the estimated part. meteredUsd: what metered agents cost, which
+ * is what cost limits count. unpricedRuns: runs whose cost is not known (not reported, not metered).
+ */
+export const WorkUsage = z.strictObject({turns: z.number().int(), seconds: z.number(), costUsd: z.number(),
+  estimatedUsd: z.number().default(0), meteredUsd: z.number().default(0), unpricedRuns: z.number().int().default(0)});
 export const WorkItemView = z.strictObject({
   id: EntityId, roomId: EntityId, title: z.string(), brief: z.string(), acceptance: z.array(z.string()),
-  playbook: Playbook, playbookVersion: z.number().int(), makerId: EntityId.nullable(), reviewerIds: z.array(EntityId),
+  playbook: WorkPlaybook, playbookVersion: z.number().int(), makerId: EntityId.nullable(), reviewerIds: z.array(EntityId),
   planFirst: z.boolean(), finishInstruction: z.string().nullable(), limits: WorkLimits,
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
-  used: z.strictObject({turns: z.number().int(), seconds: z.number(), costUsd: z.number()}),
+  used: WorkUsage,
   currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
+  /** What the owner is asked to decide, as a decision card (P10); null when nothing. */
+  decision: DecisionCard.nullable().default(null),
+  /** The latest briefing for the owner, shown above the technical detail. */
+  briefing: StoredBriefing.nullable().default(null),
+  /** The work plan the item belongs to, or plans for. */
+  planId: EntityId.nullable().default(null),
+  /** How the item stands for the owner (P2). */
+  outcome: WorkOutcome.nullable().default(null),
+  /** Each acceptance criterion's status, in order (P2). */
+  criteria: z.array(CriterionView).default([]),
+  /** What the work produced: the outputs of the latest results, newest first (P2). */
+  outputs: z.array(OutputReference).default([]),
+  /** The turn running now, with its deadline (P3); null when none runs. */
+  turn: RunningTurnView.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');
 export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});
@@ -106,7 +367,7 @@ export const WorkDecision = z.strictObject({
   note: z.string().trim().max(6000).default(''),
 }).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note');
 export const WorkNote = z.strictObject({note: text(6000)});
-export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), costUsd: z.number().min(0).max(10000).optional()})
+export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional()})
   .refine(v => Object.keys(v).length > 0, 'Extend at least one limit');
 export const WorkReassign = z.strictObject({role: WorkRole, participantId: EntityId, previousId: EntityId.optional()});
 export const WorkControl = z.strictObject({paused: z.boolean()});

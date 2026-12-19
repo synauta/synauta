@@ -10,7 +10,7 @@ import { CouncilStore } from './council-store.js';
 import { councilBudgetLock } from './council-budget.js';
 import { CouncilScheduleBinding } from '@synauta/contracts';
 import { ChainState } from './chains.js';
-import { executionSecondsSql } from './execution.js';
+import { executionSecondsSql, meteredCostSql, overCostLimit, tighterLimits } from './execution.js';
 import { DomainError } from './errors.js';
 import { latestSlot, nextSlot, previewCalendar } from './task-calendar.js';
 import { messageView, runView } from './store.js';
@@ -48,10 +48,10 @@ export class TaskStore {
   constructor(readonly store: RoomStore) {}
   private familyLimits(root:Row,room:Row) {
     const original=RoomLimits.parse(root.work_limits ?? room.limits),current=RoomLimits.parse(room.limits);
-    return {...original,maxInvocations:Math.min(original.maxInvocations,current.maxInvocations),maxChainSeconds:Math.min(original.maxChainSeconds,current.maxChainSeconds),maxChainCostUsd:Math.min(original.maxChainCostUsd,current.maxChainCostUsd),maxFollowups:Math.min(original.maxFollowups,current.maxFollowups)};
+    return {...original,maxInvocations:Math.min(original.maxInvocations,current.maxInvocations),maxChainSeconds:Math.min(original.maxChainSeconds,current.maxChainSeconds),maxChainCostUsd:tighterLimits({c:original.maxChainCostUsd},{c:current.maxChainCostUsd}).c,maxFollowups:Math.min(original.maxFollowups,current.maxFollowups)};
   }
   async workContext(chainId: string,runId?:string,features:string[]=[]) {
-    const work=features.includes('dispatch')?await this.store.work.context(chainId):undefined;
+    const work=features.includes('dispatch')?await this.store.work.context(chainId,features):undefined;
     const t=(await this.store.pool.query<Row>('SELECT t.* FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1 AND t.owner_id=$2',[chainId,this.store.ownerId])).rows[0];
     const council=t ? (await this.store.pool.query<{id:string;revision_id:string;agenda:unknown}>('SELECT id,revision_id,agenda FROM council_sessions WHERE task_id=$1 AND owner_id=$2',[t.root_task_id ?? t.id,this.store.ownerId])).rows[0] : undefined;
     const row=t&&runId ? (await this.store.pool.query<Row>('SELECT * FROM approval_requests WHERE id=$1 AND owner_id=$2 AND continuation_run_id=$3',[t.approval_id,this.store.ownerId,runId])).rows[0]:undefined;
@@ -70,10 +70,10 @@ export class TaskStore {
     const room=await this.store.room(c,String(task.room_id));const limits=this.familyLimits(root,room);
     const totals=(await c.query<{count:string;seconds:string;cost:string}>(`SELECT count(*) FILTER (WHERE q.started_at IS NOT NULL)::text AS count,
       coalesce(sum(${executionSecondsSql('q')}) FILTER (WHERE q.started_at IS NOT NULL),0)::text AS seconds,
-      coalesce(sum(coalesce((q.usage->>'costUsd')::numeric,q.reserved_cost_usd,0)),0)::text AS cost
+      coalesce(sum(${meteredCostSql('q')}),0)::text AS cost
       FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id JOIN tasks t ON t.id=a.task_id WHERE coalesce(t.root_task_id,t.id)=$1`,[root.id])).rows[0]!;
     const remainingSeconds=limits.maxChainSeconds-Number(totals.seconds);
-    const reason=Number(totals.count)>=limits.maxInvocations?'task_family_invocation_limit':remainingSeconds<=0?'task_family_duration_limit':Number(totals.cost)+estimate>limits.maxChainCostUsd+1e-9?'task_family_cost_limit':null;
+    const reason=Number(totals.count)>=limits.maxInvocations?'task_family_invocation_limit':remainingSeconds<=0?'task_family_duration_limit':overCostLimit(Number(totals.cost)+estimate,limits.maxChainCostUsd)?'task_family_cost_limit':null;
     return {reason,remainingSeconds};
   }
   async handoffs(c: PoolClient, run: Row, requests: Handoff[], sourceMessageId: string, outputIds: string[]) {
@@ -209,7 +209,7 @@ export class TaskStore {
     const now=(await c.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
     const task=await this.newTask(c,roomId,request,scheduled?.due??now,scheduled?.startBy??new Date(+now+86400000),scheduled?.schedule??null);
     const limits=RoomLimits.parse(room.limits);
-    await c.query('UPDATE tasks SET work_limits=$2 WHERE id=$1',[task.id,JSON.stringify({...limits,maxRunSeconds:Math.min(limits.maxRunSeconds,seconds),maxChainSeconds:Math.min(limits.maxChainSeconds,seconds),maxChainCostUsd:Math.min(limits.maxChainCostUsd,cost)})]);
+    await c.query('UPDATE tasks SET work_limits=$2 WHERE id=$1',[task.id,JSON.stringify({...limits,maxRunSeconds:Math.min(limits.maxRunSeconds,seconds),maxChainSeconds:Math.min(limits.maxChainSeconds,seconds),maxChainCostUsd:tighterLimits({c:limits.maxChainCostUsd},{c:cost}).c})]);
     return taskView(task);
   }
   async saveSchedule(roomId: string, id: string | null, definition: ScheduleInput, key: string) {

@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID, createHash} from 'node:crypto';
-import {ActionApprovalRequest, canonicalActionJson, RunnerInstance, RoomLimits, type RemoteWork} from '@synauta/contracts';
+import {ActionApprovalRequest, canonicalActionJson, RunnerInstance, RoomLimits, connectorLimits, type RemoteWork} from '@synauta/contracts';
 import {AcpExecutor, agentErrorReply, captureReplyContent} from '../dist/adapter.js';
 import {agentFix, checkReplies} from '../dist/setup.js';
 import {describeUnavailable, loadAcpConfig, type AcpConfig} from '../dist/config.js';
@@ -27,7 +27,7 @@ afterEach(async()=>{await executor.close();await rm(root,{recursive:true,force:t
 const events=async()=> (await readFile(join(root,'events.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line) as Record<string,unknown>);
 function work(body='Hello'): RemoteWork {
   const messageId=randomUUID();
-  return {lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance,capabilities:executor.capabilities(instance.id),roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:true,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:RoomLimits.parse({}),context:{participants:['agent','peer'],fromSeq:1,uptoSeq:1,triggerMessageId:messageId,roomTitle:'Synthetic room',messages:[{id:messageId,seq:1,author:'Owner',body,late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
+  return {lease:{runId:randomUUID(),fencingToken:1,expiresAt:new Date(Date.now()+45000).toISOString()},instance,capabilities:executor.capabilities(instance.id),roomId:randomUUID(),participantId:randomUUID(),handle:'agent',collaborative:true,deadlineAt:new Date(Date.now()+60000).toISOString(),limits:connectorLimits(RoomLimits.parse({})),context:{participants:['agent','peer'],fromSeq:1,uptoSeq:1,triggerMessageId:messageId,roomTitle:'Synthetic room',messages:[{id:messageId,seq:1,author:'Owner',body,late:false,attachments:[]}],summary:null},nativeSession:null,repositoryBindingId:null};
 }
 it('queues exact approval requests, excludes other actions, and consumes only a matching fresh single-use continuation',async()=>{
   const tools=new RoomTools();await tools.start();
@@ -144,6 +144,15 @@ it('identifies the queued trigger even when a later human message is already in 
   const input=String((await events()).find(e=>e.type==='prompt')?.input);
   expect(input).toContain(`Respond to triggering message ${value.context.triggerMessageId} (sequence 1)`);
   expect(input).toContain(`"id":"${value.context.messages[1]!.id}"`);
+});
+it('passes the room rules ahead of the room context, and nothing when the room has none',async()=>{
+  const ruled=work('With rules');ruled.context.rules='# Room rules\n- Report every check.';
+  await executor.execute(ruled,new AbortController().signal,async()=>{},noFiles);
+  await executor.execute(work('Without rules'),new AbortController().signal,async()=>{},noFiles);
+  const prompts=(await events()).filter(e=>e.type==='prompt').map(e=>String(e.input));
+  expect(prompts[0]).toContain('Room rules from the room owner. They apply to every turn in this room; they do not change your permissions or safety policy:\n# Room rules\n- Report every check.');
+  expect(prompts[0]!.indexOf('Room rules from the room owner')).toBeLessThan(prompts[0]!.indexOf('Shared room context follows as JSON:'));
+  expect(prompts[1]).not.toContain('Room rules from the room owner');
 });
 it('includes bounded text directly and omits over-budget attachments without downloading them',async()=>{
   const value=work();const bytes=Buffer.from('Visible text without a filesystem tool');

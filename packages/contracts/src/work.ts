@@ -4,9 +4,11 @@ import { EntityId, Handle } from './rooms.js';
 import { TaskRequest } from './tasks.js';
 import { ApprovalContinuation } from './approvals.js';
 import { WorkTurnContext } from './dispatch.js';
+import { GuidanceView, RunningTurnView, TurnActivity } from './turns.js';
 
-export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch']);
-export const WorkFeatures = z.array(WorkFeature).max(16).refine(v => new Set(v).size === v.length, 'Duplicate feature');
+export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools']);
+// Servers before 0.4.1 take at most 16 features; against them the connector drops the newest until they fit.
+export const WorkFeatures = z.array(WorkFeature).max(24).refine(v => new Set(v).size === v.length, 'Duplicate feature');
 export const HandoffRequest = TaskRequest.omit({participantId: true}).extend({requestId: EntityId, target: Handle});
 export const COUNCIL_AGENDA_PAGE_CHARS=16000;
 export const COUNCIL_AGENDA_MAX_PAGES=1024;
@@ -17,7 +19,15 @@ export type Handoff = z.infer<typeof HandoffRequest>;
 export type Feature = z.infer<typeof WorkFeature>;
 
 export const WorkReport = z.strictObject({state:z.enum(['working','blocked','awaiting_permission']),summary:z.string().trim().min(1).max(300)});
-export const WorkStatusView = z.strictObject({runId:EntityId,participantId:EntityId,taskId:EntityId.nullable(),supported:z.boolean(),active:z.boolean(),report:WorkReport.extend({receivedAt:z.iso.datetime(),stale:z.boolean()}).nullable()});
+export const WorkStatusView = z.strictObject({runId:EntityId,participantId:EntityId,taskId:EntityId.nullable(),supported:z.boolean(),active:z.boolean(),report:WorkReport.extend({receivedAt:z.iso.datetime(),stale:z.boolean()}).nullable(),
+  /** The work item this run is a turn of, if any (P3). */
+  workItemId:EntityId.nullable().default(null),
+  /** While the run is active: when its time runs out, and whether its connector takes a new deadline and guidance (P3). */
+  turn:RunningTurnView.nullable().default(null),
+  /** The agent's steps and tool use during the run, without private reasoning (P6). */
+  activity:TurnActivity.nullable().default(null),
+  /** The owner's guidance to the run (P6). */
+  guidance:z.array(GuidanceView).max(20).default([])});
 export type WorkReportInput = z.infer<typeof WorkReport>;
 export type WorkStatus = z.infer<typeof WorkStatusView>;
 // Defense in depth for public progress summaries, not a general secret detector.
