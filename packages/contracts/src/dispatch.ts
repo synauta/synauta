@@ -2,6 +2,7 @@
 // v0.4 Dispatch: work items carried between agents by a built-in playbook.
 import { z } from '@hono/zod-openapi';
 import { EntityId, Handle } from './rooms.js';
+import { RunningTurnView } from './turns.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
@@ -15,12 +16,14 @@ export const WorkState = z.enum(['queued', 'working', 'waiting_for_agent', 'wait
 export const ACTIVE_WORK_STATES = ['queued', 'working', 'waiting_for_agent', 'finishing'] as const;
 
 /** Defaults and maximums from the specification (F7). */
-export const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600} as const;
-export const WORK_LIMIT_MAXIMUMS = {rounds: 12, turns: 40, seconds: 24 * 3600} as const;
+export const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600, turnSeconds: 2 * 3600} as const;
+export const WORK_LIMIT_MAXIMUMS = {rounds: 12, turns: 40, seconds: 24 * 3600, turnSeconds: 24 * 3600} as const;
 export const WorkLimits = z.strictObject({
   rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).default(WORK_LIMIT_DEFAULTS.rounds),
   turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).default(WORK_LIMIT_DEFAULTS.turns),
   seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).default(WORK_LIMIT_DEFAULTS.seconds),
+  /** The longest one turn may run (P3), within the execution time left. The owner can extend a running turn. */
+  turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).default(WORK_LIMIT_DEFAULTS.turnSeconds),
   /** Known cost allowance in USD; null uses the room's chain cost limit. */
   costUsd: z.number().min(0).max(10000).nullable().default(null),
 });
@@ -322,6 +325,8 @@ export const WorkItemView = z.strictObject({
   criteria: z.array(CriterionView).default([]),
   /** What the work produced: the outputs of the latest results, newest first (P2). */
   outputs: z.array(OutputReference).default([]),
+  /** The turn running now, with its deadline (P3); null when none runs. */
+  turn: RunningTurnView.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');
 export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});
@@ -331,7 +336,7 @@ export const WorkDecision = z.strictObject({
   note: z.string().trim().max(6000).default(''),
 }).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note');
 export const WorkNote = z.strictObject({note: text(6000)});
-export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), costUsd: z.number().min(0).max(10000).optional()})
+export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional()})
   .refine(v => Object.keys(v).length > 0, 'Extend at least one limit');
 export const WorkReassign = z.strictObject({role: WorkRole, participantId: EntityId, previousId: EntityId.optional()});
 export const WorkControl = z.strictObject({paused: z.boolean()});

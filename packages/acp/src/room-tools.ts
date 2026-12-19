@@ -8,10 +8,14 @@ import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonic
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
   private server: Server | undefined;
-  private active: {approval?:Completion['approval'];submit:(result:TurnResultInput)=>Promise<string|null>;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
+  private active: {guidance?:()=>string[];submitted:boolean;approval?:Completion['approval'];submit:(result:TurnResultInput)=>Promise<string|null>;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
   url = '';
-  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false,submit:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable') { this.active = {work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
+  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false,submit:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable',
+    /** Owner guidance not yet given to the agent; it rides on the next room tool response (P6). */
+    guidance?:()=>string[]) { this.active = {...guidance?{guidance}:{},submitted:false,work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
+  /** Whether the current work turn's result was recorded (P6). */
+  submitted() { return this.active?.submitted === true; }
   finish() {const result={...(this.active?.approval?{approval:this.active.approval}:{}),decisions:this.active?.decisions ?? [],replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
   async reportProgress(report:WorkReportInput) {
     const active=this.active;if(!active||!active.work.features?.includes('work-status')||active.reportCount>=120)return false;
@@ -21,6 +25,7 @@ export class RoomTools {
   end() {return this.finish().replyRequests;}
   async start() {
     const server = createServer(async (req, res) => {
+      let kind = '';
       try {
         const supplied = Buffer.from(req.headers.authorization ?? '');
         const expected = Buffer.from('Bearer ' + this.token);
@@ -29,9 +34,19 @@ export class RoomTools {
         }
         const active = this.active;
         if (!active) {res.writeHead(409).end(); return;}
+        // Owner guidance rides on this response, whatever the call was (P6); the agent sees it as part of the tool result.
+        const send = res.end.bind(res) as (chunk?: string) => typeof res;
+        res.end = ((chunk?: unknown) => {
+          const texts = kind !== 'read_council_agenda' && this.active === active ? active.guidance?.() ?? [] : [];
+          if (!texts.length) return send(chunk as string | undefined);
+          let body: Record<string, unknown> = {};
+          try { const parsed: unknown = typeof chunk === 'string' && chunk ? JSON.parse(chunk) : {}; if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>; } catch { /* Not JSON: send the guidance alone. */ }
+          return send(JSON.stringify({...body, guidance: texts}));
+        }) as typeof res.end;
         const chunks: Buffer[] = []; let length = 0;
         for await (const bytes of req) { length += bytes.length; if (length > (active.work.features?.includes('artifacts')?29*1024*1024:128*1024)) throw new Error(); chunks.push(bytes); }
         const value=z.union([z.strictObject({type:z.literal('submit_turn_result'),turnId:EntityId,result:TurnResult}),z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        kind=('type' in value?String(value.type):'request_reply');
         if(this.active!==active || value.turnId!==active.work.lease.runId)throw new Error();
         if(value.type==='submit_turn_result') {
           const turn=active.work.task?.work;
@@ -51,6 +66,7 @@ export class RoomTools {
             :proposal?`proposal_invalid: ${proposal}. Correct the items and submit again`
             :criteria?`criteria_invalid: ${criteria}. Add "criteria" with, for each acceptance criterion by number, a status (met, not_met or not_checked) and a short reason, then submit again`
             :await active.submit(result);
+          if(!error)active.submitted=true;
           res.writeHead(error?409:200,{'content-type':'application/json'}).end(JSON.stringify(error?{error}:{recorded:true}));return;
         }
         if(value.type==='read_council_agenda') {

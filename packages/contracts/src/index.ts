@@ -7,6 +7,7 @@ export * from './pairing.js';
 export * from './tasks.js';
 
 export * from './work.js';
+export * from './turns.js';
 export * from './dispatch.js';
 export * from './work-plans.js';
 export * from './version.js';

@@ -55,6 +55,15 @@ describe('describing room rules', () => {
     expect(describeRoomRules(software + '\n- One more rule.', null)).toEqual({kind: 'edited', templateId: 'software', label: 'Software development (edited)'});
     expect(describeRoomRules(general + '\n- One more rule.', null).templateId).toBe('general');
   });
+  it('tells agents to own the work and run long steps with their own tools, and still knows the rules as shipped before', () => {
+    const line = general.split('\n').find(l => l.startsWith('- Own the work you are given until its result.'))!;
+    expect(line).toContain('report progress while they run instead of stopping to wait');
+    expect(software).toContain(line);
+    // Rooms created from the template before 0.4.1 keep their text, and it is still that template.
+    expect(describeRoomRules(general.replace(line + '\n', ''), 'general')).toEqual({kind: 'template', templateId: 'general', label: 'General'});
+    expect(describeRoomRules(software.replace(line + '\n', ''), null)).toEqual({kind: 'template', templateId: 'software', label: 'Software development'});
+    expect(describeRoomRules(general.replace(line + '\n', '') + '\n- One more rule.', null).templateId).toBe('general');
+  });
   it('calls other text custom and empty text no rules', () => {
     expect(describeRoomRules('Reply in plain language.', null)).toEqual({kind: 'custom', templateId: null, label: 'Custom'});
     expect(describeRoomRules('  ', 'software')).toEqual({kind: 'none', templateId: null, label: 'No rules'});
