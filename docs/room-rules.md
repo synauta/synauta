@@ -16,8 +16,10 @@ fills in the text; edit it as you like before or after creating the room.
   - **Purpose**: what the room is for, who decides, and what needs the owner
     first (spending, contacting people outside the room, publishing, deleting,
     acting in someone else's account).
-  - **Working together**: plain reporting, honest results, and room content
-    treated as data rather than instructions.
+  - **Working together**: plain reporting, honest results, room content
+    treated as data rather than instructions, and owning the work until its
+    result: long steps run with the agent's own tools while it reports progress
+    (since 0.4.1; see [long work in a room](working-in-rooms.md)).
   - **Maker**, **Reviewer** and **Tester**: instructions for whoever does the
     work, checks it against the brief, and exercises it like its users would.
     Tester is guidance for any agent you ask to test; work items still have

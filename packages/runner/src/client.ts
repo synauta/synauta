@@ -17,6 +17,7 @@ import {
   type Feature,
   type WorkReportInput,
   type RunEvent,
+  type ActivityUpdateInput,
   publicWorkSummary,
 } from '@synauta/contracts';
 import type { z } from 'zod';
@@ -55,6 +56,20 @@ export type AdapterResult = {
   approval?: Completion['approval'];
   files: { filename: string; bytes: Uint8Array; uploadKey?:string }[];
 };
+/**
+ * With `long-turns` (P3, P6): what an executor exchanges with Synauta while a turn runs. The owner may extend
+ * the turn's deadline and add guidance; the executor reports the agent's steps.
+ */
+export type TurnChannel = {
+  /** Sends the agent's steps and plan to the room. Never rejects; a server that refuses them stops receiving them. */
+  activity(update: ActivityUpdateInput): Promise<void>;
+  /** The turn's deadline now, in epoch milliseconds. */
+  deadline(): number;
+  /** Guidance from the owner that the agent has not received yet, oldest first. */
+  guidance(): {id: string; text: string}[];
+  /** Records that the agent received this guidance; the room shows it as delivered. */
+  delivered(ids: string[]): Promise<void>;
+};
 /** One agent step the owner answers in Synauta, with the agent's own options. */
 export type StepQuestion = {requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
 export type StepAnswer = {status:'selected'|'expired'|'cancelled';optionId:string|null};
@@ -77,6 +92,8 @@ export interface Executor {
     askOwner?: (request:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,
     /** Sends a work turn's structured result; resolves to null when accepted, or the server's reason. */
     submitResult?: (result:TurnResultInput)=>Promise<string|null>,
+    /** Present only when the server negotiated `long-turns`. */
+    turn?: TurnChannel,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -232,7 +249,8 @@ export class RunnerClient {
       // A server older than this connector rejects features it does not know; retry without the newest ones.
       if(variant.features.includes('contitext-project'))return [variant,...[{...variant,features:variant.features.filter(feature=>feature!=='contitext-project')}].flatMap(older=>{const without={...older,features:older.features.filter(feature=>feature!=='action-approvals')};return [older,...(older.features.includes('action-approvals')?[without]:[]),...(older.features.includes('governance-decisions')?[{...without,features:without.features.filter(feature=>feature!=='governance-decisions')}]:[])];})];
       return [variant,...(variant.features.includes('action-approvals')?[withoutApproval]:[]),...(variant.features.includes('governance-decisions')?[{...withoutApproval,features:withoutApproval.features.filter(feature=>feature!=='governance-decisions')}]:[])];
-    });
+    // Newest feature (0.4.1): tried first, and dropped first against an older server.
+    }).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('long-turns')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='long-turns')}]:[variant]);
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}
       catch(error) {if(!(error instanceof ProtocolError) || error.status!==400 || i===variants.length-1)throw error;}
@@ -340,9 +358,22 @@ export class RunnerClient {
     // The server holds the run until this time; each heartbeat extends it.
     let leaseUntil = Date.parse(work.lease.expiresAt);
     let interrupted = false;
+    const longTurns = work.features?.includes('long-turns') === true;
+    let deadline = Date.parse(work.deadlineAt);
+    const guidance = new Map<string, string>(), handed = new Set<string>();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (timeout) clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(work.deadlineReason ?? 'run_timeout'), Math.max(1, deadline - Date.now()));
+    };
     const apply = (response: unknown) => {
       const control = RunnerControl.parse(response);
       for (const lease of control.leases) if (lease.runId === work.lease.runId) leaseUntil = Date.parse(lease.expiresAt);
+      if (longTurns) {
+        // The owner extended the turn: the local timer follows the server's deadline.
+        for (const item of control.deadlines ?? []) if (item.runId === work.lease.runId && Date.parse(item.deadlineAt) !== deadline) { deadline = Date.parse(item.deadlineAt); if (timeout) arm(); }
+        for (const item of control.guidance ?? []) if (item.runId === work.lease.runId && !handed.has(item.id)) guidance.set(item.id, item.text);
+      }
       if (interrupted) { interrupted = false; console.error('Connection to Synauta restored; the reply continues.'); }
       if (control.cancellations.includes(work.lease.runId)) controller.abort('server_cancelled');
     };
@@ -374,10 +405,7 @@ export class RunnerClient {
           heartbeatBusy = false;
         });
     }, 15000);
-    const timeout = setTimeout(
-      () => controller.abort(work.deadlineReason ?? 'run_timeout'),
-      Math.max(1, Date.parse(work.deadlineAt) - Date.now()),
-    );
+    arm();
     let eventQueue=Promise.resolve(),eventsUnavailable=false;let reportCount=0;
     const event=(value:z.infer<typeof RunEvent>)=> {
       const next=eventQueue.then(async()=>{
@@ -388,6 +416,24 @@ export class RunnerClient {
       });
       eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next;
     };
+    // Optional events (P6): a refusal consumes no sequence and only stops that kind of event.
+    let activityUnavailable=false;
+    const optional=(value:z.infer<typeof RunEvent>)=>{
+      const next=eventQueue.then(async()=>{
+        if(eventsUnavailable||activityUnavailable||controller.signal.aborted)return;
+        try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:value},controller.signal)));sequence++;}
+        catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){activityUnavailable=true;return;}throw error;}
+      });
+      eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next.catch(()=>{});
+    };
+    const secret=()=>{try{return readSecret(this.config.credentialFile);}catch{return '';}};
+    const channel:TurnChannel|undefined=longTurns?{
+      activity:async update=>{const hide=(text:string)=>{const value=secret();return value?text.replaceAll(value,'[redacted]'):text;};
+        await optional({type:'activity',...update,steps:update.steps.map(step=>({...step,title:hide(step.title)})),...(update.plan?{plan:update.plan.map(entry=>({...entry,content:hide(entry.content)}))}:{})});},
+      deadline:()=>deadline,
+      guidance:()=>[...guidance].map(([id,text])=>({id,text})),
+      delivered:async ids=>{const fresh=ids.filter(id=>guidance.delete(id));for(const id of fresh)handed.add(id);for(let i=0;i<fresh.length;i+=16)await optional({type:'guidance_delivered',ids:fresh.slice(i,i+16)});},
+    }:undefined;
     let pendingDelta = '';
     let lastDelta = 0;
     // Batch deltas, but never hold a tail: an agent may pause mid-sentence to think or use tools.
@@ -448,6 +494,7 @@ export class RunnerClient {
           eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));
           await next;return outcome;
         },
+        channel,
       );
       finished=true;
       if(!result.text)throw new Error('Agent returned no public reply');
@@ -503,7 +550,7 @@ export class RunnerClient {
       });
     } finally {
       clearInterval(heartbeat);
-      clearTimeout(timeout);
+      if (timeout) clearTimeout(timeout);
       if (trailing) clearTimeout(trailing);
       this.active.delete(work.lease.runId);
     }

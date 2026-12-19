@@ -5,10 +5,11 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, type OutputReference, criteriaProblem, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, type OutputReference, criteriaProblem, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
+import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { executionSecondsSql } from './execution.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore } from './work-plan-store.js';
@@ -106,6 +107,7 @@ export class WorkStore {
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, limits: row.limits, state: row.state, stage: row.stage ?? null,
       round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, outputs: await this.outputs(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      turn: runningTurnView(await runningTurn(db as PoolClient, row.id)),
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
 
@@ -271,10 +273,11 @@ export class WorkStore {
       await this.wait(c, item, {kind: 'turn_failed', detail: `The turn could not start: ${error.code}. Reassign the role or reconnect the agent, then answer to retry.`}, next, await this.system(c, item, {reason: 'cannot_start', code: error.code, role: next.role}));
       return;
     }
-    // A turn's runs cannot outlast the item's remaining execution time (at least 1 s, checked above).
-    const remaining = Math.max(1, Math.floor(limits.seconds - used.seconds));
+    // A turn runs for the item's turn limit (P3), never longer than the item's remaining execution time (at least 1 s, checked above).
+    // The room's per-reply limit does not cap work turns; its workflow allowance grows to fit one turn.
+    const remaining = Math.max(1, Math.floor(limits.seconds - used.seconds)), turnSeconds = Math.min(limits.turnSeconds, remaining);
     const taskLimits = RoomLimits.parse(task.work_limits);
-    await c.query('UPDATE tasks SET work_limits=$2 WHERE id=$1', [task.id, JSON.stringify({...taskLimits, maxChainSeconds: Math.min(taskLimits.maxChainSeconds, remaining), maxRunSeconds: Math.min(taskLimits.maxRunSeconds, remaining)})]);
+    await c.query('UPDATE tasks SET work_limits=$2 WHERE id=$1', [task.id, JSON.stringify({...taskLimits, maxChainSeconds: Math.min(Math.max(taskLimits.maxChainSeconds, turnSeconds), remaining), maxRunSeconds: turnSeconds})]);
     // The turn keeps the briefing language it was given; a later room change applies to later turns.
     await c.query('INSERT INTO work_turns(work_item_id,task_id,round,stage,role,participant_id,carry,briefing_language) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [item.id, task.id, next.round, next.stage, next.role, next.participantId, next.carry.slice(0, 8000), String(room.briefing_language ?? 'en')]);
     await this.set(c, item, {state: next.stage === 'finish' ? 'finishing' : 'queued', stage: next.stage, round: next.round, pending: null, next_turn: null});
@@ -682,6 +685,45 @@ export class WorkStore {
       // A limit that stopped the item continues once the new allowance covers it.
       if (item.state === 'waiting_for_you' && (item.pending as Pending | null)?.kind === 'limit' && item.next_turn) await this.start(c, room, item, item.next_turn as NextTurn);
     });
+  }
+  /**
+   * Gives the running turn more time without stopping it (P3): its deadline moves by `minutes`, within the item's
+   * remaining execution time and the single-turn maximum. The connector learns the new deadline with its heartbeat.
+   */
+  async extendTurn(id: string, minutes: number) {
+    return this.locked(id, async (c, _room, item) => {
+      const run = await runningTurn(c, item.id, true);
+      if (!run) throw new DomainError('turn_not_running', 409);
+      // An older connector keeps its own timer: a later deadline on the server would not reach it.
+      if (!hasLongTurns(run)) throw new DomainError('connector_upgrade_required', 409);
+      const limits = WorkLimits.parse(item.limits), used = await this.usage(c, item.id);
+      const now = Date.now(), current = (run.deadline_at as Date).getTime();
+      const ceiling = Math.min(now + (limits.seconds - used.seconds) * 1000, (run.started_at as Date).getTime() + TURN_SECONDS_MAXIMUM * 1000);
+      const next = Math.min(current + minutes * 60000, ceiling);
+      if (next < current + 60000) throw new DomainError('work_allowance_used_up', 409);
+      await c.query("UPDATE runs SET deadline_at=$2,deadline_reason='run_timeout' WHERE id=$1", [run.id, new Date(next)]);
+      await this.event(c, item, 'turn_extended', {runId: run.id, from: new Date(current).toISOString(), to: new Date(next).toISOString()});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `The owner gave @${String(run.handle)}'s turn on "${String(item.title)}" ${Math.round((next - current) / 60000)} more minutes.`);
+    });
+  }
+  /**
+   * Adds the owner's guidance to the running turn without stopping it (P6). The connector gives it to the agent
+   * with its next room tool response, or as the next prompt once the agent's current prompt ends.
+   */
+  async guide(id: string, text: string): Promise<Guidance> {
+    let made: Guidance | undefined;
+    await this.locked(id, async (c, _room, item) => {
+      const run = await runningTurn(c, item.id, true);
+      if (!run) throw new DomainError('turn_not_running', 409);
+      if (!hasLongTurns(run)) throw new DomainError('connector_upgrade_required', 409);
+      if (Number((await c.query<{n: number}>('SELECT count(*)::int AS n FROM run_guidance WHERE run_id=$1', [run.id])).rows[0]!.n) >= GUIDANCE_LIMIT) throw new DomainError('guidance_limit_reached', 409);
+      const row = (await c.query<Row>('INSERT INTO run_guidance(owner_id,run_id,work_item_id,text) VALUES ($1,$2,$3,$4) RETURNING *', [this.store.ownerId, run.id, item.id, text])).rows[0]!;
+      // The room keeps it as the owner's message, so it is in the item's history and later turns' context.
+      const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Guidance for @${String(run.handle)}'s running turn on work item "${String(item.title)}":\n\n${text}`);
+      await this.event(c, item, 'guidance', {runId: run.id, guidanceId: row.id, messageId: message.id});
+      made = GuidanceView.parse({id: row.id, text: row.text, state: 'pending', createdAt: iso(row.created_at), deliveredAt: null});
+    });
+    return made!;
   }
   async control(id: string, paused: boolean) {
     return this.locked(id, async (c, room, item) => {

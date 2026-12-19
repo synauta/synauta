@@ -91,6 +91,10 @@ export const Heartbeat = z.strictObject({
 export const RunnerControl = z.strictObject({
   cancellations: z.array(EntityId).max(32),
   leases: z.array(Lease).max(32),
+  /** With `long-turns`: the current deadline of each leased run, which the owner may have extended. */
+  deadlines: z.array(z.strictObject({runId: EntityId, deadlineAt: z.iso.datetime()})).max(32).optional(),
+  /** With `long-turns`: the owner's guidance not yet delivered to the agent of a leased run. */
+  guidance: z.array(z.strictObject({id: EntityId, runId: EntityId, text: z.string().max(4000)})).max(32).optional(),
 });
 export const Claim = z.strictObject({
   runnerId: EntityId,

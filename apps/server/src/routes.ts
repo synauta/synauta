@@ -2,7 +2,7 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { ErrorResponse, HistoryQuery, HistoryView, IdParam, MessageAccepted, MessagePost, ModelCreate, ModelPatch, ModelView, ParticipantAdd, ParticipantView, RequestHeaders, RoomCreate, RoomView, RunView } from '@synauta/contracts';
+import { RunDetail, ErrorResponse, HistoryQuery, HistoryView, IdParam, MessageAccepted, MessagePost, ModelCreate, ModelPatch, ModelView, ParticipantAdd, ParticipantView, RequestHeaders, RoomCreate, RoomView, RunView } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
 
 const errors = {
@@ -30,6 +30,6 @@ export function registerRooms(app: OpenAPIHono, store: RoomStore) {
     const query = c.req.valid('query'); return c.json(await store.history(c.req.valid('param').id, query.after, query.limit, query.before), 200);
   });
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/runs', security, request: {params: IdParam}, responses: {...errors, 200: {description: 'Recent runs', content: {'application/json': {schema: z.array(RunView)}}}}}), async c => c.json(await store.listRuns(c.req.valid('param').id), 200));
-  app.openapi(createRoute({method: 'get', path: '/v1/runs/{id}', security, request: {params: IdParam}, responses: {...errors, 200: {description: 'Run status', content: {'application/json': {schema: RunView}}}}}), async c => c.json(await store.getRun(c.req.valid('param').id), 200));
+  app.openapi(createRoute({method: 'get', path: '/v1/runs/{id}', security, request: {params: IdParam}, responses: {...errors, 200: {description: 'Run status, with the agent\'s steps', content: {'application/json': {schema: RunDetail}}}}}), async c => c.json(await store.getRunDetail(c.req.valid('param').id), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/runs/{id}/retry', security, request: {params: IdParam, headers: RequestHeaders}, responses: {...errors, 200: {description: 'Explicit retry in a new chain', content: {'application/json': {schema: RunView}}}}}), async c => c.json(await store.retry(c.req.valid('param').id, c.req.valid('header')['idempotency-key']), 200));
 }

@@ -9,7 +9,8 @@ export const NEW_ROOM_TEMPLATE: RoomTemplateId = 'general';
 /** Replacing text the owner wrote, or changed after picking a template, needs confirmation. */
 export function replacingNeedsConfirmation(current: string, next: string): boolean {
   const text = current.trim();
-  return text !== '' && text !== next.trim() && !ROOM_TEMPLATES.some(template => template.rules.trim() === text);
+  // Unchanged template text, also as shipped before 0.4.1, can be replaced without asking.
+  return text !== '' && text !== next.trim() && !ROOM_TEMPLATES.some(template => template.rules.trim() === text) && describeRoomRules(text, null).kind !== 'template';
 }
 
 /**

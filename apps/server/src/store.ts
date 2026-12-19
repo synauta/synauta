@@ -5,7 +5,8 @@ import { CouncilStore } from './council-store.js';
 import { ApprovalStore } from './approval-store.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView } from '@synauta/contracts';
+import { MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView, RunDetail } from '@synauta/contracts';
+import { activityView } from './turns.js';
 import type { RoomTemplateId, Limits, LimitsInput, Message, Model, Room, RoomParticipant, Run, Chain, Mode, RoomUpdate, SeatUpdate, ReplyRequest, Completion } from '@synauta/contracts';
 import { attachmentView, hydrateAttachments } from './attachments.js';
 import { buildContext, markRetriedAttemptNotices } from './context.js';
@@ -195,7 +196,9 @@ export class RoomStore {
       }
     }
     else {
-      state = {status: 'active', reason: null, mode: room.mode as Mode, limits: RoomLimits.parse(room.limits), startedAt: new Date().toISOString(), followups: 0, invocations: 0, costBase: 0, executionBase: 0, pending: []};
+      // A work turn runs under its task's limits (P3): the item's turn limit and time left, not the room's reply limit.
+      const turn = (await client.query<Row>('SELECT t.work_limits FROM tasks t JOIN task_attempts a ON a.task_id=t.id JOIN work_turns w ON w.task_id=t.id WHERE a.chain_id=$1', [id])).rows[0];
+      state = {status: 'active', reason: null, mode: room.mode as Mode, limits: RoomLimits.parse(turn?.work_limits ?? room.limits), startedAt: new Date().toISOString(), followups: 0, invocations: 0, costBase: 0, executionBase: 0, pending: []};
       await this.saveChain(client, String(root.id), state);
     }
     return {id: String(root.id), state};
@@ -395,6 +398,12 @@ export class RoomStore {
   async getRun(id: string): Promise<Run> {
     const result = await this.pool.query<Row>('SELECT runs.* FROM runs JOIN rooms ON rooms.id=runs.room_id WHERE runs.id=$1 AND rooms.owner_id=$2', [id, this.ownerId]);
     if (!result.rows[0]) throw new DomainError('run_not_found', 404); return runView(result.rows[0]);
+  }
+  /** A run with the agent's steps (P6). */
+  async getRunDetail(id: string) {
+    const result = await this.pool.query<Row>('SELECT runs.* FROM runs JOIN rooms ON rooms.id=runs.room_id WHERE runs.id=$1 AND rooms.owner_id=$2', [id, this.ownerId]);
+    if (!result.rows[0]) throw new DomainError('run_not_found', 404);
+    return RunDetail.parse({...runView(result.rows[0]), activity: activityView(result.rows[0].activity)});
   }
   async retry(id: string, key: string): Promise<Run> {
     const original = await this.getRun(id);

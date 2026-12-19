@@ -3,6 +3,7 @@ import { z } from '@hono/zod-openapi';
 export * from './rooms.js';
 import { WorkReport } from './work.js';
 import { TurnResult } from './dispatch.js';
+import { ActivityUpdate } from './turns.js';
 
 export const API_VERSION = 'v1' as const;
 export const ROOMS_VERSION = '0.4.0' as const;
@@ -40,6 +41,9 @@ export const RunEvent = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('error'), error: RedactedError}), ReplyRequest,
   // v0.4: the structured result that ends a work item turn.
   z.strictObject({type: z.literal('turn_result'), result: TurnResult}),
+  // v0.4.1, with `long-turns`: the agent's steps during the turn, and which owner guidance it received.
+  ActivityUpdate.extend({type: z.literal('activity')}),
+  z.strictObject({type: z.literal('guidance_delivered'), ids: z.array(id).min(1).max(16)}),
 ]);
 export const RunInput = z.strictObject({
   runId: id, roomId: id, participantId: id, idempotencyKey: key,

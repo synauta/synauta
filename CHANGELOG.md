@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Owning the work and long-running turns
+
+- A work turn tells the agent it owns the item until it submits the turn's
+  result. If the agent stops without one, the connector asks it to continue in
+  the same conversation, at most twice, before the turn comes back to the owner.
+- Work items get **Hours per turn**: 2 hours by default, at most 24, within the
+  item's execution time left. The room's per-reply limit no longer caps work
+  turns. While a turn runs, the agent's card in the room and the item show the
+  time left, and the owner can extend the running turn by 30 minutes or an hour
+  without stopping it.
+- The room shows what the agent is doing during a turn: its tool calls by kind,
+  title and status, and its plan. Thinking, tool inputs and outputs, and file
+  contents are never shown; local paths and token-like text in titles are
+  redacted. **Run details** keeps the last 200 steps.
+- The owner can **Add guidance** to a running turn. The agent receives it with
+  its next room tool response, or as the next prompt when its current reply
+  ends; the card shows whether it was received.
+- The turns of a work item share one agent conversation per role. After a
+  connector restart or a failed turn, the connector reopens it with the agent's
+  `session/resume` or `session/load` where supported, and sends only the room
+  messages the agent has not seen.
+- The turn prompt and the General and Software room rules templates tell agents
+  to run long steps with their own tools and report progress instead of ending
+  the turn to wait. Rooms keep their existing rules.
+- The connector removes agent-internal notices, such as background-task
+  notifications and system reminders, from reply text.
+- CLI: `work start --turn-hours`, `work extend-turn`, `work guide`, and the time
+  left in `work show`.
+- [Long work in a room](docs/working-in-rooms.md) explains all of this and
+  records a comparison of the same task run directly in Claude Code and Codex
+  and through the room integration.
+- These need a 0.4.1 server and connector (feature `long-turns`). With an older
+  connector, work turns run as before; the room says that it cannot extend the
+  turn, take guidance or show steps.
+
 ### Deciding at milestones
 
 - A work plan asks the owner **at milestones** by default: an item's plan is

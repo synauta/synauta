@@ -18,19 +18,28 @@ async function handle(message) {
   if(method==='initialize') {
     await record({type:'initialize',pid:process.pid,capabilities:params.clientCapabilities});
     if(process.argv.includes('--delay-initialize')) return;
-    write({id,result:{protocolVersion:1,agentInfo:{name:'synthetic-harness',version:process.argv.includes('--next-version')?'2':'1'},agentCapabilities:{promptCapabilities:{image:true,embeddedContext:true}}}});
-  } else if(method==='session/new') {
-    const sessionId='fixture-'+process.pid+'-'+(sessions.size+1);
+    write({id,result:{protocolVersion:1,agentInfo:{name:'synthetic-harness',version:process.argv.includes('--next-version')?'2':'1'},agentCapabilities:{promptCapabilities:{image:true,embeddedContext:true},...(process.argv.includes('--resume')?{sessionCapabilities:{resume:{}}}:{}),...(process.argv.includes('--load')?{loadSession:true}:{})}}});
+  } else if(method==='session/new'||method==='session/resume'||method==='session/load') {
+    // A reopened conversation keeps its id; load replays it first (P6).
+    const sessionId=method==='session/new'?'fixture-'+process.pid+'-'+(sessions.size+1):params.sessionId;
+    if(method==='session/load')text(sessionId,'REPLAYED_HISTORY_SENTINEL');
     const tool=params.mcpServers[0];
     const client=new Client({name:'fixture-agent',version:'1'});
     const transport=new StdioClientTransport({command:tool.command,args:tool.args,env:Object.fromEntries(tool.env.map(({name,value})=>[name,value]))});
     await client.connect(transport);
     sessions.set(sessionId,{client,transport,prompt:null});
-    await record({type:'session',sessionId,cwd:params.cwd});
+    await record({type:'session',method,sessionId,cwd:params.cwd});
     write({id,result:{sessionId}});
   } else if(method==='session/prompt') {
     const session=sessions.get(params.sessionId);session.prompt=id;
     const input=params.prompt.filter(c=>c.type==='text').map(c=>c.text).join('\n');
+    // Prompts that continue a work turn in the same conversation (P6).
+    if(input.startsWith('You ended your reply without submitting')||input.startsWith('Guidance from the room owner')){
+      await record({type:'followup',sessionId:params.sessionId,input});
+      if(input.startsWith('You ended')){const turnId=/turnId ([a-f0-9-]+)/.exec(input)[1];await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'ready_for_review',summary:'Finished after a reminder',checks:'Fixture',outputs:[]}}});text(params.sessionId,'<task-notification>\n<task-id>b2</task-id> done\n</task-notification>\nSubmitted now.');}
+      else text(params.sessionId,'Guidance noted.');
+      session.prompt=null;write({id,result:{stopReason:'end_turn'}});return;
+    }
     // A setup check has no room context: answer as the third argument says.
     if(!input.includes('Shared room context follows as JSON:')){
       const mode=process.argv[3]??'ok';
@@ -71,6 +80,14 @@ async function handle(message) {
       const attachment=context.messages.flatMap(m=>m.attachments).find(a=>a.filename==='proposal.md');
       if(!attachment)throw new Error('Missing handoff artifact');
       text(params.sessionId,'Reviewed the shared proposal attachment.');
+    } else if(requested.includes('fixture:submit-first')) {
+      // Submits the result straight away; owner guidance may be waiting (P6).
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      const result={type:'ready_for_review',summary:'Submitted first',checks:'Fixture',outputs:[]};
+      const first=await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result}});
+      const second=await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{...result,summary:'Submitted after guidance'}}});
+      await record({type:'submit-first',firstError:first.isError??false,firstText:first.content.map(c=>c.text).join('\n'),secondError:second.isError??false});
+      text(params.sessionId,'Done.');
     } else if(requested.includes('fixture:submit')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
       const tools=await session.client.listTools();await record({type:'tools',names:tools.tools.map(t=>t.name)});
@@ -96,6 +113,19 @@ async function handle(message) {
       const result=await session.client.callTool({name:'request_reply',arguments:{turnId,target:'peer',reason:'Please check this response.'}});
       await record({type:'invitation',isError:result.isError??false});
       text(params.sessionId,'Invitation sent');
+    } else if(requested.includes('fixture:notice')) {
+      // An agent-internal notice streamed as reply text, split across chunks (P3).
+      text(params.sessionId,'Started the build.\n<task-noti');text(params.sessionId,'fication>\n<task-id>b1</task-id> completed\n</task-notif');text(params.sessionId,'ication>\nThe build passed. Inline `<system-reminder>` stays.');
+    } else if(requested.includes('fixture:noresult')) {
+      text(params.sessionId,'I will look at this.');
+    } else if(requested.includes('fixture:guide')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      update(params.sessionId,{sessionUpdate:'plan',entries:[{content:'Read the brief',priority:'high',status:'completed'},{content:'Write the summary',priority:'high',status:'in_progress'}]});
+      update(params.sessionId,{sessionUpdate:'tool_call',toolCallId:'think-1',title:'PRIVATE_THINK_SENTINEL',kind:'think',status:'completed'});
+      const reported=await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Halfway'}});
+      await record({type:'guided',content:reported.content.map(c=>c.text)});
+      await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'ready_for_review',summary:'Done with guidance',checks:'Fixture',outputs:[]}}});
+      text(params.sessionId,'Done.');
     } else if(requested.includes('fixture:read')) {
       const value=await readFile('user-capability.txt','utf8');text(params.sessionId,value.trim());
     } else {text(params.sessionId,'Public ');text(params.sessionId,'reply');}
