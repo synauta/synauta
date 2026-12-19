@@ -32,6 +32,8 @@ function variants(dir: string) {
 export class ActivityRelay {
   private readonly steps = new Map<string, ActivityStepInput>();
   private readonly changed = new Set<string>();
+  /** Calls of kind think: never shown. */
+  private readonly private = new Set<string>();
   private plan: ActivityUpdateInput['plan'];
   private session: ActivityUpdateInput['session'];
   private hidden = 0;
@@ -47,11 +49,18 @@ export class ActivityRelay {
     if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       const kind = (ACTIVITY_KINDS as readonly string[]).includes(update.kind ?? '') ? update.kind as Kind : undefined;
       const prior = this.steps.get(update.toolCallId);
-      // A thinking step's title can carry private reasoning: leave it out.
-      if ((kind ?? prior?.kind) === 'think' || update.toolCallId.length > 100) return true;
+      if (update.toolCallId.length > 100 || this.private.has(update.toolCallId)) return true;
+      // A thinking step's title can carry private reasoning: leave it and every later update for it out.
+      if (kind === 'think') {
+        this.private.add(update.toolCallId);
+        // A step shown before it said it was thinking loses its title.
+        if (prior) { this.steps.set(prior.id, {...prior, kind: 'think', title: ''}); this.changed.add(prior.id); this.schedule(); }
+        return true;
+      }
+      // An update for a call this relay never saw, without its kind, is not shown: it may belong to a thinking step.
+      if (!prior && update.sessionUpdate === 'tool_call_update' && !kind) return true;
       const title = update.title != null ? stepTitle(update.title, this.cwd) : prior?.title ?? '';
       const step: ActivityStepInput = {id: update.toolCallId, kind: kind ?? prior?.kind ?? 'other', title, status: update.status ?? prior?.status ?? 'pending'};
-      if (!prior && update.sessionUpdate === 'tool_call_update' && !title) return true;
       if (prior && JSON.stringify(prior) === JSON.stringify(step)) return true;
       // Bounded: the oldest finished steps drop off locally; the server keeps the latest 200.
       if (!prior && this.steps.size >= 500) { const oldest = [...this.steps.keys()].find(id => !this.changed.has(id)); if (oldest) this.steps.delete(oldest); }

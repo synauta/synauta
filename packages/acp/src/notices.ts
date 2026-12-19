@@ -45,8 +45,10 @@ export class NoticeFilter {
   }
   /** Passes on whatever is still held at the end of a prompt: an unclosed block was not a notice. */
   end(): string {
-    const rest = this.held; this.held = ''; this.inside = null; this.trimNewline = false;
-    return this.emit(rest);
+    const rest = this.emit(this.held); this.held = ''; this.inside = null; this.trimNewline = false;
+    // The next prompt's reply starts a new part, separated by a blank line: its first line is a line start.
+    this.lineStart = true;
+    return rest;
   }
   private emit(text: string) {
     if (text) this.lineStart = text.endsWith('\n');

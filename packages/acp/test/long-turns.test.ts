@@ -12,7 +12,7 @@ import {RunnerInstance, RoomLimits, type ActivityUpdateInput, type RemoteWork, t
 import type {TurnChannel} from '@synauta/runner';
 import {AcpExecutor} from '../dist/adapter.js';
 import {NoticeFilter, withoutNotices} from '../dist/notices.js';
-import {stepTitle} from '../dist/activity.js';
+import {ActivityRelay, stepTitle} from '../dist/activity.js';
 import {ownershipPrompt, workTurnPrompt} from '../dist/work-prompt.js';
 import type {AcpConfig} from '../dist/config.js';
 
@@ -114,7 +114,7 @@ it('keeps internal notices out of the reply and counts them as activity', async 
   // The fixture submits no result here, so the turn continues once; the notice is gone from both parts.
   expect(result.text).toBe('Started the build.\nThe build passed. Inline `<system-reminder>` stays.\n\nSubmitted now.');
   expect(streamed).toBe(result.text);
-  expect(turn.updates.some(u => u.hiddenNotices === 1)).toBe(true);
+  expect(turn.updates.some(u => u.hiddenNotices === 2)).toBe(true);
 });
 
 it('continues in the same conversation when the agent stops without a result, and gives late guidance as a prompt', async () => {
@@ -167,4 +167,71 @@ it.each([
   const saved = JSON.parse(await readFile(join(root, 'state', 'sessions.json'), 'utf8')) as {entries: Record<string, {sessionId: string}>};
   expect(Object.keys(saved.entries)).toEqual([`${instance.id}:${ITEM}:maker:unbound`]);
   expect(JSON.stringify(saved)).not.toContain('Summarise');
+});
+
+it('never shows a thinking step, also when a later update for it carries a title but no kind', async () => {
+  const sent: ActivityUpdateInput[] = [];
+  const relay = new ActivityRelay(async update => { sent.push(update); }, '/workspace/project');
+  relay.update({sessionUpdate: 'tool_call', toolCallId: 'think-1', title: 'PRIVATE_A', kind: 'think', status: 'in_progress'});
+  relay.update({sessionUpdate: 'tool_call_update', toolCallId: 'think-1', title: 'PRIVATE_B', status: 'completed'});
+  // An update for a call never announced, without a kind, is not shown either.
+  relay.update({sessionUpdate: 'tool_call_update', toolCallId: 'unknown', title: 'PRIVATE_C'});
+  relay.update({sessionUpdate: 'tool_call', toolCallId: 'read-1', title: 'Read ./a.md', kind: 'read', status: 'completed'});
+  // A step that turns out to be thinking loses its title.
+  relay.update({sessionUpdate: 'tool_call', toolCallId: 'late', title: 'PRIVATE_D', status: 'pending'});
+  relay.update({sessionUpdate: 'tool_call_update', toolCallId: 'late', kind: 'think', title: 'PRIVATE_E'});
+  await relay.close();
+  const json = JSON.stringify(sent);
+  for (const hidden of ['PRIVATE_A', 'PRIVATE_B', 'PRIVATE_C', 'PRIVATE_E']) expect(json).not.toContain(hidden);
+  expect(sent.flatMap(u => u.steps)).toEqual([{id: 'read-1', kind: 'read', title: 'Read ./a.md', status: 'completed'}, {id: 'late', kind: 'think', title: '', status: 'pending'}]);
+});
+
+it('removes a notice that opens the reply to a continuation prompt', async () => {
+  const filter = new NoticeFilter();
+  expect(filter.push('Answer') + filter.end()).toBe('Answer');
+  expect(filter.push('<task-notification>\n<status>done</status>\n</task-notification>\nNext') + filter.end()).toBe('Next');
+  // Through the adapter: the continuation reply starts with a notice; neither the streamed nor the final reply has it.
+  await start();
+  const {result, streamed} = await run(work('fixture:noresult'), channel().value);
+  expect(result.text).toBe('I will look at this.\n\nSubmitted now.');
+  expect(streamed).toBe(result.text);
+});
+
+it('gives pending guidance before a result is recorded, so the agent can submit again; later guidance is not delivered', async () => {
+  await start();
+  const turn = channel([{id: randomUUID(), text: 'Mention the volunteers.'}]);
+  const {results} = await run(work('fixture:submit-first'), turn.value);
+  const record = (await events()).find(e => e.type === 'submit-first') as {firstError: boolean; firstText: string; secondError: boolean};
+  expect(record.firstError).toBe(true);
+  expect(record.firstText).toContain('guidance_pending');
+  expect(record.firstText).toContain('- Mention the volunteers.');
+  expect(record.secondError).toBe(false);
+  expect(results).toMatchObject([{summary: 'Submitted after guidance'}]);
+  expect(turn.delivered).toHaveLength(1);
+  // Guidance that arrives once the result is recorded: no guidance prompt follows, and it stays undelivered.
+  const recorded: TurnResultInput[] = [], delivered: string[] = [];
+  const late: TurnChannel = {activity: async () => {}, deadline: () => Date.now() + 3600000, delivered: async ids => { delivered.push(...ids); },
+    guidance: () => recorded.length ? [{id: 'late-1', text: 'Too late.'}] : []};
+  await executor.execute(work('Hello'), new AbortController().signal, async () => {}, async () => { throw new Error('No files'); }, async () => {}, async () => false, undefined,
+    async r => { recorded.push(r); return null; }, late);
+  expect(recorded).toHaveLength(1);
+  expect(delivered).toEqual([]);
+  expect((await events()).some(e => e.type === 'followup' && String(e.input).includes('Too late.'))).toBe(false);
+});
+
+it('saves a new item conversation at once, so a first turn that fails can be reopened after a restart', async () => {
+  await start('--resume');
+  const controller = new AbortController();
+  const w = work('fixture:wait');
+  const failed = executor.execute(w, controller.signal, async () => {}, async () => { throw new Error('No files'); }, async () => {}, async () => false, undefined, async () => null, channel().value);
+  await expect.poll(async () => { try { return (await events()).some(e => e.type === 'prompt'); } catch { return false; } }).toBe(true);
+  controller.abort('connection_lost');
+  await expect(failed).rejects.toThrow();
+  const first = (await events()).find(e => e.type === 'session')!.sessionId;
+  await executor.close();
+  await start('--resume');
+  const turn = channel();
+  await run(work('fixture:submit'), turn.value);
+  expect((await events()).filter(e => e.type === 'session').at(-1)).toMatchObject({method: 'session/resume', sessionId: first});
+  expect(turn.updates[0]).toMatchObject({session: 'resumed'});
 });

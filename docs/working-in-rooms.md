@@ -56,8 +56,8 @@ on), its title and whether it is running, done or failed. If the agent keeps a
 plan, the card shows it with the entries done. **Run details** keeps the last
 200 steps of a finished turn.
 
-What is never shown: the agent's thinking, thinking steps, tool inputs and
-outputs, and file contents. A tool title is the agent's own one-line
+What is never shown: the agent's thinking, thinking steps (including any later
+update to one), tool inputs and outputs, and file contents. A tool title is the agent's own one-line
 description, which can include a command line. The connector shows the agent's
 working directory as `.` and the home directory as `~`, redacts other local
 paths and anything that looks like a token, and cuts each title to 200
@@ -76,6 +76,11 @@ agent as soon as the agent can take input:
   progress report), so it arrives during long work; or
 - when the agent's current reply ends, as the next prompt in the same
   conversation, before the turn closes.
+
+If the agent submits its result while guidance is waiting, the result is not
+recorded yet: the agent receives the guidance with the answer and submits again.
+Guidance that arrives after the result is recorded comes too late to change it
+and is not given to the agent.
 
 Each guidance shows **Waiting for the agent**, **Received** or, if the turn ended
 first, **Not delivered**. ACP cannot interrupt a tool call that is running, so
@@ -116,32 +121,43 @@ closed; a tag mentioned in a sentence or a code span stays.
 ## Direct use and room use compared
 
 One small, non-software task was run directly in each agent's own app and
-through the room integration, on 2026-12-18:
+through a room, on 2026-12-18 and 2026-12-19:
 
 > Summarise notes.txt into exactly three bullet points and save them as
 > summary.md in this folder. Then reply with the three bullets.
 
-`notes.txt` was a four-line neighbourhood survey. Directly, the task ran with
-`claude -p … --permission-mode acceptEdits` and with
-`codex exec -s workspace-write`. Through the room, it ran as a make turn of a
-work item on the connector's ACP integration (the code in this repository, with
-`claude-agent-acp` and `codex-acp` started as a paired connection starts them),
-with a synthetic work turn instead of a server. A real room on a server adds the
-transport and the room's own context, which this run does not measure.
+`notes.txt` was a four-line neighbourhood survey. The runs:
+
+- **Direct:** `claude -p … --permission-mode acceptEdits`, and
+  `codex exec -s workspace-write`.
+- **Room (server):** a local test Synauta server built from this branch, with a
+  room, a connector paired to it running `claude-agent-acp`
+  (`synauta acp connect`, approvals in Synauta), and the task as a work item
+  with Claude as maker. The reviewer's connector was offline, so only the make
+  turn ran. While the turn ran, the owner extended it by 30 minutes and added
+  guidance: "Also add a last line to summary.md: Source: spring survey."
+- **Room (connector only):** the same work turn on the connector's ACP
+  integration without a server, for Claude and Codex (`codex-acp`), started as
+  a paired connection starts them.
 
 Versions: Claude Code 2.1.332 with `claude-agent-acp` 0.117.1; Codex CLI 0.177.4
 with `codex-acp` 2.14.1.
 
-| | Claude, direct | Claude, room | Codex, direct | Codex, room |
-|---|---|---|---|---|
-| Result | 3 bullets saved | 3 bullets saved, result submitted | 3 bullets saved; the turn then failed with a provider error | 3 bullets saved, result submitted |
-| Time | 6 s | 10 s | 10 s | 25 s |
-| Model and effort | the app's default model (here Opus 5.5, with Haiku 5.5 for helper calls) | the adapter's `default` model and `default` effort | the CLI's default (not printed) | `gpt-6.3-astra`, effort `medium` (the adapter's default) |
-| Permission mode | `acceptEdits` (set on the command line) | `auto` (the adapter's default mode) | `workspace-write` sandbox; approvals rejected | `agent` (the adapter's default mode) |
-| Permission prompts | none | none | none | none |
-| Extra steps | none | loads the room tools (`ToolSearch`), then `submit_turn_result` | none | `submit_turn_result` (one rejected try, corrected in the turn) |
-| Cost shown | yes ($0.13) | no: ACP reports no usage | not reached: the turn failed first | no: ACP reports no usage |
-| Reopen a conversation | the app's own history | `session/resume` and `session/load` supported | the app's own history | `session/resume` and `session/load` supported |
+| | Claude, direct | Claude, room (server) | Claude, room (connector only) | Codex, direct | Codex, room (connector only) |
+|---|---|---|---|---|---|
+| Result | 3 bullets saved | 3 bullets saved, the guidance applied, result submitted | 3 bullets saved, result submitted | 3 bullets saved; the turn then failed with a provider error | 3 bullets saved, result submitted |
+| Time | 6 s | 18 s, including the guidance | 10 s | 10 s | 25 s |
+| Model and effort | the app's default model (here Opus 5.5, with Haiku 5.5 for helper calls) | the adapter's `default` model and `default` effort | the same | the CLI's default (not printed) | `gpt-6.3-astra`, effort `medium` (the adapter's default) |
+| Permission mode | `acceptEdits` (set on the command line) | `auto` (the adapter's default mode) | the same | `workspace-write` sandbox; approvals rejected | `agent` (the adapter's default mode) |
+| Permission prompts | none | none | none | none | none |
+| Extra steps | none | loads the room tools (`ToolSearch`); its first `submit_turn_result` was answered with the owner's guidance, which it applied before submitting again | loads the room tools, then `submit_turn_result` | none | `submit_turn_result` (one rejected try, corrected in the turn) |
+| What the owner saw | the app's own view | time left, extended from 60 to 90 minutes; 7 steps (read, edit, shell commands, room tools); the guidance as received | — | the app's own view | — |
+| Cost shown | yes ($0.13) | no: ACP reports no usage | no | not reached: the turn failed first | no |
+| Reopen a conversation | the app's own history | `session/resume` and `session/load` supported | the same | the app's own history | `session/resume` and `session/load` supported |
+
+In the server run the connector negotiated 16 features with the server,
+including `long-turns`; the turn started a new conversation and no internal
+notices were hidden.
 
 Differences that come from the integration, not the agent:
 
@@ -167,4 +183,4 @@ Differences that come from the integration, not the agent:
 - **Conversations** are kept per work item and role, and reopened after a
   restart where the adapter supports it, which both tested adapters do.
 
-Not run: the same task through a room on a live server, and Hermes.
+Not run: Codex through a room on a server, a production server, and Hermes.

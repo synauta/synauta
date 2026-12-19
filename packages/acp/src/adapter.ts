@@ -210,7 +210,10 @@ export class AcpExecutor implements Executor {
         } catch (error) { if (signal.aborted) throw error; /* The harness no longer has it: start fresh. */ }
       }
       const created = await state.connection.agent.request('session/new', {cwd: agent.cwd, mcpServers}, cancelOptions(signal));
-      const session: Session = {id: created.sessionId, delivered: 0, tools, start: 'new', turns: 0, used: Date.now(), ...(saved ? {saved} : {})}; state.sessions.set(key, session); return session;
+      const session: Session = {id: created.sessionId, delivered: 0, tools, start: 'new', turns: 0, used: Date.now(), ...(saved ? {saved} : {})}; state.sessions.set(key, session);
+      // Saved at once, with no messages counted as delivered, so a first turn that fails or a restart can still reopen it.
+      if (saved) await this.saved.set(saved, {sessionId: session.id, delivered: 0}).catch(() => {});
+      return session;
     } catch (error) {await tools.close(); throw new Error('ACP session unavailable. Check the agent\'s normal login and support for per-session MCP tools; initialization alone does not prove room compatibility.', {cause: error});}
   }
   private async cache(id: string, bytes: Uint8Array, checksum: string) {
@@ -278,7 +281,7 @@ export class AcpExecutor implements Executor {
     const turn: Turn = {...work.features?.includes('artifacts')?{capture:[]}:{},...askOwner?{ask:askOwner}:{},...activity?{activity}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit, filter: new NoticeFilter()};
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
     // Owner guidance reaches the agent with its next room tool response (P6).
-    const takeGuidance = () => { const pending = channel?.guidance() ?? []; if (pending.length) void channel!.delivered(pending.map(g => g.id)); return pending.map(g => g.text); };
+    const takeGuidance = (take = true) => { const pending = channel?.guidance() ?? []; if (take && pending.length) void channel!.delivered(pending.map(g => g.id)); return pending.map(g => g.text); };
     state.active = turn; session.tools.begin(work,report,consumeApproval,submitResult,channel?takeGuidance:undefined);
     activity?.started(session.turns++ ? 'continued' : session.start);
     const cancel = () => {
@@ -350,7 +353,8 @@ export class AcpExecutor implements Executor {
         if (signal.aborted || turn.failed || response.stopReason !== 'end_turn') throw new Error('ACP turn incomplete');
         if (!item) break;
         const left = (channel?.deadline() ?? Date.parse(work.deadlineAt)) - Date.now();
-        const guidance = left > 30000 ? takeGuidance() : [];
+        // Once the result is recorded, later guidance cannot change it: it stays undelivered and the room shows it as such.
+        const guidance = left > 30000 && !session.tools.submitted() ? takeGuidance() : [];
         if (guidance.length) { prompt = [{type: 'text', text: guidancePrompt(guidance)}]; separate(turn); continue; }
         if (session.tools.submitted() || continuations >= 2 || left < 60000) break;
         continuations++; prompt = [{type: 'text', text: continuationPrompt(work.lease.runId, item.allowedResults)}]; separate(turn);

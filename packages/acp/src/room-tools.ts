@@ -8,12 +8,12 @@ import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonic
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
   private server: Server | undefined;
-  private active: {guidance?:()=>string[];submitted:boolean;approval?:Completion['approval'];submit:(result:TurnResultInput)=>Promise<string|null>;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
+  private active: {guidance?:(take:boolean)=>string[];submitted:boolean;approval?:Completion['approval'];submit:(result:TurnResultInput)=>Promise<string|null>;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
   url = '';
   begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false,submit:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable',
-    /** Owner guidance not yet given to the agent; it rides on the next room tool response (P6). */
-    guidance?:()=>string[]) { this.active = {...guidance?{guidance}:{},submitted:false,work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
+    /** Owner guidance not yet given to the agent; it rides on the next room tool response (P6). `take` marks it delivered. */
+    guidance?:(take:boolean)=>string[]) { this.active = {...guidance?{guidance}:{},submitted:false,work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
   /** Whether the current work turn's result was recorded (P6). */
   submitted() { return this.active?.submitted === true; }
   finish() {const result={...(this.active?.approval?{approval:this.active.approval}:{}),decisions:this.active?.decisions ?? [],replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
@@ -37,7 +37,8 @@ export class RoomTools {
         // Owner guidance rides on this response, whatever the call was (P6); the agent sees it as part of the tool result.
         const send = res.end.bind(res) as (chunk?: string) => typeof res;
         res.end = ((chunk?: unknown) => {
-          const texts = kind !== 'read_council_agenda' && this.active === active ? active.guidance?.() ?? [] : [];
+          // After the result is recorded, guidance comes too late to change it: it stays undelivered.
+          const texts = kind !== 'read_council_agenda' && this.active === active && !active.submitted ? active.guidance?.(true) ?? [] : [];
           if (!texts.length) return send(chunk as string | undefined);
           let body: Record<string, unknown> = {};
           try { const parsed: unknown = typeof chunk === 'string' && chunk ? JSON.parse(chunk) : {}; if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>; } catch { /* Not JSON: send the guidance alone. */ }
@@ -65,6 +66,8 @@ export class RoomTools {
             :briefings&&!result.briefing&&briefingRequired(turn.stage,result.type)?`briefing_required: add "briefing" with done, problems, decision and next, written for the owner in ${turn.briefingLanguage!.name}, then submit again`
             :proposal?`proposal_invalid: ${proposal}. Correct the items and submit again`
             :criteria?`criteria_invalid: ${criteria}. Add "criteria" with, for each acceptance criterion by number, a status (met, not_met or not_checked) and a short reason, then submit again`
+            // Guidance the agent has not seen yet comes first, with this response, so the result can take it into account.
+            :active.guidance?.(false).length?'guidance_pending: the owner added guidance while you worked; it follows below. Take it into account, then submit the result again'
             :await active.submit(result);
           if(!error)active.submitted=true;
           res.writeHead(error?409:200,{'content-type':'application/json'}).end(JSON.stringify(error?{error}:{recorded:true}));return;

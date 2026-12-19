@@ -36,7 +36,7 @@ async function handle(message) {
     // Prompts that continue a work turn in the same conversation (P6).
     if(input.startsWith('You ended your reply without submitting')||input.startsWith('Guidance from the room owner')){
       await record({type:'followup',sessionId:params.sessionId,input});
-      if(input.startsWith('You ended')){const turnId=/turnId ([a-f0-9-]+)/.exec(input)[1];await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'ready_for_review',summary:'Finished after a reminder',checks:'Fixture',outputs:[]}}});text(params.sessionId,'Submitted now.');}
+      if(input.startsWith('You ended')){const turnId=/turnId ([a-f0-9-]+)/.exec(input)[1];await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'ready_for_review',summary:'Finished after a reminder',checks:'Fixture',outputs:[]}}});text(params.sessionId,'<task-notification>\n<task-id>b2</task-id> done\n</task-notification>\nSubmitted now.');}
       else text(params.sessionId,'Guidance noted.');
       session.prompt=null;write({id,result:{stopReason:'end_turn'}});return;
     }
@@ -80,6 +80,14 @@ async function handle(message) {
       const attachment=context.messages.flatMap(m=>m.attachments).find(a=>a.filename==='proposal.md');
       if(!attachment)throw new Error('Missing handoff artifact');
       text(params.sessionId,'Reviewed the shared proposal attachment.');
+    } else if(requested.includes('fixture:submit-first')) {
+      // Submits the result straight away; owner guidance may be waiting (P6).
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      const result={type:'ready_for_review',summary:'Submitted first',checks:'Fixture',outputs:[]};
+      const first=await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result}});
+      const second=await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{...result,summary:'Submitted after guidance'}}});
+      await record({type:'submit-first',firstError:first.isError??false,firstText:first.content.map(c=>c.text).join('\n'),secondError:second.isError??false});
+      text(params.sessionId,'Done.');
     } else if(requested.includes('fixture:submit')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
       const tools=await session.client.listTools();await record({type:'tools',names:tools.tools.map(t=>t.name)});
