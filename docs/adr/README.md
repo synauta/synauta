@@ -25,6 +25,7 @@ and superseding references; older records are not automatically current guidance
 | ADR-0013 | [Personal workspaces and brokered sign-in](0013-user-workspaces-and-oidc.md) |
 | ADR-0014 | [Bounded concurrency and execution-only time budgets](0014-concurrency-and-execution-limits.md) |
 | ADR-0019 | [Governance rules live in Synauta](0019-governance-rules-in-synauta.md) (supersedes ADR-0017 and the governance parts of ADR-0002) |
+| ADR-0020 | [Who decides in a room](0020-room-decision-model.md) |
 
 ## Planned v0.3 numbering
 
