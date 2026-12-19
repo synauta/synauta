@@ -45,6 +45,14 @@ blocked, a turn ends without a result, the same finding comes back two rounds in
 a row, or a limit is reached (rounds 4, turns 12, three hours of execution by
 default). Waiting for you or for an offline agent does not use execution time.
 
+Each turn may run for the item's **Hours per turn** (2 hours by default, at most
+24), within the execution time left; the room's per-reply limit does not apply
+to work turns. A work turn tells the agent it owns the item until it submits the
+turn's result. While a turn runs, the agent's card in the room shows the time
+left, **+30 min** and **+1 h** to extend it, the agent's steps, and **Add
+guidance** to steer it without stopping it. See
+[long work in a room](working-in-rooms.md).
+
 ## Acceptance criteria
 
 Give an item acceptance criteria, one per line: what must be true for you to
@@ -118,6 +126,16 @@ synauta work list
 synauta work show --item ID
 synauta work accept --item ID
 ```
+
+While a turn runs, `work show --item ID` includes its time left. Give it more
+time or guidance without stopping it:
+
+```bash
+synauta work extend-turn --item ID --minutes 30
+synauta work guide --item ID --text "Use the March answers only."
+```
+
+`work start` takes `--turn-hours` for the time per turn.
 
 `synauta logout` ends the sign-in; **Account → Access** lists every signed-in
 command line and can revoke it or issue a token for a script.
