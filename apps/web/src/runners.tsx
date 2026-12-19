@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { browserLabel } from './format.js';
 import { useEffect, useRef, useState } from 'react';
 import {runnerCompatibility, UPGRADE_GUIDE} from '@synauta/contracts';
 import type { Model, RunnerInfo } from '@synauta/contracts';
@@ -75,7 +76,7 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     const compatibility=connection.versionStatus ?? runnerCompatibility(connection.software);
     return <section className="runner-card" key={connection.id} aria-label={connection.name}>
       <div className="connection-heading"><RenameField value={connection.name} label="Computer name" save={async name => {await api(`/v1/runners/${connection.id}`,'PATCH',{name});await refresh();}}/><span className={`agent-state ${connection.status==='active' && connection.online?'ready':''}`}>{connection.status === 'revoked' ? 'Disconnected' : connection.online ? connection.acceptingWork===false ? 'Finishing work before upgrade' : 'Online' : 'Offline'}</span></div>
-      {members.length ? <ul className="connection-agent-list">{members.map(agent=><li key={agent.id} className={agent.enabled?'':'retired'}><RenameField value={agent.name} label="Agent name" save={async name => {await api(`/v1/models/${agent.id}`,'PATCH',{name});await refresh();await changed();}}/><span>{agent.enabled ? agentStatus(agent,connections) : 'Not used by this connection'}</span></li>)}</ul> : <p>No agents through this connection yet.</p>}
+      {members.length ? <ul className="connection-agent-list">{members.map(agent=><li key={agent.id} className={agent.enabled?'':'retired'}><RenameField value={agent.name} label="Agent name" save={async name => {await api(`/v1/models/${agent.id}`,'PATCH',{name});await refresh();await changed();}}/><span>{agent.enabled ? agentStatus(agent,connections) : 'Not used by this connection'}</span>{agent.enabled && <small className="agent-browser">{browserLabel(agent.browser)}</small>}</li>)}</ul> : <p>No agents through this connection yet.</p>}
       {connection.status === 'active' && !connection.online && !staleToken(connection) && <p className="notice">Offline. On that computer, run <code>{command} acp start</code>. No new pairing is needed.</p>}
       {connection.status === 'revoked' && <div className="connection-actions">
         <button className="primary" onClick={() => connect({id:connection.id,name:connection.name})}>Reconnect</button>

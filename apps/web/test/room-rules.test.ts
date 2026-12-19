@@ -27,7 +27,7 @@ it('keeps edited rules when the owner cancels, and asks again on retry', () => {
 
 it('replaces template text as shipped before 0.4.1 without asking', () => {
   const general = roomTemplate('general').rules, software = roomTemplate('software').rules;
-  const earlier = general.split('\n').filter(l => !l.startsWith('- Own the work you are given')).join('\n');
+  const earlier = general.split('\n').filter(l => !l.startsWith('- Own the work you are given') && !l.startsWith('- Sign-ins, two-factor codes')).join('\n');
   expect(replacingNeedsConfirmation(earlier, software)).toBe(false);
   expect(replacingNeedsConfirmation(earlier + '\n- My own rule.', software)).toBe(true);
 });

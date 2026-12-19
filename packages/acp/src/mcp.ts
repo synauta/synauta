@@ -100,6 +100,15 @@ export async function serveRoomTools() {
       return {content:[{type:'text',text:response.ok?'Artifact queued for publication with your successful reply.':'Artifact unavailable: check turn, filename, encoding, file count and size.'}],isError:!response.ok};
     }catch{return {content:[{type:'text',text:'Room connection unavailable.'}],isError:true};}
   });
+  if(features.includes('artifacts'))server.registerTool('attach_file',{
+    description:'Share a file you saved, such as a screenshot from your browser tool, as an attachment with your successful reply. Give its path: inside your working folder, or a folder your owner allowed for sharing. Maximum eight files and 20 MB per turn, subject to room limits. Never share credentials or unrelated private files.',
+    inputSchema:{turnId:z.uuid(),requestId:z.uuid().describe('A new UUID for this file; reuse it only to retry the same file.'),path:z.string().min(1).max(4096),filename:z.string().min(1).max(255).optional().describe('The name shown in the room; defaults to the file name.')},
+  },async input=>{
+    try {const response=await call(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(35000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'attach_file'})});
+      const reason=response.ok?'':((await response.json().catch(()=>({}))) as {error?:string}).error ?? 'check the turn, path and file size';
+      return {content:[{type:'text',text:response.ok?'File queued as an attachment with your successful reply.':`File not attached: ${reason}.`}],isError:!response.ok};
+    }catch{return {content:[{type:'text',text:'Room connection unavailable.'}],isError:true};}
+  });
   if(features.includes('dispatch'))server.registerTool('submit_turn_result',{
     description:'End a work item turn with its structured result: plan, ready_for_review, verdict, blocked, question, proposal, split or lead, as the turn instructions allow. Call it once, at the end of the turn. When the turn instructions ask for a briefing, include "briefing" with its four parts, written for the owner. List every output of the work in "outputs".'+(features.includes('criteria-status')?' A verdict gives every acceptance criterion, by number, a status and reason in "criteria".':'')+' An error explains what to correct; call it again with the corrected result. Never include secrets or credentials.',
     inputSchema:{turnId:z.uuid(),result:TurnResult},

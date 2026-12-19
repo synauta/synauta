@@ -113,6 +113,25 @@ async function handle(message) {
       const result=await session.client.callTool({name:'request_reply',arguments:{turnId,target:'peer',reason:'Please check this response.'}});
       await record({type:'invitation',isError:result.isError??false});
       text(params.sessionId,'Invitation sent');
+    } else if(requested.includes('fixture:attach')) {
+      // A browser tool saved a screenshot in the working folder; the agent attaches it by path (P4).
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      const {writeFile:write}=await import('node:fs/promises');
+      await write('screenshot.png',Buffer.from('89504e470d0a1a0a','hex'));
+      const ok=await session.client.callTool({name:'attach_file',arguments:{turnId,requestId:randomUUID(),path:'screenshot.png'}});
+      const outside=await session.client.callTool({name:'attach_file',arguments:{turnId,requestId:randomUUID(),path:'/etc/hosts'}});
+      await record({type:'attach',ok:ok.isError??false,okText:ok.content[0].text,outside:outside.isError??false,outsideText:outside.content[0].text,signIn:input.includes('never try to get around it')});
+      text(params.sessionId,'Screenshot attached.');
+    } else if(requested.includes('fixture:signin')) {
+      // The page needs the owner to sign in: the agent asks instead of getting around it (P4).
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      if(input.includes('Signed in now')){
+        await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'ready_for_review',summary:'Booked after the owner signed in',checks:'Fixture',outputs:[]}}});
+        text(params.sessionId,'Booked.');
+      } else {
+        await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'question',question:'The booking site asks for a sign-in. Please sign in to example.com in my browser window, then answer to continue.'}}});
+        text(params.sessionId,'Waiting for the sign-in.');
+      }
     } else if(requested.includes('fixture:notice')) {
       // An agent-internal notice streamed as reply text, split across chunks (P3).
       text(params.sessionId,'Started the build.\n<task-noti');text(params.sessionId,'fication>\n<task-id>b1</task-id> completed\n</task-notif');text(params.sessionId,'ication>\nThe build passed. Inline `<system-reminder>` stays.');

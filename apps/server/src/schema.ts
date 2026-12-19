@@ -125,6 +125,8 @@ export const loginIdentities = pgTable('login_identities', {
 export const participantTemplates = pgTable('participant_templates', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   imageInput: boolean('image_input').default(false).notNull(), fileInput: boolean('file_input').default(false).notNull(),
+  /** v0.4.1 (P4): the agent's browser tool as its connector reported it; null when none or not reported. */
+  browser: jsonb('browser'),
   name: text('name').notNull(), kind: text('kind').default('model').notNull(), adapter: text('adapter').default('openai-compatible').notNull(),
   executionTarget: text('execution_target').default('server').notNull(),
   providerRef: text('provider_ref').notNull(), model: text('model').notNull(), enabled: boolean('enabled').default(true).notNull(), estimatedRunCostUsd: numeric('estimated_run_cost_usd', {precision: 18, scale: 8})

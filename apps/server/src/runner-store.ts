@@ -13,7 +13,7 @@ import type {
   Heartbeat,
   Model,
 } from '@synauta/contracts';
-import { RunnerView, RunnerWork, Capabilities, WorkFeatures } from '@synauta/contracts';
+import { RunnerView, RunnerWork, Capabilities, WorkFeatures, BrowserTool } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import type { RoomStore } from './store.js';
 import { hasLongTurns, mergeActivity } from './turns.js';
@@ -21,7 +21,8 @@ import { DomainError } from './errors.js';
 import type { RunStreams } from './live.js';
 import type { AttachmentService } from './attachments.js';
 // Released connectors parse the agent strictly; send only the fields they know.
-const runnerInstance = ({retired: _retired, ...instance}: Model) => instance;
+// Released connectors reject unknown instance fields: web-only fields stay out.
+const runnerInstance = ({retired: _retired, browser: _browser, ...instance}: Model) => instance;
 
 
 type Row = Record<string, unknown>;
@@ -181,12 +182,14 @@ export class RunnerStore {
     }
     for (const instance of input.instances)
       await c.query(
-        'UPDATE participant_templates SET image_input=$2,file_input=$3 WHERE id=$1 AND owner_id=$4',
+        // The browser tool comes only from connectors with browser-tools; others clear it, as they cannot report one.
+        'UPDATE participant_templates SET image_input=$2,file_input=$3,browser=$5 WHERE id=$1 AND owner_id=$4',
         [
           instance.id,
           instance.capabilities.imageInput,
           instance.capabilities.fileInput,
           this.store.ownerId,
+          (input.features ?? []).includes('browser-tools') && instance.capabilities.browser ? JSON.stringify(BrowserTool.parse(instance.capabilities.browser)) : null,
         ],
       );
     if (

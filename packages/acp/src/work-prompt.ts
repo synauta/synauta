@@ -30,6 +30,12 @@ export function workTurnPrompt(work: WorkTurnContextInput, features: readonly st
   ].join('\n');
 }
 
+/**
+ * Sign-ins, two-factor codes and human verification stay with the owner (P4). Said in every turn: an agent in a chat
+ * reply asks in its reply, an agent in a work turn ends the turn with a question.
+ */
+export const SIGN_IN = 'If a website asks for a sign-in, a two-factor code or a human verification such as a CAPTCHA, never try to get around it and never ask for passwords or codes in the room. Stop and ask the owner to complete that step in your browser window, or to prepare a browser profile that is already signed in, and say which site and step it is. In a work turn, end the turn with a "question" result saying this; you continue after the owner answers.';
+
 /** How to handle work that takes long (P3). Not software-specific: a long step is anything that runs a while. */
 export const LONG_STEPS = 'Long steps, such as a build, a test run, a download, a render or a large search, run with your own tools, in the background where your harness supports it. While one runs, report progress with synauta_room.report_work_status, and keep going with what you can do meanwhile. Do not end the turn to wait for a step: the turn is yours until you submit its result.';
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { describeBrowser, detectBrowser, type FoundBrowser } from './browser.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -109,10 +110,14 @@ export async function chooseWorkingFolder(ask: Ask, cwd: string, home = homedir(
   }
   throw new Error('Choose an existing working folder, then run setup again.');
 }
-export async function chooseAgents(ask: Ask, machine: string, cwd: string, detected: DetectedAgent[], find = findExecutable): Promise<SelectedAgent[]> {
+export async function chooseAgents(ask: Ask, machine: string, cwd: string, detected: DetectedAgent[], find = findExecutable, browser: typeof detectBrowser = detectBrowser): Promise<SelectedAgent[]> {
   const ready = detected.filter(agent => agent.config);
   console.info('Agents on this computer:');
-  ready.forEach((agent, index) => console.info(`  ${index+1}. ${agent.label}`));
+  // With each agent, whether its own harness has a browser tool (P4).
+  for (const [index, agent] of ready.entries()) {
+    const found = await browser(agent.kind === 'claude' || agent.kind === 'codex' ? agent.kind : undefined, agent.config!.cwd).catch(() => undefined);
+    console.info(`  ${index+1}. ${agent.label} · ${describeBrowser(found)}`);
+  }
   console.info(`  ${ready.length+1}. Custom ACP program`);
   const missing = detected.filter(agent => !agent.config);
   for (const agent of missing) console.info(`  (${agent.label} was found, but ${agent.missing}.)`);
@@ -206,13 +211,15 @@ export async function checkSetup(file: string) {
   } finally { await executor.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop); }
 }
 /** Asks every agent for a reply and prints the result with a fix for known problems. Returns the number that failed. */
-export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor, 'probe'>, signal: AbortSignal, timeoutMs = 120000, print: (line: string) => void = console.info) {
+export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor, 'probe'>, signal: AbortSignal, timeoutMs = 120000, print: (line: string) => void = console.info, browser: typeof detectBrowser = detectBrowser) {
   let failed = 0;
   for (const agent of config.agents) {
     const label = agent.harness ? LABEL[agent.harness.kind] : basename(agent.command);
     try {
       await executor.probe(agent.instanceId, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
       print(`  ✓ ${label} replied.`);
+      const found = await browser(agent.harness?.kind, agent.cwd).catch(() => undefined);
+      print(`    ${describeBrowser(found)[0]!.toUpperCase()}${describeBrowser(found).slice(1)}.${browserHint(found)}`);
     } catch (error) {
       failed++;
       const reason = failureText(error);
@@ -353,4 +360,12 @@ export async function setApprovals(file: string, mode: 'synauta' | 'terminal') {
   const value = JSON.parse(await readPrivate(path)) as Record<string, unknown>;
   loadAcpConfig(path);
   await savePrivate(path, JSON.stringify({...value, approvals: ApprovalMode.parse(mode)}, null, 2)+'\n');
+}
+
+/** What to do about an agent's browser tool, pointing to the guide (P4). */
+export function browserHint(found: FoundBrowser | null | undefined): string {
+  if (found === undefined) return '';
+  if (!found) return ' To let it check web pages, add a browser tool to its harness: see docs/browser-use.md.';
+  if (found.visible === false || found.persistentProfile === false) return ' For a window you can watch and sign-ins that stay, see docs/browser-use.md.';
+  return '';
 }

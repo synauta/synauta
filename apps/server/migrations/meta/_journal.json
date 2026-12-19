@@ -358,6 +358,13 @@
       "when": 1797650861948,
       "tag": "0050_turn_activity_guidance",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797651284597,
+      "tag": "0051_agent_browser_tool",
+      "breakpoints": true
     }
   ]
 }

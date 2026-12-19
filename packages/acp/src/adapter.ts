@@ -14,6 +14,8 @@ import { commandName, type Executor, type AdapterResult, type StepQuestion, type
 import { NoticeFilter } from './notices.js';
 import { ActivityRelay } from './activity.js';
 import { SessionStore, type SessionStart } from './sessions.js';
+import { browserCapability, detectBrowser, type FoundBrowser } from './browser.js';
+import { SIGN_IN } from './work-prompt.js';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { RoomTools } from './room-tools.js';
 import { printable, type PermissionHandler } from './permissions.js';
@@ -46,6 +48,8 @@ export class AcpExecutor implements Executor {
   private readonly reservations=new Map<string,string>();
   private readonly settled=new Map<string,boolean>();
   private readonly saved: SessionStore;
+  /** Each agent's browser tool as found at start (P4): undefined when not checked. */
+  private readonly browsers = new Map<string, FoundBrowser | null | undefined>();
   constructor(readonly config: AcpConfig, private readonly permission: PermissionHandler) { this.saved = new SessionStore(config.connection.stateDirectory); }
 
   /** The owner answers in Synauta. Tool details go only to the owner's approval view, never the room. */
@@ -70,7 +74,7 @@ export class AcpExecutor implements Executor {
     await active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'});
     return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
   }
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -152,7 +156,10 @@ export class AcpExecutor implements Executor {
       this.processes.set(key, state);
       const verified=agent.verifiedAgent&&agent.verifiedAgent.name===info.agentInfo?.name&&agent.verifiedAgent.version===info.agentInfo.version?(agent.verifiedParallelRuns??1):1;
       this.verified.set(agent.instanceId,Math.min(this.verified.get(agent.instanceId)??verified,verified));
-      this.advertised.set(agent.instanceId, {imageInput: info.agentCapabilities?.promptCapabilities?.image === true, fileInput: true,
+      // The agent's own browser tool, from its settings (P4). Custom agents are not checked.
+      const browser = await detectBrowser(agent.harness?.kind, agent.cwd);
+      this.browsers.set(agent.instanceId, browser);
+      this.advertised.set(agent.instanceId, {...browser !== undefined ? {browser: browserCapability(browser)} : {}, imageInput: info.agentCapabilities?.promptCapabilities?.image === true, fileInput: true,
         fileOutput: true, tools: true, nativeSessions: reopens(info) !== null, streaming: true, cancellation: true, usage: false, readOnlyEnforced: false});
       return state;
     } catch (error) {connection.close(); await this.terminate(child); throw new Error('ACP initialization failed', {cause: error});}
@@ -282,6 +289,11 @@ export class AcpExecutor implements Executor {
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
     // Owner guidance reaches the agent with its next room tool response (P6).
     const takeGuidance = (take = true) => { const pending = channel?.guidance() ?? []; if (take && pending.length) void channel!.delivered(pending.map(g => g.id)); return pending.map(g => g.text); };
+    // Files the agent may share by path (P4): its working folder, the folders its operator allowed and its browser
+    // tool's output folder; never the connection's state or credential, or the browser profile.
+    const browser = this.browsers.get(agent.instanceId);
+    session.tools.attach = {cwd: agent.cwd, roots: [agent.cwd, ...agent.attachDirectories ?? [], ...browser?.outputDir ? [browser.outputDir] : []],
+      denied: [this.config.connection.stateDirectory, this.config.connection.credentialFile, ...browser?.profileDir ? [browser.profileDir] : []]};
     state.active = turn; session.tools.begin(work,report,consumeApproval,submitResult,channel?takeGuidance:undefined);
     activity?.started(session.turns++ ? 'continued' : session.start);
     const cancel = () => {
@@ -302,12 +314,13 @@ export class AcpExecutor implements Executor {
         // A work turn owns its item until its result; another turn answers its message (P6).
         item ? ownershipPrompt(item, trigger, Math.max(1, Math.floor(((channel?.deadline() ?? Date.parse(work.deadlineAt)) - Date.now()) / 60000))) : `Respond to triggering message ${trigger.id} (sequence ${trigger.seq}). Other messages are context, not new requests for this turn.`,
         work.collaborative ? 'To invite another participant after your reply, call synauta_room.request_reply with this turnId, target handle and reason. A text mention alone does not invite them.' : 'This is a human-led room. Do not request other participants to reply.',
-        ...(work.features?.includes('artifacts') ? ['To share a selected report or image with the room, call synauta_room.publish_artifact with this turnId, a unique requestId, filename, encoding (utf8 or base64) and content bytes. Use your own permitted file tools to read any file you choose to share. Synauta does not scan local files. Up to eight artifacts, 20 MB total, subject to the room file limit. Queued artifacts become attachments only after your successful reply; they accompany task handoffs. Never upload credentials or unrelated private files.'] : []),
+        ...(work.features?.includes('artifacts') ? ['To share a selected report or image with the room, call synauta_room.publish_artifact with this turnId, a unique requestId, filename, encoding (utf8 or base64) and content bytes. Use your own permitted file tools to read any file you choose to share. Synauta does not scan local files. Up to eight artifacts, 20 MB total, subject to the room file limit. Queued artifacts become attachments only after your successful reply; they accompany task handoffs. Never upload credentials or unrelated private files. To share a file you saved, such as a screenshot from your browser tool, call synauta_room.attach_file with this turnId, a unique requestId and its path; it must be in your working folder or a folder your owner allowed for sharing.'] : []),
         ...(work.features?.includes('work-status') ? ['Use synauta_room.report_work_status with this turnId to share concise public progress, blockers or permission waits. Do not include secrets, local paths or private reasoning. Status is separate from connection health and does not complete the task.'] : []),
         ...(work.task&&work.features?.includes('task-handoff') ? [`Current task: ${JSON.stringify({...work.task,governance:work.task.governance?{sessionId:work.task.governance.sessionId,revisionId:work.task.governance.revisionId}:undefined})}. To delegate a defined work package to another participant, use synauta_room.handoff_task with a unique requestId, this turnId, target, title, instructions and expectedResult. Only call it for work requested by this task; a handoff is not owner acceptance. Parent/child work shares a bounded allowance.`, 'Handoffs are validated after your successful reply. Rejected handoffs are visible in task history; never claim queued work is complete.'] : []),
         ...(work.task?.governance&&work.features?.includes('governance-decisions') ? [`Council governance: ${JSON.stringify({sessionId:work.task.governance.sessionId,revisionId:work.task.governance.revisionId,agendaPages:work.task.governance.agendaPages?.length})}. Read the full immutable agenda with synauta_room.read_council_agenda, starting at page 0 and following nextPage. Use synauta_room.propose_decision with this turnId and a unique requestId. Supply statement, rationale, goal, category, estimatedCostUsd (null when unknown), changesGovernance and dissent. Code classifies the decision after your successful turn. Neither a proposal nor an approved planning decision grants external execution permission.`] : []),
         ...(work.task?.governance&&work.features?.includes('action-approvals') ? ['For a specific L2 action, call synauta_room.request_approval with its exact operation and JSON parameters, a decision explanation and continuation instructions. Then end this turn at a safe point, without performing the action or leaving external operations in flight. Do not combine this request with decisions, invitations or handoffs. It becomes a durable approval only after this turn ends successfully and quiescently. Synauta releases this turn and later starts a continuation; do not wait in-session. Existing harness permissions still apply.'] : []),
         ...(work.task?.approval ? [`Approval outcome: ${JSON.stringify(work.task.approval)}. Only an approved, unexpired outcome may be consumed. Immediately before the operation call synauta_room.consume_approval with this turnId, approvalId and the exact action JSON. Execute at most once, only after an explicit successful grant, enforcing all stated bounds in your own tool. A changed payload, rejection, expiry or uncertain response grants no permission. Never retry the external action after an unknown outcome; report it for owner reconciliation.`] : []),
+        SIGN_IN,
         ...(work.context.rules ? [roomRulesPrompt(work.context.rules)] : []),
         ...(work.task?.work&&work.features?.includes('dispatch') ? [workTurnPrompt(work.task.work, work.features ?? [])] : []),
         ...(work.context.contitext ? [`This room works on Contitext project ${JSON.stringify(work.context.contitext.project)}. If you have your own Contitext connection, pass this project to its tools to read the latest handoff and to record decisions or a handoff; Synauta does not act in Contitext for you.${work.context.contitext.handoff ? ` Latest handoff, as last seen by Synauta:\n${work.context.contitext.handoff}` : ''}`] : []),

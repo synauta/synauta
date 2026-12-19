@@ -19,3 +19,11 @@ export function splitBareUrl(text: string): {url: string; rest: string} | null {
   if (cut <= 0) return null;
   return {url: text.slice(0, cut), rest: text.slice(cut)};
 }
+
+const BROWSERS: Record<string, string> = {'playwright': 'Playwright', 'chrome-devtools': 'Chrome DevTools', 'browsermcp': 'Browser MCP', 'puppeteer': 'Puppeteer'};
+/** The agent's own browser tool, as its connector found it (P4). Synauta runs no browser. */
+export function browserLabel(browser: {tool: string; visible: boolean | null; persistentProfile: boolean | null} | null | undefined) {
+  if (!browser) return 'No browser tool reported';
+  const notes = [browser.visible === false ? 'no visible window' : browser.visible ? 'visible window' : null, browser.persistentProfile === false ? 'sign-ins not kept' : browser.persistentProfile ? 'sign-ins kept' : null].filter(Boolean);
+  return `Browser: ${BROWSERS[browser.tool] ?? browser.tool}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+}
