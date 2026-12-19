@@ -284,7 +284,9 @@ async function main() {
 try { await main(); }
 catch (error) {
   // Filesystem errors can contain personal paths; schema errors may quote private input.
-  const safe = error instanceof Error && !('code' in error) && error.name !== 'ZodError' ? error.message : 'Invalid command, configuration or server response';
+  // A system error code (such as ENOENT) names the failure without the path.
+  const code = error instanceof Error && 'code' in error && typeof error.code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(error.code) ? ` (${error.code})` : '';
+  const safe = error instanceof Error && !('code' in error) && error.name !== 'ZodError' ? error.message : `Invalid command, configuration or server response${code}`;
   console.error(safe); process.exitCode = 1;
 }
 

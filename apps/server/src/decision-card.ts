@@ -67,6 +67,26 @@ const T = {
   },
 } as const;
 
+/**
+ * P10: the default Synauta takes when the owner does not answer in time. Only decisions that can be undone
+ * have one: approving the maker's plan, running a failed turn again (once per item) and continuing after a
+ * milestone. Accepting work, extending limits, answering questions and approving actions always wait.
+ */
+export function itemDefault(pending: Pending | null, state: string, rerunTaken: boolean, nextStage: string | null): Action | null {
+  if (state !== 'waiting_for_you' || !pending) return null;
+  if (pending.kind === 'approve_plan') return 'accept';
+  // A finish or a lead turn may have delivered before it failed: running it again could deliver twice.
+  if (pending.kind === 'turn_failed' && !rerunTaken && ['plan', 'make', 'review', 'planning'].includes(String(nextStage))) return 'answer';
+  return null;
+}
+export const planDefault = (f: Pick<PlanFacts, 'state' | 'milestone' | 'ask'>): Action | null => f.state === 'paused' && f.milestone && !f.ask ? 'resume' : null;
+/** The card with when and how Synauta decides by default; the label is the matching option's. */
+export function withDefault(card: Card | null, action: Action | null, at: Date | null): Card | null {
+  if (!card || !action || !at) return card;
+  const option = card.options.find(o => o.action === action);
+  return option ? {...card, byDefault: {action, label: option.label, at: at.toISOString()}} : card;
+}
+
 const opt = (action: Action, [label, leadsTo]: readonly [string, string] | readonly string[]) => ({action, label: label!, leadsTo: leadsTo!});
 
 /** The decision card for a work item that waits for the owner; null when it does not. */
@@ -74,16 +94,16 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   if (!f.pending || !['waiting_for_you', 'ready_for_you'].includes(f.state)) return null;
   const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang], stop = opt('stop', t.stop), accept = opt('accept', t.accept(f.finishInstruction, f.finishing));
   switch (f.pending.kind) {
-    case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec}; }
-    case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec}; }
-    case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec}; }
-    case 'question': { const c = t.question(f.title); return {question: c.q, options: [opt('answer', t.answer), accept, stop], recommendation: null}; }
-    case 'blocked': { const c = t.blocked(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec}; }
-    case 'limit': { const c = t.limit(f.title); return {question: c.q, options: [opt('extend', c.extend), accept, stop], recommendation: c.rec}; }
-    case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec}; }
-    case 'review_proposal': { const c = t.review_proposal(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec}; }
-    case 'approve_split': { const c = t.approve_split(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec}; }
-    case 'approval_pending': { const c = t.approval_pending(); return {question: c.q, options: [], recommendation: c.rec}; }
+    case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
+    case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec, byDefault: null}; }
+    case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'question': { const c = t.question(f.title); return {question: c.q, options: [opt('answer', t.answer), accept, stop], recommendation: null, byDefault: null}; }
+    case 'blocked': { const c = t.blocked(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'limit': { const c = t.limit(f.title); return {question: c.q, options: [opt('extend', c.extend), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'review_proposal': { const c = t.review_proposal(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
+    case 'approve_split': { const c = t.approve_split(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
+    case 'approval_pending': { const c = t.approval_pending(); return {question: c.q, options: [], recommendation: c.rec, byDefault: null}; }
   }
   return null;
 }
@@ -93,14 +113,14 @@ export function planCard(f: PlanFacts, language: string): Card | null {
   const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang].plan, stop = opt('stop', t.stop);
   if (f.state === 'paused' && f.ask) {
     const leads = lang === 'zh' ? '计划继续，负责人按这个回答往下做。' : 'The plan continues and the lead goes on with this answer.';
-    return {question: f.ask.question, options: [...f.ask.options.slice(0, 3).map(o => opt('answer', [o, leads])), stop].slice(0, 4), recommendation: f.ask.recommendation};
+    return {question: f.ask.question, options: [...f.ask.options.slice(0, 3).map(o => opt('answer', [o, leads])), stop].slice(0, 4), recommendation: f.ask.recommendation, byDefault: null};
   }
   if (f.state === 'paused' && f.milestone) {
     const c = t.milestone(f.milestone);
-    return {question: c.q, options: [opt('resume', c.resume), ...f.planner ? [opt('revise', c.revise)] : [], stop], recommendation: c.rec};
+    return {question: c.q, options: [opt('resume', c.resume), ...f.planner ? [opt('revise', c.revise)] : [], stop], recommendation: c.rec, byDefault: null};
   }
-  if (f.state === 'paused' && f.limit) return {question: t.limit.q, options: [opt('extend', t.limit.extend), stop], recommendation: t.limit.rec};
-  if (f.state === 'paused') return {question: t.paused.q, options: [opt('resume', t.paused.resume), stop], recommendation: null};
-  if (f.waitingFor === 'acceptance') return {question: t.acceptance.q, options: [opt('accept', t.acceptance.accept)], recommendation: t.acceptance.rec};
+  if (f.state === 'paused' && f.limit) return {question: t.limit.q, options: [opt('extend', t.limit.extend), stop], recommendation: t.limit.rec, byDefault: null};
+  if (f.state === 'paused') return {question: t.paused.q, options: [opt('resume', t.paused.resume), stop], recommendation: null, byDefault: null};
+  if (f.waitingFor === 'acceptance') return {question: t.acceptance.q, options: [opt('accept', t.acceptance.accept)], recommendation: t.acceptance.rec, byDefault: null};
   return null;
 }

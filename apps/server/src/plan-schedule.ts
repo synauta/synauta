@@ -13,12 +13,17 @@
 // because it is not selected. Only an item's dependants are held; unrelated items
 // go on. When nothing is open and nothing can start, the items left wait in a circle
 // and are blocked too, so a plan is never done with selected work left undone.
+// P10: when the plan keeps going while the owner decides, an item waiting for the owner
+// neither takes the one-at-a-time place nor holds the next item in the order; only the
+// items that depend on it wait for it.
 import { dependencyCycle } from '@synauta/contracts';
 
 export type ScheduleItem = {id: string; title: string; selected: boolean; started: boolean; state: string | null; dependsOn: string[]; independent: boolean; waived: boolean; replacedBy?: string[]};
 export type Schedule = {startable: string[]; blocked: Map<string, string>};
 
 const ENDED = ['accepted', 'stopped', 'failed'];
+/** Work item states that wait for the owner. */
+export const WAITING_FOR_OWNER = ['waiting_for_you', 'ready_for_you'];
 const UNACCEPTED = ['stopped', 'failed'];
 export const CIRCLE = 'it waits in a circle of dependencies and order';
 
@@ -47,12 +52,16 @@ function graph(items: ScheduleItem[]) {
     }
     return [...new Set(ids.flatMap(id => expand(id)))].filter(id => id !== item.id);
   };
-  return {byId, prerequisites};
+  /** The prerequisites an item names itself, not the order. */
+  const named = (item: ScheduleItem) => new Set(item.dependsOn.flatMap(id => expand(id)));
+  return {byId, prerequisites, named};
 }
 
-export function schedule(items: ScheduleItem[]): Schedule {
-  const {byId, prerequisites} = graph(items);
+export function schedule(items: ScheduleItem[], keepGoing = false): Schedule {
+  const {byId, prerequisites, named} = graph(items);
   const met = (i: ScheduleItem) => !i.replacedBy?.length && (i.state === 'accepted' || i.waived);
+  /** An item that waits for the owner while the plan keeps going (P10). */
+  const asideForOwner = (i: ScheduleItem) => keepGoing && i.started && WAITING_FOR_OWNER.includes(String(i.state));
   const blocked = new Map<string, string>(), visiting = new Set<string>();
   /** Why an item that has not started cannot run, or null. */
   const blocker = (item: ScheduleItem): string | null => {
@@ -73,13 +82,16 @@ export function schedule(items: ScheduleItem[]): Schedule {
     return reason;
   };
   const open = items.filter(i => i.started && !ENDED.includes(String(i.state)));
+  // Only open items that do not wait for the owner take the one-at-a-time place.
+  const occupying = open.filter(i => !asideForOwner(i));
   const startable: string[] = [];
   for (const item of items) {
     if (!item.selected || item.started || blocker(item)) continue;
-    if (!prerequisites(item).every(id => met(byId.get(id)!))) continue;
+    const own = named(item);
+    if (!prerequisites(item).every(id => met(byId.get(id)!) || (!own.has(id) && asideForOwner(byId.get(id)!)))) continue;
     // One at a time: an item that is not independent waits while another such item is open,
     // or one picked to start before it in this pass.
-    if (!item.independent && (open.some(o => !o.independent) || startable.some(id => !byId.get(id)!.independent))) continue;
+    if (!item.independent && (occupying.some(o => !o.independent) || startable.some(id => !byId.get(id)!.independent))) continue;
     startable.push(item.id);
   }
   // Nothing runs and nothing can start: what is left waits in a circle.

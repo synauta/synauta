@@ -13,7 +13,7 @@ import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './tu
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
-import { itemCard } from './decision-card.js';
+import { itemCard, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
@@ -26,6 +26,21 @@ type NextTurn = {stage: Stage; role: Role; participantId: string; round: number;
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 const ACTIVE = ['queued', 'working', 'waiting_for_agent', 'finishing'];
 const OPEN = [...ACTIVE, 'waiting_for_you', 'ready_for_you'];
+/**
+ * P10: an item whose decision may take its default, as SQL over work_items w and rooms r: waiting for the owner, not
+ * paused, in an active room that decides, not in a plan that asks at every step, and either a maker's plan to approve or
+ * a failed plan, make or review turn not yet run again by default and not cancelled or stopped.
+ */
+export const DEFAULTABLE = `w.state='waiting_for_you' AND NOT w.paused AND r.status='active' AND r.decide_after_minutes IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM work_plans p WHERE p.autonomy<>'milestones' AND (p.planning_item_id=w.id
+    OR p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=w.id) OR p.id::text=w."references"->'lead'->>'planId'))
+  AND (w.pending->>'kind'='approve_plan' OR (w.pending->>'kind'='turn_failed' AND w.next_turn->>'stage' IN ('plan','make','review','planning')
+    AND NOT EXISTS (SELECT 1 FROM work_events e WHERE e.work_item_id=w.id AND e.type='default_taken' AND e.detail->>'decision'='answer')
+    AND NOT EXISTS (SELECT 1 FROM work_turns t WHERE t.work_item_id=w.id AND t.created_at=(SELECT max(created_at) FROM work_turns WHERE work_item_id=w.id)
+      AND (t.reason LIKE '%cancel%' OR t.reason LIKE '%governance%' OR t.reason LIKE '%stop%'))))`;
+/** When an item's default is due: the room's time after the item's last change, or after its plan's last change. */
+export const DEFAULT_AT = `greatest(w.updated_at, coalesce((SELECT p.updated_at FROM work_plans p WHERE p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=w.id)), w.updated_at))
+  + make_interval(mins => r.decide_after_minutes)`;
 const DURATION_REASONS = ['run_timeout', 'chain_duration_limit', 'task_family_duration_limit', 'work_time_limit'];
 /** An execution time allowance in words: whole minutes when it is one, otherwise seconds. */
 const allowance = (seconds: number) => seconds % 60 === 0 ? `${seconds / 60} minute${seconds === 60 ? '' : 's'}` : `${seconds} seconds`;
@@ -104,8 +119,9 @@ export class WorkStore {
     const result = last?.result as TurnResultInput | undefined;
     const plan = (await db.query<{id: string}>('SELECT plan_id AS id FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
     const criteria = (row.criteria as unknown[] | undefined)?.length ? row.criteria : uncheckedCriteria(row.acceptance as string[]);
-    const decision = itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish', pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false}, await this.language(db as PoolClient, row.room_id));
+    const byDefault = await this.defaultOf(db as PoolClient, row);
+    const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish', pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, limits: row.limits, state: row.state, stage: row.stage ?? null,
@@ -250,7 +266,14 @@ export class WorkStore {
 
   /** Starts a turn, or parks the item when paused or out of allowance. Caller holds the room lock. */
   private async start(c: PoolClient, room: Row, item: Row, next: NextTurn, strict = false) {
-    if (item.paused) { await this.set(c, item, {state: 'queued', next_turn: next, pending: null}); return; }
+    if (item.paused) { await this.set(c, item, {state: 'queued', next_turn: next, pending: null}); await this.plans.placeFreed(c, item); return; }
+    // P10: an item answered while another item of its plan works waits for it; items run one at a time.
+    if (await this.plans.holds(c, item)) {
+      await this.set(c, item, {state: 'queued', next_turn: next, pending: null});
+      await this.event(c, item, 'held', {});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": your answer is kept. Another item of the plan is working, so this one goes on when that one finishes or stops for you.`);
+      return;
+    }
     const limits = WorkLimits.parse(item.limits), used = await this.usage(c, item.id);
     const roomLimits = RoomLimits.parse(room.limits);
     // A cost limit counts metered agents only, applies only when the owner set one, and holds only a turn of a
@@ -320,15 +343,43 @@ export class WorkStore {
   private async wait(c: PoolClient, item: Row, pending: Pending, next: NextTurn | null, briefing: StoredBriefingValue) {
     await this.set(c, item, {state: 'waiting_for_you', pending, next_turn: next, briefing});
     await this.announce(c, item, 'item', briefing);
+    // While the owner decides, the plan goes on with what does not depend on this item (P10).
+    await this.plans.itemWaits(c, item);
   }
   /** Stops the item for the owner as ready to accept, with a briefing. */
   private async ready(c: PoolClient, item: Row, detail: string, briefing: StoredBriefingValue) {
     await this.set(c, item, {state: 'ready_for_you', pending: {kind: 'ready', detail}, next_turn: null, briefing});
     await this.announce(c, item, 'item', briefing);
+    await this.plans.itemWaits(c, item);
   }
   /** Posts the briefing to the room, first, with a pointer to the technical detail. */
   private async announce(c: PoolClient, item: Row, kind: 'item' | 'done', briefing: StoredBriefingValue) {
     await this.store.append(c, String(item.room_id), 'system', 'Work item', briefingMessage(kind, String(item.title), briefing));
+  }
+  /**
+   * P10: the default Synauta takes for an item waiting for the owner, and when; null when it waits for the owner.
+   * The wait counts from the item's last change, in the room's setting.
+   */
+  private async defaultOf(c: PoolClient, row: Row): Promise<{action: 'accept' | 'answer'; at: Date} | null> {
+    if (row.state !== 'waiting_for_you' || row.paused) return null;
+    const due = (await c.query<{at: Date}>(`SELECT ${DEFAULT_AT} AS at FROM work_items w JOIN rooms r ON r.id=w.room_id WHERE w.id=$1 AND ${DEFAULTABLE}`, [row.id])).rows[0];
+    if (!due) return null;
+    const action = itemDefault((row.pending as Pending | null) ?? null, String(row.state), false, (row.next_turn as NextTurn | null)?.stage ?? null);
+    return action === 'accept' || action === 'answer' ? {action, at: new Date(due.at)} : null;
+  }
+  /** P10: takes the default for every item of this owner that waited for the owner past its room's time. */
+  async takeDefaults() {
+    const due = (await this.store.pool.query<{id: string}>(`SELECT w.id FROM work_items w JOIN rooms r ON r.id=w.room_id
+      WHERE w.owner_id=$1 AND ${DEFAULTABLE} AND ${DEFAULT_AT} <= now()`, [this.store.ownerId])).rows;
+    for (const {id} of due) await this.locked(id, async (c, room, item) => {
+      const taken = await this.defaultOf(c, item);
+      if (!taken || taken.at.getTime() > Date.now()) return;
+      const minutes = Math.round((Date.now() - taken.at.getTime()) / 60_000) + Number(room.decide_after_minutes);
+      const what = taken.action === 'accept' ? 'approved the maker\'s plan' : 'ran the failed turn again (once; another failure waits for the owner)';
+      await this.event(c, item, 'default_taken', {decision: taken.action, minutes});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": no answer after ${minutes} minutes, so Synauta ${what}, as the room's settings allow.`);
+      await this.decideIn(c, room, item, taken.action, '');
+    });
   }
   /** The room's briefing language (P6). */
   async language(c: PoolClient, roomId: unknown) {
@@ -828,6 +879,13 @@ export class WorkStore {
     const item = (await c.query<Row>('SELECT * FROM work_items WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (item && item.state === 'queued' && item.next_turn && !item.paused) await this.start(c, room, item, item.next_turn as NextTurn);
   }
+  /** Starts the next turn of an item held for its plan's one-at-a-time place (P10). Caller holds the room lock. */
+  async resumeHeld(c: PoolClient, room: Row, id: string) {
+    const item = await this.item(c, id);
+    if (item.state !== 'queued' || item.paused || !item.next_turn) return;
+    await this.event(c, item, 'released', {});
+    await this.start(c, room, item, item.next_turn as NextTurn);
+  }
   async control(id: string, paused: boolean) {
     return this.locked(id, async (c, room, item) => {
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
@@ -836,8 +894,12 @@ export class WorkStore {
       if (paused) {
         // A turn its agent has not started yet waits for Resume; a running turn may finish.
         const held = await this.withdrawUnstarted(c, room, item);
-        if (held) await this.set(c, item, {state: 'queued', next_turn: held, pending: null});
-      } else if (item.state === 'queued' && item.next_turn) await this.start(c, room, item, item.next_turn as NextTurn);
+        if (held) { await this.set(c, item, {state: 'queued', next_turn: held, pending: null}); await this.plans.placeFreed(c, item); }
+      } else if (item.state === 'queued' && item.next_turn) {
+        // Resumed while another item of its plan works: it waits for that one, one at a time (P10).
+        if (await this.plans.holds(c, item)) { await this.event(c, item, 'held', {}); return; }
+        await this.start(c, room, item, item.next_turn as NextTurn);
+      }
     });
   }
   async reassign(id: string, role: Role, participantId: string, previousId?: string) {

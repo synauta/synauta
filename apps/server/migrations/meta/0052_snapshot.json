@@ -1,5 +1,5 @@
 {
-  "id": "a33db65e-a817-4e71-a4ef-1344d0a371d6",
+  "id": "c7da6c44-18a0-4438-8028-5b177693ed5e",
   "prevId": "0d0a95c2-b812-4541-a836-82e0310945f0",
   "version": "7",
   "dialect": "postgresql",
@@ -3594,19 +3594,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "billing": {
-          "name": "billing",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'unknown'"
-        },
-        "estimated_hourly_usd": {
-          "name": "estimated_hourly_usd",
-          "type": "numeric(18, 8)",
-          "primaryKey": false,
-          "notNull": false
-        },
         "name": {
           "name": "name",
           "type": "text",
@@ -3680,10 +3667,6 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "template_billing": {
-          "name": "template_billing",
-          "value": "\"participant_templates\".\"billing\" IN ('subscription','metered','own_hardware','unknown')"
-        },
         "template_adapter_kind": {
           "name": "template_adapter_kind",
           "value": "(\"participant_templates\".\"kind\" = 'model' AND \"participant_templates\".\"adapter\" = 'openai-compatible') OR (\"participant_templates\".\"kind\" = 'agent' AND \"participant_templates\".\"adapter\" IN ('claude-agent','codex','external-agent') AND \"participant_templates\".\"execution_target\" <> 'server')"
@@ -4268,6 +4251,13 @@
           "notNull": true,
           "default": "'en'"
         },
+        "decide_after_minutes": {
+          "name": "decide_after_minutes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "default": 240
+        },
         "summary": {
           "name": "summary",
           "type": "jsonb",
@@ -4846,18 +4836,6 @@
         },
         "reserved_cost_usd": {
           "name": "reserved_cost_usd",
-          "type": "numeric(18, 8)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "billing": {
-          "name": "billing",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "hourly_usd": {
-          "name": "hourly_usd",
           "type": "numeric(18, 8)",
           "primaryKey": false,
           "notNull": false
@@ -6918,13 +6896,6 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": false
-        },
-        "limits": {
-          "name": "limits",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::jsonb"
         },
         "created_at": {
           "name": "created_at",

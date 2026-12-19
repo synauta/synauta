@@ -183,15 +183,41 @@ item.
 decision card above the briefing: what to decide, the options and what each
 leads to, and a recommendation. The card is in the room's briefing language.
 
+**While you decide.** Room settings has **When I do not answer**: decide for you
+after 1, 4 (the default), 12 or 24 hours, or always wait for you. Unless the
+room always waits, in a plan that asks at milestones:
+
+- **The plan goes on.** While an item waits for you, the next items that do not
+  depend on it start, still one at a time. When you answer while another item
+  works, your answer is kept and the item goes on once that one finishes or
+  stops for you.
+- **A decision that can be undone takes its default** once the room's time
+  passes without an answer: a failed plan, make or review turn runs again (once
+  per item; a second failure waits for you; a finish or lead turn, or one you
+  cancelled, always waits), a maker's plan is approved, and the plan continues
+  after a milestone. The card says when and what; the room says when it
+  happens. Accepting work, extending limits, answering questions, a split, the
+  planner's proposal and approvals of actions always wait for you.
+
+A plan that asks at every step keeps every gate, and work items outside a plan
+take the defaults alone.
+
 **Measures.** The plan shows how many decisions it asked of you (its own pauses
 for you, other than the ones you made, and every stop of its items and planning
 for you), how long it waited for you, and how long the agents worked.
 
-## The plan's lead
+## The plan's lead (experimental)
+
+The lead is experimental and off unless you choose one. Without a lead, a plan
+works as described above: the server reports where the plan stands, rules and
+reviews settle what they can, and you decide what needs judgment. A lead takes
+over part of that judgment and holds the plan while it works, so it puts one
+agent back in the middle of the plan. See
+[ADR-0020](adr/0020-room-decision-model.md) for why it is not the default.
 
 A plan can have a **lead**: an agent of the room that owns the plan's result,
 so you decide only at milestones and on what only you can decide. Choose it on
-the plan page, with how it integrates accepted work, for example "merge each
+the plan page, under **Experimental: a lead for this plan**, with how it integrates accepted work, for example "merge each
 accepted branch into release/next and run the tests" or "add each booking to
 the shared calendar". The lead's connector must support leading (0.4.1 or
 later).

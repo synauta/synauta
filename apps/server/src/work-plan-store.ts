@@ -16,7 +16,7 @@ import { DomainError } from './errors.js';
 import type { WorkStore } from './work-store.js';
 import { briefingMessage, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 import { combinedOutcome } from './outcome.js';
-import { planCard } from './decision-card.js';
+import { planCard, planDefault, withDefault } from './decision-card.js';
 import { CIRCLE, schedule, scheduleCycle, type ScheduleItem } from './plan-schedule.js';
 
 type Row = Record<string, unknown>;
@@ -62,11 +62,70 @@ export class WorkPlanStore {
     return row;
   }
   private async items(c: PoolClient | null, planId: unknown) {
-    return (await (c ?? this.store.pool).query<Row>(`SELECT pi.*,w.state AS item_state,w.title AS item_title,w.briefing AS item_briefing,w.outcome AS item_outcome FROM work_plan_items pi LEFT JOIN work_items w ON w.id=pi.work_item_id
+    return (await (c ?? this.store.pool).query<Row>(`SELECT pi.*,w.state AS item_state,w.title AS item_title,w.briefing AS item_briefing,w.outcome AS item_outcome,w.paused AS item_paused,w.next_turn IS NOT NULL AS item_has_next FROM work_plan_items pi LEFT JOIN work_items w ON w.id=pi.work_item_id
       WHERE pi.plan_id=$1 ORDER BY pi.position,pi.created_at`, [planId])).rows;
   }
-  private scheduleOf(items: Row[]) {
-    return schedule(items.map(asSchedule));
+  private scheduleOf(items: Row[], keepGoing = false) {
+    return schedule(items.map(asSchedule), keepGoing);
+  }
+
+  // P10: the plan keeps going while the owner decides, still one item at a time.
+
+  /**
+   * Whether a plan keeps going while the owner decides: a plan that asks at milestones does, unless its room
+   * makes every decision wait for the owner. A plan that asks at every step keeps every gate.
+   */
+  private keepsGoing(room: Row, plan: Row) {
+    return plan.autonomy === 'milestones' && room.decide_after_minutes !== null && room.decide_after_minutes !== undefined;
+  }
+  /**
+   * Items of the plan that take the one-at-a-time place: not independent, with a turn queued or under way.
+   * An item queued with a saved next turn is held (or paused) and does not take it.
+   */
+  private occupying(items: Row[], except?: unknown) {
+    return items.filter(i => i.work_item_id && String(i.work_item_id) !== String(except ?? '') && !i.independent
+      && (['working', 'waiting_for_agent', 'finishing'].includes(String(i.item_state)) || (i.item_state === 'queued' && !i.item_has_next)));
+  }
+  /**
+   * Whether an answered item's next turn waits because another item of its plan is working (P10): the owner
+   * answered while the plan went on without the item, and items still run one at a time.
+   */
+  async holds(c: PoolClient, item: Row) {
+    const link = (await c.query<Row>(`SELECT pi.plan_id,pi.independent,p.autonomy,r.decide_after_minutes FROM work_plan_items pi JOIN work_plans p ON p.id=pi.plan_id
+      JOIN rooms r ON r.id=p.room_id WHERE pi.work_item_id=$1`, [item.id])).rows[0];
+    // One at a time holds whatever the settings are now: an earlier setting may have let another item start.
+    if (!link || link.independent) return false;
+    return this.occupying(await this.items(c, link.plan_id), item.id).length > 0;
+  }
+  /** Starts the first item held for the one-at-a-time place, once that place is free (P10). True when one started. */
+  private async releaseHeld(c: PoolClient, room: Row, plan: Row) {
+    const items = await this.items(c, plan.id);
+    if (this.occupying(items).length) return false;
+    const held = items.find(i => i.work_item_id && i.item_state === 'queued' && !i.item_paused && i.item_has_next && !i.independent);
+    if (!held) return false;
+    await this.work.resumeHeld(c, room, String(held.work_item_id));
+    return true;
+  }
+  /** Called when an item's pause frees its plan's one-at-a-time place (P10): an item held behind it goes on. */
+  async placeFreed(c: PoolClient, item: Row) {
+    const link = (await c.query<Row>('SELECT plan_id FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0];
+    if (!link) return;
+    const plan = await this.plan(c, String(link.plan_id));
+    await this.releaseHeld(c, await this.store.room(c, String(plan.room_id)), plan);
+  }
+  /** Called when a plan item starts waiting for the owner (P10): the plan goes on with what does not depend on it. */
+  async itemWaits(c: PoolClient, item: Row) {
+    const link = (await c.query<Row>('SELECT plan_id FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0];
+    if (!link) return;
+    const plan = await this.plan(c, String(link.plan_id));
+    const room = await this.store.room(c, String(plan.room_id));
+    // A held item goes on whatever the setting is now, so a change of setting never strands it.
+    if (await this.releaseHeld(c, room, plan)) return;
+    if (!this.keepsGoing(room, plan) || plan.state !== 'running') return;
+    // Accepted work goes to the lead and a reached milestone pauses first, as when an item ends.
+    if (await this.nextLead(c, room, String(plan.id))) return;
+    if (await this.milestone(c, plan)) return;
+    await this.advance(c, room, plan);
   }
   /**
    * Each item's outcome (P2): its work item's; blocked while it cannot start; for an item replaced by a
@@ -136,9 +195,13 @@ export class WorkPlanStore {
     const accepting = waitingFor === 'acceptance' ? (Date.now() - new Date(iso(row.updated_at)).getTime()) / 1000 : 0;
     const measures = {decisions: Number(row.pauses ?? 0) + asked.n + (waitingFor === 'acceptance' ? 1 : 0), waitedSeconds: Math.round(Number(row.paused_seconds ?? 0) + pausedNow + asked.s + accepting), workedSeconds: Math.round(totals.seconds)};
     const language = await this.work.language(db, row.room_id);
-    const decision = planCard({state: String(row.state), waitingFor, pending: (row.pending as string | null) ?? null, planner: Boolean(row.planner_id), ask: (row.lead_ask as LeadAsk | null) ?? null,
+    const facts = {state: String(row.state), waitingFor, pending: (row.pending as string | null) ?? null, planner: Boolean(row.planner_id), ask: (row.lead_ask as LeadAsk | null) ?? null,
       limit: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_limit',
-      milestone: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_milestone' ? String(row.pending) : null}, language);
+      milestone: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_milestone' ? String(row.pending) : null};
+    // P10: after a milestone the plan continues by itself once the room's time passes without an answer.
+    const after = (await db.query<{m: number | null}>('SELECT decide_after_minutes AS m FROM rooms WHERE id=$1', [row.room_id])).rows[0]?.m ?? null;
+    const by = after !== null && row.autonomy === 'milestones' && row.paused_at && !await this.revising(db as PoolClient, row) ? new Date(new Date(iso(row.paused_at)).getTime() + after * 60_000) : null;
+    const decision = withDefault(planCard(facts, language), planDefault(facts), by);
     return WorkPlanView.parse({id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null, briefing: briefing ? StoredBriefing.parse(briefing) : null,
       autonomy: row.autonomy ?? 'every_step', decision, measures, leadId: row.lead_id ?? null, integration: row.integration ?? '',
       leadItems: leadRows.slice(0, 10).map(r => ({id: r.id, title: r.title, state: r.state})), leadQuestionId: (row.lead_ask as LeadAsk | null)?.id ?? null,
@@ -402,8 +465,33 @@ export class WorkPlanStore {
       await this.advance(c, room, plan);
     });
   }
-  async control(id: string, action: 'pause' | 'resume' | 'stop' | 'accept') {
+  /**
+   * Whether a milestone pause is due for its default, checked again under the lock: still the same kind of pause,
+   * a plan that asks at milestones, a room that decides, the time passed, and no revision the owner asked for.
+   */
+  private async milestoneDue(c: PoolClient, plan: Row) {
+    if (plan.state !== 'paused' || plan.autonomy !== 'milestones' || plan.lead_ask || (plan.briefing as {reason?: string} | null)?.reason !== 'plan_milestone' || !plan.paused_at) return false;
+    const room = (await c.query<Row>('SELECT decide_after_minutes,status FROM rooms WHERE id=$1', [plan.room_id])).rows[0];
+    if (room?.status !== 'active' || room.decide_after_minutes === null || room.decide_after_minutes === undefined) return false;
+    if (Date.now() - new Date(iso(plan.paused_at)).getTime() < Number(room.decide_after_minutes) * 60_000) return false;
+    return !await this.revising(c, plan);
+  }
+  /** Whether the planner is revising the plan at the owner's request. */
+  private async revising(c: PoolClient, plan: Row) {
+    return Boolean(plan.planning_item_id && (await c.query(`SELECT 1 FROM work_items WHERE id=$1 AND state IN ('queued','working','waiting_for_agent')`, [plan.planning_item_id])).rowCount);
+  }
+  /** P10: continues each plan of this owner paused at a milestone for longer than its room's time. */
+  async takeDefaults() {
+    const due = (await this.store.pool.query<{id: string}>(`SELECT p.id FROM work_plans p JOIN rooms r ON r.id=p.room_id
+      WHERE r.owner_id=$1 AND p.state='paused' AND p.autonomy='milestones' AND p.lead_ask IS NULL AND p.briefing->>'reason'='plan_milestone' AND r.status='active'
+        AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`, [this.store.ownerId])).rows;
+    for (const {id} of due) await this.control(id, 'resume', true).catch(error => { if (!(error instanceof DomainError)) throw error; });
+  }
+  async control(id: string, action: 'pause' | 'resume' | 'stop' | 'accept', byDefault = false) {
     return this.locked(id, async (c, room, plan) => {
+      // A default is taken only while the plan still waits at the milestone it was due for.
+      if (byDefault && !await this.milestoneDue(c, plan)) return;
+      const minutes = byDefault && plan.paused_at ? Math.round((Date.now() - new Date(iso(plan.paused_at)).getTime()) / 60_000) : 0;
       this.open(plan);
       if (action === 'accept') {
         // A plan completes only when every selected item is completed and the owner accepts it (P2).
@@ -414,6 +502,8 @@ export class WorkPlanStore {
       } else if (action === 'stop') {
         await this.set(c, plan, 'stopped');
         await this.release(c, plan);
+        // Items already running continue; one held for its turn is among them (P10).
+        await this.releaseHeld(c, room, plan);
         await this.say(c, plan, 'stopped by the owner. No further items start; items already running continue until the owner stops or accepts them.');
       } else if (action === 'pause') {
         if (plan.state !== 'running') throw new DomainError('work_plan_not_running', 409);
@@ -431,7 +521,7 @@ export class WorkPlanStore {
           plan.lead_ask = null;
           if (asked.itemId) await this.work.escalateFromLead(c, asked.itemId);
         }
-        await this.say(c, plan, `${milestone ? 'continued by the owner after the milestone.' : asked ? 'resumed by the owner without answering the lead\'s question.' : 'resumed by the owner.'}${waived ? ` Items that waited for work that ended without being accepted now go on without it.` : ''}`);
+        await this.say(c, plan, `${byDefault ? `no answer after ${minutes} minutes at the milestone, so Synauta continued the plan, as the room's settings allow. Pause it to stop the next items.` : milestone ? 'continued by the owner after the milestone.' : asked ? 'resumed by the owner without answering the lead\'s question.' : 'resumed by the owner.'}${waived ? ` Items that waited for work that ended without being accepted now go on without it.` : ''}`);
         await this.continueRunning(c, room, plan);
       }
     });
@@ -465,12 +555,14 @@ export class WorkPlanStore {
 
   /** Starts every selected item whose turn has come. Caller holds the room lock and the plan row. */
   private async advance(c: PoolClient, room: Row, plan: Row) {
+    // An item held while another worked goes first once the place is free (P10).
+    if (await this.releaseHeld(c, room, plan)) return;
     if (plan.state !== 'running') return;
     for (;;) {
       // While the lead integrates accepted work, the next items wait for it (P10).
       if (await this.leadOpen(c, plan)) return;
       const items = await this.items(c, plan.id);
-      const {startable, blocked} = this.scheduleOf(items);
+      const {startable, blocked} = this.scheduleOf(items, this.keepsGoing(room, plan));
       const selected = items.filter(i => i.selected || i.work_item_id);
       if (!startable.length) {
         if (items.some(i => i.work_item_id && OPEN.includes(String(i.item_state)))) return;
@@ -521,7 +613,11 @@ export class WorkPlanStore {
     const link = (await c.query<Row>('SELECT plan_id,waived,milestone FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0];
     if (!link) return;
     const plan = await this.plan(c, String(link.plan_id));
-    if (plan.state !== 'running') return;
+    if (plan.state !== 'running') {
+      // A paused plan starts no new items, but one held for the one-at-a-time place was already running (P10).
+      await this.releaseHeld(c, await this.store.room(c, String(plan.room_id)), plan);
+      return;
+    }
     const items = await this.items(c, plan.id);
     if (item.state !== 'accepted' && !link.waived) {
       const {blocked} = this.scheduleOf(items);
@@ -529,6 +625,12 @@ export class WorkPlanStore {
       await this.say(c, plan, `"${item.title}" ended as ${item.state}.${held ? ` ${held} item${held === 1 ? ' that depends' : 's that depend'} on it wait${held === 1 ? 's' : ''}; other items go on.` : ''}`);
     }
     const room = await this.store.room(c, String(plan.room_id));
+    // An item held while this one worked goes on first: it was already running, so a milestone does not hold it (P10).
+    if (await this.releaseHeld(c, room, plan)) {
+      // Going on may have stopped it for the owner again and paused the plan: read the plan again.
+      Object.assign(plan, await this.plan(c, String(plan.id)));
+      if (plan.state !== 'running') return;
+    }
     // Accepted work goes to the plan's lead first; a milestone waits until the lead has integrated it (P10).
     if (await this.nextLead(c, room, String(plan.id))) return;
     // A milestone: the plan pauses for the owner to try the result (P10). Running items go on.

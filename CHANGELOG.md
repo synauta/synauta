@@ -14,8 +14,9 @@
 - Work items and plans show cost as reported by the agents, with estimates for
   metered agents that report none, and how many runs have no known cost.
 - Cost limits count metered agents only, apply only when the owner sets one,
-  and hold only turns of metered agents. Rooms no longer have a $2 cost limit by default; existing rooms keep the limit
-  they have, and it now counts only their metered agents.
+  and hold only turns of metered agents. Rooms no longer have a $2 cost limit
+  by default; existing rooms keep the limit they have, and it now counts only
+  their metered agents.
 - A plan has an allowance across its items, planning and lead: 24 hours of
   execution by default and an optional cost limit for metered agents. When it is
   used up the plan pauses for the owner to **Extend** it; a turn never runs past
@@ -90,11 +91,21 @@
   and what each leads to, and a recommendation, in the room's briefing language.
 - A plan shows how many decisions it asked of the owner, how long it waited for
   the owner and how long the agents worked.
-- A plan can have a **lead**: an agent that integrates each accepted item as
-  the plan says, turns review findings into new items, settles an item that
-  runs out of rounds once, and asks the owner only what only the owner can
-  decide. Needs connectors with the new `plan-lead` feature. See
-  [the plan's lead](docs/work-plans.md#the-plans-lead).
+- Waiting for the owner does not stop a plan that asks at milestones: the next
+  items that do not depend on the waiting one go on, still one at a time, and an
+  item answered while another works goes on after it.
+- A decision that can be undone takes its default when the owner does not
+  answer within the room's time (4 hours unless changed): a failed turn runs
+  again once, a maker's plan is approved, and a plan continues after a
+  milestone. The decision card says when and what. **Room settings → When I do
+  not answer** changes the time or makes every decision wait for the owner. See
+  [work plans](docs/work-plans.md#how-much-the-plan-asks-you).
+- Experimental, off unless the owner chooses one: a plan can have a **lead**,
+  an agent that integrates each accepted item as the plan says, turns review
+  findings into new items, settles an item that runs out of rounds once, and
+  asks the owner only what only the owner can decide. Needs connectors with the new `plan-lead` feature. See
+  [the plan's lead](docs/work-plans.md#the-plans-lead-experimental) and
+  [ADR-0020](docs/adr/0020-room-decision-model.md).
 
 ### Briefings for the owner
 
@@ -191,6 +202,11 @@
   that was removed or started elsewhere is refused.
 - When the owner sends a review-only item back, its criteria are not checked
   again until a reviewer reports.
+- A connector no longer exits when a run finishes while it is checking its
+  saved runs. Before, the connector stopped, the running turns of its other
+  agents lost their lease, and the background service restarted it. A failure
+  while checking saved runs is now reported and retried, and the exit message of
+  a command names the system error code.
 
 ### Room rules and templates
 
@@ -272,6 +288,10 @@ step approvals but cannot hold a work item role.
 
 ### Connectors
 
+- Support for 0.1 and 0.2 connectors ends: a connector that reports a version
+  below 0.3.0 is refused with upgrade instructions (0.2 connectors could no
+  longer read the server's registration reply). 0.3 connectors are warned that server 0.4.2 will accept only 0.4 connectors, and will also refuse
+  connectors that report no version. See [upgrading](docs/upgrading.md).
 - 0.4 connectors receive the full work item context and end turns with
   `submit_turn_result`. Images and embedded files in an agent's reply become
   room attachments.
