@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {RunnerInstance, RoomLimits, type ActivityUpdateInput, type RemoteWork, type TurnResultInput, type WorkTurnContextInput} from '@synauta/contracts';
+import {RunnerInstance, RoomLimits, connectorLimits, type ActivityUpdateInput, type RemoteWork, type TurnResultInput, type WorkTurnContextInput} from '@synauta/contracts';
 import type {TurnChannel} from '@synauta/runner';
 import {AcpExecutor} from '../dist/adapter.js';
 import {NoticeFilter, withoutNotices} from '../dist/notices.js';
@@ -41,7 +41,7 @@ function work(body: string, features = ['dispatch', 'work-status', 'long-turns',
   const message = {id: randomUUID(), seq: ++seq, author: 'Owner', body, late: false, attachments: []};
   history.push(message);
   return {lease: {runId: randomUUID(), fencingToken: 1, expiresAt: new Date(Date.now() + 45000).toISOString()}, instance, capabilities: executor.capabilities(instance.id), roomId: ROOM, participantId: SEAT, handle: 'agent', collaborative: true,
-    deadlineAt: new Date(Date.now() + 3600000).toISOString(), limits: RoomLimits.parse({}), features,
+    deadlineAt: new Date(Date.now() + 3600000).toISOString(), limits: connectorLimits(RoomLimits.parse({})), features,
     context: {participants: ['agent'], fromSeq: 1, uptoSeq: seq, triggerMessageId: message.id, roomTitle: 'Synthetic room', messages: [...history], summary: null},
     task: {id: randomUUID(), rootId: randomUUID(), parentId: null, title: 'Make', depth: 0, work: turnContext()}, nativeSession: null, repositoryBindingId: null} as unknown as RemoteWork;
 }

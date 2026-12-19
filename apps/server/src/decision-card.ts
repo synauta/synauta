@@ -14,7 +14,9 @@ type Lang = 'en' | 'zh';
 export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean};
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
   /** The lead's question, when the lead paused the plan (P10). */
-  ask?: {question: string; options: string[]; recommendation: string} | null};
+  ask?: {question: string; options: string[]; recommendation: string} | null;
+  /** The plan paused because its allowance is used up (P5). */
+  limit?: boolean};
 
 const T = {
   en: {
@@ -35,6 +37,7 @@ const T = {
     plan: {
       milestone: (m: string) => ({q: `Milestone reached. Try this: ${m}`, resume: ['Continue the plan', 'The next items start.'], revise: ['Ask for changes', 'The planner revises the plan with your note.'], rec: 'Try it first; continue if it works as you expect.'}),
       paused: {q: 'The plan is paused. Why, and what to decide, is in the briefing below.', resume: ['Resume the plan', 'The next selected items start when their turn comes.']},
+      limit: {q: 'The plan used up its allowance.', extend: ['Extend the allowance', 'The turns that waited start and the plan goes on.'], rec: 'Extend if the remaining work is worth it; otherwise stop the plan.'},
       acceptance: {q: 'Every selected item is completed. Accept the plan?', accept: ['Accept the plan', 'The plan is completed.'], rec: 'Accept once you have tried the results.'},
       stop: ['Stop the plan', 'No further items start.'],
     },
@@ -57,6 +60,7 @@ const T = {
     plan: {
       milestone: (m: string) => ({q: `到达里程碑。请试用：${m}`, resume: ['继续计划', '接下来的项目开始。'], revise: ['要求修改', '规划者按你的说明修改计划。'], rec: '先试用；符合预期就继续。'}),
       paused: {q: '计划已暂停。原因和需要你决定的事见下面的简报。', resume: ['恢复计划', '轮到时，已选的项目会开始。']},
+      limit: {q: '计划用完了额度。', extend: ['提高额度', '等待中的回合开始，计划继续。'], rec: '剩下的工作值得做就提高额度；否则停止计划。'},
       acceptance: {q: '所有已选项目都已完成。验收整个计划吗？', accept: ['验收计划', '计划完成。'], rec: '试用过结果后再验收。'},
       stop: ['停止计划', '不再开始任何项目。'],
     },
@@ -95,6 +99,7 @@ export function planCard(f: PlanFacts, language: string): Card | null {
     const c = t.milestone(f.milestone);
     return {question: c.q, options: [opt('resume', c.resume), ...f.planner ? [opt('revise', c.revise)] : [], stop], recommendation: c.rec};
   }
+  if (f.state === 'paused' && f.limit) return {question: t.limit.q, options: [opt('extend', t.limit.extend), stop], recommendation: t.limit.rec};
   if (f.state === 'paused') return {question: t.paused.q, options: [opt('resume', t.paused.resume), stop], recommendation: null};
   if (f.waitingFor === 'acceptance') return {question: t.acceptance.q, options: [opt('accept', t.acceptance.accept)], recommendation: t.acceptance.rec};
   return null;

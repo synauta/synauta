@@ -2,7 +2,7 @@
 // v0.4 Dispatch: work item API. Only the owner creates and steers work items.
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { EntityId, ErrorResponse, IdParam, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanAnswer, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
+import { EntityId, ErrorResponse, IdParam, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanExtend, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanAnswer, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
 
 const security = [{ownerBearer: []}, {browserSession: []}];
@@ -60,6 +60,9 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => c.json(await plans.revise(c.req.valid('param').id, WorkPlanRevise.parse(await c.req.json()).note), 200));
   app.openapi(createRoute({method: 'patch', path: '/v1/plans/{id}', security, request: {params: IdParam, body: body(WorkPlanUpdate)}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.update(c.req.valid('param').id, WorkPlanUpdate.parse(await c.req.json())), 200));
+  // P5: raises the plan's allowance; a plan that paused for it continues.
+  app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/extend', security, request: {params: IdParam, body: body(WorkPlanExtend)}, responses: {...errors, 200: plan()}}),
+    async c => c.json(await plans.extend(c.req.valid('param').id, WorkPlanExtend.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/control', security, request: {params: IdParam, body: body(WorkPlanControl)}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.control(c.req.valid('param').id, WorkPlanControl.parse(await c.req.json()).action), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/answer', security, request: {params: IdParam, body: body(WorkPlanAnswer)}, responses: {...errors, 200: plan()}}),

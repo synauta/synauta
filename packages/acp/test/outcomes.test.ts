@@ -3,7 +3,7 @@
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { EntityId, Finding, RoomLimits, type RemoteWork, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
+import { EntityId, Finding, RoomLimits, connectorLimits, type RemoteWork, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
 import { RoomTools } from '../src/room-tools.js';
 import { workTurnPrompt } from '../src/work-prompt.js';
 
@@ -23,7 +23,7 @@ const context = (stage: 'review' | 'make'): WorkTurnContextInput => ({
 });
 function work(turn: WorkTurnContextInput, features: string[]): RemoteWork {
   return {lease: {runId: randomUUID(), fencingToken: 1, expiresAt: new Date(Date.now() + 45000).toISOString()}, instance: {id: randomUUID(), name: 'Fixture', kind: 'agent'}, capabilities: {} as RemoteWork['capabilities'],
-    roomId: randomUUID(), participantId: randomUUID(), handle: 'checker', collaborative: true, deadlineAt: new Date(Date.now() + 60000).toISOString(), limits: RoomLimits.parse({}),
+    roomId: randomUUID(), participantId: randomUUID(), handle: 'checker', collaborative: true, deadlineAt: new Date(Date.now() + 60000).toISOString(), limits: connectorLimits(RoomLimits.parse({})),
     context: {roomTitle: 'Room', fromSeq: 1, uptoSeq: 1, messages: [], triggerMessageId: randomUUID(), participants: []}, features,
     task: {id: randomUUID(), rootId: randomUUID(), parentId: null, title: 'Review', depth: 0, work: turn}} as unknown as RemoteWork;
 }

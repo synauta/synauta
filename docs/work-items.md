@@ -43,7 +43,10 @@ for you; when the system stops the item, Synauta builds one from what it knows.
 An item comes to you when the reviewer approves, an agent asks a question or is
 blocked, a turn ends without a result, the same finding comes back two rounds in
 a row, or a limit is reached (rounds 4, turns 12, three hours of execution by
-default). Waiting for you or for an offline agent does not use execution time.
+default, and a cost limit for metered agents only if you set one; see
+[guards for time and cost](guards.md)). Waiting for you or for an offline agent
+does not use execution time. An item in a plan also stops at the plan's
+allowance.
 
 Each turn may run for the item's **Hours per turn** (2 hours by default, at most
 24), within the execution time left; the room's per-reply limit does not apply

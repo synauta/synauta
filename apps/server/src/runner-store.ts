@@ -13,7 +13,7 @@ import type {
   Heartbeat,
   Model,
 } from '@synauta/contracts';
-import { RunnerView, RunnerWork, Capabilities, WorkFeatures, BrowserTool } from '@synauta/contracts';
+import { RunnerView, RunnerWork, Capabilities, WorkFeatures, BrowserTool, connectorLimits } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import type { RoomStore } from './store.js';
 import { hasLongTurns, mergeActivity } from './turns.js';
@@ -22,7 +22,8 @@ import type { RunStreams } from './live.js';
 import type { AttachmentService } from './attachments.js';
 // Released connectors parse the agent strictly; send only the fields they know.
 // Released connectors reject unknown instance fields: web-only fields stay out.
-const runnerInstance = ({retired: _retired, browser: _browser, ...instance}: Model) => instance;
+// What connectors receive keeps its fixed shape: released connectors reject unknown instance fields (P4, P5).
+const runnerInstance = ({retired: _retired, browser: _browser, billing: _billing, estimatedHourlyUsd: _hourly, ...instance}: Model) => instance;
 
 
 type Row = Record<string, unknown>;
@@ -338,7 +339,7 @@ export class RunnerStore {
         collaborative: claim.collaborative,
         deadlineAt: iso(row.deadline_at),
         ...((row.runner_features as string[]).includes('execution-timing') ? {deadlineReason:deadlineReason(row)} : {}),
-        limits: claim.limits,
+        limits: connectorLimits(claim.limits),
         context: claim.context,
         nativeSession: session
           ? {

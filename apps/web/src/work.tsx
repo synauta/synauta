@@ -5,6 +5,7 @@ import type { Room, RoomParticipant, TurnResultInput, WorkItem, WorkItemInput, W
 import { api, errorText } from './api.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
+import { costText } from './billing.js';
 import { timeLeft } from './work-status.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; createdAt: string};
@@ -54,7 +55,7 @@ function WorkRow({item, names, open}: {item: WorkItem; names: Map<string, string
   return <button className={`work-row ${waits(item) ? 'waiting' : ''}`} onClick={open}>
     <span className="work-row-title"><strong>{item.title}</strong><small>{PLAYBOOK[item.playbook]}{item.stage ? ` · ${item.stage}` : ''} · round {item.round}{holder ? ` · ${holder}` : ''}</small></span>
     <span className="work-row-meta"><span><OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{item.pending ? PENDING[item.pending.kind] : STATE[item.state]}{item.paused ? ' · paused' : ''}</span></span>
-      <small>{item.lastResult ?? 'No result yet'} · {minutes(item.used.seconds)}{item.used.costUsd ? ` · $${item.used.costUsd.toFixed(2)}` : ''}</small></span>
+      <small>{item.lastResult ?? 'No result yet'} · {minutes(item.used.seconds)}{costText(item.used) ? ` · ${costText(item.used)}` : ''}</small></span>
   </button>;
 }
 
@@ -199,9 +200,14 @@ export function planNeeds(plan: WorkPlan) {
 }
 /** Turns, time and cost across a plan's work items. */
 export function planTotals(plan: WorkPlan) {
-  return `${plan.totals.turns} turn${plan.totals.turns === 1 ? '' : 's'}, ${minutes(plan.totals.seconds)}${plan.totals.costUsd ? `, $${plan.totals.costUsd.toFixed(2)}` : ''}`;
+  const cost = costText(plan.totals);
+  return `${plan.totals.turns} turn${plan.totals.turns === 1 ? '' : 's'}, ${minutes(plan.totals.seconds)} of ${minutes(plan.limits.seconds)}${cost ? `, ${cost}` : ''}${plan.limits.costUsd != null ? ` (metered $${plan.totals.meteredUsd.toFixed(2)} of $${plan.limits.costUsd})` : ''}`;
 }
 
+/** The allowance form's starting values (P5): one more hour than now, and the current cost limit. */
+function planExtension(plan: WorkPlan) {
+  return {hours: Math.min(336, Math.max(plan.limits.seconds, plan.totals.seconds) / 3600 + 1), cost: plan.limits.costUsd == null ? '' : String(plan.limits.costUsd)};
+}
 /** What the plan asked of the owner (P10). */
 export function planMeasures(plan: WorkPlan) {
   const m = plan.measures;
@@ -271,6 +277,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<'new' | string | null>(null), [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [revision, setRevision] = useState(''), [answer, setAnswer] = useState('');
+  const [extend, setExtend] = useState<{hours: number; cost: string} | null>(null);
   const load = useCallback(async () => setPlan(await api<WorkPlan>(`/v1/plans/${id}`)), [id]);
   useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load]);
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
@@ -302,9 +309,17 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
         else if (action === 'resume' || action === 'accept') void act(() => api(`/v1/plans/${id}/control`, 'POST', {action}));
         else if (action === 'stop') { if (window.confirm('Stop this plan? No further items start.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop'})); }
         else if (action === 'revise') void act(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision})).then(() => setRevision(''));
+        else if (action === 'extend') setExtend(planExtension(plan));
       }}/>}
       {plan.briefing && <BriefingCard briefing={plan.briefing} name={name}/>}
       {plan.pending && (plan.briefing ? <TechnicalDetail open><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}</div>}
+    {extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/extend`, 'POST', {seconds: Math.round(extend.hours * 3600), ...extend.cost.trim() ? {costUsd: Number(extend.cost)} : {}})).then(() => setExtend(null)); }}>
+      <strong>Plan allowance</strong>
+      <div className="work-limits"><label>Execution hours<input type="number" min={0.1} max={336} step="any" value={extend.hours} onChange={e => setExtend({...extend, hours: Number(e.target.value)})}/></label>
+        <label>Cost limit for metered agents (USD)<input type="number" min={0} max={100000} step="any" value={extend.cost} placeholder="No limit" onChange={e => setExtend({...extend, cost: e.target.value})}/></label></div>
+      <p className="small-note">The allowance covers every item of the plan, its planning and its lead. Only metered agents count against a cost limit.</p>
+      <div className="form-actions"><button className="primary" disabled={busy}>Save allowance</button><button type="button" disabled={busy} onClick={() => setExtend(null)}>Cancel</button></div>
+    </form>}
     {error && <p className="error" role="alert">{error}</p>}
     {plan.plannerId && editable && <form className="work-note" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision})).then(() => setRevision('')); }}>
       <textarea value={revision} onChange={e => setRevision(e.target.value)} rows={2} maxLength={6000} placeholder="What the planner should change. Items you edited, selected or started are kept."/>
@@ -314,6 +329,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
     <div className="work-actions">
       {editable && <button className="primary" disabled={busy || !startable.length} onClick={() => void act(async () => { await api(`/v1/plans/${id}/start`, 'POST', {itemIds: startable.map(i => i.id)}); setChecked(new Set()); })}>Start selected{startable.length ? ` (${startable.length})` : ''}</button>}
       {editable && <button disabled={busy} onClick={() => setEditing('new')}>Add item</button>}
+      {editable && !extend && <button disabled={busy} onClick={() => setExtend(planExtension(plan))}>Allowance…</button>}
       {plan.state === 'running' && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'pause'}))}>Pause</button>}
       {plan.state === 'paused' && (!plan.decision || plan.decision.options.some(o => o.action === 'answer')) && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'resume'}))}>{plan.decision ? 'Resume without answering' : 'Resume'}</button>}
       {plan.waitingFor === 'acceptance' && !plan.decision && <button className="primary" disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'accept'}))}>Accept plan</button>}
@@ -431,7 +447,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
     <div className="work-detail-head"><button className="text-button" onClick={back}>← Work items</button>{openRoom && <button className="text-button" onClick={openRoom}>Open room</button>}</div>
     <h2>{item.title}</h2>
     <p className="muted"><OutcomeBadge outcome={item.outcome}/> {PLAYBOOK[item.playbook]} · {STATE[item.state]}{item.paused ? ' · paused' : ''}{item.stage ? ` · ${item.stage}, round ${item.round}` : ''}{item.currentParticipantId ? ` · ${name(item.currentParticipantId)}` : ''}</p>
-    <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : `Maker ${name(item.makerId) || '—'} · Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{item.used.costUsd ? `, $${item.used.costUsd.toFixed(2)}` : ''}</p>
+    <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : `Maker ${name(item.makerId) || '—'} · Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>
     {item.turn && <p className="muted">Turn running · {timeLeft(Date.parse(item.turn.deadlineAt) - Date.now())} (until {new Date(item.turn.deadlineAt).toLocaleTimeString()}; up to {minutes(item.limits.turnSeconds)} per turn){item.turn.controls ? ' · Extend it or add guidance on the agent\'s card in the room.' : ''}</p>}
     {error && <p className="error" role="alert">{error}</p>}
     {(pending || item.state === 'ready_for_you') && <div className="work-gate">

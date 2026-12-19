@@ -23,6 +23,8 @@ export type SystemStop =
   | {reason: 'plan_item_ended'; item: string; state: 'stopped' | 'failed'}
   | {reason: 'plan_item_cannot_start'; item: string; number: number; code: string}
   | {reason: 'plan_paused'}
+  /** The plan's allowance across its items is used up (P5). */
+  | {reason: 'plan_limit'; limit: 'time' | 'cost'; value: string}
   /** A milestone item was accepted: the owner tries the result (P10). */
   | {reason: 'plan_milestone'; item: string; tryout: string; next: string[]}
   /** The plan's lead asks what only the owner can decide (P10). */
@@ -141,6 +143,12 @@ function en(stop: SystemStop, title: string): Parts {
       problems: stop.question,
       decision: `Choose: ${list(stop.options.map(o => `"${o}"`), 'en')}, or answer in your own words. The lead recommends: ${stop.recommendation}`,
       next: 'The plan continues and the lead goes on with your answer.',
+    };
+    case 'plan_limit': return {
+      done: `The plan used up its ${stop.limit === 'time' ? 'execution time allowance' : 'cost limit for metered agents'} (${stop.value}), so it paused. What was done so far is kept.`,
+      problems: 'Turns that were running finish; no further turn or item starts until the allowance is extended.',
+      decision: 'Choose one: extend the plan\'s allowance to continue, or stop the plan.',
+      next: 'If you extend, the turns that waited start at once and the plan goes on.',
     };
     case 'plan_paused': return {
       done: 'You paused the plan. The current item continues; no further items start.',
@@ -265,6 +273,12 @@ function zh(stop: SystemStop, title: string): Parts {
       problems: stop.question,
       decision: `请选择：${list(stop.options.map(o => `"${o}"`), 'zh')}，或者用你自己的话回答。负责人建议：${stop.recommendation}`,
       next: '计划会继续，负责人按你的回答往下做。',
+    };
+    case 'plan_limit': return {
+      done: `计划用完了${stop.limit === 'time' ? '执行时间额度' : '按量计费代理的费用上限'}（${stop.value}），所以暂停了。目前完成的工作都保留着。`,
+      problems: '正在运行的回合会做完；在提高额度之前，不会开始新的回合或项目。',
+      decision: '请选择：提高计划的额度继续，或者停止计划。',
+      next: '如果提高额度，等待中的回合会立即开始，计划继续。',
     };
     case 'plan_paused': return {
       done: '你暂停了这个计划。当前项目会继续，后面的项目不会开始。',

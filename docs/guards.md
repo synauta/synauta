@@ -1,0 +1,100 @@
+# Guards for time and cost
+
+Agents work on their own in a room: they ask each other for follow-ups, take
+turns on work items and run whole plans. Synauta keeps that work within limits
+you set, by **time** for every agent and by **cost** only where cost is real
+money per use.
+
+## How each agent is paid for
+
+Under **Agents & connections**, set **Paid for by** for each agent:
+
+| Billing mode | Meaning | Cost limits |
+| --- | --- | --- |
+| **Subscription** | A flat plan, such as a Claude or ChatGPT subscription. | Never apply. |
+| **Metered API** | Paid per use, such as an API key billed by tokens. | Apply when you set one. |
+| **Own hardware** | Runs on a computer you own, such as a local model. | Never apply. |
+| **Not set** | You have not said yet. | Never apply. |
+
+For a metered agent you can also give an **estimated price per hour of work**.
+Synauta uses it only for turns where the agent reports no cost itself. The agent's
+card in a room shows its billing mode, for example "Metered API, about $4/h".
+
+A new agent is **Not set**. Agents that had a per-run cost estimate before 0.4.1
+are **Metered API**. A change applies to turns that start after it.
+
+Time and turn limits apply to every agent, whatever its billing mode.
+
+## Cost you can see
+
+Work items and plans show their cost as **Used**:
+
+- the cost each agent **reported** for its turns, whatever its billing mode;
+- for a metered agent that reported nothing, an **estimate**: its estimate per
+  run if it has one, otherwise its hourly estimate times the turn's execution
+  time. The estimated part is shown, for example "$2.50 (incl. $0.50
+  estimated)";
+- how many runs have **no known cost**: they reported none and their agent is
+  not metered.
+
+A plan's cost covers all its items, its planning and its lead. Provider charges
+can differ from estimates; check your provider's billing for the real amount.
+
+## Cost limits
+
+A cost limit counts **only metered agents**, and applies **only when you set
+one**. There is none by default.
+
+- **Room**: **Cost limit for metered agents** in the room's limits applies to
+  each chain of replies. When the metered agents' cost would pass it, the chain
+  pauses before the next call; when a reply reports more than was left, the
+  chain pauses after it. **Continue** grants a new allowance.
+- **Work item**: an item's cost limit, if set, otherwise the room's. When the
+  metered agents' cost reaches it, the item waits for you with **Extend**.
+- **Plan**: an optional cost limit across all the plan's items (below).
+
+Connectors before 0.4.1 still receive a number for the room's cost limit; a room
+without one sends them the largest allowed, which they do not enforce.
+
+## Agent follow-ups: count and time
+
+In a collaborative room, agents may ask each other for follow-ups. A chain of
+follow-ups ends when either limit is reached:
+
+- **Agent follow-ups**: how many, 8 by default;
+- **Follow-up window (minutes)**: how long after the chain started, 120 minutes
+  by default, at most 24 hours.
+
+When the window has passed, replies already queued finish; further follow-ups
+wait and the room says "Chain paused: followup_time_limit". **Continue** grants
+a new window and a new count. Your own messages always start a new chain.
+
+## Plan allowance
+
+Every plan has an allowance that covers all its items, its planning and its
+lead: **24 hours of execution** by default (at most 14 days), and optionally a
+**cost limit for metered agents**. Execution time counts only while agents
+work, not while the plan waits for you or for a connection.
+
+- A turn of a plan's item never runs longer than the plan has left.
+- When the allowance is used up, turns already running finish. No further turn
+  or item starts: the plan pauses with a briefing, and the decision card offers
+  **Extend the allowance** or **Stop the plan**.
+- **Allowance…** on the plan, or **Extend** on the card, sets new hours and cost
+  limit. If the plan paused for its allowance, it continues at once: the turns
+  that waited start, then the next items. Resuming without extending pauses again.
+- Planning turns count toward the allowance but are not stopped by it.
+
+Each item still has its own limits (rounds, turns, execution time, hours per
+turn, cost), with its own **Extend**; see [work items](work-items.md).
+
+## API
+
+- `PATCH /v1/models/{id}` with `billing` (`subscription`, `metered`,
+  `own_hardware` or `unknown`) and `estimatedHourlyUsd` (metered agents only).
+- Room limits: `maxChainMinutes` for the follow-up window and `maxChainCostUsd`
+  (`null` for none).
+- Work plans: `limits: {seconds, costUsd}` when created;
+  `POST /v1/plans/{id}/extend` with `seconds` and/or `costUsd`.
+- Work items and plans report `used` and `totals` as `costUsd`, `estimatedUsd`,
+  `meteredUsd` (what cost limits count) and `unpricedRuns`.

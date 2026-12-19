@@ -365,6 +365,13 @@
       "when": 1797651284597,
       "tag": "0051_agent_browser_tool",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797653085545,
+      "tag": "0052_agent_billing_and_guards",
+      "breakpoints": true
     }
   ]
 }

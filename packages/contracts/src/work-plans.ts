@@ -5,7 +5,7 @@
 // when they are accepted, and an item that ends unaccepted holds only its dependants.
 import { z } from '@hono/zod-openapi';
 import { EntityId } from './rooms.js';
-import { DecisionCard, StoredBriefing, WorkItemCreate, WorkOutcome, WorkState } from './dispatch.js';
+import { DecisionCard, StoredBriefing, WorkItemCreate, WorkOutcome, WorkState, WorkUsage } from './dispatch.js';
 
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
 
@@ -22,12 +22,26 @@ export const WorkPlanState = z.enum(['draft', 'running', 'paused', 'done', 'comp
  * goes to the owner.
  */
 export const WorkPlanAutonomy = z.enum(['milestones', 'every_step']);
+export const WORK_PLAN_LIMIT_DEFAULTS = {seconds: 24 * 3600} as const;
+export const WORK_PLAN_LIMIT_MAXIMUMS = {seconds: 14 * 24 * 3600, costUsd: 100000} as const;
+/**
+ * A plan's allowance across its items, planning and lead included (P5): execution time, and optionally a
+ * cost limit for metered agents. When it is used up the plan pauses and no further turn starts; Extend adds to it.
+ */
+export const WorkPlanLimits = z.strictObject({
+  seconds: z.number().int().min(60).max(WORK_PLAN_LIMIT_MAXIMUMS.seconds).default(WORK_PLAN_LIMIT_DEFAULTS.seconds),
+  costUsd: z.number().min(0).max(WORK_PLAN_LIMIT_MAXIMUMS.costUsd).nullable().default(null),
+});
+/** Raises a plan's allowance (P5): the plan continues if it waited for it. */
+export const WorkPlanExtend = z.strictObject({seconds: z.number().int().min(60).max(WORK_PLAN_LIMIT_MAXIMUMS.seconds).optional(), costUsd: z.number().min(0).max(WORK_PLAN_LIMIT_MAXIMUMS.costUsd).optional()})
+  .refine(v => Object.keys(v).length > 0, 'Extend at least one limit');
 export const WorkPlanCreate = z.strictObject({
   title: z.string().trim().min(1).max(200),
   /** The goal or plan the items come from, in the owner's words. */
   goal: z.string().trim().max(20000).default(''),
   items: z.array(WorkItemCreate).max(WORK_PLAN_MAX_ITEMS).default([]),
   autonomy: WorkPlanAutonomy.default('milestones'),
+  limits: WorkPlanLimits.partial().default({}),
   /**
    * An agent of the room that owns the plan's result (P10): after each accepted item it integrates the work
    * as `integration` says, turns findings into new items, settles items that run out of rounds, and asks
@@ -69,7 +83,6 @@ export const WorkPlanControl = z.strictObject({action: z.enum(['pause', 'resume'
  * item that ended without being accepted; a started item has its work item's state.
  */
 export const WorkPlanItemStatus = z.enum(['proposed', 'selected', 'blocked', ...WorkState.options]);
-export const WorkUsage = z.strictObject({turns: z.number().int(), seconds: z.number(), costUsd: z.number()});
 export const WorkPlanItemView = z.strictObject({
   id: EntityId, position: z.number().int().min(1), spec: WorkItemCreate, selected: z.boolean(),
   workItemId: EntityId.nullable(), status: WorkPlanItemStatus,
@@ -119,7 +132,9 @@ export const WorkPlanView = z.strictObject({
    */
   measures: z.strictObject({decisions: z.number().int(), waitedSeconds: z.number(), workedSeconds: z.number()}).default({decisions: 0, waitedSeconds: 0, workedSeconds: 0}),
   /** Turns, execution time and cost across the plan's work items, planning included. */
-  totals: WorkUsage.default({turns: 0, seconds: 0, costUsd: 0}),
+  totals: WorkUsage.default({turns: 0, seconds: 0, costUsd: 0, estimatedUsd: 0, meteredUsd: 0, unpricedRuns: 0}),
+  /** The plan's allowance (P5). */
+  limits: WorkPlanLimits.default({seconds: WORK_PLAN_LIMIT_DEFAULTS.seconds, costUsd: null}),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkPlan');
 

@@ -10,7 +10,7 @@ import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contrac
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
-import { executionSecondsSql } from './execution.js';
+import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore } from './work-plan-store.js';
 import { itemCard } from './decision-card.js';
@@ -84,14 +84,17 @@ export class WorkStore {
     // A plan moves on when one of its items ends.
     if (fields.state && ['accepted', 'stopped', 'failed'].includes(String(fields.state))) await this.plans.afterItem(c, item);
   }
-  /** Turns started, and execution and cost of every turn's task and the tasks it handed off (each run once). */
+  /**
+   * Turns started, and execution and cost of every turn's task and the tasks it handed off (each run once).
+   * Cost is what agents reported, with estimates for metered agents; cost limits count metered agents only (P5).
+   */
   async usage(c: PoolClient, id: unknown) {
-    const row = (await c.query<{turns: string; seconds: string; cost: string}>(`SELECT (SELECT count(*) FROM work_turns WHERE work_item_id=$1)::text AS turns,
+    const row = (await c.query<{turns: string; seconds: string; cost: string; estimated: string; metered: string; unpriced: string}>(`SELECT (SELECT count(*) FROM work_turns WHERE work_item_id=$1)::text AS turns,
       coalesce(sum(${executionSecondsSql('q')}) FILTER (WHERE q.started_at IS NOT NULL),0)::text AS seconds,
-      coalesce(sum(coalesce((q.usage->>'costUsd')::numeric,q.reserved_cost_usd,0)),0)::text AS cost
+      ${costColumnsSql('q')}
       FROM runs q WHERE q.chain_id IN (SELECT a.chain_id FROM task_attempts a WHERE a.task_id IN (
         WITH RECURSIVE family AS (SELECT task_id AS id FROM work_turns WHERE work_item_id=$1 UNION SELECT t.id FROM tasks t JOIN family f ON t.parent_task_id=f.id) SELECT id FROM family))`, [id])).rows[0]!;
-    return {turns: Number(row.turns), seconds: Number(row.seconds), costUsd: Number(row.cost)};
+    return {turns: Number(row.turns), seconds: Number(row.seconds), ...costColumns(row)};
   }
   async view(c: PoolClient | null, row: Row) {
     const db = c ?? this.store.pool;
@@ -161,7 +164,8 @@ export class WorkStore {
    * Creates and starts a work item. Caller holds the room lock. With strict, a first turn that cannot
    * start throws instead of leaving the item waiting, so a work plan can roll it back and pause.
    */
-  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false) {
+  /** `planId`: the plan the item belongs to, so its first turn is held to the plan's allowance (P5). */
+  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null) {
     const roomId = String(room.id);
     await this.validate(c, room, input);
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
@@ -176,6 +180,8 @@ export class WorkStore {
     const first: NextTurn = input.playbook === 'review'
       ? {stage: 'review', role: 'reviewer', participantId: input.reviewerIds[0]!, round: 1, carry: ''}
       : {stage: input.planFirst ? 'plan' : 'make', role: 'maker', participantId: input.makerId!, round: 1, carry: ''};
+    // start updates the row it is given, and the caller returns this row.
+    row.plan_id = planId;
     await this.start(c, room, row, first, strict);
     return row;
   }
@@ -210,6 +216,7 @@ export class WorkStore {
       VALUES ($1,$2,$3,$4,'[]','lead',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1) RETURNING *`, [this.store.ownerId, roomId, input.title.slice(0, 200), input.brief.slice(0, 20000), JSON.stringify(playbook), input.leadId,
       JSON.stringify({briefMessageId: brief.id, messageIds: [], attachmentIds: [], lead: input.lead}), JSON.stringify(WorkLimits.parse({rounds: 1}))])).rows[0]!;
     await this.event(c, row, 'created', {playbook: 'lead', version: playbook.version});
+    row.plan_id = input.lead.planId;
     await this.start(c, room, row, {stage: 'lead', role: 'lead', participantId: input.leadId, round: 1, carry: input.carry});
     return row;
   }
@@ -246,16 +253,18 @@ export class WorkStore {
     if (item.paused) { await this.set(c, item, {state: 'queued', next_turn: next, pending: null}); return; }
     const limits = WorkLimits.parse(item.limits), used = await this.usage(c, item.id);
     const roomLimits = RoomLimits.parse(room.limits);
+    // A cost limit counts metered agents only, and applies only when the owner set one (P5).
     const cost = limits.costUsd ?? roomLimits.maxChainCostUsd;
+    const overCost = cost != null && used.meteredUsd >= cost;
     const stop: Extract<SystemStop, {reason: 'limit'}> | null = next.round > limits.rounds ? {reason: 'limit', limit: 'rounds', value: String(limits.rounds)}
       : used.turns >= limits.turns ? {reason: 'limit', limit: 'turns', value: String(limits.turns)}
       : limits.seconds - used.seconds < 1 ? {reason: 'limit', limit: 'time', value: allowance(limits.seconds)}
-      : used.costUsd >= cost ? {reason: 'limit', limit: 'cost', value: `$${cost}`} : null;
+      : overCost ? {reason: 'limit', limit: 'cost', value: `$${cost}`} : null;
     const over = next.round > limits.rounds ? `The round limit (${limits.rounds}) is reached.`
       : used.turns >= limits.turns ? `The turn limit (${limits.turns}) is reached.`
       // A turn needs at least one whole second: run limits are whole seconds and must not exceed what is left.
       : limits.seconds - used.seconds < 1 ? `The execution time allowance (${allowance(limits.seconds)}) is used up.`
-      : used.costUsd >= cost ? `The cost allowance ($${cost}) is used up.` : null;
+      : overCost ? `The cost limit for metered agents ($${cost}) is used up.` : null;
     if (over && strict) throw new DomainError('work_allowance_used_up', 409);
     // An item of a plan with a lead that runs out of rounds goes to the lead first, once (P10).
     const leadPlan = over && stop?.limit === 'rounds' && next.role === 'maker' && !strict ? await this.plans.leadSettles(c, item) : null;
@@ -265,6 +274,15 @@ export class WorkStore {
       return;
     }
     if (over) { await this.wait(c, item, {kind: 'limit', detail: over + ' Extend the limits to continue, or accept or stop the work.'}, next, await this.system(c, item, stop!)); return; }
+    // The plan's allowance covers its items (P5): when it is used up the turn waits and the plan pauses for the owner.
+    const plan = await this.plans.allowanceFor(c, item.id, (item.plan_id as string | undefined) ?? null);
+    if (plan?.stop || plan?.plan.state === 'paused' && (plan.plan.briefing as {reason?: string} | null)?.reason === 'plan_limit') {
+      if (strict) throw new DomainError('work_plan_allowance_used_up', 409);
+      await this.set(c, item, {state: 'queued', next_turn: next, pending: null});
+      await this.event(c, item, 'held_for_plan', {stage: next.stage, role: next.role, round: next.round});
+      if (plan.stop) await this.plans.limitReached(c, plan.plan, plan.stop);
+      return;
+    }
     const request = await this.turnRequest(c, item, next, used);
     let task: Row;
     try { task = await this.tasks.createTurnTask(c, String(item.room_id), request); }
@@ -275,7 +293,7 @@ export class WorkStore {
     }
     // A turn runs for the item's turn limit (P3), never longer than the item's remaining execution time (at least 1 s, checked above).
     // The room's per-reply limit does not cap work turns; its workflow allowance grows to fit one turn.
-    const remaining = Math.max(1, Math.floor(limits.seconds - used.seconds)), turnSeconds = Math.min(limits.turnSeconds, remaining);
+    const remaining = Math.max(1, Math.floor(Math.min(limits.seconds - used.seconds, plan?.secondsLeft ?? Infinity))), turnSeconds = Math.min(limits.turnSeconds, remaining);
     const taskLimits = RoomLimits.parse(task.work_limits);
     await c.query('UPDATE tasks SET work_limits=$2 WHERE id=$1', [task.id, JSON.stringify({...taskLimits, maxChainSeconds: Math.min(Math.max(taskLimits.maxChainSeconds, turnSeconds), remaining), maxRunSeconds: turnSeconds})]);
     // The turn keeps the briefing language it was given; a later room change applies to later turns.
@@ -698,7 +716,9 @@ export class WorkStore {
       if (!hasLongTurns(run)) throw new DomainError('connector_upgrade_required', 409);
       const limits = WorkLimits.parse(item.limits), used = await this.usage(c, item.id);
       const now = Date.now(), current = (run.deadline_at as Date).getTime();
-      const ceiling = Math.min(now + (limits.seconds - used.seconds) * 1000, (run.started_at as Date).getTime() + TURN_SECONDS_MAXIMUM * 1000);
+      // Within the item's execution time left and, for a plan's item, the plan's (P5).
+      const planLeft = (await this.plans.allowanceFor(c, item.id))?.secondsLeft ?? Infinity;
+      const ceiling = Math.min(now + Math.min(limits.seconds - used.seconds, planLeft) * 1000, (run.started_at as Date).getTime() + TURN_SECONDS_MAXIMUM * 1000);
       const next = Math.min(current + minutes * 60000, ceiling);
       if (next < current + 60000) throw new DomainError('work_allowance_used_up', 409);
       await c.query("UPDATE runs SET deadline_at=$2,deadline_reason='run_timeout' WHERE id=$1", [run.id, new Date(next)]);
@@ -724,6 +744,11 @@ export class WorkStore {
       made = GuidanceView.parse({id: row.id, text: row.text, state: 'pending', createdAt: iso(row.created_at), deliveredAt: null});
     });
     return made!;
+  }
+  /** Starts the turn that waited for its plan's allowance (P5), if there is one. Caller holds the room lock. */
+  async restartHeld(c: PoolClient, room: Row, id: string) {
+    const item = (await c.query<Row>('SELECT * FROM work_items WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    if (item && item.state === 'queued' && item.next_turn && !item.paused) await this.start(c, room, item, item.next_turn as NextTurn);
   }
   async control(id: string, paused: boolean) {
     return this.locked(id, async (c, room, item) => {

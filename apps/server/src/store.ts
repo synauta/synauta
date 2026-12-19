@@ -14,7 +14,7 @@ import type { FixedContext, PreparedContext } from './context.js';
 import { DomainError } from './errors.js';
 import { routeHuman } from './routing.js';
 import { ChainState } from './chains.js';
-import { chainExecutionSeconds, deadlineReason, terminalExplanation, runTiming, expiredReason } from './execution.js';
+import { chainExecutionSeconds, meteredCostSql, overCostLimit, tighterLimits, deadlineReason, terminalExplanation, runTiming, expiredReason } from './execution.js';
 import { TaskStore } from './task-store.js';
 import { WorkStore } from './work-store.js';
 import {AdmissionStore, admissionLock} from './admission.js';
@@ -28,7 +28,7 @@ import type { z } from '@hono/zod-openapi';
 
 type Row = Record<string, unknown>;
 const iso = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
-export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, retired: r.adapter == null ? false : !isSupportedAdapter(r.adapter), providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, browser: r.browser ?? null, estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
+export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, retired: r.adapter == null ? false : !isSupportedAdapter(r.adapter), providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, browser: r.browser ?? null, billing: r.billing ?? 'unknown', estimatedHourlyUsd: r.estimated_hourly_usd == null ? null : Number(r.estimated_hourly_usd), estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
 const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, rules: r.rules ?? '', rulesTemplate: r.rules_template ?? null, briefingLanguage: r.briefing_language ?? 'en', status: r.status, paused: r.paused, pinned: r.pinned ?? false, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at), ...(r.last_activity_at ? {lastActivityAt: iso(r.last_activity_at)} : {})});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true, retired: r.retired ?? false});
 export const messageView = (r: Row): Message => MessageView.parse({...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
@@ -43,6 +43,9 @@ export async function ensureOwner(pool: Pool): Promise<string> {
 /** What a pause means and where its limit is set, for the room notice. */
 const PAUSE_HINT: Record<string, (limits: Limits) => string> = {
   followup_limit: limits => `The agents have asked each other for ${limits.maxFollowups} replies in this chain, the room's limit (Agent follow-ups in the room's limits).`,
+  followup_time_limit: limits => `This chain started more than ${limits.maxChainMinutes} minutes ago, the room's time limit for agent follow-ups (Follow-up window in the room's limits).`,
+  cost_limit: limits => `The metered agents' cost in this chain would pass $${limits.maxChainCostUsd}, the room's cost limit.`,
+  cost_overrun: limits => `The metered agents' cost in this chain passed $${limits.maxChainCostUsd}, the room's cost limit.`,
   invocation_limit: limits => `This chain reached ${limits.maxInvocations} replies, the room's limit (Total reply requests).`,
 };
 export class RoomStore {
@@ -81,19 +84,24 @@ export class RoomStore {
     const result = await client.query<Row>('INSERT INTO runs(room_id,participant_id,trigger_message_id,chain_id,parent_run_id,idempotency_key,queue_seq) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *', [roomId, participantId, trigger, chain, parent, key, next.rows[0]!.next_run_seq]);
     const run = runView(result.rows[0]!); await this.event(client, run.id, 'queued'); return run;
   }
-  async createModel(input: {kind?: string; adapter?: string; executionTarget?: string; name: string; providerRef: string; model: string; imageInput?: boolean; fileInput?: boolean; estimatedRunCostUsd?: number | null}): Promise<Model> {
+  async createModel(input: {kind?: string; adapter?: string; executionTarget?: string; name: string; providerRef: string; model: string; imageInput?: boolean; fileInput?: boolean; estimatedRunCostUsd?: number | null; billing?: Model['billing']; estimatedHourlyUsd?: number | null}): Promise<Model> {
     const target = input.executionTarget ?? '';
     const kind = input.kind ?? 'agent'; const adapter = input.adapter ?? 'external-agent';
     if (kind !== 'agent' || adapter !== 'external-agent' || !/^runner:[0-9a-f-]{36}$/.test(target)) throw new DomainError('invalid_instance');
     if (target !== 'server' && !(await this.pool.query("SELECT id FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'", [target.slice(7), this.ownerId])).rowCount) throw new DomainError('runner_not_found', 404);
-    const result = await this.pool.query<Row>('INSERT INTO participant_templates(owner_id,name,provider_ref,model,estimated_run_cost_usd,image_input,file_input,kind,adapter,execution_target) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *', [this.ownerId, input.name, input.providerRef, input.model, input.estimatedRunCostUsd ?? null, input.imageInput ?? false, input.fileInput ?? false, kind, adapter, target]);
+    // An agent priced per run or per hour is metered unless the owner says otherwise (P5).
+    const billing = input.billing ?? (input.estimatedRunCostUsd != null || input.estimatedHourlyUsd != null ? 'metered' : 'unknown');
+    const result = await this.pool.query<Row>('INSERT INTO participant_templates(owner_id,name,provider_ref,model,estimated_run_cost_usd,image_input,file_input,kind,adapter,execution_target,billing,estimated_hourly_usd) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *', [this.ownerId, input.name, input.providerRef, input.model, input.estimatedRunCostUsd ?? null, input.imageInput ?? false, input.fileInput ?? false, kind, adapter, target, billing, input.estimatedHourlyUsd ?? null]);
     return modelView(result.rows[0]!);
   }
-  async updateModel(id: string, patch: {imageInput?: boolean | undefined; fileInput?: boolean | undefined; name?: string | undefined; enabled?: boolean | undefined}): Promise<Model> {
+  async updateModel(id: string, patch: {imageInput?: boolean | undefined; fileInput?: boolean | undefined; name?: string | undefined; enabled?: boolean | undefined; billing?: Model['billing'] | undefined; estimatedHourlyUsd?: number | null | undefined}): Promise<Model> {
     return this.transaction(async client => {
       const before = (await client.query<{name: string}>('SELECT name FROM participant_templates WHERE id=$1 AND owner_id=$2 FOR UPDATE', [id, this.ownerId])).rows[0];
       if (!before) throw new DomainError('model_not_found', 404);
-      const result = await client.query<Row>('UPDATE participant_templates SET image_input=COALESCE($3,image_input),file_input=COALESCE($4,file_input),name=COALESCE($5,name),enabled=COALESCE($6,enabled) WHERE id=$1 AND owner_id=$2 RETURNING *', [id, this.ownerId, patch.imageInput ?? null, patch.fileInput ?? null, patch.name ?? null, patch.enabled ?? null]);
+      // Billing applies to runs that start from now on (P5); an hourly estimate is kept only for a metered agent.
+      const result = await client.query<Row>(`UPDATE participant_templates SET image_input=COALESCE($3,image_input),file_input=COALESCE($4,file_input),name=COALESCE($5,name),enabled=COALESCE($6,enabled),
+        billing=COALESCE($7,billing),estimated_hourly_usd=CASE WHEN COALESCE($7,billing)<>'metered' THEN NULL WHEN $8::boolean THEN $9::numeric ELSE estimated_hourly_usd END WHERE id=$1 AND owner_id=$2 RETURNING *`,
+        [id, this.ownerId, patch.imageInput ?? null, patch.fileInput ?? null, patch.name ?? null, patch.enabled ?? null, patch.billing ?? null, patch.estimatedHourlyUsd !== undefined, patch.estimatedHourlyUsd ?? null]);
       // Rooms show the agent under the library name unless the room chose its own.
       if (patch.name) await client.query('UPDATE room_participants SET display_name=$3 WHERE template_id=$1 AND display_name=$2', [id, before.name, patch.name]);
       return modelView(result.rows[0]!);
@@ -150,15 +158,14 @@ export class RoomStore {
         for (const row of roots.rows) {
           const root = {id: String(row.id), state: ChainState.parse(row.chain_state)};
           const prior = root.state.limits;
-          const next = {...prior};
-          for (const key of Object.keys(next) as (keyof Limits)[]) next[key] = Math.min(prior[key], patch.limits[key]);
+          const next = tighterLimits(prior, patch.limits);
           if (JSON.stringify(prior) === JSON.stringify(next)) continue;
           root.state.limits = next; await this.saveChain(client, root.id, root.state);
           await this.event(client, root.id, 'limits_tightened', {limits: next});
           const costs = await this.costs(client, String(row.chain_id));
           const running = await client.query("SELECT id FROM runs WHERE chain_id=$1 AND status='running'", [row.chain_id]);
           const exceeded = root.state.followups > next.maxFollowups || root.state.invocations > next.maxInvocations ||
-            costs.spent + costs.reserved - root.state.costBase > next.maxChainCostUsd + 1e-9 || await chainExecutionSeconds(client, String(row.chain_id)) - root.state.executionBase >= next.maxChainSeconds;
+            overCostLimit(costs.spent + costs.reserved - root.state.costBase, next.maxChainCostUsd) || await chainExecutionSeconds(client, String(row.chain_id)) - root.state.executionBase >= next.maxChainSeconds;
           // Already dispatched requests cannot renegotiate provider token caps or
           // deadlines. Cancel conservatively when those execution limits narrow.
           const dispatchBoundsNarrowed = running.rowCount && (next.maxInputTokens < prior.maxInputTokens || next.maxOutputTokens < prior.maxOutputTokens || next.maxRunSeconds < prior.maxRunSeconds || next.maxChainSeconds < prior.maxChainSeconds);
@@ -207,11 +214,13 @@ export class RoomStore {
     await client.query('UPDATE runs SET chain_state=$2 WHERE id=$1', [root, JSON.stringify(state)]);
   }
   private async costs(client: Pool | PoolClient, chain: string) {
+    // Cost limits count metered agents only (P5): reported cost, else the estimate; a running hourly-priced
+    // run counts its time so far.
     const row = (await client.query<{spent: string; reserved: string; unknown: boolean}>(`SELECT
-      COALESCE(sum(COALESCE((usage->>'costUsd')::numeric,reserved_cost_usd,0)) FILTER (WHERE status<>'running'),0) AS spent,
-      COALESCE(sum(COALESCE(reserved_cost_usd,0)) FILTER (WHERE status='running'),0) AS reserved,
+      COALESCE(sum(${meteredCostSql('q')}) FILTER (WHERE status<>'running'),0) AS spent,
+      COALESCE(sum(${meteredCostSql('q')}) FILTER (WHERE status='running'),0) AS reserved,
       COALESCE(bool_or(started_at IS NOT NULL AND (usage->>'costUsd') IS NULL),false) AS unknown
-      FROM runs WHERE chain_id=$1`, [chain])).rows[0]!;
+      FROM runs q WHERE chain_id=$1`, [chain])).rows[0]!;
     return {spent: Number(row.spent), reserved: Number(row.reserved), unknown: row.unknown};
   }
   async listChains(roomId: string): Promise<Chain[]> {
@@ -261,10 +270,12 @@ export class RoomStore {
   private async admitPending(client: PoolClient, room: Row, chainId: string, root: {id: string; state: ChainStateData}) {
     if (root.state.mode !== 'collaborative' || room.mode !== 'collaborative') { root.state.pending = []; await this.saveChain(client, root.id, root.state); return; }
     while (root.state.pending.length) {
-      if (root.state.followups >= root.state.limits.maxFollowups) {
+      // Follow-ups are limited by count and by time since the chain started or was last continued (P5).
+      const counted = root.state.followups >= root.state.limits.maxFollowups;
+      if (counted || Date.now() - Date.parse(root.state.startedAt) >= root.state.limits.maxChainMinutes * 60000) {
         // Finish already admitted turns before pausing the remaining requests.
         const queued = await client.query("SELECT id FROM runs WHERE chain_id=$1 AND status='queued' LIMIT 1", [chainId]);
-        if (!queued.rowCount) await this.pauseChain(client, root, String(room.id), 'followup_limit');
+        if (!queued.rowCount) await this.pauseChain(client, root, String(room.id), counted ? 'followup_limit' : 'followup_time_limit');
         else await this.saveChain(client, root.id, root.state);
         return;
       }
@@ -493,12 +504,14 @@ export class RoomStore {
         return null;
       }
       const costs = await this.costs(client, String(queued.chain_id));
-      const estimate = model.estimated_run_cost_usd == null ? null : Number(model.estimated_run_cost_usd);
+      // Only a metered agent's estimate is reserved and counted against cost limits (P5).
+      const metered = model.billing === 'metered';
+      const estimate = !metered || model.estimated_run_cost_usd == null ? null : Number(model.estimated_run_cost_usd);
       const family=await this.tasks.familyBudget(client,String(queued.chain_id),estimate ?? 0);
       if(family.reason){await this.stopLocked(client,String(queued.chain_id),room,family.reason);return null;}
       const remainingSeconds = Math.min(family.remainingSeconds,root.state.limits.maxChainSeconds - Math.max(0, await chainExecutionSeconds(client, String(queued.chain_id)) - root.state.executionBase));
       const reason = remainingSeconds <= 0 ? 'chain_duration_limit' : root.state.invocations >= root.state.limits.maxInvocations ? 'invocation_limit' :
-        costs.spent + costs.reserved - root.state.costBase + (estimate ?? 0) > root.state.limits.maxChainCostUsd + 1e-9 ? 'cost_limit' : null;
+        metered && overCostLimit(costs.spent + costs.reserved - root.state.costBase + (estimate ?? 0), root.state.limits.maxChainCostUsd, estimate == null) ? 'cost_limit' : null;
       if (reason) { await this.pauseChain(client, root, String(room.id), reason); return null; }
       const trigger = messageView((await client.query<Row>('SELECT * FROM messages WHERE id=$1', [queued.trigger_message_id])).rows[0]!);
       // Only an explicit owner retry (and the retries before it) marks earlier attempts' notices.
@@ -537,7 +550,7 @@ export class RoomStore {
         await client.query("INSERT INTO task_events(task_id,type,detail) VALUES ($1,'missed','{\"reason\":\"start_window_expired\"}')",[expiredTask.id]);
         root.state.status='stopped';root.state.reason='start_window_expired';await this.saveChain(client,root.id,root.state);return null;
       }
-      const result = await client.query<Row>(`UPDATE runs SET status='running',error_code=NULL,deadline_reason=$11,fencing_token=fencing_token+1,lease_expires_at=clock_timestamp()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=clock_timestamp(),reserved_cost_usd=$6,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_features=(SELECT features FROM runners WHERE id=$7),runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id),remainingSeconds <= root.state.limits.maxRunSeconds ? (family.remainingSeconds <= remainingSeconds ? 'task_family_duration_limit' : 'chain_duration_limit') : 'run_timeout']);
+      const result = await client.query<Row>(`UPDATE runs SET status='running',error_code=NULL,deadline_reason=$11,fencing_token=fencing_token+1,lease_expires_at=clock_timestamp()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=clock_timestamp(),reserved_cost_usd=$6,billing=$12,hourly_usd=$13,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_features=(SELECT features FROM runners WHERE id=$7),runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id),remainingSeconds <= root.state.limits.maxRunSeconds ? (family.remainingSeconds <= remainingSeconds ? 'task_family_duration_limit' : 'chain_duration_limit') : 'run_timeout', model.billing ?? 'unknown', metered ? model.estimated_hourly_usd ?? null : null]);
       await this.admission.allocate(client,String(queued.id),remote.runnerId,String(model.id),room);
       await this.fairAdmission.dispatched(client,candidate);
       await client.query('UPDATE rooms SET summary=$2,summary_upto_seq=$3 WHERE id=$1', [room.id, context.summary ? JSON.stringify(context.summary) : null, context.summary ? context.uptoSeq : null]);
@@ -686,7 +699,7 @@ export class RoomStore {
         catch(error){if(!(error instanceof DomainError))throw error;await client.query('ROLLBACK TO SAVEPOINT council_decisions');await client.query('RELEASE SAVEPOINT council_decisions');await this.event(client,claim.run.id,'governance_decision_rejected',{reason:error.code});}
       }
       const costs = await this.costs(client, claim.run.chainId);
-      if (root.state.status === 'active' && costs.spent + costs.reserved - root.state.costBase > root.state.limits.maxChainCostUsd + 1e-9) await this.pauseChain(client, root, claim.run.roomId, 'cost_overrun');
+      if (root.state.status === 'active' && overCostLimit(costs.spent + costs.reserved - root.state.costBase, root.state.limits.maxChainCostUsd)) await this.pauseChain(client, root, claim.run.roomId, 'cost_overrun');
       if (root.state.status === 'active' && ['run_timeout','chain_duration_limit','task_family_duration_limit','output_limit_exceeded','input_limit_exceeded'].includes(outcome.errorCode ?? '')) await this.pauseChain(client, root, claim.run.roomId, outcome.errorCode!);
       if (root.state.status === 'active') {
         const pending = await client.query("SELECT id FROM runs WHERE chain_id=$1 AND status IN ('queued','running') LIMIT 1", [claim.run.chainId]);
