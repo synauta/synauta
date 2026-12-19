@@ -58,3 +58,12 @@ it('finds circles through dependencies and order, and blocks what is left in one
   expect(s.startable).toEqual([]);
   expect(Object.fromEntries(s.blocked)).toEqual({a: CIRCLE, b: CIRCLE});
 });
+
+it('keeps going past an item waiting for the owner, except for the items that depend on it (P10)', () => {
+  const waiting = at('a', {started: true, state: 'waiting_for_you'});
+  expect(schedule([waiting, at('b'), at('c')]).startable).toEqual([]);
+  expect(schedule([waiting, at('b'), at('c')], true).startable).toEqual(['b']);
+  expect(schedule([waiting, at('b', {dependsOn: ['a']}), at('c')], true).startable).toEqual([]);
+  expect(schedule([waiting, at('b', {started: true, state: 'working'}), at('c')], true).startable).toEqual([]);
+  expect(schedule([waiting, at('b', {started: true, state: 'ready_for_you'}), at('c')], true).startable).toEqual(['c']);
+});
