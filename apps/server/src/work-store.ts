@@ -12,7 +12,7 @@ import { DomainError } from './errors.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import type { RoomStore } from './store.js';
-import { WorkPlanStore } from './work-plan-store.js';
+import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { itemCard } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
@@ -253,9 +253,11 @@ export class WorkStore {
     if (item.paused) { await this.set(c, item, {state: 'queued', next_turn: next, pending: null}); return; }
     const limits = WorkLimits.parse(item.limits), used = await this.usage(c, item.id);
     const roomLimits = RoomLimits.parse(room.limits);
-    // A cost limit counts metered agents only, and applies only when the owner set one (P5).
+    // A cost limit counts metered agents only, applies only when the owner set one, and holds only a turn of a
+    // metered agent (P5): other agents are limited by time and turns alone.
+    const metered = await this.metered(c, next.participantId);
     const cost = limits.costUsd ?? roomLimits.maxChainCostUsd;
-    const overCost = cost != null && used.meteredUsd >= cost;
+    const overCost = metered && cost != null && used.meteredUsd >= cost;
     const stop: Extract<SystemStop, {reason: 'limit'}> | null = next.round > limits.rounds ? {reason: 'limit', limit: 'rounds', value: String(limits.rounds)}
       : used.turns >= limits.turns ? {reason: 'limit', limit: 'turns', value: String(limits.turns)}
       : limits.seconds - used.seconds < 1 ? {reason: 'limit', limit: 'time', value: allowance(limits.seconds)}
@@ -276,11 +278,11 @@ export class WorkStore {
     if (over) { await this.wait(c, item, {kind: 'limit', detail: over + ' Extend the limits to continue, or accept or stop the work.'}, next, await this.system(c, item, stop!)); return; }
     // The plan's allowance covers its items (P5): when it is used up the turn waits and the plan pauses for the owner.
     const plan = await this.plans.allowanceFor(c, item.id, (item.plan_id as string | undefined) ?? null);
-    if (plan?.stop || plan?.plan.state === 'paused' && (plan.plan.briefing as {reason?: string} | null)?.reason === 'plan_limit') {
+    const planHold = plan ? planStop(plan, metered) : null;
+    if (plan && planHold) {
       if (strict) throw new DomainError('work_plan_allowance_used_up', 409);
-      await this.set(c, item, {state: 'queued', next_turn: next, pending: null});
-      await this.event(c, item, 'held_for_plan', {stage: next.stage, role: next.role, round: next.round});
-      if (plan.stop) await this.plans.limitReached(c, plan.plan, plan.stop);
+      await this.holdForPlan(c, item, next);
+      await this.plans.limitReached(c, plan.plan, planHold);
       return;
     }
     const request = await this.turnRequest(c, item, next, used);
@@ -452,7 +454,8 @@ export class WorkStore {
       if (!turn) continue;
       // A turn paused at a run or workflow deadline once the item's time allowance is used up ends here:
       // continuing its chain in the room would grant time beyond the item's allowance.
-      if (turn.task_active && turn.task_state === 'needs_attention' && await this.outOfTime(c, item)) {
+      // The same holds for the time allowance of the item's plan (P5).
+      if (turn.task_active && turn.task_state === 'needs_attention' && (await this.outOfTime(c, item) || await this.planOutOfTime(c, item))) {
         await this.tasks.cancelTree(c, room, String(turn.task_id), 'work_time_limit');
         Object.assign(turn, {task_active: false, task_state: 'cancelled', task_reason: 'work_time_limit'});
       }
@@ -481,6 +484,13 @@ export class WorkStore {
           await this.system(c, item, {reason: 'limit', limit: 'time', value: seconds, duringTurn: true}));
         continue;
       }
+      // A turn cut off by its plan's time allowance waits for the plan, which pauses; Extend on the plan runs it again (P5).
+      const planTime = !result && DURATION_REASONS.includes(String(reason)) ? await this.planOutOfTime(c, item) : null;
+      if (planTime) {
+        await this.holdForPlan(c, item, again);
+        await this.plans.limitReached(c, planTime.plan, planTime.timeStop!);
+        continue;
+      }
       if (!result) {
         await this.wait(c, item, {kind: 'turn_failed', detail: reason === 'no_result' ? 'The turn ended without a structured result. Answer to run it again, or stop the work.' : `The turn ended: ${reason}. Answer to run it again, or stop the work.`}, again,
           await this.system(c, item, {reason: 'turn_failed', code: String(reason), role: turn.role as Role}));
@@ -492,6 +502,11 @@ export class WorkStore {
   /** Whether less than one second of the item's execution time allowance is left. */
   private async outOfTime(c: PoolClient, item: Row) {
     return WorkLimits.parse(item.limits).seconds - (await this.usage(c, String(item.id))).seconds < 1;
+  }
+  /** The item's plan when less than one second of the plan's execution time allowance is left (P5), else null. */
+  private async planOutOfTime(c: PoolClient, item: Row) {
+    const plan = await this.plans.allowanceFor(c, item.id);
+    return plan?.timeStop ? plan : null;
   }
   private async online(c: PoolClient, roomId: string, participantId: string) {
     return Boolean((await c.query(`SELECT 1 FROM room_participants p JOIN participant_templates t ON t.id=p.template_id JOIN runners r ON 'runner:'||r.id::text=t.execution_target
@@ -717,7 +732,9 @@ export class WorkStore {
       const limits = WorkLimits.parse(item.limits), used = await this.usage(c, item.id);
       const now = Date.now(), current = (run.deadline_at as Date).getTime();
       // Within the item's execution time left and, for a plan's item, the plan's (P5).
-      const planLeft = (await this.plans.allowanceFor(c, item.id))?.secondsLeft ?? Infinity;
+      // The plan's other running turns keep the time they were given.
+      const plan = await this.plans.allowanceFor(c, item.id);
+      const planLeft = plan ? plan.secondsLeft - await this.plans.committedSeconds(c, plan.plan, run.id) : Infinity;
       const ceiling = Math.min(now + Math.min(limits.seconds - used.seconds, planLeft) * 1000, (run.started_at as Date).getTime() + TURN_SECONDS_MAXIMUM * 1000);
       const next = Math.min(current + minutes * 60000, ceiling);
       if (next < current + 60000) throw new DomainError('work_allowance_used_up', 409);
@@ -744,6 +761,41 @@ export class WorkStore {
       made = GuidanceView.parse({id: row.id, text: row.text, state: 'pending', createdAt: iso(row.created_at), deliveredAt: null});
     });
     return made!;
+  }
+  /**
+   * What a run of a plan's item may use when its agent claims it (P5), or null outside a plan. The allowance was
+   * known when the turn was queued; other items may have used it since, or hold it now: `seconds` is what is left
+   * after the plan's other running turns, `wait` when they hold all of it, `usedUp` when none is left.
+   */
+  async planClaim(c: PoolClient, chainId: string, runId: string): Promise<{seconds: number} | {wait: true} | {usedUp: true} | null> {
+    const turn = await this.turnOfChain(c, chainId);
+    if (!turn) return null;
+    const plan = await this.plans.allowanceFor(c, turn.work_item_id);
+    if (!plan) return null;
+    const committed = await this.plans.committedSeconds(c, plan.plan, runId);
+    const seconds = Math.floor(plan.secondsLeft - committed);
+    return seconds >= 1 ? {seconds} : committed > 0 ? {wait: true} : {usedUp: true};
+  }
+  /** The plan's time ran out before a turn's run could start (P5): the turn ends, and waits for the plan. */
+  async planTimeUsedUp(c: PoolClient, room: Row, chainId: string) {
+    const turn = await this.turnOfChain(c, chainId);
+    if (!turn) return;
+    await this.tasks.cancelTree(c, room, String(turn.task_id), 'work_time_limit');
+    await this.advance(c, String(room.id));
+  }
+  /** The work turn whose task runs in this chain, directly or through tasks it handed off. */
+  private async turnOfChain(c: PoolClient, chainId: string) {
+    return (await c.query<Row>(`WITH RECURSIVE lineage AS (SELECT t.id,t.parent_task_id FROM tasks t JOIN task_attempts a ON a.task_id=t.id WHERE a.chain_id=$1
+      UNION SELECT p.id,p.parent_task_id FROM tasks p JOIN lineage l ON l.parent_task_id=p.id) SELECT w.work_item_id,w.task_id FROM work_turns w JOIN lineage l ON l.id=w.task_id LIMIT 1`, [chainId])).rows[0] ?? null;
+  }
+  /** Whether the room participant's agent is paid for per use (P5). */
+  private async metered(c: PoolClient, participantId: string) {
+    return (await c.query<{billing: string}>('SELECT t.billing FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE p.id=$1', [participantId])).rows[0]?.billing === 'metered';
+  }
+  /** The turn waits for its plan's allowance (P5): Extend on the plan starts it again. */
+  private async holdForPlan(c: PoolClient, item: Row, next: NextTurn) {
+    await this.set(c, item, {state: 'queued', next_turn: next, pending: null});
+    await this.event(c, item, 'held_for_plan', {stage: next.stage, role: next.role, round: next.round});
   }
   /** Starts the turn that waited for its plan's allowance (P5), if there is one. Caller holds the room lock. */
   async restartHeld(c: PoolClient, room: Row, id: string) {

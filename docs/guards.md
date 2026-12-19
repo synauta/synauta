@@ -42,8 +42,10 @@ can differ from estimates; check your provider's billing for the real amount.
 
 ## Cost limits
 
-A cost limit counts **only metered agents**, and applies **only when you set
-one**. There is none by default.
+A cost limit counts **only metered agents**, applies **only when you set
+one**, and holds **only turns of metered agents**. There is none by default.
+When a limit is used up, a subscription, own-hardware or not-set agent still
+takes its turns; only the next turn of a metered agent waits.
 
 - **Room**: **Cost limit for metered agents** in the room's limits applies to
   each chain of replies. When the metered agents' cost would pass it, the chain
@@ -76,12 +78,17 @@ lead: **24 hours of execution** by default (at most 14 days), and optionally a
 **cost limit for metered agents**. Execution time counts only while agents
 work, not while the plan waits for you or for a connection.
 
-- A turn of a plan's item never runs longer than the plan has left.
+- A turn of a plan's item never runs longer than the plan has left. Items that
+  run at the same time share it: when an agent starts a turn, it gets what is
+  left after the time already given to the plan's other running turns. If they
+  hold all of it, the turn waits for them.
+- A turn cut off because the plan's time ran out is not lost: the plan pauses,
+  and after **Extend** that turn runs again.
 - When the allowance is used up, turns already running finish. No further turn
   or item starts: the plan pauses with a briefing, and the decision card offers
   **Extend the allowance** or **Stop the plan**.
 - **Allowance…** on the plan, or **Extend** on the card, sets new hours and cost
-  limit. If the plan paused for its allowance, it continues at once: the turns
+  limit; leave the cost limit empty to remove it. If the plan paused for its allowance, it continues at once: the turns
   that waited start, then the next items. Resuming without extending pauses again.
 - Planning turns count toward the allowance but are not stopped by it.
 
@@ -95,6 +102,7 @@ turn, cost), with its own **Extend**; see [work items](work-items.md).
 - Room limits: `maxChainMinutes` for the follow-up window and `maxChainCostUsd`
   (`null` for none).
 - Work plans: `limits: {seconds, costUsd}` when created;
-  `POST /v1/plans/{id}/extend` with `seconds` and/or `costUsd`.
+  `POST /v1/plans/{id}/extend` with `seconds` and/or `costUsd` (`null`
+  removes the cost limit).
 - Work items and plans report `used` and `totals` as `costUsd`, `estimatedUsd`,
   `meteredUsd` (what cost limits count) and `unpricedRuns`.

@@ -2,9 +2,9 @@
 // P5: cost limits apply only when set, the tighter of two limits treats "none" as the loosest, a plan's
 // allowance says which part is used up, and the owner sees why the plan paused and how to extend it.
 import { expect, it } from 'vitest';
-import { ConnectorLimits, RoomLimits, connectorLimits } from '@synauta/contracts';
+import { ConnectorLimits, RoomLimits, WorkPlanExtend, connectorLimits } from '@synauta/contracts';
 import { overCostLimit, tighterLimits } from '../../src/execution.js';
-import { planAllowance } from '../../src/work-plan-store.js';
+import { planAllowance, planStop } from '../../src/work-plan-store.js';
 import { planCard } from '../../src/decision-card.js';
 import { systemBriefing } from '../../src/briefing.js';
 
@@ -32,10 +32,19 @@ it('defaults rooms to a two-hour follow-up window and no cost limit, and sends c
   expect(() => ConnectorLimits.parse(sent)).not.toThrow();
 });
 
-it('says which part of a plan allowance is used up', () => {
-  expect(planAllowance({seconds: 3600, costUsd: null}, {seconds: 100, meteredUsd: 999})).toMatchObject({secondsLeft: 3500, stop: null});
-  expect(planAllowance({seconds: 3600, costUsd: null}, {seconds: 3600, meteredUsd: 0}).stop).toEqual({reason: 'plan_limit', limit: 'time', value: '1 h'});
-  expect(planAllowance({seconds: 600, costUsd: 2}, {seconds: 10, meteredUsd: 2}).stop).toEqual({reason: 'plan_limit', limit: 'cost', value: '$2'});
+it('says which part of a plan allowance is used up, and holds only metered agents for cost', () => {
+  expect(planAllowance({seconds: 3600, costUsd: null}, {seconds: 100, meteredUsd: 999})).toMatchObject({secondsLeft: 3500, timeStop: null, costStop: null});
+  const time = planAllowance({seconds: 3600, costUsd: null}, {seconds: 3600, meteredUsd: 0});
+  expect(time.timeStop).toEqual({reason: 'plan_limit', limit: 'time', value: '1 h'});
+  expect(planStop(time, false)).toEqual(time.timeStop);
+  const cost = planAllowance({seconds: 600, costUsd: 2}, {seconds: 10, meteredUsd: 2});
+  expect(cost.costStop).toEqual({reason: 'plan_limit', limit: 'cost', value: '$2'});
+  expect(planStop(cost, true)).toEqual(cost.costStop);
+  expect(planStop(cost, false)).toBeNull();
+  // A $0 limit is used up from the start, for metered agents only.
+  expect(planStop(planAllowance({seconds: 600, costUsd: 0}, {seconds: 0, meteredUsd: 0}), false)).toBeNull();
+  // The owner removes a plan's cost limit with null.
+  expect(WorkPlanExtend.parse({costUsd: null})).toEqual({costUsd: null});
 });
 
 it('asks the owner to extend a plan that used up its allowance, in the room language', () => {

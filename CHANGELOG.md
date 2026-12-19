@@ -13,13 +13,14 @@
   per hour for metered agents. Agents with a per-run estimate become metered.
 - Work items and plans show cost as reported by the agents, with estimates for
   metered agents that report none, and how many runs have no known cost.
-- Cost limits count metered agents only and apply only when the owner sets one.
-  Rooms no longer have a $2 cost limit by default; existing rooms keep the limit
+- Cost limits count metered agents only, apply only when the owner sets one,
+  and hold only turns of metered agents. Rooms no longer have a $2 cost limit by default; existing rooms keep the limit
   they have, and it now counts only their metered agents.
 - A plan has an allowance across its items, planning and lead: 24 hours of
   execution by default and an optional cost limit for metered agents. When it is
   used up the plan pauses for the owner to **Extend** it; a turn never runs past
-  what the plan has left. See [guards for time and cost](docs/guards.md).
+  what the plan has left, items running at once share it, and a turn cut off at
+  the plan's limit runs again after Extend. See [guards for time and cost](docs/guards.md).
 
 ### Browser use by agents
 

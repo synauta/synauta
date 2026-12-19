@@ -509,7 +509,12 @@ export class RoomStore {
       const estimate = !metered || model.estimated_run_cost_usd == null ? null : Number(model.estimated_run_cost_usd);
       const family=await this.tasks.familyBudget(client,String(queued.chain_id),estimate ?? 0);
       if(family.reason){await this.stopLocked(client,String(queued.chain_id),room,family.reason);return null;}
-      const remainingSeconds = Math.min(family.remainingSeconds,root.state.limits.maxChainSeconds - Math.max(0, await chainExecutionSeconds(client, String(queued.chain_id)) - root.state.executionBase));
+      // A plan's items share its time allowance (P5): a turn queued earlier gets what is left now, after the plan's
+      // other running turns. It waits while they hold all of it, and ends to wait for the plan when none is left.
+      const plan=await this.work.planClaim(client,String(queued.chain_id),String(queued.id));
+      if(plan&&'wait' in plan){if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');continue;}
+      if(plan&&'usedUp' in plan){await this.work.planTimeUsedUp(client,room,String(queued.chain_id));continue;}
+      const remainingSeconds = Math.min(family.remainingSeconds,plan?.seconds ?? Infinity,root.state.limits.maxChainSeconds - Math.max(0, await chainExecutionSeconds(client, String(queued.chain_id)) - root.state.executionBase));
       const reason = remainingSeconds <= 0 ? 'chain_duration_limit' : root.state.invocations >= root.state.limits.maxInvocations ? 'invocation_limit' :
         metered && overCostLimit(costs.spent + costs.reserved - root.state.costBase + (estimate ?? 0), root.state.limits.maxChainCostUsd, estimate == null) ? 'cost_limit' : null;
       if (reason) { await this.pauseChain(client, root, String(room.id), reason); return null; }

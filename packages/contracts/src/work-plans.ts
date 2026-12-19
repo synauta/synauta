@@ -32,8 +32,8 @@ export const WorkPlanLimits = z.strictObject({
   seconds: z.number().int().min(60).max(WORK_PLAN_LIMIT_MAXIMUMS.seconds).default(WORK_PLAN_LIMIT_DEFAULTS.seconds),
   costUsd: z.number().min(0).max(WORK_PLAN_LIMIT_MAXIMUMS.costUsd).nullable().default(null),
 });
-/** Raises a plan's allowance (P5): the plan continues if it waited for it. */
-export const WorkPlanExtend = z.strictObject({seconds: z.number().int().min(60).max(WORK_PLAN_LIMIT_MAXIMUMS.seconds).optional(), costUsd: z.number().min(0).max(WORK_PLAN_LIMIT_MAXIMUMS.costUsd).optional()})
+/** Changes a plan's allowance (P5): the plan continues if it waited for it. A null `costUsd` removes the cost limit. */
+export const WorkPlanExtend = z.strictObject({seconds: z.number().int().min(60).max(WORK_PLAN_LIMIT_MAXIMUMS.seconds).optional(), costUsd: z.number().min(0).max(WORK_PLAN_LIMIT_MAXIMUMS.costUsd).nullable().optional()})
   .refine(v => Object.keys(v).length > 0, 'Extend at least one limit');
 export const WorkPlanCreate = z.strictObject({
   title: z.string().trim().min(1).max(200),

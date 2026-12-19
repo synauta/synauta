@@ -152,17 +152,33 @@ it('shows cost per item with estimates for metered agents, and a cost limit coun
   const again = await claim(a.executionTarget);
   expect(again?.task?.work).toMatchObject({role: 'maker', round: 2});
   await turn(again!, ready, {minutes: 6});
-  // Now the metered maker has used 11 minutes, $1.10: the reviewer's turn waits for the owner.
-  expect(await claim(b.executionTarget)).toBeNull();
+  // Now the metered maker has used 11 minutes, $1.10. The reviewer is not metered: the cost limit does not hold
+  // its turn. An agent whose billing is not known reports nothing: its runs are counted as unpriced.
+  await store.updateModel(b.id, {billing: 'unknown'});
+  const unpriced = (await claim(b.executionTarget))!;
+  expect(unpriced.task?.work).toMatchObject({role: 'reviewer', round: 2});
+  await turn(unpriced, changes);
+  expect((await store.work.get(item.id)).item.used.unpricedRuns).toBe(1);
+  // The metered maker's next turn waits for the owner.
+  expect(await claim(a.executionTarget)).toBeNull();
   const limited = (await store.work.get(item.id)).item;
   expect(limited).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
   expect(limited.pending?.detail).toContain('cost limit for metered agents ($1)');
-  // An agent whose billing is not known reports nothing: its runs are counted as unpriced.
-  await store.updateModel(b.id, {billing: 'unknown'});
   await store.work.extend(item.id, {costUsd: 10});
-  const unpriced = (await claim(b.executionTarget))!;
-  await turn(unpriced, changes);
-  expect((await store.work.get(item.id)).item.used.unpricedRuns).toBe(1);
+  expect((await claim(a.executionTarget))?.task?.work).toMatchObject({role: 'maker', round: 3});
+});
+
+it('does not hold agents that are not metered for a cost limit, even one of $0', async () => {
+  const {room, a, b, maker, reviewer} = await workRoom();
+  await store.updateModel(a.id, {billing: 'subscription'});
+  await store.updateModel(b.id, {billing: 'own_hardware'});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {costUsd: 0}, items: [spec(maker.id, reviewer.id, 'Draft the flyer', {costUsd: 0})]});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  const make = (await claim(a.executionTarget))!;
+  expect(make.task?.work).toMatchObject({role: 'maker'});
+  await turn(make, ready, {costUsd: 4});
+  expect((await claim(b.executionTarget))?.task?.work).toMatchObject({role: 'reviewer'});
+  expect((await store.work.plans.get(plan.id)).state).toBe('running');
 });
 
 it('pauses a plan whose time allowance is used up, holds its next turn, and continues when the owner extends it', async () => {
@@ -191,7 +207,7 @@ it('pauses a plan whose time allowance is used up, holds its next turn, and cont
   const extended = await store.work.plans.extend(plan.id, {seconds: 3600});
   expect(extended).toMatchObject({state: 'running', limits: {seconds: 3600}});
   expect((await claim(b.executionTarget))?.task?.work).toMatchObject({role: 'reviewer'});
-  expect((await store.history(room.id)).messages.some(m => m.body.includes('extended the plan\'s allowance: execution time 10 min → 1 h'))).toBe(true);
+  expect((await store.history(room.id)).messages.some(m => m.body.includes('changed the plan\'s allowance: execution time 10 min → 1 h'))).toBe(true);
 });
 
 it('applies a plan cost limit to metered agents only, and starts no new item once it is used up', async () => {
@@ -210,10 +226,57 @@ it('applies a plan cost limit to metered agents only, and starts no new item onc
   const first = running.items[0]!.workItemId!;
   await store.work.decide(first, 'send_back', 'Add the drop-off times.');
   await turn((await claim(a.executionTarget))!, ready, {costUsd: 0.8});
-  expect(await claim(b.executionTarget)).toBeNull();
+  // The subscription reviewer is not held by the cost limit.
+  await turn((await claim(b.executionTarget))!, changes);
+  // The metered maker is: the plan pauses for the owner.
+  expect(await claim(a.executionTarget)).toBeNull();
   const paused = await store.work.plans.get(plan.id);
   expect(paused).toMatchObject({state: 'paused', briefing: {reason: 'plan_limit'}});
   expect(paused.pending).toContain('cost limit for metered agents ($1)');
-  await store.work.plans.extend(plan.id, {costUsd: 5});
+  // Clearing the cost limit continues the plan, and a later stop does not bring it back.
+  const cleared = await store.work.plans.extend(plan.id, {costUsd: null});
+  expect(cleared).toMatchObject({state: 'running', limits: {costUsd: null}});
+  await turn((await claim(a.executionTarget))!, ready, {costUsd: 2});
   expect((await claim(b.executionTarget))?.task?.work).toMatchObject({role: 'reviewer'});
+  expect((await store.work.plans.get(plan.id)).limits.costUsd).toBeNull();
+});
+
+it('pauses the plan when a turn is cut off at the plan\'s deadline, and runs the turn again on Extend', async () => {
+  const {room, a, b, maker, reviewer} = await workRoom();
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {seconds: 60}, items: [spec(maker.id, reviewer.id, 'Draft the flyer')]});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  const make = (await claim(a.executionTarget))!;
+  expect(Date.parse(make.deadlineAt) - Date.now()).toBeLessThanOrEqual(60_000);
+  // The turn reaches its deadline: the connector learns it at its heartbeat, cancels, and reports the cancellation.
+  const runner = a.executionTarget.slice(7);
+  await pool.query("UPDATE runs SET started_at=started_at-interval '60 seconds',deadline_at=now()-interval '1 millisecond' WHERE id=$1", [make.lease.runId]);
+  const control = await runners.control(runner, {runnerId: runner, leases: [{runId: make.lease.runId, fencingToken: make.lease.fencingToken}]});
+  expect(control.cancellations).toContain(make.lease.runId);
+  await runners.complete(runner, CompletePost.parse({runId: make.lease.runId, fencingToken: make.lease.fencingToken, status: 'cancelled', errorCode: 'server_cancelled'}));
+  const paused = await store.work.plans.get(plan.id);
+  expect(paused).toMatchObject({state: 'paused', briefing: {reason: 'plan_limit'}});
+  expect((await store.work.get(paused.items[0]!.workItemId!)).item).toMatchObject({state: 'queued', stage: 'make'});
+  expect(await claim(b.executionTarget)).toBeNull();
+  // Extend runs the interrupted turn again.
+  await store.work.plans.extend(plan.id, {seconds: 600});
+  expect((await claim(a.executionTarget))?.task?.work).toMatchObject({role: 'maker', round: 1});
+});
+
+it('gives a turn queued in a plan only the time its other items have not used or been given', async () => {
+  const {room, a, b, maker, reviewer} = await workRoom();
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Food drive', limits: {seconds: 600}, items: [spec(maker.id, reviewer.id, 'Draft the flyer'), spec(reviewer.id, maker.id, 'Plan the routes')]});
+  await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {independent: true});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  const first = (await claim(a.executionTarget))!;
+  // The first item's turn has run for 7.5 minutes; its deadline holds the 2.5 minutes left.
+  await pool.query("UPDATE runs SET started_at=clock_timestamp()-interval '450 seconds',deadline_at=clock_timestamp()+interval '150 seconds' WHERE id=$1", [first.lease.runId]);
+  // The second item's maker waits: the running turn holds all that is left.
+  expect(await claim(b.executionTarget)).toBeNull();
+  // Once the first turn ends after 7.5 minutes, the second gets what is left, not the plan's full ten minutes.
+  await pool.query("UPDATE runs SET deadline_at=clock_timestamp()+interval '1 day' WHERE id=$1", [first.lease.runId]);
+  await turn(first, ready);
+  const second = (await claim(b.executionTarget))!;
+  expect(second.task?.work).toBeTruthy();
+  expect(Date.parse(second.deadlineAt) - Date.now()).toBeLessThanOrEqual(151_000);
+  expect(Date.parse(second.deadlineAt) - Date.now()).toBeGreaterThan(140_000);
 });

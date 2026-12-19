@@ -39,14 +39,18 @@ type LeadAsk = {id?: string; question: string; options: string[]; recommendation
 const duration = (seconds: number) => seconds % 3600 === 0 ? `${seconds / 3600} h` : `${Math.round(seconds / 60)} min`;
 /**
  * What is left of a plan's allowance (P5): execution seconds, and the cost limit for metered agents when the
- * owner set one. `stop` says which is used up.
+ * owner set one. `timeStop` holds every turn; `costStop` holds only turns of metered agents (see `planStop`).
  */
 export function planAllowance(limits: z.infer<typeof WorkPlanLimits>, used: {seconds: number; meteredUsd: number}) {
   const secondsLeft = limits.seconds - used.seconds;
-  const stop: Extract<SystemStop, {reason: 'plan_limit'}> | null = secondsLeft < 1 ? {reason: 'plan_limit', limit: 'time', value: duration(limits.seconds)}
-    : limits.costUsd != null && used.meteredUsd >= limits.costUsd - 1e-9 ? {reason: 'plan_limit', limit: 'cost', value: `$${limits.costUsd}`} : null;
-  return {secondsLeft, stop};
+  type Stop = Extract<SystemStop, {reason: 'plan_limit'}>;
+  const timeStop: Stop | null = secondsLeft < 1 ? {reason: 'plan_limit', limit: 'time', value: duration(limits.seconds)} : null;
+  const costStop: Stop | null = limits.costUsd != null && used.meteredUsd >= limits.costUsd - 1e-9 ? {reason: 'plan_limit', limit: 'cost', value: `$${limits.costUsd}`} : null;
+  return {secondsLeft, timeStop, costStop};
 }
+/** The plan's stop for a turn of an agent: time for every agent, cost only for a metered one (P5). */
+export const planStop = (left: {timeStop: Extract<SystemStop, {reason: 'plan_limit'}> | null; costStop: Extract<SystemStop, {reason: 'plan_limit'}> | null}, metered: boolean) =>
+  left.timeStop ?? (metered ? left.costStop : null);
 
 export class WorkPlanStore {
   constructor(readonly work: WorkStore) {}
@@ -171,6 +175,17 @@ export class WorkPlanStore {
     const used = await this.usage(c, this.workItemIds((plan.references ?? {}) as References, await this.items(c, plan.id)));
     return {limits, used, ...planAllowance(limits, used)};
   }
+  /**
+   * Seconds that the plan's running turns other than `runId` may still use before their deadlines (P5). Execution
+   * so far is already in the plan's usage; this is what is promised to them on top, so no two turns get the same time.
+   */
+  async committedSeconds(c: PoolClient, plan: Row, runId: unknown) {
+    const ids = this.workItemIds((plan.references ?? {}) as References, await this.items(c, plan.id));
+    const row = (await c.query<{seconds: string}>(`SELECT coalesce(sum(greatest(0,extract(epoch FROM q.deadline_at-clock_timestamp()))),0)::text AS seconds
+      FROM runs q WHERE q.status='running' AND q.id<>$2 AND q.deadline_at IS NOT NULL AND q.chain_id IN (SELECT a.chain_id FROM task_attempts a WHERE a.task_id IN (
+        WITH RECURSIVE family AS (SELECT task_id AS id FROM work_turns WHERE work_item_id=ANY($1::uuid[]) UNION SELECT t.id FROM tasks t JOIN family f ON t.parent_task_id=f.id) SELECT id FROM family))`, [ids, runId])).rows[0]!;
+    return Number(row.seconds);
+  }
   /** The plan's allowance is used up: the plan pauses for the owner to extend it (P5). Running turns go on. */
   async limitReached(c: PoolClient, plan: Row, stop: Extract<SystemStop, {reason: 'plan_limit'}>) {
     if (plan.state !== 'running') return;
@@ -184,9 +199,13 @@ export class WorkPlanStore {
       const before = WorkPlanLimits.parse(plan.limits ?? {}), after = WorkPlanLimits.parse({...before, ...change});
       await c.query('UPDATE work_plans SET limits=$2,updated_at=now() WHERE id=$1', [plan.id, JSON.stringify(after)]);
       plan.limits = after;
-      await this.say(c, plan, `the owner extended the plan's allowance: ${[change.seconds !== undefined ? `execution time ${duration(before.seconds)} → ${duration(after.seconds)}` : null,
-        change.costUsd !== undefined ? `cost limit for metered agents ${before.costUsd == null ? 'none' : `$${before.costUsd}`} → $${after.costUsd}` : null].filter(Boolean).join(', ')}.`);
-      if (plan.state === 'paused' && (plan.briefing as {reason?: string} | null)?.reason === 'plan_limit' && !(await this.left(c, plan)).stop) await this.continueRunning(c, room, plan);
+      const cost = (v: number | null) => v == null ? 'none' : `$${v}`;
+      const changes = [after.seconds !== before.seconds ? `execution time ${duration(before.seconds)} → ${duration(after.seconds)}` : null,
+        after.costUsd !== before.costUsd ? `cost limit for metered agents ${cost(before.costUsd)} → ${cost(after.costUsd)}` : null].filter(Boolean);
+      await this.say(c, plan, changes.length ? `the owner changed the plan's allowance: ${changes.join(', ')}.` : 'the owner kept the plan\'s allowance as it was.');
+      // A plan that paused for its allowance continues once it has time left. A cost limit still used up holds
+      // only the turns of metered agents, which pause the plan again when they would start.
+      if (plan.state === 'paused' && (plan.briefing as {reason?: string} | null)?.reason === 'plan_limit' && !(await this.left(c, plan)).timeStop) await this.continueRunning(c, room, plan);
     });
   }
   /** Turns of the plan's items that waited for its allowance start again (P5). */
@@ -421,6 +440,8 @@ export class WorkPlanStore {
   private async continueRunning(c: PoolClient, room: Row, plan: Row) {
     await this.set(c, plan, 'running');
     await this.restartHeld(c, room, plan);
+    // A held turn that still may not start pauses the plan again, through its own copy of the row.
+    Object.assign(plan, (await c.query<Row>('SELECT state,pending,briefing,paused_at,pauses FROM work_plans WHERE id=$1', [plan.id])).rows[0]);
     if (plan.state !== 'running') return;
     // Work accepted while the plan was paused goes to the lead; a milestone reached meanwhile is shown now.
     if (await this.nextLead(c, room, String(plan.id))) return;
@@ -468,9 +489,10 @@ export class WorkPlanStore {
         await this.say(c, plan, `all selected items have ended. ${unmet.length ? `${unmet.length} ended unmet: ${unmet.slice(0, 5).join(', ')}${unmet.length > 5 ? ', …' : ''}. The plan cannot complete with them; add items for what is left, or stop the plan.` : 'Every one is completed: accept the plan to complete it.'}${left ? ` ${left} proposed item${left === 1 ? ' is' : 's are'} not selected; select ${left === 1 ? 'it' : 'them'} to continue.` : ''}`);
         return;
       }
-      // No new item starts once the plan's allowance is used up (P5).
-      const {stop} = await this.left(c, plan);
-      if (stop) { await this.limitReached(c, plan, stop); return; }
+      // No new item starts once the plan's time is used up (P5). A used-up cost limit holds only an item whose
+      // first agent is metered: its first turn refuses to start below.
+      const {timeStop} = await this.left(c, plan);
+      if (timeStop) { await this.limitReached(c, plan, timeStop); return; }
       const next = items.find(i => i.id === startable[0])!;
       const spec = WorkItemCreate.parse(next.spec);
       const number = selected.indexOf(next) + 1;
@@ -481,6 +503,9 @@ export class WorkPlanStore {
       catch (error) {
         if (!(error instanceof DomainError)) throw error;
         await c.query('ROLLBACK TO SAVEPOINT work_plan_item');
+        const left = error.code === 'work_plan_allowance_used_up' ? await this.left(c, plan) : null;
+        const stop = left ? left.timeStop ?? left.costStop : null;
+        if (stop) { await this.limitReached(c, plan, stop); return; }
         await this.pause(c, plan, `Item ${number} "${spec.title}" could not start (${error.code}). Check its roles and agents, then resume the plan.`, {reason: 'plan_item_cannot_start', item: spec.title, number, code: error.code});
         return;
       }

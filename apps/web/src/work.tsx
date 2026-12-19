@@ -313,7 +313,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
       }}/>}
       {plan.briefing && <BriefingCard briefing={plan.briefing} name={name}/>}
       {plan.pending && (plan.briefing ? <TechnicalDetail open><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}</div>}
-    {extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/extend`, 'POST', {seconds: Math.round(extend.hours * 3600), ...extend.cost.trim() ? {costUsd: Number(extend.cost)} : {}})).then(() => setExtend(null)); }}>
+    {extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/extend`, 'POST', {seconds: Math.round(extend.hours * 3600), costUsd: extend.cost.trim() ? Number(extend.cost) : null})).then(() => setExtend(null)); }}>
       <strong>Plan allowance</strong>
       <div className="work-limits"><label>Execution hours<input type="number" min={0.1} max={336} step="any" value={extend.hours} onChange={e => setExtend({...extend, hours: Number(e.target.value)})}/></label>
         <label>Cost limit for metered agents (USD)<input type="number" min={0} max={100000} step="any" value={extend.cost} placeholder="No limit" onChange={e => setExtend({...extend, cost: e.target.value})}/></label></div>
