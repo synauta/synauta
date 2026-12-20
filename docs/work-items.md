@@ -21,10 +21,11 @@ accept.
 
 ## Starting and steering
 
-In a room, select **Work**, then **New work**. The item's page shows its turns,
-results and findings, and lets you pause, add a note, extend limits, reassign a
-role or stop. Items waiting for you appear in the **Inbox** and on the **Work**
-page.
+In a room, select **Work**, then **New work item**. The item's page shows its
+turns, results and findings, and lets you pause, add a note, extend limits,
+reassign a role or stop. Items waiting for you come first in the room's **Work**
+and appear in the **Inbox**, on the workspace **Work** page and in the bar above
+the room's conversation. Items of a plan are listed under their plan.
 
 To run several items from one goal, use a [work plan](work-plans.md): a planner
 agent can propose the items, and a maker of a plan item can propose to split it

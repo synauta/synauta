@@ -7,6 +7,7 @@ import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
 import { costText } from './billing.js';
 import { timeLeft } from './work-status.js';
+import { planProgress, roomWork, roomWorkBar, type PlanGroup, type WorkTarget } from './room-work.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; createdAt: string};
 type Detail = {item: WorkItem; turns: WorkTurn[]; events: WorkEvent[]};
@@ -59,22 +60,85 @@ function WorkRow({item, names, open}: {item: WorkItem; names: Map<string, string
   </button>;
 }
 
-/** The room's Work panel: its work items and New work. */
-export function RoomWork({room, participants, openRoomMessage}: {room: Room; participants: RoomParticipant[]; openRoomMessage?: () => void}) {
+type RoomView = {kind: 'list'} | {kind: 'new-item'} | {kind: 'new-plan'} | {kind: 'plan'; id: string} | {kind: 'item'; id: string; plan?: string};
+const viewOf = (target: WorkTarget | null | undefined): RoomView => target ? target.kind === 'plan' ? {kind: 'plan', id: target.id} : {kind: 'item', id: target.id} : {kind: 'list'};
+
+function useRoomPlans(roomId: string, every = 5000) {
+  const [plans, setPlans] = useState<WorkPlan[] | null>(null);
+  const load = useCallback(async () => setPlans(await api<WorkPlan[]>(`/v1/rooms/${roomId}/plans`)), [roomId]);
+  useEffect(() => {
+    let alive = true;
+    const read = () => api<WorkPlan[]>(`/v1/rooms/${roomId}/plans`).then(value => { if (alive) setPlans(value); }, () => { if (alive) setPlans(p => p ?? []); });
+    void read(); const timer = setInterval(read, every);
+    return () => { alive = false; clearInterval(timer); };
+  }, [roomId, every]);
+  return [plans, load] as const;
+}
+
+/** How far a plan is, in one line: items accepted, what is under way, the next milestone. */
+export function planProgressText(plan: WorkPlan) {
+  const p = planProgress(plan);
+  const now = p.current.map(i => `#${i.position} ${i.spec.title}`).join(', ');
+  return [`${p.accepted} of ${p.total} selected item${p.total === 1 ? '' : 's'} accepted`, now ? `now ${now}` : '', p.nextMilestone ? `next milestone #${p.nextMilestone.position}` : ''].filter(Boolean).join(' · ');
+}
+function PlanRow({plan, open}: {plan: WorkPlan; open: () => void}) {
+  return <button className={`work-row plan-row ${plan.state === 'paused' || plan.waitingFor ? 'waiting' : ''}`} onClick={open}>
+    <span className="work-row-title"><strong>{plan.title}</strong><small>Plan · {planProgressText(plan)}</small></span>
+    <span className="work-row-meta"><span><OutcomeBadge outcome={plan.outcome}/> <span className="work-state">{planNeeds(plan)}</span></span></span></button>;
+}
+
+function PlanGroupView({group: {plan, items: under}, names, setView}: {group: PlanGroup; names: Map<string, string>; setView: (v: RoomView) => void}) {
+  return <div className="work-plan-group"><PlanRow plan={plan} open={() => setView({kind: 'plan', id: plan.id})}/>
+    {under.length > 0 && <div className="work-list work-plan-items">{under.map(i => <WorkRow key={i.id} item={i} names={names} open={() => setView({kind: 'item', id: i.id, plan: plan.id})}/>)}</div>}</div>;
+}
+
+/**
+ * The room's Work panel, one list: what waits for you first, then each plan with its items under way, then single
+ * work items. A plan's planning and lead turns open from the plan. One-off tasks and schedules open from the foot.
+ */
+export function RoomWork({room, participants, openRoomMessage, initial = null, openTasks}: {room: Room; participants: RoomParticipant[]; openRoomMessage?: () => void; initial?: WorkTarget | null; openTasks?: () => void}) {
   const [items, reload] = useWork(`/v1/rooms/${room.id}/work`);
-  const [view, setView] = useState<'list' | 'new' | string>('list');
-  const [tab, setTab] = useState<'items' | 'plans'>('items');
+  const [plans, reloadPlans] = useRoomPlans(room.id);
+  const [view, setView] = useState<RoomView>(() => viewOf(initial));
   const names = new Map(participants.map(p => [p.id, p.displayName]));
-  if (view === 'new') return <NewWork room={room} participants={participants} cancel={() => setView('list')} created={id => { void reload(); setView(id); }}/>;
-  if (view !== 'list') return <WorkItemDetail id={view} participants={participants} back={() => { void reload(); setView('list'); }} {...openRoomMessage ? {openRoom: openRoomMessage} : {}}/>;
-  const tabs = <div className="work-tabs" role="tablist"><button role="tab" aria-selected={tab === 'items'} className={tab === 'items' ? 'active' : ''} onClick={() => setTab('items')}>Work items</button><button role="tab" aria-selected={tab === 'plans'} className={tab === 'plans' ? 'active' : ''} onClick={() => setTab('plans')}>Plans</button></div>;
-  if (tab === 'plans') return <div className="work-panel">{tabs}<RoomPlans room={room} participants={participants} openItem={id => setView(id)}/></div>;
-  return <div className="work-panel">{tabs}
-    <div className="work-panel-head"><p className="muted">One brief, carried between a maker and a reviewer until it is ready for you.</p>
-      {room.mode === 'collaborative' && room.status === 'active' && <button className="primary" onClick={() => setView('new')}>New work</button>}</div>
-    {room.mode !== 'collaborative' && <p className="notice">Work items need a collaborative room.</p>}
-    {items === null ? <p className="muted">Loading…</p> : items.length === 0 ? <p className="muted">No work items in this room yet.</p>
-      : <div className="work-list">{items.map(item => <WorkRow key={item.id} item={item} names={names} open={() => setView(item.id)}/>)}</div>}
+  const list = () => { void reload(); void reloadPlans(); setView({kind: 'list'}); };
+  if (view.kind === 'new-item') return <NewWork room={room} participants={participants} cancel={list} created={id => { void reload(); setView({kind: 'item', id}); }}/>;
+  if (view.kind === 'new-plan') return <NewPlan room={room} participants={participants} cancel={list} created={id => { void reloadPlans(); setView({kind: 'plan', id}); }}/>;
+  if (view.kind === 'plan') return <PlanDetail id={view.id} participants={participants} back={list} openItem={id => setView({kind: 'item', id, plan: view.id})}/>;
+  if (view.kind === 'item') { const from = view.plan; return <WorkItemDetail id={view.id} participants={participants} back={from ? () => setView({kind: 'plan', id: from}) : list} backLabel={from ? '← Plan' : '← Work'} {...openRoomMessage ? {openRoom: openRoomMessage} : {}}/>; }
+  const active = room.status === 'active', collaborative = room.mode === 'collaborative';
+  const work = items && plans ? roomWork(items, plans) : null;
+  return <div className="work-panel">
+    <div className="work-panel-head"><p className="muted">A plan carries a goal through work items. A work item carries one brief between a maker and a reviewer until it is ready for you.</p>
+      {active && <span className="work-panel-actions"><button className="primary" onClick={() => setView({kind: 'new-plan'})}>New plan</button>{collaborative && <button onClick={() => setView({kind: 'new-item'})}>New work item</button>}</span>}</div>
+    {!collaborative && <p className="notice">Work items need a collaborative room.</p>}
+    {work === null ? <p className="muted">Loading…</p> : <>
+      {work.waiting.length > 0 && <section className="work-section"><h3>Waiting for you</h3><div className="work-list">{work.waiting.map(w => w.kind === 'plan'
+        ? <PlanGroupView key={`p-${w.plan.id}`} group={w} names={names} setView={setView}/>
+        : <WorkRow key={`i-${w.item.id}`} item={w.item} names={names} open={() => setView(w.item.planId ? {kind: 'item', id: w.item.id, plan: w.item.planId} : {kind: 'item', id: w.item.id})}/>)}</div></section>}
+      <section className="work-section"><h3>Plans</h3>{work.plans.length === 0 ? <p className="muted">{work.waiting.some(w => w.kind === 'plan') ? 'No other plans.' : 'No plans yet. A plan turns a goal into work items, proposed by a planner or added by you.'}</p>
+        : <div className="work-list">{work.plans.map(g => <PlanGroupView key={g.plan.id} group={g} names={names} setView={setView}/>)}</div>}</section>
+      <section className="work-section"><h3>Single work items</h3>{work.single.length === 0 ? <p className="muted">No single work items.</p>
+        : <div className="work-list">{work.single.map(item => <WorkRow key={item.id} item={item} names={names} open={() => setView({kind: 'item', id: item.id})}/>)}</div>}</section>
+    </>}
+    {openTasks && <div className="work-panel-foot"><button className="text-button" onClick={openTasks}>One-off tasks and schedules</button><small className="muted">Ask one agent once, or on a schedule, without a reviewer.</small></div>}
+  </div>;
+}
+
+/** What waits for you in this room, or how its running plans stand, above the conversation. */
+export function RoomWorkBar({room, open}: {room: Room; open: (target: WorkTarget) => void}) {
+  const [items] = useWork(`/v1/rooms/${room.id}/work`, 10000);
+  const [plans] = useRoomPlans(room.id, 10000);
+  if (!items || !plans) return null;
+  const bar = roomWorkBar(items, plans);
+  if (!bar.waiting.length && !bar.running.length) return null;
+  return <div className={`notice work-bar ${bar.waiting.length ? 'waiting' : ''}`} role="status">{bar.waiting.length ? <>
+    <strong>Waiting for you</strong>
+    <span className="work-bar-entries">{bar.waiting.slice(0, 3).map(w => w.kind === 'plan'
+      ? <button key={w.plan.id} className="text-button" onClick={() => open({kind: 'plan', id: w.plan.id})}>Plan “{w.plan.title}”: {planNeeds(w.plan)}</button>
+      : <button key={w.item.id} className="text-button" onClick={() => open({kind: 'item', id: w.item.id})}>“{w.item.title}”: {w.item.pending ? PENDING[w.item.pending.kind] : STATE[w.item.state]}</button>)}
+      {bar.waiting.length > 3 && <span className="muted">and {bar.waiting.length - 3} more in Work</span>}</span></>
+    : <span className="work-bar-entries">{bar.running.slice(0, 2).map(plan => <button key={plan.id} className="text-button" onClick={() => open({kind: 'plan', id: plan.id})}>Plan “{plan.title}”: {planProgressText(plan)}</button>)}</span>}
   </div>;
 }
 
@@ -92,7 +156,7 @@ export function WorkPage({rooms, close, openRoom, initialId = null}: {rooms: Roo
     {selected && item ? <WorkItemDetail id={selected} participants={participants} back={() => setSelected(null)} openRoom={() => openRoom(item.roomId)}/> : <>
       <p>Every work item across your rooms. Items waiting for you come first; start new work from a room's Work panel.</p>
       {items === null ? <p className="muted">Loading…</p> : items.length === 0 ? <p className="muted">No work items yet.</p>
-        : <div className="work-list">{items.map(i => <div key={i.id}><div className="work-room">{title.get(i.roomId) ?? 'Room'}</div><WorkRow item={i} names={new Map()} open={() => setSelected(i.id)}/></div>)}</div>}
+        : <div className="work-list">{items.filter(i => i.playbook !== 'plan' && i.playbook !== 'lead').map(i => <div key={i.id}><div className="work-room">{title.get(i.roomId) ?? 'Room'}</div><WorkRow item={i} names={new Map()} open={() => setSelected(i.id)}/></div>)}</div>}
     </>}
   </section>;
 }
@@ -106,7 +170,7 @@ export function WorkInboxItem({item, openWork}: {item: WorkItem; openWork: (id: 
     <small className="muted">Waiting since {ago(item.updatedAt)}</small></div><button onClick={() => openWork(item.id)}>Open</button></div>;
 }
 /** Work items and work plans waiting for the owner, for the Inbox. */
-export function WorkInbox({openWork, openRoom}: {openWork: (id: string) => void; openRoom?: (id: string) => void}) {
+export function WorkInbox({openWork, openRoom, openPlan}: {openWork: (id: string) => void; openRoom?: (id: string) => void; openPlan?: (roomId: string, planId: string) => void}) {
   const [items] = useWork('/v1/work', 15000);
   const [plans, setPlans] = useState<WorkPlan[]>([]);
   useEffect(() => {
@@ -115,19 +179,20 @@ export function WorkInbox({openWork, openRoom}: {openWork: (id: string) => void;
     void read(); const timer = setInterval(read, 15000);
     return () => { alive = false; clearInterval(timer); };
   }, []);
-  const waiting = (items ?? []).filter(waits);
+  // A planning or lead item that waits is shown once, with its plan.
+  const waiting = (items ?? []).filter(i => waits(i) && i.playbook !== 'plan' && i.playbook !== 'lead');
   if (!waiting.length && !plans.length) return null;
   return <>
     {waiting.length > 0 && <section className="inbox-section"><h2>Work items</h2>{waiting.map(item => <WorkInboxItem key={item.id} item={item} openWork={openWork}/>)}</section>}
-    {plans.length > 0 && <section className="inbox-section"><h2>Work plans</h2>{plans.map(plan => <PlanInboxItem key={plan.id} plan={plan} {...openRoom ? {openRoom} : {}}/>)}</section>}
+    {plans.length > 0 && <section className="inbox-section"><h2>Work plans</h2>{plans.map(plan => <PlanInboxItem key={plan.id} plan={plan} {...openRoom ? {openRoom} : {}} {...openPlan ? {openPlan} : {}}/>)}</section>}
   </>;
 }
 /** A work plan that needs the owner, in the Inbox: its briefing first, then why it waits. */
-export function PlanInboxItem({plan, openRoom}: {plan: WorkPlan; openRoom?: (id: string) => void}) {
+export function PlanInboxItem({plan, openRoom, openPlan}: {plan: WorkPlan; openRoom?: (id: string) => void; openPlan?: (roomId: string, planId: string) => void}) {
   return <div className="inbox-item"><div><strong>{plan.title}</strong> <OutcomeBadge outcome={plan.outcome}/> <span className="work-state paused">{planNeeds(plan)}</span>
     {plan.briefing && <BriefingCard briefing={plan.briefing}/>}
     {plan.pending && (plan.briefing ? <TechnicalDetail><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}
-    <small className="muted">{plan.state === 'paused' ? 'Paused' : 'Updated'} {ago(plan.updatedAt)}</small></div>{openRoom && <button onClick={() => openRoom(plan.roomId)}>Open room</button>}</div>;
+    <small className="muted">{plan.state === 'paused' ? 'Paused' : 'Updated'} {ago(plan.updatedAt)}</small></div>{openPlan ? <button onClick={() => openPlan(plan.roomId, plan.id)}>Open</button> : openRoom && <button onClick={() => openRoom(plan.roomId)}>Open room</button>}</div>;
 }
 export async function workWaitingCount() {
   const [items, plans] = await Promise.all([api<WorkItem[]>('/v1/work').catch(() => []), api<WorkPlan[]>('/v1/plans/waiting').catch(() => [])]);
@@ -235,25 +300,6 @@ function MilestoneField({item, busy, save}: {item: WorkPlan['items'][number]; bu
     <button disabled={busy || value.trim() === (item.milestone ?? '')}>Save milestone</button></form>;
 }
 
-/** A room's work plans: proposed items the owner selects; selected items run one after another. */
-function RoomPlans({room, participants, openItem}: {room: Room; participants: RoomParticipant[]; openItem: (id: string) => void}) {
-  const [plans, setPlans] = useState<WorkPlan[] | null>(null);
-  const [view, setView] = useState<'list' | 'new' | string>('list');
-  const load = useCallback(async () => setPlans(await api<WorkPlan[]>(`/v1/rooms/${room.id}/plans`)), [room.id]);
-  useEffect(() => { void load().catch(() => setPlans([])); const t = setInterval(() => void load().catch(() => {}), 5000); return () => clearInterval(t); }, [load]);
-  if (view === 'new') return <NewPlan room={room} participants={participants} cancel={() => setView('list')} created={id => { void load(); setView(id); }}/>;
-  if (view !== 'list') return <PlanDetail id={view} participants={participants} back={() => { void load(); setView('list'); }} openItem={openItem}/>;
-  return <>
-    <div className="work-panel-head"><p className="muted">A goal with proposed work items. You choose which to run; selected items run one after another, each starting when you accept the one before.</p>
-      {room.status === 'active' && <button className="primary" onClick={() => setView('new')}>New plan</button>}</div>
-    {plans === null ? <p className="muted">Loading…</p> : plans.length === 0 ? <p className="muted">No plans in this room yet.</p>
-      : <div className="work-list">{plans.map(plan => { const done = plan.items.filter(i => i.status === 'accepted').length, selected = plan.items.filter(i => i.selected).length;
-        return <button key={plan.id} className={`work-row ${plan.state === 'paused' ? 'waiting' : ''}`} onClick={() => setView(plan.id)}>
-          <span className="work-row-title"><strong>{plan.title}</strong><small>{plan.items.length} item{plan.items.length === 1 ? '' : 's'} · {selected} selected · {done} accepted</small></span>
-          <span className="work-row-meta"><span><OutcomeBadge outcome={plan.outcome}/> <span className="work-state">{PLAN_STATE[plan.state]}</span></span></span></button>; })}</div>}
-  </>;
-}
-
 function NewPlan({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
   const [title, setTitle] = useState(''), [goal, setGoal] = useState(''), [planner, setPlanner] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [autonomy, setAutonomy] = useState<WorkPlan['autonomy']>('milestones');
@@ -281,7 +327,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
   const load = useCallback(async () => setPlan(await api<WorkPlan>(`/v1/plans/${id}`)), [id]);
   useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load]);
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
-  if (!plan) return <div className="work-detail"><button className="text-button" onClick={back}>← Plans</button>{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
+  if (!plan) return <div className="work-detail"><button className="text-button" onClick={back}>← Work</button>{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
   const name = (pid?: string | null) => pid ? participants.find(p => p.id === pid)?.displayName ?? 'Agent' : '—';
   const editable = plan.state !== 'stopped';
   const item = editing && editing !== 'new' ? plan.items.find(i => i.id === editing) : undefined;
@@ -294,7 +340,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
   const selection = planSelection(plan, checked, editable), startable = selection.checked;
   const toggle = (itemId: string) => setChecked(prev => toggleChecked(prev, itemId));
   return <div className="work-detail">
-    <div className="work-detail-head"><button className="text-button" onClick={back}>← Plans</button></div>
+    <div className="work-detail-head"><button className="text-button" onClick={back}>← Work</button></div>
     <h2>{plan.title}</h2>
     <p className="muted"><OutcomeBadge outcome={plan.outcome}/> {PLAN_STATE[plan.state]} · {plan.items.filter(i => i.outcome === 'completed' && !i.replacedBy.length).length} of {plan.items.filter(i => i.selected && !i.replacedBy.length).length} selected items completed · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
     <p className="muted plan-measures">{planMeasures(plan)}</p>
@@ -457,7 +503,7 @@ export function Outputs({outputs}: {outputs: Output[]}) {
       : <><small className="muted">{o.kind === 'file' ? 'File' : o.kind === 'branch' ? 'Branch' : 'Commit'}</small> <code>{outputText(o)}</code></>}</li>)}</ul>;
 }
 
-export function WorkItemDetail({id, participants, back, openRoom}: {id: string; participants: RoomParticipant[]; back: () => void; openRoom?: () => void}) {
+export function WorkItemDetail({id, participants, back, openRoom, backLabel = '← Work'}: {id: string; participants: RoomParticipant[]; back: () => void; openRoom?: () => void; backLabel?: string}) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [note, setNote] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [extend, setExtend] = useState<{rounds: number; turns: number; hours: number; turnHours?: number} | null>(null);
@@ -466,7 +512,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
   const load = useCallback(async () => { const value = await api<Detail>(`/v1/work/${id}`); setDetail(value); if (value.item.planId) setPlan(await api<WorkPlan>(`/v1/plans/${value.item.planId}`).catch(() => null)); }, [id]);
   useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load]);
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); setNote(''); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
-  if (!detail) return <div className="work-detail"><button className="text-button" onClick={back}>← Work items</button>{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
+  if (!detail) return <div className="work-detail"><button className="text-button" onClick={back}>{backLabel}</button>{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
   const {item, turns, events} = detail;
   const name = (pid: string | null) => pid ? participants.find(p => p.id === pid)?.displayName ?? 'Agent' : '';
   const open = !['accepted', 'stopped', 'failed'].includes(item.state);
@@ -476,7 +522,7 @@ export function WorkItemDetail({id, participants, back, openRoom}: {id: string; 
   // Reassigning needs an enabled agent in the room that holds no role yet.
   const free = participants.some(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id));
   return <div className="work-detail">
-    <div className="work-detail-head"><button className="text-button" onClick={back}>← Work items</button>{openRoom && <button className="text-button" onClick={openRoom}>Open room</button>}</div>
+    <div className="work-detail-head"><button className="text-button" onClick={back}>{backLabel}</button>{openRoom && <button className="text-button" onClick={openRoom}>Open room</button>}</div>
     <h2>{item.title}</h2>
     <p className="muted"><OutcomeBadge outcome={item.outcome}/> {PLAYBOOK[item.playbook]} · {STATE[item.state]}{item.paused ? ' · paused' : ''}{item.stage ? ` · ${item.stage}, round ${item.round}` : ''}{item.currentParticipantId ? ` · ${name(item.currentParticipantId)}` : ''}</p>
     <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : `Maker ${name(item.makerId) || '—'} · Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>

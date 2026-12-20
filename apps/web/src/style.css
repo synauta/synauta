@@ -168,7 +168,12 @@
 /* v0.4 work items */
 .work-panel,.modal .work-detail{padding:1.25rem 1.5rem}
 .work-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
-.work-tabs{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid #d3e1e3}.work-tabs button{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;padding:6px 10px;font:inherit;color:#5b6f78;cursor:pointer}.work-tabs button.active{color:inherit;font-weight:600;border-bottom-color:#2f6f78}
+.work-panel-actions{display:flex;gap:8px;flex-shrink:0}
+.work-section{margin:0 0 18px}.work-section h3{font-size:13px;font-weight:600;color:#5b6f78;text-transform:uppercase;letter-spacing:.04em;margin:0 0 8px}
+.work-plan-group{display:flex;flex-direction:column;gap:6px}.work-plan-items{margin-left:18px;padding-left:12px;border-left:2px solid #d3e1e3}
+.work-panel-foot{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;border-top:1px solid #d3e1e3;padding-top:12px;margin-top:6px}
+.work-bar{background:#f1f7f6;color:#2c4c52;border-bottom:1px solid #d6e7e4;justify-content:flex-start;flex-wrap:wrap}.work-bar.waiting{background:#fff7e7;color:#7a5a24;border-bottom-color:#f2e6cb}
+.work-bar-entries{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline}.work-bar .text-button{color:inherit;text-decoration:underline;text-align:left}
 .plan-items{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:8px}
 .plan-item{background:white;border:1px solid #d3e1e3;border-radius:12px;padding:10px 12px;display:grid;gap:4px}
 .plan-item.waiting_for_you,.plan-item.ready_for_you{border-color:#e0a84a;background:#fffaf0}.plan-item.accepted{background:#f5faf6}

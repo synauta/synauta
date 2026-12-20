@@ -10,9 +10,18 @@ with its own maker, reviewer, gates and limits.
 The work need not be software: a plan can organise an event, a report, a
 purchase or a change to a codebase. Git is one possible output, not the model.
 
+## Where plans are
+
+A room's **Work** shows one list: what waits for you first, then each plan with
+its items under way, then work items that belong to no plan. A plan's planning
+and lead turns open from the plan. While something waits for you, a bar above
+the room's conversation names it and opens it; otherwise the bar shows how each
+running plan stands (items accepted, the item under way, the next milestone).
+**Open** on a plan in the Inbox opens that plan, with its decision card.
+
 ## Create a plan
 
-In a room, select **Work**, then **Plans** and **New plan**. Give it a title and
+In a room, select **Work**, then **New plan**. Give it a title and
 the goal in your words, or paste or load a plan document. Then either:
 
 - choose a **Planner**, and the planner proposes the items (see below); or
