@@ -362,3 +362,39 @@ it('refuses an approval while a failure without a commit is newer than the readi
   await turn(review, approve([check('CI / test', 'passing', 8), check('lint', 'passing', 8)]));
   expect((await item(id)).state).toBe('accepted');
 });
+
+// Round 3 review: a verdict never moves the delivered commit, and an approval cannot leave a failure that may be about it.
+it('keeps the maker\'s delivered commit when a verdict lists another commit on the branch', async () => {
+  for (const status of ['pending', 'unavailable', 'cancelled', 'passing']) {
+    const s = await setup(), {id} = await inPlan(s);
+    const branch = {kind: 'branch', repository: 'example/fair', branch: 'next'};
+    const onB = {kind: 'commit', repository: 'example/fair', branch: 'next', commit: B}, onA = {kind: 'commit', repository: 'example/fair', branch: 'next', commit: A};
+    await turn(await claim(s.a.executionTarget), {...ready([check('CI / test', status, 1, {revision: B})]), outputs: [branch, onB]});
+    await turn(await claim(s.b.executionTarget), {...approve([check('CI / test', 'passing', 5, {revision: A})]), outputs: [branch, onA]});
+    const view = await item(id);
+    expect(view.state).toBe('ready_for_you');
+    expect(view.externalChecks.find(c => c.revision === A)).toMatchObject({current: false, staleReason: `It ran on ${A.slice(0, 12)}; the maker handed this output in at ${B.slice(0, 12)}.`});
+    if (status !== 'passing') expect(view.blockingChecks.map(c => [c.status, c.revision])).toEqual([[status, B]]);
+    expect(view.pending?.detail).toContain('did not evaluate them: CI / test.');
+  }
+  // Control: a verdict repeating B with CI passing on B completes it.
+  const s = await setup(), {id} = await inPlan(s);
+  const branch = {kind: 'branch', repository: 'example/fair', branch: 'next'}, onB = {kind: 'commit', repository: 'example/fair', branch: 'next', commit: B};
+  await turn(await claim(s.a.executionTarget), {...ready([check('CI / test', 'pending', 1, {revision: B})]), outputs: [branch, onB]});
+  await turn(await claim(s.b.executionTarget), {...approve([check('CI / test', 'passing', 5, {revision: B})]), outputs: [branch, onB]});
+  expect((await item(id)).state).toBe('accepted');
+});
+
+it('refuses an approval that would leave a failure without a commit while the delivered commit is known', async () => {
+  const s = await setup(), {id} = await inPlan(s);
+  await turn(await claim(s.a.executionTarget), ready([check('CI / test', 'failing', 1, {revision: undefined}), check('lint', 'passing', 1, {revision: B})]));
+  const review = await claim(s.b.executionTarget);
+  // The connector is told the failure must be read again on B, the delivered commit.
+  expect(review.task?.work?.checks?.failing).toMatchObject([{name: 'CI / test', revision: B}]);
+  // A newer pass on A is not a reading of B: refused, nothing recorded.
+  await expect(submit(review, approve([check('CI / test', 'passing', 5, {revision: A}), check('lint', 'passing', 5, {revision: B})]))).rejects.toMatchObject({code: 'work_checks_failing'});
+  expect((await item(id)).state).not.toBe('ready_for_you');
+  // Control: a pass on B resolves it.
+  await turn(review, approve([check('CI / test', 'passing', 5, {revision: B}), check('lint', 'passing', 5, {revision: B})]));
+  expect((await item(id)).state).toBe('accepted');
+});

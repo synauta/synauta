@@ -12,7 +12,7 @@ import { DomainError } from './errors.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import { storedFailureReport } from './failure-reports.js';
-import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions } from './external-checks.js';
+import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions, type ReportedTurn } from './external-checks.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { itemCard, itemDefault, withDefault } from './decision-card.js';
@@ -163,15 +163,19 @@ export class WorkStore {
   /** The outputs' external checks (Q2): the latest report of each across the item's maker and reviewer results. */
   private async outputsAndChecks(c: PoolClient, row: Row) {
     const outputs = await this.outputs(c, row.id);
-    const {blocking, required: _required, requiredChecks: _checks, ...rest} = await this.externalChecks(c, row, outputs); void _required; void _checks;
+    const {blocking, required: _required, requiredChecks: _checks, deliveredRevisions: _delivered, ...rest} = await this.externalChecks(c, row, outputs); void _required; void _checks; void _delivered;
     return {outputs, ...rest, blockingChecks: blocking};
   }
   /**
    * The item's check gate (Q2): the checks of its latest outputs, which of them block completion, how many
    * required checks there are, and the check names the owner does not require.
    */
-  async checkGate(c: PoolClient, item: Row) {
-    return this.externalChecks(c, item, await this.outputs(c, item.id));
+  async checkGate(c: PoolClient, item: Row, prospective?: ReportedTurn) {
+    const outputs = await this.outputs(c, item.id);
+    // A result not recorded yet lists its outputs too: the gate as it would stand with it.
+    if (prospective && (prospective.result.type === 'verdict' || prospective.result.type === 'ready_for_review'))
+      for (const o of prospective.result.outputs) if (!outputs.some(x => JSON.stringify(x) === JSON.stringify(o))) outputs.push(o);
+    return this.externalChecks(c, item, outputs, prospective);
   }
   /** The check names the owner does not require for an item: its own, then its plan's (Q2). */
   private async notRequired(c: PoolClient, item: Row) {
@@ -179,18 +183,18 @@ export class WorkStore {
     const plan = (await c.query<{names: string[]}>('SELECT p.checks_not_required AS names FROM work_plan_items pi JOIN work_plans p ON p.id=pi.plan_id WHERE pi.work_item_id=$1', [item.id])).rows[0]?.names ?? [];
     return {own, all: [...own, ...plan.filter(n => !own.some(o => checkNameKey(o) === checkNameKey(n)))]};
   }
-  private async externalChecks(c: PoolClient, item: Row, outputs: z.infer<typeof OutputReference>[]) {
+  private async externalChecks(c: PoolClient, item: Row, outputs: z.infer<typeof OutputReference>[], prospective?: ReportedTurn) {
     const id = item.id;
     const names = await this.notRequired(c, item);
     const options: GateOptions = {notRequired: names.all, waivers: (item.check_waivers as GateOptions['waivers']) ?? []};
     const rows = (await c.query<Row>(`SELECT id,stage,participant_id,round,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
       AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at, id`, [id])).rows;
-    const {checks, hidden, hiddenCurrent, outputKeys, blocking, required, requiredChecks} = externalCheckViews(rows.flatMap(r => {
+    const {checks, hidden, hiddenCurrent, outputKeys, blocking, required, requiredChecks, deliveredRevisions} = externalCheckViews([...rows.flatMap(r => {
       const result = TurnResult.safeParse(r.result);
       return result.success ? [{turnId: String(r.id), stage: String(r.stage), participantId: String(r.participant_id), round: Number(r.round), result: result.data}] : [];
-    }), outputs, options);
+    }), ...prospective ? [prospective] : []], outputs, options);
     // The page groups checks under outputs by these keys, so it never guesses with less history than the server.
-    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys, blocking, required, requiredChecks,
+    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys, blocking, required, requiredChecks, deliveredRevisions,
       checksNotRequired: names.all, itemChecksNotRequired: names.own};
   }
 
@@ -497,7 +501,7 @@ export class WorkStore {
     const lead = leading ? await this.plans.leadContext(db as unknown as PoolClient, String(turn.work_item_id)) : undefined;
     // Q2: what the gate holds, so the connector can tell a reviewer within its turn why an approval is refused.
     const gate = features.includes('check-gates') ? await this.checkGate(db as unknown as PoolClient, await this.item(db as unknown as PoolClient, String(turn.work_item_id), false)) : null;
-    const checks = gate ? {notRequired: gate.checksNotRequired.slice(0, 80), failing: knownFailing(gate.blocking).slice(0, 80)} : undefined;
+    const checks = gate ? {notRequired: gate.checksNotRequired.slice(0, 80), failing: knownFailing(gate.blocking, gate.deliveredRevisions).slice(0, 80)} : undefined;
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
@@ -541,9 +545,14 @@ export class WorkStore {
     }
     // A reviewer cannot approve while a required check is known to fail: in the verdict, or reported before and not read again (Q2).
     if (parsed.type === 'verdict' && parsed.verdict === 'approve') {
-      const gate = await this.checkGate(c, await this.item(c, String(turn.work_item_id), false));
-      const problem = approvalChecksProblem(parsed, knownFailing(gate.blocking), gate.checksNotRequired);
+      const item = await this.item(c, String(turn.work_item_id), false);
+      const gate = await this.checkGate(c, item);
+      const problem = approvalChecksProblem(parsed, knownFailing(gate.blocking, gate.deliveredRevisions), gate.checksNotRequired);
       if (problem) throw new DomainError('work_checks_failing', 409, {problem});
+      // And as the gate would stand with this verdict: no required failure may remain that may be about the delivered commit.
+      const after = await this.checkGate(c, item, {turnId: String(turn.id), stage: String(turn.stage), participantId: String(turn.participant_id), round: Number(turn.round), result: parsed});
+      const left = knownFailing(after.blocking, after.deliveredRevisions)[0];
+      if (left) throw new DomainError('work_checks_failing', 409, {problem: `required check "${left.name}" would still be failing${left.revision ? ` on commit ${left.revision}` : ''}: request changes, or read it again on the delivered commit and report its current status`});
     }
     // A connector that can send briefings must send one with every result that can stop for the owner (P6).
     // The error reaches the agent within its turn, so it can add the briefing and submit again.

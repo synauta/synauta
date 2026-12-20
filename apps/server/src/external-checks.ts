@@ -72,11 +72,11 @@ type Delivered = {commit: string | null; unknown: boolean; byMaker: boolean;
  * Current reports come first, failing and pending before passing, the newest observation first; beyond the
  * limit, the rest are counted.
  */
-export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], options: GateOptions = {}): {checks: CheckView[]; hidden: number; hiddenCurrent: number; outputKeys: string[]; blocking: CheckView[]; required: number; requiredChecks: RequiredCheck[]} {
+export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], options: GateOptions = {}): {checks: CheckView[]; hidden: number; hiddenCurrent: number; outputKeys: string[]; blocking: CheckView[]; required: number; requiredChecks: RequiredCheck[]; deliveredRevisions: Record<string, string | null>} {
   const latest = new Map<string, Report>();
   /** The maker's latest hand-in of each output: the checks it reported, a commit it listed on the same branch, and its newest named commit. */
   const handedIn = new Map<string, {at: number; round: number; names: Set<string>; commit: string | null; revision: Report | null}>();
-  /** The full commits (or UNKNOWN) of the latest result that handed in commits on each branch. */
+  /** The full commits (or UNKNOWN) of the latest maker or finish result that handed in commits on each branch. */
   const slots = new Map<string, {at: number; commits: string[]}>();
   /** For outputs without a commit of their own: the newest check that names the full commit it ran on. */
   const heads = new Map<string, Report>();
@@ -97,7 +97,8 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
         handedIn.set(identity, {at, round: turn.round, names: new Set(checks.filter(c => c.output === i + 1 && !commitOf(o, c).unknown).map(c => checkNameKey(c.name))),
           commit: onBranch?.kind === 'commit' ? fullCommitId(onBranch.commit) ?? UNKNOWN : null, revision: null});
       }
-      if (o.kind === 'commit') {
+      // Only a hand-in moves a branch: a verdict listing another commit on it does not.
+      if (o.kind === 'commit' && turn.stage !== 'review') {
         const slot = outputSlot(o), known = slots.get(slot), commit = fullCommitId(o.commit) ?? UNKNOWN;
         if (known?.at === at) known.commits.push(commit); else slots.set(slot, {at, commits: [commit]});
       }
@@ -165,7 +166,8 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
   // The required checks a reviewer must evaluate on the delivered commit: each check of a listed output, once.
   const requiredChecks = [...new Map(views.filter(v => v.view.required && outputKeys.includes(v.view.outputKey))
     .map(v => { const d = delivered.get(v.identity)!; return [`${v.view.outputKey}\u0000${checkNameKey(v.view.name)}`, {outputKey: v.view.outputKey, name: v.view.name, revision: d.commit, revisionUnknown: d.unknown}] as const; })).values()];
-  return {checks: views.slice(0, EXTERNAL_CHECK_VIEW_LIMIT).map(v => v.view), hidden: left.length, hiddenCurrent: left.filter(v => v.view.current).length, outputKeys, blocking, required: requiredChecks.length, requiredChecks};
+  const deliveredRevisions = Object.fromEntries([...delivered].map(([k, d]) => [k, d.commit]));
+  return {checks: views.slice(0, EXTERNAL_CHECK_VIEW_LIMIT).map(v => v.view), hidden: left.length, hiddenCurrent: left.filter(v => v.view.current).length, outputKeys, blocking, required: requiredChecks.length, requiredChecks, deliveredRevisions};
 }
 /** A required check of a listed output and the commit a reviewer must read it on (Q2). */
 export type RequiredCheck = {outputKey: string; name: string; revision: string | null; revisionUnknown: boolean};
@@ -234,10 +236,11 @@ export function gate(views: CheckView[], outputKeys: readonly string[], options:
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** The required checks known to fail: the current failing reports that block, for a reviewer's approval to report again. */
-export function knownFailing(blocking: CheckView[]): z.infer<typeof KnownFailingCheck>[] {
-  // The decider, or a newer reading that does not say its commit: either may be about the delivered commit.
+export function knownFailing(blocking: CheckView[], delivered: Record<string, string | null> = {}): z.infer<typeof KnownFailingCheck>[] {
+  // The decider, or a newer reading that does not say its commit: either may be about the delivered commit. A
+  // reading without a commit is resolved only by a reading of the delivered commit, when one is known.
   return blocking.filter(v => v.status === 'failing' && !v.commitUnknown && (v.current || v.revision === null))
-    .map(v => ({outputKey: v.outputKey, name: v.name, observedAt: v.observedAt, reportedBy: v.reportedBy, round: v.round, revision: v.revision}));
+    .map(v => ({outputKey: v.outputKey, name: v.name, observedAt: v.observedAt, reportedBy: v.reportedBy, round: v.round, revision: v.revision ?? delivered[v.outputKey] ?? null}));
 }
 
 /**

@@ -15,8 +15,8 @@ const views = (turns: ReportedTurn[]) => externalCheckViews(turns).checks;
 const commitOut = (commit: string, branch?: string) => ({kind: 'commit', repository: 'example/fair', ...branch ? {branch} : {}, commit});
 
 it('has nothing to show for results without external checks', () => {
-  expect(externalCheckViews([])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: [], blocking: [], required: 0, requiredChecks: []});
-  expect(externalCheckViews([turn(1, 'make', 1, ready([pr])), turn(2, 'review', 1, verdict([pr]))])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: [], blocking: [], required: 0, requiredChecks: []});
+  expect(externalCheckViews([])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: [], blocking: [], required: 0, requiredChecks: [], deliveredRevisions: {}});
+  expect(externalCheckViews([turn(1, 'make', 1, ready([pr])), turn(2, 'review', 1, verdict([pr]))])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: [], blocking: [], required: 0, requiredChecks: [], deliveredRevisions: {[`url:${pr.url}`]: null}});
   expect(checkLines([pr], undefined)).toBe('');
 });
 
@@ -82,9 +82,12 @@ it('keeps two commits of one result apart, and uses a commit output\'s own commi
 it('marks checks of an older commit on a branch stale once another commit is handed in', () => {
   const list = views([
     turn(1, 'make', 1, ready([commitOut(A, 'flyers')], [check('build', 'failing', {summary: 'Broken.'})])),
-    turn(2, 'review', 1, verdict([commitOut(B, 'flyers')])),
+    turn(2, 'make', 2, ready([commitOut(B, 'flyers')])),
   ]);
-  expect(list[0]).toMatchObject({status: 'failing', current: false, staleReason: `A later result handed in ${B.slice(0, 12)} on this branch.`});
+  expect(list.find(v => v.output.kind === 'commit' && v.output.commit === A)).toMatchObject({status: 'failing', current: false, staleReason: `A later result handed in ${B.slice(0, 12)} on this branch.`});
+  // Only a hand-in moves the branch (check gates): a verdict listing another commit on it does not.
+  const listed = views([turn(1, 'make', 1, ready([commitOut(A, 'flyers')], [check('build', 'failing', {summary: 'Broken.'})])), turn(2, 'review', 1, verdict([commitOut(B, 'flyers')]))]);
+  expect(listed[0]).toMatchObject({status: 'failing', current: true, staleReason: null});
 });
 
 it('never matches a shortened commit id: its checks show the commit as unknown', () => {

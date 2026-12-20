@@ -207,8 +207,9 @@ of that commit decide its checks:
 - a commit output: its own full id;
 - a branch the maker's latest hand-in lists together with a commit on that
   branch: that commit, even when no check names it;
-- a branch on which a later result handed in a commit, without listing the
-  branch: that commit;
+- a branch on which a later maker or finish result handed in a commit, without
+  listing the branch: that commit. A verdict listing another commit does not
+  move it;
 - otherwise a pull request, link or branch: the newest commit the checks of the
   maker's latest hand-in of it name; when they name none, the newest commit any
   check of it names.
@@ -242,8 +243,10 @@ round). Other readings of the check:
 block at that moment. An approval is refused, within the reviewer's turn, while
 a required check is known to fail: failing in the verdict, or a blocking
 failure, on the delivered commit or not saying its commit, that the reviewer did
-not read again (on the same commit, when it names one) with an observation at
-least as recent. A required check that is pending, cancelled, unavailable or stale does
+not read again with an observation at least as recent, on the same commit (for
+a failure that does not say its commit: on the delivered commit, when one is
+known). An approval is also refused when, with the verdict counted, a required
+failure that may be about the delivered commit would still block. A required check that is pending, cancelled, unavailable or stale does
 not stop an approval, but the item then goes to the owner instead of being
 accepted on the review. So does an approval that does not report every required check
 of the item's outputs read on its delivered commit: the owner is told which
