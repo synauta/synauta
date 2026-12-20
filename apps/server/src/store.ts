@@ -14,6 +14,7 @@ import type { FixedContext, PreparedContext } from './context.js';
 import { DomainError } from './errors.js';
 import { routeHuman } from './routing.js';
 import { ChainState } from './chains.js';
+import { storedFailureReport, keepFailureReport, endSentence } from './failure-reports.js';
 import { chainExecutionSeconds, meteredCostSql, overCostLimit, tighterLimits, deadlineReason, terminalExplanation, runTiming, expiredReason } from './execution.js';
 import { TaskStore } from './task-store.js';
 import { WorkStore } from './work-store.js';
@@ -32,7 +33,7 @@ export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.n
 const roomView = (r: Row): Room => RoomView.parse({id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, rules: r.rules ?? '', rulesTemplate: r.rules_template ?? null, briefingLanguage: r.briefing_language ?? 'en', decideAfterMinutes: r.decide_after_minutes === undefined ? 240 : r.decide_after_minutes, status: r.status, paused: r.paused, pinned: r.pinned ?? false, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at), ...(r.last_activity_at ? {lastActivityAt: iso(r.last_activity_at)} : {})});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true, retired: r.retired ?? false});
 export const messageView = (r: Row): Message => MessageView.parse({...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
-export const runView = (r: Row): Run => RunView.parse({...runTiming(r),id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd)});
+export const runView = (r: Row): Run => RunView.parse({...runTiming(r),id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd), failureReport: r.status === 'succeeded' ? null : storedFailureReport(r)});
 export interface ClaimedRun { run: Run; fence: number; limits: Limits; model: Model; handle: string; context: PreparedContext; collaborative: boolean }
 export interface RunOutcome { status: 'succeeded' | 'failed' | 'cancelled' | 'interrupted'; text?: string; errorCode?: string; replyRequests?: z.infer<typeof ReplyRequest>[]; usage?: {inputTokens: number | null; outputTokens: number | null; costUsd: number | null} }
 
@@ -585,7 +586,7 @@ export class RoomStore {
         await client.query("INSERT INTO task_events(task_id,type,detail) VALUES ($1,'missed','{\"reason\":\"start_window_expired\"}')",[expiredTask.id]);
         root.state.status='stopped';root.state.reason='start_window_expired';await this.saveChain(client,root.id,root.state);return null;
       }
-      const result = await client.query<Row>(`UPDATE runs SET status='running',error_code=NULL,deadline_reason=$11,fencing_token=fencing_token+1,lease_expires_at=clock_timestamp()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=clock_timestamp(),reserved_cost_usd=$6,billing=$12,hourly_usd=$13,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_features=(SELECT features FROM runners WHERE id=$7),runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id),remainingSeconds <= root.state.limits.maxRunSeconds ? (family.remainingSeconds <= remainingSeconds ? 'task_family_duration_limit' : 'chain_duration_limit') : 'run_timeout', model.billing ?? 'unknown', metered ? model.estimated_hourly_usd ?? null : null]);
+      const result = await client.query<Row>(`UPDATE runs SET status='running',error_code=NULL,failure_report=NULL,failure_reported_at=NULL,deadline_reason=$11,fencing_token=fencing_token+1,lease_expires_at=clock_timestamp()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=clock_timestamp(),reserved_cost_usd=$6,billing=$12,hourly_usd=$13,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_features=(SELECT features FROM runners WHERE id=$7),runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id),remainingSeconds <= root.state.limits.maxRunSeconds ? (family.remainingSeconds <= remainingSeconds ? 'task_family_duration_limit' : 'chain_duration_limit') : 'run_timeout', model.billing ?? 'unknown', metered ? model.estimated_hourly_usd ?? null : null]);
       await this.admission.allocate(client,String(queued.id),remote.runnerId,String(model.id),room);
       await this.fairAdmission.dispatched(client,candidate);
       await client.query('UPDATE rooms SET summary=$2,summary_upto_seq=$3 WHERE id=$1', [room.id, context.summary ? JSON.stringify(context.summary) : null, context.summary ? context.uptoSeq : null]);
@@ -626,11 +627,12 @@ export class RoomStore {
             SELECT r.owner_id,q.id,r.id,q.runner_id,p.template_id,b.id,coalesce(q.started_at,q.created_at) FROM runs q JOIN rooms r ON r.id=q.room_id JOIN room_participants p ON p.id=q.participant_id LEFT JOIN repository_bindings b ON b.id=r.repository_binding_id AND b.owner_id=r.owner_id WHERE q.id=$1 ON CONFLICT(run_id) DO NOTHING`,[run.id]);
           await client.query("UPDATE runs SET status='interrupted',error_code=$2,finished_at=now() WHERE id=$1",[run.id,code]);
           await client.query('DELETE FROM native_sessions WHERE participant_id=$1', [run.participant_id]);
-          await this.event(client, String(run.id), 'interrupted', {code});
+          const report = storedFailureReport(run);
+          await this.event(client, String(run.id), 'interrupted', {code, ...(report ? {failureCode: report.code} : {})});
           await this.cancelSiblings(client, String(run.chain_id));
           const root = await this.chain(client, String(run.chain_id), await this.room(client, room.id));
           root.state.status = 'stopped'; root.state.reason = code; root.state.pending = []; await this.saveChain(client, root.id, root.state);
-          await this.append(client, room.id, 'system', 'System', `${code==='lease_expired'?'Connection lease expired.':terminalExplanation(code)} No terminal acknowledgement was received. The external agent outcome is unknown; check it before an explicit retry.`, {runId: String(run.id)});
+          await this.append(client, room.id, 'system', 'System', `${code==='lease_expired'?'Connection lease expired.':terminalExplanation(code)}${endSentence(code, report)} No terminal acknowledgement was received. The external agent outcome is unknown; check it before an explicit retry.`, {runId: String(run.id)});
         }
       }
       return count;
@@ -639,7 +641,10 @@ export class RoomStore {
   async finish(claim: ClaimedRun, outcome: RunOutcome, remote?: {runnerId: string; completion: Completion; hash: string}): Promise<void> {
     await this.transaction(async client => {
       const room = await this.room(client, claim.run.roomId, true);
-      const current = (await client.query<Row>('SELECT *,lease_expires_at>now() AS lease_valid FROM runs WHERE id=$1 FOR UPDATE', [claim.run.id])).rows[0]!;
+      const current = (await client.query<Row>('SELECT * FROM runs WHERE id=$1 FOR UPDATE', [claim.run.id])).rows[0]!;
+      // Judged after the row lock, by the current time: a completion that waited for the lock while
+      // the lease ran out is late, as is any report it carries.
+      current.lease_valid = (await client.query<{valid: boolean}>('SELECT lease_expires_at>clock_timestamp() AS valid FROM runs WHERE id=$1', [claim.run.id])).rows[0]?.valid === true;
       if (current.status === 'running' && !current.cancel_requested && current.deadline_at && Date.now() >= (current.deadline_at as Date).getTime()) {
         outcome = {...outcome,status:'failed',errorCode:deadlineReason(current)};
       }
@@ -649,6 +654,11 @@ export class RoomStore {
         if (current.status !== 'running' || current.lease_valid !== true) throw new DomainError('stale_lease',409);
         if (outcome.status === 'succeeded' && (!outcome.text || outcome.text.length > 65536)) throw new DomainError('invalid_result');
         await client.query('UPDATE runs SET completion_hash=$2 WHERE id=$1', [claim.run.id, remote.hash]);
+        // The completion's own report is the latest; it replaces one sent earlier as an event.
+        if (outcome.status !== 'succeeded' && remote.completion.failure && (current.runner_features as string[]).includes('failure-reports') && await keepFailureReport(client, claim.run.id, remote.completion.failure)) {
+          const kept = (await client.query<Row>('SELECT failure_report,failure_reported_at FROM runs WHERE id=$1', [claim.run.id])).rows[0]!;
+          Object.assign(current, kept);
+        }
         if(!(current.runner_features as string[]).some(feature=>feature==='concurrent-execution'||feature==='action-approvals') || remote.completion.quiescent===true)
           await client.query("UPDATE execution_allocations SET released_at=now(),resolution='connector_terminal_acknowledgement' WHERE run_id=$1 AND released_at IS NULL",[claim.run.id]);
         const ids = remote.completion.attachmentIds;
@@ -694,13 +704,13 @@ export class RoomStore {
       }
       const message = outcome.status === 'succeeded' && outcome.text ?
         await this.append(client, claim.run.roomId, 'participant', claim.handle, outcome.text, {replyTo: claim.run.triggerMessageId, runId: claim.run.id}) :
-        await this.append(client, claim.run.roomId, 'system', 'System', terminalExplanation(outcome.errorCode ?? 'model_unavailable') + (remote?.completion.errorDetail ? ` Reason: ${remote.completion.errorDetail}` : ''), {runId: claim.run.id});
+        await this.append(client, claim.run.roomId, 'system', 'System', terminalExplanation(outcome.errorCode ?? 'model_unavailable') + (remote ? endSentence(outcome.errorCode, storedFailureReport(current)) : ''), {runId: claim.run.id});
       if (outcome.status==='succeeded' && remote?.completion.attachmentIds.length) await client.query('UPDATE attachments SET message_id=$2 WHERE id=ANY($1::uuid[]) AND run_id=$3 AND message_id IS NULL', [remote.completion.attachmentIds, message.id, claim.run.id]);
       await client.query('UPDATE runs SET status=$2,usage=$3,metering=$4,error_code=$5,result_message_id=$6,finished_at=now(),lease_expires_at=NULL WHERE id=$1', [claim.run.id, outcome.status, outcome.usage ? JSON.stringify(outcome.usage) : null, outcome.usage?.costUsd != null ? 'metered' : 'unmetered', outcome.errorCode ?? null, message.id]);
       if(outcome.status==='succeeded'&&remote?.completion.attachmentIds.length) {
         await client.query("INSERT INTO task_events(task_id,type,detail) SELECT a.task_id,'artifacts_published',$2::jsonb FROM task_attempts a WHERE a.chain_id=$1",[claim.run.chainId,JSON.stringify({runId:claim.run.id,messageId:message.id,attachmentIds:remote.completion.attachmentIds})]);
       }
-      await this.event(client, claim.run.id, outcome.status, outcome.errorCode ? {code: outcome.errorCode} : {});
+      await this.event(client, claim.run.id, outcome.status, {...(outcome.errorCode ? {code: outcome.errorCode} : {}), ...(outcome.status !== 'succeeded' && storedFailureReport(current) ? {failureCode: storedFailureReport(current)!.code} : {})});
       if(remote?.completion.approval && outcome.status==='succeeded' && root.state.status==='active') {
         await client.query('SAVEPOINT action_approval');
         try {

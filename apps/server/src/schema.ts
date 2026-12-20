@@ -165,9 +165,12 @@ export const runs = pgTable('runs', {
   chainState: jsonb('chain_state'), cancelRequested: boolean('cancel_requested').default(false).notNull(), reservedCostUsd: numeric('reserved_cost_usd', {precision: 18, scale: 8}),
   /** v0.4.1 (P5): the agent's billing mode and hourly estimate when the run started; cost limits count only metered runs. */
   billing: text('billing'), hourlyUsd: numeric('hourly_usd', {precision: 18, scale: 8}),
+  /** v0.4.2: the latest valid failure report of the run's connector ({code, reason}), sanitized; never turn content. */
+  failureReport: jsonb('failure_report'), failureReportedAt: timestamp('failure_reported_at', {withTimezone: true}),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), startedAt: timestamp('started_at', {withTimezone: true}), finishedAt: timestamp('finished_at', {withTimezone: true})
 }, t => [uniqueIndex('runs_room_order').on(t.roomId, t.queueSeq), uniqueIndex('one_running_run_per_room').on(t.roomId).where(sql`${t.status} = 'running'`), index('runs_dispatch').on(t.status, t.roomId, t.queueSeq),
-  check('runs_status', sql`${t.status} IN ('queued','running','succeeded','failed','cancelled','interrupted')`)]);
+  check('runs_status', sql`${t.status} IN ('queued','running','succeeded','failed','cancelled','interrupted')`),
+  check('runs_failure_report_size', sql`${t.failureReport} IS NULL OR octet_length(${t.failureReport}::text) <= 1024`)]);
 export const runEvents = pgTable('run_events', {
   id: uuid('id').defaultRandom().primaryKey(), runId: uuid('run_id').notNull().references(() => runs.id), type: text('type').notNull(), payload: jsonb('payload').notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
