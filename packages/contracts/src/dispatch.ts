@@ -3,6 +3,7 @@
 import { z } from '@hono/zod-openapi';
 import { EntityId, Handle } from './rooms.js';
 import { RunningTurnView } from './turns.js';
+import { publicText } from './public-text.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
@@ -55,14 +56,14 @@ export const OutputReference = z.discriminatedUnion('kind', [
   z.strictObject({kind: z.literal('branch'), repository: z.string().trim().min(1).max(300), branch: z.string().trim().min(1).max(300)}),
 ]);
 /**
- * What identifies an output across results (Q2): a pull request or link by its URL, a commit or branch by its
- * repository and branch (so a new commit on the same branch is the same output, handed in again), a file
- * by its path and an attachment by its id.
+ * What identifies an output across results (Q2): a pull request or link by its URL, a commit by its repository
+ * and commit id, a branch by its repository and name, a file by its path and an attachment by its id. Two
+ * commits are two outputs, even on the same branch; a commit id may be abbreviated to its first 7 characters.
  */
 export function outputIdentity(o: z.infer<typeof OutputReference>): string {
   switch (o.kind) {
-    case 'commit': return `repository:${o.repository.toLowerCase()}#${o.branch ?? ''}`;
-    case 'branch': return `repository:${o.repository.toLowerCase()}#${o.branch}`;
+    case 'commit': return `commit:${o.repository.toLowerCase()}@${o.commit.toLowerCase().slice(0, 7)}`;
+    case 'branch': return `branch:${o.repository.toLowerCase()}#${o.branch}`;
     case 'pull_request': case 'link': return `url:${o.url}`;
     case 'file': return `file:${o.path}`;
     case 'attachment': return `attachment:${o.attachmentId}`;
@@ -138,14 +139,33 @@ export function externalChecksProblem(outputs: z.infer<typeof OutputReference>[]
     const at = `check "${c.name}"`;
     const output = outputs[c.output - 1];
     if (!output) return `${at} is about output ${c.output}, but the result lists ${outputs.length} output${outputs.length === 1 ? '' : 's'}: add the output to "outputs" or correct its number`;
-    const key = `${c.output}\u0000${c.name.toLowerCase()}`;
+    // Names are compared as the room stores them: cleaned, on one line, in any case.
+    const key = `${c.output}\u0000${checkNameKey(c.name)}`;
     if (seen.has(key)) return `${at} is listed twice for output ${c.output}`;
     seen.add(key);
     if (Date.parse(c.observedAt) > now + EXTERNAL_CHECK_CLOCK_SKEW_MS) return `${at} was observed in the future: give the time you read its status`;
     if ((c.status === 'failing' || c.status === 'unavailable') && !c.summary) return `${at} is ${c.status}: add a short "summary" of ${c.status === 'failing' ? 'what failed' : 'why it could not be read'}`;
+    if (c.url && credentialInUrl(c.url)) return `${at} links to a URL with credentials (a user name, password, or a parameter such as a token, key or signature): link to the check run without them`;
     if (c.revision && output.kind === 'commit' && !sameRevision(c.revision, output.commit)) return `${at} ran on ${c.revision}, not on the output's commit ${output.commit}: point it at the output it ran on`;
   }
   return null;
+}
+/** A check's name as the room compares it: cleaned for the room, whitespace collapsed, in lower case. */
+export function checkNameKey(name: string): string {
+  return publicText(name, 200).replace(/\s+/g, ' ').toLowerCase();
+}
+/** Query or fragment parameter names that carry credentials in links. */
+const CREDENTIAL_PARAM = /token|secret|passw|pwd|credential|signature|api[-_]?key|apikey|auth(?!or)|session|jwt|^key$|^sig$|^code$|^access[-_]?key/i;
+/**
+ * Whether a link carries credentials: a user name or password, or a query or fragment parameter that names a
+ * token, key, signature, password or session. Agents copy links from tools that sometimes sign them.
+ */
+export function credentialInUrl(url: string): boolean {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return false; }
+  if (parsed.username || parsed.password) return true;
+  const names = [...parsed.searchParams.keys(), ...new URLSearchParams(parsed.hash.replace(/^#/, '')).keys()];
+  return names.some(n => CREDENTIAL_PARAM.test(n));
 }
 /** Whether two commit ids name the same commit, allowing an abbreviated one. */
 export function sameRevision(a: string, b: string): boolean {
@@ -455,6 +475,8 @@ export const WorkItemView = z.strictObject({
   outputs: z.array(OutputReference).default([]),
   /** The outputs' external checks: the latest report of each, failing and pending first (Q2). */
   externalChecks: z.array(ExternalCheckView).default([]),
+  /** How many older or stale check reports are left out of `externalChecks`; current ones come first. */
+  externalChecksHidden: z.number().int().min(0).default(0),
   /** The turn running now, with its deadline (P3); null when none runs. */
   turn: RunningTurnView.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),

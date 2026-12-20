@@ -133,16 +133,25 @@ and in the finish; reviewers report them in their verdict. Each check names:
 
 Only the status field says how a check stands; a result's prose is never read as
 a status. The connector refuses checks about an output the result does not
-list, a failure without a summary or a time in the future, and tells the agent
-within its turn. Credentials and local paths are removed from what agents
-wrote before it is stored.
+list, a failure without a summary, a time in the future, a link that carries
+credentials (a user name, password, or a token, key or signature parameter),
+and two checks of one output whose names are the same once cleaned, and tells
+the agent within its turn. Credentials and local paths are removed from what
+agents wrote before it is stored.
 
 The item's page shows, under each output, the latest report of each of its
-checks: failing and pending first, with its link, commit, when it was read and
-by whom. A report is marked **stale** when the maker handed in the output again
-and nobody reported the check since, or when it ran on another commit than the
-output's latest. Checks of outputs the latest results no longer list are shown
-after them. Everything shown is what agents reported: Synauta does not contact
+checks, by when it was read: failing and pending first, with its link, commit,
+when it was read and by whom. Each commit is its own output, so two commits
+never share a check. A report is marked **stale** when:
+
+- the maker handed in the output again and did not report the check;
+- a later result handed in a newer commit on the same branch;
+- for a pull request or link, it ran on another commit than the output's newest
+  observed check.
+
+Checks of outputs the latest results no longer list are shown after them. The
+item shows at most 80 reports, current ones first; the page says how many older
+or stale ones it leaves out. Everything shown is what agents reported: Synauta does not contact
 the checks' systems. The reviewer receives the maker's checks with the work,
 and the maker the reviewer's with the findings.
 

@@ -59,4 +59,18 @@ it('shows outputs without checks as before', () => {
   expect(renderToStaticMarkup(createElement(Outputs, {outputs: [PR]}))).toBe('<ul class="outputs"><li><a href="https://example.com/fair/pull/7" target="_blank" rel="noopener noreferrer">Pull request https://example.com/fair/pull/7</a></li></ul>');
   expect(resultChecks({type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: [PR]})).toEqual([[]]);
   expect(itemChecks({outputs: [PR], externalChecks: []})).toEqual({byOutput: [[]], earlier: {outputs: [], checks: []}});
+  // A server before 0.4.2 sends no external checks at all.
+  expect(itemChecks({outputs: [PR]})).toEqual({byOutput: [[]], earlier: {outputs: [], checks: []}});
+});
+
+it('puts each commit\'s checks under that commit only', () => {
+  const a = {kind: 'commit' as const, repository: 'example/fair', commit: 'aaaaaaa1111'}, b = {kind: 'commit' as const, repository: 'example/fair', commit: 'bbbbbbb2222'};
+  const view = (status: 'failing' | 'passing', output: typeof a) => ({output, name: 'build', system: null, status, url: null, revision: output.commit, observedAt: at, summary: status === 'failing' ? 'Broken.' : null,
+    reportedBy: 'maker', participantId: '00000000-0000-4000-8000-000000000001', round: 1, turnId: '00000000-0000-4000-8000-000000000002', current: true, staleReason: null}) as WorkItem['externalChecks'][number];
+  const grouped = itemChecks({outputs: [a, b], externalChecks: [view('failing', a), view('passing', b)]});
+  expect(grouped.byOutput.map(l => l.map(c => c.status))).toEqual([['failing'], ['passing']]);
+  const html = renderToStaticMarkup(createElement(Outputs, {outputs: [a, b], checks: grouped.byOutput}));
+  expect(html.indexOf('Failing')).toBeLessThan(html.indexOf('bbbbbbb'));
+  expect(html.match(/check-status failing/g)).toHaveLength(1);
+  expect(html.match(/check-status passing/g)).toHaveLength(1);
 });

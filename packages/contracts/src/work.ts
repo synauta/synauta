@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
+import { publicText } from './public-text.js';
 import { EntityId, Handle } from './rooms.js';
 import { TaskRequest } from './tasks.js';
 import { ApprovalContinuation } from './approvals.js';
@@ -33,16 +34,6 @@ export type WorkStatus = z.infer<typeof WorkStatusView>;
 // Defense in depth for public progress summaries, not a general secret detector.
 export function publicWorkSummary(value:string):string {
   return publicText(value,300) || 'Progress updated.';
-}
-/** Text an agent wrote for the room, with credentials and local paths removed, on one line and at most `max` characters. */
-export function publicText(value:string,max:number):string {
-  return value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g,'[redacted]')
-    .replace(/Bearer\s+[^\s]+/gi,'Bearer [redacted]')
-    .replace(/\b(?:sk-|gh[pousr]_|github_pat_|npm_)[A-Za-z0-9_-]{8,}/g,'[redacted]')
-    .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*)[^\s,;]+/gi,'$1[redacted]')
-    .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi,'$1[redacted]@')
-    .replace(/(?:file:\/\/|\/(?:Users|home|tmp|private|var)\/|[A-Za-z]:\\)[^\s]+/g,'[local path]')
-    .split('').map(ch=>ch.charCodeAt(0)<32||ch.charCodeAt(0)===127?' ':ch).join('').trim().slice(0,max).trim();
 }
 
 export const ArtifactRequest = z.strictObject({requestId:EntityId,filename:z.string().trim().min(1).max(255).refine(v=>!/[\\/]/.test(v)&&v!=='.'&&v!=='..'&&![...v].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127),'Use a filename, not a path').transform(v=>v.normalize('NFC')),encoding:z.enum(['utf8','base64']),content:z.string().max(28*1024*1024)});

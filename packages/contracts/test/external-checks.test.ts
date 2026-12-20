@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Q2: external checks of a result's outputs, and results as connectors without them read them.
 import { expect, it } from 'vitest';
-import { ExternalCheck, TurnResult, WorkItemView, externalChecksProblem, outputIdentity, publicWorkSummary, publicText, sameRevision, withoutExternalChecks, withoutOutcomes } from '@synauta/contracts';
+import { ExternalCheck, TurnResult, WorkItemView, checkNameKey, credentialInUrl, externalChecksProblem, outputIdentity, publicWorkSummary, publicText, sameRevision, withoutExternalChecks, withoutOutcomes } from '@synauta/contracts';
 
 const at = '2026-12-19T10:00:00Z';
 const pr = {kind: 'pull_request' as const, url: 'https://example.com/fair/pull/7'};
@@ -47,6 +47,23 @@ it('ties each check to an output of the same result, and asks for what a failure
   expect(sameRevision('ABCDEF1', 'abcdef1234')).toBe(true);
 });
 
+it('refuses names that become the same once cleaned for the room', () => {
+  const now = Date.parse(at);
+  expect(externalChecksProblem([pr], [check({name: 'CI\ntest', status: 'failing', summary: 'Broken.'}), check({name: 'CI test'})], now)).toBe('check "CI test" is listed twice for output 1');
+  expect(externalChecksProblem([pr], [check({name: 'CI  test'}), check({name: 'ci test'})], now)).toMatch(/listed twice/);
+  expect(checkNameKey('CI\t Test ')).toBe('ci test');
+});
+
+it('refuses links with credentials and keeps ordinary run links', () => {
+  const now = Date.parse(at);
+  for (const url of ['https://example.com/run?token=synthetic', 'https://user:pass@example.com/run', 'https://example.com/run?X-Amz-Signature=abc', 'https://example.com/run?access_token=x',
+    'https://example.com/run#access_token=x', 'https://example.com/run?api_key=x', 'https://example.com/run?sig=x', 'https://example.com/run?code=x', 'https://example.com/run?session_id=x'])
+    expect([url, externalChecksProblem([pr], [check({url})], now)]).toEqual([url, expect.stringMatching(/links to a URL with credentials/)]);
+  for (const url of ['https://example.com/fair/actions/runs/1/job/2', 'https://example.com/run?check_suite_focus=true&pr=7', 'https://example.com/run?author=someone#step:4:12'])
+    expect([url, externalChecksProblem([pr], [check({url})], now)]).toEqual([url, null]);
+  expect(credentialInUrl('not a url')).toBe(false);
+});
+
 it('keeps results without external checks as they were, and strips checks for connectors that do not know them', () => {
   const plain = TurnResult.parse({type: 'ready_for_review', summary: 'Done.', outputs: [pr]});
   expect(plain).not.toHaveProperty('externalChecks');
@@ -62,14 +79,17 @@ it('keeps results without external checks as they were, and strips checks for co
 });
 
 it('identifies outputs across results, and an item view without checks still parses', () => {
-  expect(outputIdentity(commit)).toBe(outputIdentity({...commit, commit: '1234567'}));
-  expect(outputIdentity(commit)).toBe(outputIdentity({kind: 'branch', repository: 'Example/Fair', branch: 'flyers'}));
+  // Two commits are two outputs, even on one branch; an abbreviated id is the same commit.
+  expect(outputIdentity(commit)).not.toBe(outputIdentity({...commit, commit: '1234567'}));
+  expect(outputIdentity(commit)).toBe(outputIdentity({...commit, repository: 'Example/Fair', commit: 'ABCDEF1'}));
+  expect(outputIdentity({kind: 'branch', repository: 'Example/Fair', branch: 'flyers'})).toBe(outputIdentity({kind: 'branch', repository: 'example/fair', branch: 'flyers'}));
   expect(outputIdentity(pr)).not.toBe(outputIdentity({...pr, url: 'https://example.com/fair/pull/8'}));
   const now = new Date().toISOString();
   const view = WorkItemView.parse({id: '00000000-0000-4000-8000-000000000001', roomId: '00000000-0000-4000-8000-000000000002', title: 'T', brief: 'B', acceptance: [], playbook: 'make_and_review', playbookVersion: 1,
     makerId: null, reviewerIds: [], planFirst: false, finishInstruction: null, limits: {}, state: 'working', stage: 'make', round: 1, paused: false, pending: null, used: {turns: 0, seconds: 0, costUsd: 0},
     currentParticipantId: null, lastResult: null, createdAt: now, updatedAt: now});
   expect(view.externalChecks).toEqual([]);
+  expect(view.externalChecksHidden).toBe(0);
 });
 
 it('cleans agent text for the room', () => {

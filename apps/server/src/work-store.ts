@@ -127,7 +127,7 @@ export class WorkStore {
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, outputs: await this.outputs(db as PoolClient, row.id), externalChecks: await this.externalChecks(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, outputs: await this.outputs(db as PoolClient, row.id), ...await this.externalChecks(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)),
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
@@ -159,10 +159,11 @@ export class WorkStore {
   private async externalChecks(c: PoolClient, id: unknown) {
     const rows = (await c.query<Row>(`SELECT id,stage,participant_id,round,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
       AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at, id`, [id])).rows;
-    return externalCheckViews(rows.flatMap(r => {
+    const {checks, hidden} = externalCheckViews(rows.flatMap(r => {
       const result = TurnResult.safeParse(r.result);
       return result.success ? [{turnId: String(r.id), stage: String(r.stage), participantId: String(r.participant_id), round: Number(r.round), result: result.data}] : [];
     }));
+    return {externalChecks: checks, externalChecksHidden: hidden};
   }
 
   /** Validates a role holder: an enabled agent participant of this room. */
@@ -502,8 +503,9 @@ export class WorkStore {
     if ((parsed.type === 'ready_for_review' || parsed.type === 'verdict') && parsed.externalChecks) {
       if (!features.includes('external-checks')) delete parsed.externalChecks;
       else {
-        if (externalChecksProblem(parsed.outputs, parsed.externalChecks)) throw new DomainError('external_checks_invalid', 409);
+        // Checked as stored: names that clean up to the same text are one check listed twice.
         parsed.externalChecks = publicChecks(parsed.externalChecks);
+        if (externalChecksProblem(parsed.outputs, parsed.externalChecks)) throw new DomainError('external_checks_invalid', 409);
       }
     }
     // A connector that can send briefings must send one with every result that can stop for the owner (P6).

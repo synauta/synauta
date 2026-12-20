@@ -47,6 +47,9 @@ it('records a maker\'s and a reviewer\'s checks per output, shows the latest of 
   await expect(submit(make, ready([check('lint', 'passing', {output: 2})]))).rejects.toMatchObject({code: 'external_checks_invalid'});
   await expect(submit(make, ready([check('test', 'failing')]))).rejects.toMatchObject({code: 'external_checks_invalid'});
   await expect(submit(make, ready([check('test', 'passing', {status: 'green'})]))).rejects.toThrow();
+  // Links with credentials, and names that clean up to the same name, are refused too.
+  await expect(submit(make, ready([check('test', 'passing', {url: 'https://example.com/run?token=synthetic'})]))).rejects.toMatchObject({code: 'external_checks_invalid'});
+  await expect(submit(make, ready([check('CI\ntest', 'failing', {summary: 'Broken.'}), check('CI test', 'passing')]))).rejects.toMatchObject({code: 'external_checks_invalid'});
   await turn(make, ready([check('lint', 'passing', {system: 'GitHub Actions'}), check('test (macos)', 'pending'),
     check('test (linux)', 'failing', {summary: 'Two tests failed; token=abc123 in /var/tmp/run.log', url: 'https://example.com/fair/runs/3'})]));
 
@@ -72,7 +75,7 @@ it('records a maker\'s and a reviewer\'s checks per output, shows the latest of 
   await turn(again, ready([check('test (linux)', 'passing', {revision: 'bbbbbbb', observedAt: recent(0)})]));
   view = await item(created.id);
   expect(view.externalChecks.map(c => [c.name, c.status, c.current])).toEqual([['test (linux)', 'passing', true], ['lint', 'passing', false], ['test (macos)', 'passing', false]]);
-  expect(view.externalChecks[1]!.staleReason).toBe("It ran on aaaaaaa; the output's latest commit is bbbbbbb.");
+  expect(view.externalChecks[1]!.staleReason).toBe('It ran on aaaaaaa; the newest check of this output ran on bbbbbbb.');
   await turn(await claim(b.executionTarget), approve([check('lint', 'passing', {revision: 'bbbbbbb', observedAt: recent(0)}), check('test (macos)', 'passing', {revision: 'bbbbbbb', observedAt: recent(0)})]));
   view = await item(created.id);
   expect(view.externalChecks.every(c => c.current && c.status === 'passing')).toBe(true);

@@ -518,10 +518,12 @@ export function resultChecks(result: Extract<TurnResultInput, {type: 'ready_for_
     .sort((a, b) => CHECK_ORDER.indexOf(a.status) - CHECK_ORDER.indexOf(b.status)));
 }
 /** The item's external checks for its outputs, and those of outputs it no longer lists. */
-export function itemChecks(item: Pick<WorkItem, 'outputs' | 'externalChecks'>): {byOutput: CheckRow[][]; earlier: {outputs: Output[]; checks: CheckRow[][]}} {
+export function itemChecks(item: Pick<WorkItem, 'outputs'> & Partial<Pick<WorkItem, 'externalChecks'>>): {byOutput: CheckRow[][]; earlier: {outputs: Output[]; checks: CheckRow[][]}} {
+  // A server before 0.4.2 sends no external checks.
+  const all = item.externalChecks ?? [];
   const ids = item.outputs.map(outputIdentity), earlier = new Map<string, Output>();
-  for (const c of item.externalChecks) { const id = outputIdentity(c.output); if (!ids.includes(id) && !earlier.has(id)) earlier.set(id, c.output); }
-  const of = (id: string) => item.externalChecks.filter(c => outputIdentity(c.output) === id);
+  for (const c of all) { const id = outputIdentity(c.output); if (!ids.includes(id) && !earlier.has(id)) earlier.set(id, c.output); }
+  const of = (id: string) => all.filter(c => outputIdentity(c.output) === id);
   return {byOutput: ids.map(of), earlier: {outputs: [...earlier.values()], checks: [...earlier.keys()].map(of)}};
 }
 /** Only web links: a check's URL is what an agent reported. */
@@ -627,7 +629,8 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {item.finishInstruction && <p><strong>Finish instruction:</strong> {item.finishInstruction}</p>}</details>
     {item.criteria.length > 0 && <div className="work-section"><strong>Acceptance criteria</strong><Criteria criteria={item.criteria}/></div>}
     {(item.outputs.length > 0 || !open) && item.playbook !== 'plan' && <div className="work-section"><strong>Outputs</strong>{item.outputs.length ? <Outputs outputs={item.outputs} checks={checks.byOutput}/> : <p className="muted">No output linked.</p>}
-      {checks.earlier.outputs.length > 0 && <><small className="muted">Checks of outputs reported earlier:</small><Outputs outputs={checks.earlier.outputs} checks={checks.earlier.checks}/></>}</div>}
+      {checks.earlier.outputs.length > 0 && <><small className="muted">Checks of outputs reported earlier:</small><Outputs outputs={checks.earlier.outputs} checks={checks.earlier.checks}/></>}
+      {(item.externalChecksHidden ?? 0) > 0 && <p className="muted">{item.externalChecksHidden} older or stale check report{item.externalChecksHidden === 1 ? ' is' : 's are'} not shown.</p>}</div>}
     {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}</small></p>)}</div>}
     <ol className="work-timeline">{turns.slice().reverse().map(turn => <li key={turn.id} className={turn.state}>
       <div className="work-turn-head"><strong>{turn.stage} · round {turn.round}</strong><span>{name(turn.participantId)} ({turn.role})</span><span className="muted">{turn.state === 'open' ? 'in progress' : turn.state}{turn.reason ? `: ${turn.reason.replaceAll('_', ' ')}` : ''}{turn.finishedAt ? ` · ${minutes((Date.parse(turn.finishedAt) - Date.parse(turn.createdAt)) / 1000)}` : ''}</span></div>
