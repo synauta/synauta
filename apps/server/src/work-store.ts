@@ -5,7 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, FinishIntegration, FinishTarget, finishResultProblem, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -20,7 +20,17 @@ import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verd
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
-const integrations = (features: string[], result: TurnResultInput): TurnResultInput => features.includes('finish-integration') ? result : withoutIntegration(TurnResult.parse(result));
+const integrations = (features: string[], result: TurnResultInput): TurnResultInput => !features.includes('finish-integration') ? withoutIntegration(TurnResult.parse(result))
+  : features.includes('finish-recovery') ? result : withoutFinishRecovery(TurnResult.parse(result));
+type Attempt = z.infer<typeof FinishAttempt>;
+type Issue = z.infer<typeof FinishIssue>;
+/** A finish problem in one bounded line, for the room and the retry (finish-recovery). */
+function problemLine(p: FinishProblemInput) {
+  const what = {conflict: 'Merge conflict', stale_target: 'Target changed', stale_source: 'Source branch changed', partial: 'Partial integration', checks_failed: 'Checks failed', other: 'Finish stopped'}[p.kind];
+  return [`${what}: ${p.detail}`, p.conflicts?.length ? `conflicting paths: ${p.conflicts.slice(0, 5).join(', ')}${p.conflicts.length > 5 ? ` and ${p.conflicts.length - 5} more` : ''}` : '',
+    p.targetRevision ? `target at ${p.targetRevision}` : '', p.integratedRevision ? `partly integrated as ${p.integratedRevision}` : ''].filter(Boolean).join('; ');
+}
+const clip = (text: string, n: number) => text.length > n ? `${text.slice(0, n - 1)}…` : text;
 /** JSON with object keys sorted, for comparing a stored result with a replayed one. */
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
 const targetText = (t: FinishTargetInput) => `${t.repository}, branch ${t.branch}`;
@@ -29,6 +39,16 @@ function finishTargetLine({target, sources, requiredChecks}: FinishSpec) {
   const what = sources.length === 1 ? `the accepted branch ${sources[0]!.branch} at commit ${sources[0]!.revision}` : `one of the reviewed branches: ${sources.map(x => `${x.branch} at commit ${x.revision}`).join(', ')}`;
   return [`Finish target: ${targetText(target)}.`, `Integrate ${what} into ${target.branch} with your own tools. Never push to or merge into main.`,
     `End with ready_for_review: report in "integration" the target, the source branch and commit, the integrated commit on the target and the method; list the integrated commit in "outputs"; and unless it is the reviewed commit or has its tree, report on it in "externalChecks" every required check${requiredChecks.length ? ` (${requiredChecks.join(', ')})` : ''}.`].join(' ');
+}
+/**
+ * For a finish run again (finish-recovery): how earlier attempts ended, and that the agent reconciles with the target
+ * before merging, so a retry after a timeout, a lost connector or an unclear result never merges twice.
+ */
+function retryLine(attempts: Attempt[], target: FinishTargetInput) {
+  if (!attempts.length) return '';
+  return clip([`This finish ran before (${attempts.length} attempt${attempts.length === 1 ? '' : 's'}): ${attempts.slice(-4).map(a => `#${a.attempt} ${a.outcome}: ${a.detail}`).join(' ')}`,
+    `Before merging, fetch ${target.branch} and check whether it already holds the reviewed commit or an earlier attempt's integration. If it does, merge nothing: report that integration with "reconciled": true.`,
+    'If you find a conflict, a changed source branch, or a target that no longer holds an earlier integration, do not resolve, reset or force-push anything: end with "blocked" and a "finishProblem".'].join(' '), 2000);
 }
 /** A blocking check the owner waives, as the item listed it (Q2). */
 type Waiver = z.infer<typeof CheckWaiver>;
@@ -140,13 +160,14 @@ export class WorkStore {
     // Q2: an accepted item shows what its last finish integrated; an open one only an integration that still holds now.
     const finish = row.finish_target ? await this.finishOutcome(db as PoolClient, row) : null;
     const integration = finish ? (row.state === 'accepted' ? finish.recorded : finish.problem ? null : finish.integration) : null;
+    const finishStatus = row.finish_target ? await this.finishStatus(db as PoolClient, row, checks.blockingChecks, integration) : null;
     const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
       unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
-      integration, limits: row.limits, state: row.state, stage: row.stage ?? null,
+      integration, finishStatus, limits: row.limits, state: row.state, stage: row.stage ?? null,
       round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)),
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
@@ -169,6 +190,74 @@ export class WorkStore {
     if (!recorded) return {integration: null, recorded, problem: 'the latest finish result was not accepted'};
     const problem = finishResultProblem(await this.finishSpec(c, item), result);
     return {integration: result.integration, recorded, problem};
+  }
+  /**
+   * How each finish attempt of an item ended (finish-recovery), oldest first, at most the last 10: integrated (its
+   * integration was validated and recorded), checks_blocking, blocked, question, failed (the turn ended without a
+   * result, such as a lost connector or a timeout) or rejected (its integration was not recorded).
+   */
+  private async finishAttempts(c: PoolClient, itemId: unknown): Promise<Attempt[]> {
+    const turns = (await c.query<Row>(`SELECT id,task_id,state,reason,result FROM work_turns WHERE work_item_id=$1 AND stage='finish' AND state<>'open' ORDER BY created_at, id`, [itemId])).rows;
+    const recorded = new Map((await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND type='integrated'`, [itemId])).rows.map(r => { const d = r.detail as Record<string, unknown>; return [String(d.turnId), String(d.integratedRevision)]; }));
+    const blocked = new Set((await c.query<Row>(`SELECT detail->>'turnId' AS turn FROM work_events WHERE work_item_id=$1 AND type='finish_checks_blocking'`, [itemId])).rows.map(r => String(r.turn)));
+    const attempts: Attempt[] = [];
+    for (const [n, t] of turns.entries()) {
+      const attempt = n + 1, result = t.state === 'done' ? TurnResult.safeParse(t.result).data : undefined;
+      if (!result) {
+        const report = await this.lastFailureReport(c, String(t.task_id));
+        attempts.push({attempt, outcome: 'failed', problem: 'connector', detail: clip(`The turn ended without a result (${String(t.reason ?? 'unknown')})${report ? `; the connector last reported ${report.code}: ${report.reason}` : ''}. Whether it integrated is unknown until a retry reads the target.`, 300)});
+      } else if (result.type === 'blocked') attempts.push({attempt, outcome: 'blocked', ...result.finishProblem ? {problem: result.finishProblem.kind} : {}, detail: clip(result.finishProblem ? problemLine(result.finishProblem) : result.reason, 300),
+        ...result.finishProblem?.integratedRevision ? {integratedRevision: result.finishProblem.integratedRevision} : {}});
+      else if (result.type === 'question') attempts.push({attempt, outcome: 'question', detail: clip(result.question, 300)});
+      else if (result.type === 'ready_for_review' && recorded.has(String(t.id))) attempts.push({attempt, outcome: blocked.has(String(t.id)) ? 'checks_blocking' : 'integrated', detail: clip(`Integrated ${result.integration?.sourceBranch ?? ''} as ${recorded.get(String(t.id))}${result.integration?.reconciled ? ', found already on the target' : ''}.`, 300), integratedRevision: recorded.get(String(t.id))!});
+      else attempts.push({attempt, outcome: 'rejected', detail: clip(result.type === 'ready_for_review' && result.integration ? `Reported ${result.integration.integratedRevision}, which did not meet the item's rules; it was not recorded.` : 'The result did not report an integration that could be recorded.', 300),
+        ...result.type === 'ready_for_review' && result.integration ? {integratedRevision: result.integration.integratedRevision} : {}});
+    }
+    return attempts.slice(-10);
+  }
+  /**
+   * Where the finish of an item with a target stands (finish-recovery), with bounded issues, required checks that
+   * block first, and what the owner or the agent does next. Null until the item has been accepted for its finish.
+   */
+  private async finishStatus(c: PoolClient, row: Row, blocking: {name: string; status: string; summary: string | null; blockingReason?: string | null | undefined}[], integration: FinishIntegrationInput | null) {
+    const attempts = await this.finishAttempts(c, row.id), pending = (row.pending as Pending | null) ?? null;
+    const open = (await c.query<Row>(`SELECT 1 FROM work_turns WHERE work_item_id=$1 AND stage='finish' AND state='open'`, [row.id])).rowCount ?? 0;
+    const finishing = row.stage === 'finish' || attempts.length > 0 || ['finish_unassigned', 'finish_no_source'].includes(pending?.kind ?? '');
+    if (!finishing) return null;
+    const latest = attempts.at(-1), count = attempts.length + (open ? 1 : 0);
+    const issues: Issue[] = [];
+    // Required checks that block come first, before any other issue.
+    const checkIssues = row.state === 'accepted' ? [] : blocking.map(v => ({kind: 'check' as const, text: clip(`${v.name}: ${v.blockingReason ?? v.status}${v.summary ? ` (${v.summary})` : ''}`, 300)}));
+    issues.push(...checkIssues);
+    let state: z.infer<typeof FinishStatusView>['state'], next: string;
+    if (row.state === 'accepted') { state = 'succeeded'; next = integration ? `Done: ${integration.target.branch} holds the result at ${integration.integratedRevision}.` : 'Done.'; }
+    else if (open) {
+      state = row.state === 'finishing' || pending?.kind === 'approval_pending' ? 'running' : 'queued';
+      next = state === 'running' ? 'The agent is integrating. Wait for its result.' : row.state === 'waiting_for_agent' ? 'Waiting for the maker\'s agent to connect.' : 'Waiting for the agent to start.';
+    } else if (row.state === 'stopped' || row.state === 'failed') { state = 'failed'; next = 'The item was stopped before its finish completed; nothing more runs.'; }
+    else switch (pending?.kind) {
+      case 'checks_blocking': state = 'failed'; next = 'Send it back so the agent fixes or reruns the required checks on the integrated commit (it does not merge again), waive them with a note, or stop.'; break;
+      case 'turn_failed': state = 'failed'; issues.push({kind: 'connector', text: latest?.detail ?? clip(pending.detail, 300)}); next = 'Answer to run the finish again: the agent first reads the target and reports an integration it finds there instead of merging again. Reconnect the agent first if it is offline.'; break;
+      case 'finish_conflict': {
+        const problem = latest?.problem ?? 'other'; state = 'blocked';
+        issues.push({kind: problem === 'connector' ? 'other' : problem, text: latest?.detail ?? clip(pending.detail, 300)});
+        next = problem === 'conflict' || problem === 'stale_source' ? 'Send it back so the maker updates the branch, gets it reviewed again and hands in a new commit; or answer to retry the finish as it is after the target is fixed; or stop. Nothing was resolved automatically.'
+          : problem === 'stale_target' ? 'Check the target branch. Answer to retry the finish once the target is as expected, send it back for new work, or stop. Nothing was overwritten.'
+          : problem === 'partial' ? 'Answer to retry: the agent reads the target and completes or reports what is already there, without merging again. Or stop.'
+          : 'Answer to retry the finish, send it back for new work, or stop.';
+        break;
+      }
+      case 'finish_unassigned': state = 'blocked'; issues.push({kind: 'no_agent', text: clip(pending.detail, 300)}); next = 'Reconnect or update the maker\'s agent, or reassign the maker, then answer to start the finish.'; break;
+      case 'finish_no_source': state = 'blocked'; issues.push({kind: 'no_source', text: clip(pending.detail, 300)}); next = 'Send it back so the maker hands in the branch with its full commit.'; break;
+      case 'question': state = 'blocked'; issues.push({kind: 'question', text: latest?.detail ?? clip(pending.detail, 300)}); next = 'Answer the agent\'s question; the finish continues with your answer.'; break;
+      case 'blocked': {
+        state = latest?.outcome === 'rejected' ? 'failed' : 'blocked';
+        issues.push({kind: latest?.outcome === 'rejected' ? 'rejected' : 'other', text: clip(pending.detail.split('\n')[0] ?? '', 300)});
+        next = 'Answer to run the finish again with your note, or stop.'; break;
+      }
+      default: state = 'blocked'; if (pending) issues.push({kind: 'other', text: clip(pending.detail, 300)}); next = pending ? 'Decide on the item\'s card.' : 'Waiting.';
+    }
+    return {state, attempt: count, issues: issues.slice(0, 12), next, attempts};
   }
   /**
    * What the work produced (P2): the outputs of the latest finish, ready_for_review and verdict results,
@@ -512,6 +601,7 @@ export class WorkStore {
       STAGE_GUIDE[next.stage], 'If you cannot continue, end with submit_turn_result type "blocked" (reason, what is needed) or "question" (the question for the owner). Exactly one result ends the turn.',
       next.stage === 'finish' && item.finish_instruction ? `Finish instruction: ${item.finish_instruction}` : '',
       next.stage === 'finish' && item.finish_target ? finishTargetLine(await this.finishSpec(c, item)) : '',
+      next.stage === 'finish' && item.finish_target ? retryLine(await this.finishAttempts(c, item.id), FinishTarget.parse(item.finish_target)) : '',
       next.carry ? `From the previous step:\n${next.carry}` : ''].filter(Boolean).join('\n\n');
     const brief = [`Brief:\n${item.brief}`, acceptance.length ? 'Acceptance criteria:\n' + acceptance.map((a, i) => `${i + 1}. ${a}`).join('\n') : ''].filter(Boolean).join('\n\n');
     const room = 'The full brief, notes and earlier results are in this room\'s conversation.';
@@ -554,7 +644,7 @@ export class WorkStore {
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
       ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {}), ...(checks ? {checks} : {}),
       ...(turn.stage === 'finish' && turn.finish_target && features.includes('finish-integration') ? {finish: {sourceBranch: turn.finish_source_branch ?? null, acceptedRevision: turn.accepted_revision ?? null,
-        ...await this.finishSpec(db as unknown as PoolClient, await this.item(db as unknown as PoolClient, String(turn.work_item_id), false))}} : {})});
+        ...await this.finishContext(db as unknown as PoolClient, await this.item(db as unknown as PoolClient, String(turn.work_item_id), false), features)}} : {})});
   }
   /** Records a turn result from the run event stream. One result per turn; a replay of the same result is accepted. */
   async recordResult(c: PoolClient, run: Row, result: TurnResultInput) {
@@ -602,7 +692,10 @@ export class WorkStore {
         const problem = finishResultProblem(await this.finishSpec(c, await this.item(c, String(turn.work_item_id), false)), parsed);
         if (problem) throw new DomainError('finish_result_invalid', 409, {problem});
       } else delete parsed.integration;
+      if (parsed.integration && !features.includes('finish-recovery')) delete parsed.integration.reconciled;
     }
+    // What stopped a finish is kept only in a finish with a target, from a connector that knows it (finish-recovery).
+    if (parsed.type === 'blocked' && parsed.finishProblem && !(turn.stage === 'finish' && turn.finish_target && features.includes('finish-recovery'))) delete parsed.finishProblem;
     // A reviewer cannot approve while a required check is known to fail: in the verdict, or reported before and not read again (Q2).
     if (parsed.type === 'verdict' && parsed.verdict === 'approve') {
       const item = await this.item(c, String(turn.work_item_id), false);
@@ -709,6 +802,15 @@ export class WorkStore {
   private async afterResult(c: PoolClient, room: Row, item: Row, turn: Row, result: TurnResultInput, again: NextTurn) {
     const round = Number(turn.round);
     if (result.type === 'question') { await this.wait(c, item, {kind: 'question', detail: [result.question, ...result.options.map((o, i) => `${i + 1}. ${o}`)].join('\n')}, again, await this.resultBriefing(c, item, turn, result, 'question')); return; }
+    if (result.type === 'blocked' && turn.stage === 'finish' && item.finish_target && result.finishProblem) {
+      // A conflict or a changed target stops the finish for the owner; nothing is resolved automatically (finish-recovery).
+      // Required checks that block are listed before the problem.
+      const {blocking} = await this.checkGate(c, item);
+      const detail = [blocking.length ? `Required checks block completion:\n${blockingLines(blocking)}` : '', problemLine(result.finishProblem), `${result.reason}\nNeeded: ${result.needed}`].filter(Boolean).join('\n\n');
+      await this.event(c, item, 'finish_problem', {turnId: turn.id, ...result.finishProblem});
+      await this.wait(c, item, {kind: 'finish_conflict', detail: detail.slice(0, 4000)}, {...again, carry: clip(`The previous finish attempt stopped: ${problemLine(result.finishProblem)}`, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
+      return;
+    }
     if (result.type === 'blocked') { await this.wait(c, item, {kind: 'blocked', detail: `${result.reason}\nNeeded: ${result.needed}`}, again, await this.resultBriefing(c, item, turn, result, 'blocked')); return; }
     if (turn.stage === 'finish') {
       // Q2: an integration is checked again as it completes, against the rules as they stand now, such as a check
@@ -726,6 +828,7 @@ export class WorkStore {
       const gate = result.type === 'ready_for_review' ? await this.checkGate(c, item) : null;
       if (gate?.blocking.length) {
         const lines = blockingLines(gate.blocking);
+        if (item.finish_target) await this.event(c, item, 'finish_checks_blocking', {turnId: turn.id, checks: gate.blocking.map(v => v.name).slice(0, 80)});
         await this.wait(c, item, {kind: 'checks_blocking', detail: `Required checks block completion:\n${lines}\nSend it back to carry out the finish again, waive the checks and accept, or stop.`.slice(0, 4000)},
           {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round, carry: `Required checks blocked completion after the finish:\n${lines}`.slice(0, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
         return;
@@ -853,11 +956,17 @@ export class WorkStore {
         return;
       }
       // Q2: no reviewed branch to integrate: sending back is a new round of making and review, and the next acceptance pins again.
-      if (pending.kind === 'finish_no_source') {
+      // finish-recovery: a conflict or changed branch needs new work: sending back is a new round of making and review,
+      // and the next acceptance pins the new commit. Answering runs the finish again on the same pinned work.
+      if (pending.kind === 'finish_conflict') {
+        if (decision === 'accept') throw new DomainError('work_finish_required', 409, {problem: 'the latest finish stopped without an integration'});
+        if (decision === 'answer') { await this.start(c, room, item, {...next!, carry: [next!.carry, carry].filter(Boolean).join('\n\n')}); return; }
+      }
+      if (pending.kind === 'finish_no_source' || pending.kind === 'finish_conflict') {
         if (decision !== 'send_back') throw new DomainError('work_decision_not_allowed', 409);
         await c.query('UPDATE work_items SET finish_sources=NULL,finish_required_checks=NULL,finish_source_branch=NULL,accepted_revision=NULL,updated_at=now() WHERE id=$1', [item.id]);
         Object.assign(item, {finish_sources: null, finish_required_checks: null, finish_source_branch: null, accepted_revision: null});
-        await this.start(c, room, item, {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: Number(item.round) + 1, carry: carry || 'Hand in the branch of the target repository with its full commit, so the accepted work can be integrated.'});
+        await this.start(c, room, item, {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: Number(item.round) + 1, carry: [pending.kind === 'finish_conflict' ? (next?.carry ?? '') + '\nUpdate the branch so it integrates cleanly into the target, and hand in its new full commit for review.' : '', carry || (pending.kind === 'finish_no_source' ? 'Hand in the branch of the target repository with its full commit, so the accepted work can be integrated.' : '')].filter(Boolean).join('\n\n').trim()});
         return;
       }
       if (pending.kind === 'approve_split' && decision === 'accept') {
@@ -965,7 +1074,30 @@ export class WorkStore {
   private async finishSpec(c: PoolClient, item: Row): Promise<FinishSpec> {
     const notRequired = new Set((await this.notRequired(c, item)).all.map(checkNameKey));
     return {target: FinishTarget.parse(item.finish_target), sources: ((item.finish_sources as FinishSpec['sources'] | null) ?? []).map(x => ({...x, passing: x.passing ?? []})),
-      requiredChecks: ((item.finish_required_checks as string[] | null) ?? []).filter(n => !notRequired.has(checkNameKey(n)))};
+      requiredChecks: ((item.finish_required_checks as string[] | null) ?? []).filter(n => !notRequired.has(checkNameKey(n))),
+      integrated: await this.earlierIntegrations(c, item)};
+  }
+  /**
+   * The integrations earlier finish attempts recorded for the pinned work, latest per source (finish-recovery). A retry
+   * must report the same one, so a timeout, a lost connector or an unclear result never leads to a second merge.
+   */
+  private async earlierIntegrations(c: PoolClient, item: Row) {
+    // Only integrations of the current pin count: work sent back, reviewed and accepted again is pinned anew.
+    const rows = (await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND type='integrated'
+      AND created_at > coalesce((SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND type='finish_pinned'), '-infinity') ORDER BY created_at DESC, id DESC`, [item.id])).rows;
+    const pinned = (item.finish_sources as {branch: string; revision: string}[] | null) ?? [];
+    const seen = new Map<string, {sourceBranch: string; sourceRevision: string; integratedRevision: string}>();
+    for (const r of rows) {
+      const d = r.detail as {sourceBranch: string; sourceRevision: string; integratedRevision: string};
+      const key = `${d.sourceBranch}\n${d.sourceRevision}`;
+      if (!seen.has(key) && pinned.some(x => x.branch === d.sourceBranch && x.revision === d.sourceRevision)) seen.set(key, {sourceBranch: d.sourceBranch, sourceRevision: d.sourceRevision, integratedRevision: d.integratedRevision});
+    }
+    return [...seen.values()].slice(0, 8);
+  }
+  /** The finish context for a connector: the spec, and with `finish-recovery` earlier integrations and attempts. */
+  private async finishContext(c: PoolClient, item: Row, features: string[]) {
+    const {integrated, ...spec} = await this.finishSpec(c, item);
+    return features.includes('finish-recovery') ? {...spec, integrated: integrated ?? [], attempts: await this.finishAttempts(c, item.id)} : spec;
   }
   /** Why a participant cannot carry out a finish with a target, or null (Q2): it must be an agent of the room whose connector reports integrations. */
   private async finishIneligible(c: PoolClient, roomId: string, participantId: string) {

@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Q2 Reporting and recovering room-driven integration (finish-recovery): the room shows where a finish stands, a
+// conflict or a changed branch stops it for the owner without any automatic resolution, and a retry after a lost
+// connector, a timeout or an unclear result reconciles with the target instead of merging twice.
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import pg from 'pg';
+import { CompletePost, EventPost, WorkItemCreate, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { applyMigrations } from '../../src/database.js';
+import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { RunnerStore } from '../../src/runner-store.js';
+
+const url = process.env.TEST_DATABASE_URL;
+if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
+const pool = new pg.Pool({connectionString: url, max: 8}); let store: ProtocolRoomStore; let runners: RunnerStore;
+beforeAll(() => applyMigrations(pool)); afterAll(() => pool.end());
+beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Finish recovery test',$1) RETURNING id", [randomUUID()]); store = new ProtocolRoomStore(pool, o.rows[0]!.id); runners = new RunnerStore(store); });
+
+const CURRENT: Feature[] = ['task-handoff', 'execution-timing', 'dispatch', 'work-planning', 'criteria-status', 'external-checks', 'check-gates', 'finish-integration', 'finish-recovery', 'failure-reports'];
+const OLDER: Feature[] = CURRENT.filter(f => f !== 'finish-recovery');
+const REPO = 'example/fair';
+const TARGET = {kind: 'repository', repository: REPO, branch: 'next'} as const;
+const FINISH = 'Merge the accepted branch into next and report the checks.';
+async function setup(maker: Feature[] = CURRENT) {
+  const room = await store.createRoom({title: 'Fair website', mode: 'collaborative', limits: {}});
+  const a = await store.createModel({name: 'Builder', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Checker', providerRef: 'mock', model: 'b'});
+  const makerSeat = await store.addParticipant(room.id, {modelId: a.id, handle: 'builder', displayName: 'Builder', position: 0});
+  const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
+  const register = (target: string, id: string, features: Feature[]) => runners.register(target.slice(7), {protocol: 'v1', features, instances: [{id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await register(a.executionTarget, a.id, maker);
+  await register(b.executionTarget, b.id, CURRENT);
+  const spec = (extra: object = {}) => WorkItemCreate.parse({title: 'Publish the fair page', brief: 'A page for the fair.', acceptance: ['The page builds'], makerId: makerSeat.id, reviewerIds: [reviewer.id], finishInstruction: FINISH, finishTarget: TARGET, ...extra});
+  return {room, a, b, maker: makerSeat, reviewer, spec, register};
+}
+const claim = async (target: string) => (await runners.claim(target.slice(7), randomUUID())).work!;
+const submitAs = async (target: string, w: RemoteWork, result: object, sequence = 1) => runners.event(target.slice(7), EventPost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, sequence, event: {type: 'turn_result', result: result as TurnResultInput}}));
+const submit = (w: RemoteWork, result: object, sequence = 1) => submitAs(w.instance.executionTarget, w, result, sequence);
+const complete = (w: RemoteWork) => runners.complete(w.instance.executionTarget.slice(7), CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'succeeded', text: 'Synthetic reply'}));
+async function turn(w: RemoteWork, result: object) { await submit(w, result); await complete(w); }
+const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
+/** Observation times within the last hour, from one fixed start so repeated calls agree. */
+const START = Date.now() - 60 * 60000;
+const at = (minutes: number) => new Date(START + minutes * 60000).toISOString();
+const PR = {kind: 'pull_request', url: 'https://example.com/fair/pull/7'};
+const BRANCH = {kind: 'branch', repository: REPO, branch: 'work/fair'};
+const ON_A = {kind: 'commit', repository: REPO, branch: 'work/fair', commit: A};
+const check = (name: string, status: string, minute: number, revision = A, output = 1) => ({output, name, status, observedAt: at(minute), revision, ...status === 'failing' ? {summary: 'Two tests failed.'} : {}});
+const ready = {type: 'ready_for_review', summary: 'Built.', checks: 'All tests pass locally.', outputs: [PR, BRANCH, ON_A], externalChecks: [check('CI / test', 'passing', 1)]};
+const approve = {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: [PR, BRANCH, ON_A], criteria: [{criterion: 1, status: 'met', reason: 'Built.'}], externalChecks: [check('CI / test', 'passing', 2)]};
+const integration = (over: object = {}) => ({target: TARGET, sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C, method: 'merge', pullRequest: PR.url, ...over});
+const merged = (over: object = {}, checks: object[] = [check('CI / test', 'passing', 10, C)]) => ({type: 'ready_for_review', summary: 'Merged into next.', checks: 'Checks run on next.',
+  outputs: [{kind: 'commit', repository: REPO, branch: 'next', commit: C}], externalChecks: checks, integration: integration(over)});
+const item = async (id: string) => (await store.work.get(id)).item;
+const finishTurns = async (id: string) => (await pool.query<{state: string}>("SELECT state FROM work_turns WHERE work_item_id=$1 AND stage='finish' ORDER BY created_at", [id])).rows.map(r => r.state);
+/** An item made, reviewed and waiting for the owner to accept. */
+async function reviewed(s: Awaited<ReturnType<typeof setup>>, extra: object = {}) {
+  const created = await store.work.create(s.room.id, s.spec(extra));
+  await turn(await claim(s.a.executionTarget), ready);
+  await turn(await claim(s.b.executionTarget), approve);
+  expect((await item(created.id)).state).toBe('ready_for_you');
+  return created.id;
+}
+
+const fail = (w: RemoteWork) => runners.complete(w.instance.executionTarget.slice(7), CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'failed', errorCode: 'adapter_failed', failure: {code: 'agent_exited'}}));
+const D = 'd'.repeat(40);
+const conflict = {type: 'blocked', reason: 'The reviewed commit conflicts with next.', needed: 'The branch updated onto next, or a decision.',
+  finishProblem: {kind: 'conflict', detail: 'work/fair at the reviewed commit does not merge cleanly into next.', targetRevision: B, conflicts: ['site/index.html', 'site/style.css']}};
+const status = async (id: string) => (await item(id)).finishStatus;
+
+it('shows queued, running and succeeded finish states, with the attempt and what happens next', async () => {
+  const s = await setup(), id = await reviewed(s);
+  expect(await status(id)).toBeNull();
+  await store.work.decide(id, 'accept', '');
+  expect(await status(id)).toMatchObject({state: 'queued', attempt: 1, issues: [], attempts: []});
+  const finish = await claim(s.a.executionTarget);
+  expect(await status(id)).toMatchObject({state: 'running', attempt: 1, next: expect.stringContaining('integrating')});
+  // The first attempt gets no retry instruction; it learns how to report a stop.
+  expect(finish.task?.work?.finish).toMatchObject({integrated: [], attempts: []});
+  await turn(finish, merged());
+  expect(await status(id)).toMatchObject({state: 'succeeded', attempt: 1, issues: [], next: expect.stringContaining(C), attempts: [{attempt: 1, outcome: 'integrated', integratedRevision: C}]});
+});
+
+it('stops on a merge conflict with an actionable result, never resolves it, and integrates the new reviewed commit after send back', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  const finish = await claim(s.a.executionTarget);
+  // Duplicate delivery of the same stop is recorded once.
+  await submit(finish, conflict); await submit(finish, conflict, 2); await complete(finish);
+  let view = await item(id);
+  expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'finish_conflict', detail: expect.stringContaining('conflicting paths: site/index.html, site/style.css')}, outcome: 'needs_you', integration: null});
+  expect(view.finishStatus).toMatchObject({state: 'blocked', issues: [{kind: 'conflict', text: expect.stringContaining('Merge conflict')}], next: expect.stringContaining('Nothing was resolved automatically')});
+  expect(view.decision?.options.map(o => o.action)).toEqual(['answer', 'send_back', 'stop']);
+  // Accepting cannot complete it: nothing was integrated.
+  await expect(store.work.decide(id, 'accept', 'Ship it.')).rejects.toMatchObject({code: 'work_finish_required'});
+  expect((await pool.query("SELECT count(*)::int AS n FROM work_events WHERE work_item_id=$1 AND type='finish_problem'", [id])).rows[0]!.n).toBe(1);
+  // Send back: a new round of making and review, and the next acceptance pins the new commit.
+  await store.work.decide(id, 'send_back', 'Rebase onto next.');
+  // A replayed decision does nothing more.
+  await expect(store.work.decide(id, 'send_back', 'Rebase onto next.')).rejects.toMatchObject({code: 'work_decision_not_allowed'});
+  view = await item(id);
+  expect(view).toMatchObject({stage: 'make', round: 2, acceptedRevision: null});
+  const make = await claim(s.a.executionTarget);
+  expect(make.task?.work?.carry).toContain('Update the branch so it integrates cleanly');
+  const onD = {kind: 'commit', repository: REPO, branch: 'work/fair', commit: D};
+  await turn(make, {...ready, outputs: [PR, BRANCH, onD], externalChecks: [check('CI / test', 'passing', 20, D)]});
+  await turn(await claim(s.b.executionTarget), {...approve, outputs: [PR, BRANCH, onD], externalChecks: [check('CI / test', 'passing', 21, D)]});
+  await store.work.decide(id, 'accept', '');
+  const again = await claim(s.a.executionTarget);
+  expect(again.task?.work?.finish).toMatchObject({sources: [{branch: 'work/fair', revision: D}], attempts: [{attempt: 1, outcome: 'blocked', problem: 'conflict'}]});
+  await turn(again, {...merged({sourceRevision: D, sameTreeAsSource: false}, [check('CI / test', 'passing', 30, C)])});
+  expect(await item(id)).toMatchObject({state: 'accepted', outcome: 'completed', integration: {sourceRevision: D, integratedRevision: C}, finishStatus: {state: 'succeeded', attempt: 2}});
+});
+
+it('stops on a stale source or target, and lists failing required checks before the problem', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  // Remote-check failure: the integration is recorded but its required check fails on next.
+  await turn(await claim(s.a.executionTarget), merged({}, [check('CI / test', 'failing', 10, C)]));
+  let view = await item(id);
+  expect(view).toMatchObject({pending: {kind: 'checks_blocking'}, outcome: 'needs_you'});
+  expect(view.finishStatus).toMatchObject({state: 'failed', issues: [{kind: 'check', text: expect.stringContaining('CI / test')}], attempts: [{outcome: 'checks_blocking', integratedRevision: C}]});
+  await store.work.decide(id, 'send_back', 'Rerun the checks.');
+  // The retry finds next rewritten: it stops instead of merging again or force-pushing.
+  await turn(await claim(s.a.executionTarget), {type: 'blocked', reason: 'next no longer holds the earlier merge.', needed: 'The owner checks next.',
+    finishProblem: {kind: 'stale_target', detail: `next was rewritten and no longer holds ${C}.`, targetRevision: B}});
+  view = await item(id);
+  expect(view.pending).toMatchObject({kind: 'finish_conflict', detail: expect.stringMatching(/^Required checks block completion:\n.*CI \/ test[\s\S]*Target changed/)});
+  expect(view.finishStatus?.issues.map(i => i.kind)).toEqual(['check', 'stale_target']);
+  expect(view.finishStatus).toMatchObject({state: 'blocked', next: expect.stringContaining('Nothing was overwritten')});
+  expect(view.decision?.recommendation).toMatch(/^1 required check blocks completion/);
+  expect(view.outcome).not.toBe('completed');
+  // A stale source branch says to send the work back.
+  await store.work.decide(id, 'answer', 'next is restored; retry.');
+  await turn(await claim(s.a.executionTarget), {type: 'blocked', reason: 'work/fair moved.', needed: 'A new review.', finishProblem: {kind: 'stale_source', detail: 'work/fair no longer holds the reviewed commit.'}});
+  expect(await status(id)).toMatchObject({state: 'blocked', next: expect.stringContaining('Send it back'), attempts: [{outcome: 'checks_blocking'}, {outcome: 'blocked', problem: 'stale_target'}, {outcome: 'blocked', problem: 'stale_source'}]});
+});
+
+it('retries after a lost connector by reconciling: the partial merge is reported, never merged again', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  // The agent pushed the merge, then its connector exited before it reported anything: a partial integration.
+  await fail(await claim(s.a.executionTarget));
+  let view = await item(id);
+  expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'turn_failed'}});
+  expect(view.finishStatus).toMatchObject({state: 'failed', issues: [{kind: 'connector', text: expect.stringContaining('agent_exited')}], next: expect.stringContaining('instead of merging again')});
+  expect(view.decision?.options.map(o => o.action)).toContain('answer');
+  // Reconnect and retry: one finish turn opens, even when the answer is replayed.
+  await store.work.decide(id, 'answer', '');
+  await expect(store.work.decide(id, 'answer', '')).rejects.toMatchObject({code: 'work_decision_not_allowed'});
+  expect(await finishTurns(id)).toEqual(['failed', 'open']);
+  const retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish?.attempts).toEqual([expect.objectContaining({attempt: 1, outcome: 'failed', problem: 'connector'})]);
+  const request = (await pool.query<{body: string}>("SELECT body FROM messages WHERE room_id=$1 AND body LIKE 'Task: %· finish%' ORDER BY seq DESC LIMIT 1", [s.room.id])).rows[0]!.body;
+  expect(request).toContain('This finish ran before (1 attempt)');
+  expect(request).toContain('merge nothing: report that integration with "reconciled": true');
+  await turn(retry, merged({reconciled: true}));
+  view = await item(id);
+  expect(view).toMatchObject({state: 'accepted', outcome: 'completed', integration: {integratedRevision: C, reconciled: true}, finishStatus: {state: 'succeeded', attempt: 2}});
+  expect((await pool.query("SELECT count(*)::int AS n FROM work_events WHERE work_item_id=$1 AND type='integrated'", [id])).rows[0]!.n).toBe(1);
+});
+
+it('refuses a retry that would merge the same reviewed commit again, after a timeout or an unclear result', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  await turn(await claim(s.a.executionTarget), merged({}, [check('CI / test', 'failing', 10, C)]));
+  await store.work.decide(id, 'send_back', 'Rerun the checks.');
+  // The retry has no result (a timeout or an unclear response): the owner runs it again.
+  const lost = await claim(s.a.executionTarget);
+  await complete(lost);
+  expect(await item(id)).toMatchObject({pending: {kind: 'turn_failed'}, finishStatus: {state: 'failed', attempts: [{outcome: 'checks_blocking'}, {outcome: 'failed'}]}});
+  await store.work.decide(id, 'answer', '');
+  const retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish?.integrated).toEqual([{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]);
+  // A second merge of the reviewed commit is refused, and the agent is told to reconcile.
+  await expect(submit(retry, {...merged({integratedRevision: D}, [check('CI / test', 'passing', 20, D)]), outputs: [{kind: 'commit', repository: REPO, branch: 'next', commit: D}]}))
+    .rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining(`already integrated work/fair at ${A} into next as ${C}: do not merge it again`)}});
+  await turn(retry, merged({reconciled: true}, [check('CI / test', 'passing', 20, C)]));
+  expect(await item(id)).toMatchObject({state: 'accepted', integration: {integratedRevision: C}, finishStatus: {state: 'succeeded', attempt: 3}});
+  expect((await pool.query("SELECT count(*)::int AS n FROM work_events WHERE work_item_id=$1 AND type='integrated'", [id])).rows[0]!.n).toBe(2);
+});
+
+it('keeps a connector without finish-recovery working: no finish problem or reconciled flag is stored or sent', async () => {
+  const s = await setup(OLDER), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  const finish = await claim(s.a.executionTarget);
+  expect(finish.task?.work?.finish).not.toHaveProperty('attempts');
+  expect(finish.task?.work?.finish).not.toHaveProperty('integrated');
+  await turn(finish, conflict);
+  const view = await item(id);
+  expect(view).toMatchObject({pending: {kind: 'blocked'}, finishStatus: {state: 'blocked'}});
+  expect((await pool.query("SELECT result FROM work_turns WHERE work_item_id=$1 AND stage='finish'", [id])).rows[0]!.result).not.toHaveProperty('finishProblem');
+  await store.work.decide(id, 'answer', '');
+  await turn(await claim(s.a.executionTarget), merged({reconciled: true}));
+  expect((await item(id)).integration).not.toHaveProperty('reconciled');
+});

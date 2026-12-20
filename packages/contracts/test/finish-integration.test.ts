@@ -82,3 +82,24 @@ it('takes full commit ids only in an integration, and no integration into main',
   expect(result({target: {...TARGET, branch: 'main'}}).success).toBe(false);
   expect(result({pullRequest: 'ftp://example.com/x'}).success).toBe(false);
 });
+
+// finish-recovery
+it('refuses a second merge of a reviewed commit an earlier attempt integrated, and bounds a finish problem', async () => {
+  const {FinishProblem, withoutFinishRecovery} = await import('../src/index.js');
+  const spec = {target: TARGET, sources: [{branch: 'work/fair', revision: A, passing: ['CI / test']}], requiredChecks: ['CI / test'], integrated: [{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]};
+  const outputs = (commit: string) => [{kind: 'commit' as const, repository: 'example/fair', branch: 'next', commit}];
+  const checks = (revision: string) => [{output: 1, name: 'CI / test', revision}];
+  expect(finishResultProblem(spec, {integration: parsed({integratedRevision: B}), outputs: outputs(B), externalChecks: checks(B)})).toContain(`already integrated work/fair at ${A} into next as ${C}: do not merge it again`);
+  expect(finishResultProblem(spec, {integration: parsed({reconciled: true}), outputs: outputs(C), externalChecks: checks(C)})).toBeNull();
+  // Another reviewed source is not blocked by it.
+  expect(finishResultProblem({...spec, sources: [...spec.sources, {branch: 'work/other', revision: B, passing: []}]}, {integration: parsed({sourceBranch: 'work/other', sourceRevision: B, integratedRevision: B, method: 'fast_forward'}), outputs: outputs(B), externalChecks: checks(B)})).toBeNull();
+  expect(FinishProblem.safeParse({kind: 'conflict', detail: 'x', conflicts: Array.from({length: 21}, (_, i) => `f${i}`)}).success).toBe(false);
+  expect(FinishProblem.safeParse({kind: 'conflict', detail: 'x'.repeat(1001)}).success).toBe(false);
+  expect(FinishProblem.safeParse({kind: 'resolved_it', detail: 'x'}).success).toBe(false);
+  expect(FinishProblem.safeParse({kind: 'stale_target', detail: 'x', targetRevision: 'abc123'}).success).toBe(false);
+  const blocked = TurnResult.parse({type: 'blocked', reason: 'r', needed: 'n', finishProblem: {kind: 'partial', detail: 'Merged but not pushed.'}});
+  expect(withoutFinishRecovery(blocked)).toEqual({type: 'blocked', reason: 'r', needed: 'n'});
+  const ready = TurnResult.parse({type: 'ready_for_review', summary: 's', integration: integration({reconciled: true})});
+  expect(withoutFinishRecovery(ready)).toMatchObject({integration: {integratedRevision: C}});
+  expect((withoutFinishRecovery(ready) as {integration: object}).integration).not.toHaveProperty('reconciled');
+});

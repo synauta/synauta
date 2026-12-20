@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutOutcomes, finishResultProblem, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
@@ -64,7 +64,9 @@ export class RoomTools {
           // External checks reach only a server that negotiated them (Q2).
           const checked=active.work.features?.includes('external-checks')?outcomes:withoutExternalChecks(outcomes);
           // An integration reaches only a server that negotiated it (Q2).
-          const result=active.work.features?.includes('finish-integration')?checked:withoutIntegration(checked);
+          const integrated=active.work.features?.includes('finish-integration')?checked:withoutIntegration(checked);
+          // A finish problem and a reconciled integration reach only a server that negotiated them (finish-recovery).
+          const result=active.work.features?.includes('finish-recovery')?integrated:withoutFinishRecovery(integrated);
           // A finish with a target reports what it integrated where; the server checks again (Q2).
           const finish=result.type==='ready_for_review'&&turn.stage==='finish'&&turn.finish?finishResultProblem(turn.finish,result):null;
           // Outputs carry no credentials (Q2); the server checks again.

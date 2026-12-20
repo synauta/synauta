@@ -70,8 +70,46 @@ export const FinishIntegration = z.strictObject({
   sameTreeAsSource: z.boolean().default(false),
   /** The pull request that was merged, when there is one. */
   pullRequest: z.url({protocol: /^https?$/}).max(2000).refine(v => !credentialInUrl(v), 'A pull request URL without credentials (a user name, password, or a parameter such as a token)').optional(),
+  /**
+   * True when this attempt found the source already integrated on the target, for example by an earlier attempt that
+   * lost its connection after pushing, and merged nothing again (`finish-recovery`).
+   */
+  reconciled: z.boolean().optional(),
 });
 export type FinishIntegrationInput = z.infer<typeof FinishIntegration>;
+/** Why a finish could not integrate as reviewed (`finish-recovery`). */
+export const FINISH_PROBLEM_KINDS = ['conflict', 'stale_target', 'stale_source', 'partial', 'checks_failed', 'other'] as const;
+/**
+ * What stopped a finish, reported with a `blocked` result (`finish-recovery`). The agent never resolves a conflict or
+ * rewrites a branch by itself: it stops, says what it found, and the owner decides. Bounded: names only, no content.
+ */
+export const FinishProblem = z.strictObject({
+  /**
+   * conflict: the reviewed commit does not merge cleanly into the target. stale_target: the target was rewritten or
+   * no longer holds an earlier integration. stale_source: the source branch no longer holds the reviewed commit.
+   * partial: part of the integration happened (for example merged but not pushed, or pushed without its checks).
+   * checks_failed: required checks failed on the integrated commit.
+   */
+  kind: z.enum(FINISH_PROBLEM_KINDS),
+  /** The target branch's head as the agent last read it: full id. */
+  targetRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id').optional(),
+  /** For a partial integration: the commit on the target that holds part of the result, when there is one. */
+  integratedRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id').optional(),
+  /** For a conflict: the conflicting paths, at most 20. */
+  conflicts: z.array(z.string().trim().min(1).max(300)).max(20).optional(),
+  detail: z.string().trim().min(1).max(1000),
+});
+export type FinishProblemInput = z.infer<typeof FinishProblem>;
+/** An earlier finish attempt's recorded integration (`finish-recovery`): a retry reuses it and never merges the same source again. */
+export const FinishEarlier = z.strictObject({sourceBranch: z.string().max(300), sourceRevision: z.string().regex(FULL_COMMIT), integratedRevision: z.string().regex(FULL_COMMIT)});
+/** How an earlier finish attempt ended (`finish-recovery`), for the retry and the room. */
+export const FinishAttempt = z.strictObject({
+  attempt: z.number().int().min(1),
+  outcome: z.enum(['integrated', 'checks_blocking', 'blocked', 'question', 'failed', 'rejected']),
+  problem: z.enum([...FINISH_PROBLEM_KINDS, 'connector']).optional(),
+  detail: z.string().max(300),
+  integratedRevision: z.string().max(64).optional(),
+});
 /**
  * Why a result's outputs carry a credential, or null (Q2): a link or pull request URL, or a repository named by a URL,
  * with a user name, password, or a credential parameter in its query or fragment. Synauta never stores credentials.
@@ -91,7 +129,9 @@ export const FinishSource = z.strictObject({branch: z.string().max(300), revisio
  * What a finish must integrate and report (Q2): the target, the reviewed branch-and-commit pairs it may integrate
  * (one, unless the reviewed work delivered several), and the names of the checks required on the integrated commit.
  */
-export type FinishSpec = {target: FinishTargetInput; sources: z.infer<typeof FinishSource>[]; requiredChecks: string[]};
+export type FinishSpec = {target: FinishTargetInput; sources: z.infer<typeof FinishSource>[]; requiredChecks: string[];
+  /** Integrations earlier attempts recorded: a retry reports the same one and never merges the same source again. */
+  integrated?: z.infer<typeof FinishEarlier>[] | undefined};
 type FinishResultParts = {outputs?: z.infer<typeof OutputReference>[] | undefined; integration?: FinishIntegrationInput | undefined; externalChecks?: {output: number; name: string; revision?: string | undefined}[] | undefined};
 /**
  * Why a finish result does not integrate the accepted work into the item's target, or null (Q2). Shared by the
@@ -105,6 +145,10 @@ export function finishResultProblem(spec: FinishSpec, result: FinishResultParts)
   if (!sources.length) return 'no reviewed branch and commit is known for this item, so nothing can be integrated: end with "blocked" and ask the owner';
   if (!sources.some(x => x.branch === i.sourceBranch && x.revision === i.sourceRevision))
     return `integrate the reviewed work: ${sources.map(x => `${x.branch} at ${x.revision}`).join(' or ')}, not ${i.sourceBranch} at ${i.sourceRevision}`;
+  // A retry never merges the same reviewed commit twice: it reconciles with what an earlier attempt recorded (finish-recovery).
+  const earlier = (spec.integrated ?? []).find(x => x.sourceBranch === i.sourceBranch && x.sourceRevision === i.sourceRevision);
+  if (earlier && earlier.integratedRevision !== i.integratedRevision)
+    return `an earlier finish attempt already integrated ${i.sourceBranch} at ${i.sourceRevision} into ${target.branch} as ${earlier.integratedRevision}: do not merge it again. If ${target.branch} still holds ${earlier.integratedRevision}, report that integration with "reconciled": true; if it no longer does, end with "blocked" and a "finishProblem" of kind "stale_target"`;
   if (i.method === 'fast_forward' && i.integratedRevision !== i.sourceRevision) return 'a fast-forward integrates the source commit itself: report it as the integrated commit';
   // The integrated commit is an output of the finish: a commit on the target branch of the target repository.
   const at = (result.outputs ?? []).findIndex(o => o.kind === 'commit' && o.repository.toLowerCase() === target.repository.toLowerCase() && o.branch === target.branch && o.commit.toLowerCase() === i.integratedRevision);
@@ -389,7 +433,9 @@ export const TurnResult = z.discriminatedUnion('type', [
     /** The outputs' external checks, from connectors with `external-checks` (Q2). */
     externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(), briefing})
     .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
-  z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000), briefing}),
+  z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000),
+    /** In a finish with a target: what stopped the integration, from connectors with `finish-recovery`. */
+    finishProblem: FinishProblem.optional(), briefing}),
   z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing}),
   /** A planner's proposed items for a work plan, in order, with a briefing for the owner (P1). */
   z.strictObject({type: z.literal('proposal'), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing}),
@@ -503,6 +549,12 @@ export function withoutIntegration(result: z.infer<typeof TurnResult>): z.infer<
   const {integration: _integration, ...rest} = result; void _integration;
   return rest;
 }
+/** A result as an agent or server without `finish-recovery` can read it: no finish problem, no reconciled flag. */
+export function withoutFinishRecovery(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
+  if (result.type === 'blocked' && 'finishProblem' in result) { const {finishProblem: _p, ...rest} = result; void _p; return rest; }
+  if (result.type === 'ready_for_review' && result.integration && 'reconciled' in result.integration) { const {reconciled: _r, ...integration} = result.integration; void _r; return {...result, integration}; }
+  return result;
+}
 /** A briefing as stored and shown: who wrote it, and in which language. */
 export const StoredBriefing = Briefing.extend({
   // Stored parts may combine several reviewers' briefings, so they can be longer than one agent's.
@@ -561,7 +613,9 @@ export const WorkTurnContext = z.strictObject({
    */
   finish: z.strictObject({target: FinishTarget, sourceBranch: z.string().max(300).nullable(), acceptedRevision: z.string().max(64).nullable(),
     /** The reviewed branch-and-commit pairs the finish may integrate, and the checks required on a new integrated commit. */
-    sources: z.array(FinishSource).max(8), requiredChecks: z.array(z.string().max(200)).max(80)}).optional(),
+    sources: z.array(FinishSource).max(8), requiredChecks: z.array(z.string().max(200)).max(80),
+    /** With `finish-recovery`: integrations earlier attempts recorded, and how earlier attempts ended, so a retry reconciles first. */
+    integrated: z.array(FinishEarlier).max(8).optional(), attempts: z.array(FinishAttempt).max(10).optional()}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;
@@ -588,7 +642,7 @@ export const DecisionCard = z.strictObject({
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict']),
   detail: z.string().max(4000).default(''),
 });
 export const WorkTurnView = z.strictObject({
@@ -659,12 +713,25 @@ export const ExternalCheckView = z.strictObject({
  */
 export const WorkUsage = z.strictObject({turns: z.number().int(), seconds: z.number(), costUsd: z.number(),
   estimatedUsd: z.number().default(0), meteredUsd: z.number().default(0), unpricedRuns: z.number().int().default(0)});
+/** An issue that stops a finish, as the room lists it: required checks first (finish-recovery). */
+export const FinishIssue = z.strictObject({kind: z.enum(['check', ...FINISH_PROBLEM_KINDS, 'connector', 'rejected', 'question', 'no_agent', 'no_source']), text: z.string().max(300)});
+/**
+ * Where an item's finish stands (finish-recovery): queued (waiting to start or for its agent), running, blocked (it
+ * needs the owner's decision), failed (the attempt ended without a usable integration, or its checks block), or
+ * succeeded. Bounded: at most 12 issues of 300 characters, required checks first, and what to do next.
+ */
+export const FinishStatusView = z.strictObject({
+  state: z.enum(['queued', 'running', 'blocked', 'failed', 'succeeded']),
+  attempt: z.number().int().min(0), issues: z.array(FinishIssue).max(12), next: z.string().max(500),
+  attempts: z.array(FinishAttempt).max(10),
+}).openapi('FinishStatus');
 export const WorkItemView = z.strictObject({
   id: EntityId, roomId: EntityId, title: z.string(), brief: z.string(), acceptance: z.array(z.string()),
   playbook: WorkPlaybook, playbookVersion: z.number().int(), makerId: EntityId.nullable(), reviewerIds: z.array(EntityId),
   planFirst: z.boolean(), finishInstruction: z.string().nullable(),
   /** Where the finish integrates the accepted result, and what the last finish integrated there (Q2). */
   finishTarget: FinishTarget.nullable().default(null), acceptedRevision: z.string().nullable().default(null), integration: FinishIntegration.nullable().default(null),
+  finishStatus: FinishStatusView.nullable().default(null),
   limits: WorkLimits,
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: WorkUsage,

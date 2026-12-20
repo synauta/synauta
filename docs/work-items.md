@@ -362,6 +362,59 @@ the integrated commit can be waived as for any item. The room shows the integrat
 item's history records the pin (`finish_pinned`) and the integration
 (`integrated`).
 
+### Following and recovering a finish
+
+The item's page shows where its finish stands (`finishStatus`, needs 0.4.2
+connectors with `finish-recovery` for the details below):
+
+- **Queued**: the finish waits to start, or for the maker's agent to connect.
+- **Running**: the agent is integrating.
+- **Blocked**: it needs your decision: the agent stopped on a conflict or a
+  changed branch, asked a question, or no agent or no reviewed branch is
+  available.
+- **Failed**: the attempt ended without a usable integration (its connector
+  stopped, it timed out, or its result did not meet the item's rules), or
+  required checks of the integrated commit block.
+- **Succeeded**: the item completed with its integration.
+
+Under the state, the page lists the issues, at most 12 of 300 characters each,
+with required checks that block always first, then what you or the agent do
+next, and how each earlier attempt ended.
+
+**Conflicts and changed branches stop the finish.** The agent never resolves a
+conflict, resets, rebases or force-pushes by itself. It ends with `blocked` and
+a `finishProblem`: its kind (`conflict`, `stale_target` when the target was
+rewritten or lost an earlier integration, `stale_source` when the branch no
+longer holds the reviewed commit, `partial`, `checks_failed` or `other`), one
+short sentence, the target head it read, and for a conflict the paths, at most
+20. Names only, no file contents. The item waits for you (**Finish stopped**),
+and accepting is refused:
+
+- **Retry the finish** runs it again on the same reviewed commit, for example
+  after the target is repaired.
+- **Send back for new work** starts a new round of making and review; the next
+  acceptance pins the new commit, and the finish integrates that.
+- **Stop** ends the item.
+
+When required checks also block, the stop lists them first.
+
+**Retrying never merges twice.** Each retry is told how earlier attempts ended
+and which integration of the pinned work was already recorded. Before merging,
+the agent reads the target: if it already holds the reviewed commit, for
+example because the previous attempt pushed and then lost its connector or
+timed out, it merges nothing and reports that integration with
+`"reconciled": true`. Once an attempt has recorded an integration of a reviewed
+commit, any later attempt that reports another integrated commit for it is
+refused, by the connector within the turn and by the server; if the target no
+longer holds the recorded commit, the agent stops with `stale_target` and you
+decide. Sending the work back and accepting it again starts a new pin, which
+can be integrated anew. A replayed result, decision or event is recorded once
+and starts no second finish turn.
+
+A connector without `finish-recovery` still finishes as above; its stops show
+as **Blocked** without the problem detail, and the server enforces the
+no-second-merge rule for it too.
+
 Items without a target finish as before.
 
 ## From the command line

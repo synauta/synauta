@@ -73,3 +73,49 @@ it('does not send an integration to a server that did not negotiate it', async (
     expect(submitted[0]).not.toHaveProperty('integration');
   });
 });
+
+// finish-recovery: a retry is told how earlier attempts ended and that it reconciles before merging; a second merge of
+// the reviewed commit is refused within the turn; a stop carries a bounded finish problem.
+const RECOVERY = [...FEATURES, 'finish-recovery'];
+const retry = (): WorkTurnContextInput => {
+  const base = context();
+  return {...base, finish: {...base.finish!, integrated: [{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}],
+    attempts: [{attempt: 1, outcome: 'failed', problem: 'connector', detail: 'The turn ended without a result (adapter_failed).'}]}};
+};
+
+it('tells a retry how earlier attempts ended and to reconcile with the target before merging', () => {
+  const prompt = workTurnPrompt(retry(), RECOVERY);
+  expect(prompt).toContain('This finish ran before: attempt 1 failed: The turn ended without a result (adapter_failed).');
+  expect(prompt).toContain(`An earlier attempt already integrated: work/fair at ${A} as ${C}. Do not merge it again`);
+  expect(prompt).toContain('Never resolve a conflict, reset, rebase or force-push by yourself');
+  expect(prompt).toContain('"finishProblem"');
+  expect(workTurnPrompt(context(), FEATURES)).not.toContain('finishProblem');
+});
+
+it('refuses within the turn a second merge of the reviewed commit, and passes the reconciled one', async () => {
+  await withTools(retry(), RECOVERY, async (send, submitted) => {
+    const D = 'd'.repeat(40);
+    let response = await send({...merged({integratedRevision: D}, [{output: 1, name: 'CI / test', status: 'passing', observedAt: '2026-12-19T10:30:00Z', revision: D}]), outputs: [{kind: 'commit', repository: 'example/fair', branch: 'next', commit: D}]});
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as {error: string}).error).toContain(`already integrated work/fair at ${A} into next as ${C}: do not merge it again`);
+    response = await send(merged({reconciled: true}));
+    expect(response.status).toBe(200);
+    expect(submitted[0]).toMatchObject({integration: {integratedRevision: C, reconciled: true}});
+  });
+});
+
+it('sends a finish problem only to a server that negotiated finish-recovery', async () => {
+  const stop = {type: 'blocked', reason: 'Conflict.', needed: 'A decision.', finishProblem: {kind: 'conflict', detail: 'It does not merge cleanly.', conflicts: ['site/index.html']}};
+  await withTools(context(), RECOVERY, async (send, submitted) => {
+    expect((await send(stop)).status).toBe(200);
+    expect(submitted[0]).toMatchObject({finishProblem: {kind: 'conflict', conflicts: ['site/index.html']}});
+  });
+  await withTools(context(), FEATURES, async (send, submitted) => {
+    expect((await send({...merged({reconciled: true})})).status).toBe(200);
+    expect(submitted[0]?.type === 'ready_for_review' && submitted[0].integration).not.toHaveProperty('reconciled');
+  });
+  await withTools(context(), FEATURES, async (send, submitted) => {
+    expect((await send(stop)).status).toBe(200);
+    expect(submitted[0]).not.toHaveProperty('finishProblem');
+  });
+});

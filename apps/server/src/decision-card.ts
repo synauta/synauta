@@ -31,6 +31,7 @@ const T = {
     blockingRec: (n: number) => `${n} required check${n === 1 ? ' blocks' : 's block'} completion: read ${n === 1 ? 'it' : 'them'} first. Send the work back to fix or rerun ${n === 1 ? 'it' : 'them'}, or waive ${n === 1 ? 'it' : 'them'} with a note.`,
     checks_blocking: (t: string) => ({q: `Required checks block "${t}" from completing. Send it back to fix or rerun them, or waive them and accept?`, back: ['Send back with a note', 'The maker carries out the finish again with your note, and reports the checks again.']}),
     finish_no_source: (t: string) => ({q: `"${t}" names no branch at a known commit to integrate.`, back: ['Send back with a note', 'The maker hands in the branch with its full commit; after review and acceptance the finish integrates it.'], rec: 'Send it back so the maker hands in the branch with its commit.'}),
+    finish_conflict: (t: string) => ({q: `The finish of "${t}" stopped: it could not integrate the work as reviewed.`, answer: ['Retry the finish', 'The agent reads the target again and integrates the same reviewed commit, or reports an integration it finds there; it never merges twice.'], back: ['Send back for new work', 'The maker updates the branch so it integrates cleanly; it is reviewed again, and the next acceptance integrates the new commit.'], rec: 'Read what stopped it. A conflict or a changed source branch needs new work: send it back. A target that changed needs a check first, then retry. Nothing was resolved automatically.'}),
     finish_unassigned: (t: string) => ({q: `No agent can carry out the finish of "${t}".`, answer: ['Start the finish', 'Once the maker\'s agent is connected with an up-to-date connector, it integrates the accepted work.'], rec: 'Reconnect or update the maker\'s agent, or reassign the maker, then start the finish. The item is not completed until the finish reports its integration.'}),
     answer: ['Answer', 'The agent continues with your answer.'],
     approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve the plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
@@ -59,6 +60,7 @@ const T = {
     blockingRec: (n: number) => `有 ${n} 项必需检查阻止完成，请先看这些检查。可以退回让制作者修复或重跑，或者附说明豁免。`,
     checks_blocking: (t: string) => ({q: `必需检查阻止"${t}"完成。退回修复或重跑，还是豁免后验收？`, back: ['附说明退回', '制作者按你的说明重新执行收尾，并重新报告检查。']}),
     finish_no_source: (t: string) => ({q: `"${t}"没有指明可以合并的分支和提交。`, back: ['附说明退回', '制作者补交分支及其完整提交；评审和验收后，收尾会合并它。'], rec: '退回，让制作者补交分支及其提交。'}),
+    finish_conflict: (t: string) => ({q: `"${t}"的收尾停下了：无法按评审通过的版本合并。`, answer: ['重试收尾', '代理重新读取目标分支，合并同一个评审通过的提交，或报告目标上已有的合并结果；不会重复合并。'], back: ['退回做新的修改', '制作者更新分支使其能干净合并，再次评审；下次验收后收尾合并新的提交。'], rec: '先看停下的原因。合并冲突或源分支变化需要新的修改：请退回。目标分支变化请先检查，再重试。系统没有自动处理任何冲突。'}),
     finish_unassigned: (t: string) => ({q: `没有代理能执行"${t}"的收尾。`, answer: ['开始收尾', '制作者的代理连接并使用最新连接器后，会合并验收通过的工作。'], rec: '请重新连接或更新制作者的代理，或者更换制作者，然后开始收尾。收尾报告合并结果之前，这一项不会完成。'}),
     answer: ['回答', '代理根据你的回答继续。'],
     approve_plan: (t: string) => ({q: `批准制作者为"${t}"做的计划吗？`, accept: ['批准计划', '制作者按这个计划开始工作。'], back: ['附说明退回', '制作者修改计划。'], rec: '计划覆盖了任务说明和验收标准就批准。'}),
@@ -112,12 +114,13 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   const full = itemCardFor(f as ItemFacts & {pending: Pending}, t, accept, stop);
   const card = full && f.finishRequired ? {...full, options: full.options.filter(o => o.action !== 'accept'), byDefault: full.byDefault?.action === 'accept' ? null : full.byDefault} : full;
   // Only where accepting accepts the work: approving a plan, a split or a proposal does not.
-  return card && blocking && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal'].includes(f.pending.kind) ? {...card, recommendation: t.blockingRec(blocking)} : card;
+  return card && blocking && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict'].includes(f.pending.kind) ? {...card, recommendation: t.blockingRec(blocking)} : card;
 }
 type Option = ReturnType<typeof opt>;
 function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accept: Option, stop: Option): Card | null {
   switch (f.pending.kind) {
     case 'finish_no_source': { const c = t.finish_no_source(f.title); return {question: c.q, options: [opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
+    case 'finish_conflict': { const c = t.finish_conflict(f.title); return {question: c.q, options: [opt('answer', c.answer), opt('send_back', c.back), stop], recommendation: f.blocking ? `${t.blockingRec(f.blocking).split(/[.。]/)[0]}. ${c.rec}` : c.rec, byDefault: null}; }
     case 'finish_unassigned': { const c = t.finish_unassigned(f.title); return {question: c.q, options: [opt('answer', c.answer), stop], recommendation: c.rec, byDefault: null}; }
     case 'checks_blocking': { const c = t.checks_blocking(f.title); return {question: c.q, options: [opt('send_back', c.back), accept, stop], recommendation: null, byDefault: null}; }
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }

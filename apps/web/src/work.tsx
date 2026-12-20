@@ -19,7 +19,7 @@ const STATE: Record<WorkItem['state'], string> = {
 const PENDING: Record<string, string> = {
   approve_plan: 'Approve plan', ready: 'Ready for you', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
-  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate',
+  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate', finish_conflict: 'Finish stopped',
 };
 const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review', plan: 'Planning', lead: 'Lead'} as const;
 type Outcome = NonNullable<WorkItem['outcome']>;
@@ -521,9 +521,21 @@ export function IntegrationView({integration: i}: {integration: FinishIntegratio
   return <dl className="integration">
     <dt>Target</dt><dd><FinishTargetText target={i.target}/></dd>
     <dt>From</dt><dd><code>{i.sourceBranch}</code> at <code>{i.sourceRevision.slice(0, 12)}</code></dd>
-    <dt>Integrated commit</dt><dd><code>{i.integratedRevision}</code> ({METHODS[i.method]}{i.sameTreeAsSource ? ', same tree as the accepted commit' : ''})</dd>
+    <dt>Integrated commit</dt><dd><code>{i.integratedRevision}</code> ({METHODS[i.method]}{i.sameTreeAsSource ? ', same tree as the accepted commit' : ''}{i.reconciled ? ', found already on the target: not merged again' : ''})</dd>
     {i.pullRequest && !credentialInUrl(i.pullRequest) && <><dt>Pull request</dt><dd><a href={i.pullRequest} target="_blank" rel="noreferrer">{i.pullRequest}</a></dd></>}
   </dl>;
+}
+const FINISH_STATE: Record<NonNullable<WorkItem['finishStatus']>['state'], string> = {queued: 'Queued', running: 'Running', blocked: 'Blocked', failed: 'Failed', succeeded: 'Succeeded'};
+const ATTEMPT: Record<NonNullable<WorkItem['finishStatus']>['attempts'][number]['outcome'], string> = {integrated: 'Integrated', checks_blocking: 'Checks block', blocked: 'Stopped', question: 'Question', failed: 'Ended without a result', rejected: 'Result not accepted'};
+/** Where the finish stands (finish-recovery): its state, issues with required checks first, what to do next, and earlier attempts. */
+export function FinishStatusPanel({status}: {status: NonNullable<WorkItem['finishStatus']>}) {
+  return <div className={`work-section finish-status finish-${status.state}`}>
+    <strong>Finish: {FINISH_STATE[status.state]}</strong>{status.attempt > 1 && <small className="muted"> · attempt {status.attempt}</small>}
+    {status.issues.length > 0 && <ul className="finish-issues">{status.issues.map((i, n) => <li key={n} className={`finish-issue ${i.kind}`}>{i.kind === 'check' && <span className="severity high">required check</span>} {i.text}</li>)}</ul>}
+    <p><strong>Next:</strong> {status.next}</p>
+    {status.attempts.length > 0 && <details><summary>Finish attempts ({status.attempts.length})</summary>
+      <ol>{status.attempts.map(a => <li key={a.attempt} value={a.attempt}>{ATTEMPT[a.outcome]}: {a.detail}</li>)}</ol></details>}
+  </div>;
 }
 /** An output in words, for one that cannot be a link: a file path, a branch or a commit. */
 export function outputText(o: Output) {
@@ -707,6 +719,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {item.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{item.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
       {item.finishInstruction && <p><strong>Finish instruction:</strong> {item.finishInstruction}</p>}
       {item.finishTarget && <p><strong>Finish target:</strong> <FinishTargetText target={item.finishTarget}/>{item.acceptedRevision ? <> · accepted commit <code>{item.acceptedRevision.slice(0, 12)}</code></> : null}</p>}</details>
+    {item.finishStatus && <FinishStatusPanel status={item.finishStatus}/>}
     {item.integration && <div className="work-section"><strong>Integrated</strong><IntegrationView integration={item.integration}/></div>}
     {item.criteria.length > 0 && <div className="work-section"><strong>Acceptance criteria</strong><Criteria criteria={item.criteria}/></div>}
     {open && item.playbook !== 'plan' && (item.externalChecks?.length ?? 0) > 0 && <details className="work-brief"><summary>Checks not required for this item{item.itemChecksNotRequired?.length ? ` (${item.itemChecksNotRequired.length})` : ''}</summary>
