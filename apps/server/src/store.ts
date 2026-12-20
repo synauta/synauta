@@ -156,8 +156,12 @@ export class RoomStore {
         if (active.rowCount || (await client.query('SELECT 1 FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL',[id])).rowCount || (await client.query("SELECT 1 FROM tasks WHERE room_id=$1 AND active AND state IN ('waiting','running','awaiting_approval')",[id])).rowCount) throw new DomainError('room_busy', 409);
         await client.query('DELETE FROM native_sessions WHERE room_id=$1', [id]);
       }
-      if (patch.limits) {
-        const roots = await client.query<Row>("SELECT * FROM runs WHERE room_id=$1 AND chain_state->>'status' IN ('active','paused')", [id]);
+      // Saving the room's settings sends its limits too: only a change tightens running chains. Work item turns run
+      // within their item's limits, not the room's conversation limits, so the room's limits never stop them.
+      const sorted = (v: unknown) => JSON.stringify(Object.entries(RoomLimits.parse(v)).sort(([a], [b]) => a.localeCompare(b)));
+      if (patch.limits && sorted(patch.limits) !== sorted(current.limits)) {
+        const roots = await client.query<Row>(`SELECT * FROM runs r WHERE r.room_id=$1 AND r.chain_state->>'status' IN ('active','paused')
+          AND NOT EXISTS (SELECT 1 FROM task_attempts a JOIN work_turns w ON w.task_id=a.task_id WHERE a.chain_id=r.chain_id)`, [id]);
         for (const row of roots.rows) {
           const root = {id: String(row.id), state: ChainState.parse(row.chain_state)};
           const prior = root.state.limits;

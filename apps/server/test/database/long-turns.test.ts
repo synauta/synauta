@@ -47,6 +47,19 @@ it('runs a work turn for the item\'s turn limit, not the room\'s reply limit, an
   expect(view.limits.turnSeconds).toBe(4 * 3600);
 });
 
+it('keeps a running work turn when the owner saves the room settings, even with tighter conversation limits', async () => {
+  const {room, work, runner} = await setup();
+  const status = async () => (await pool.query<{status: string}>('SELECT status FROM runs WHERE id=$1', [work.lease.runId])).rows[0]!.status;
+  // The settings form sends the limits with every save, unchanged.
+  await store.updateRoom(room.id, {rules: 'Merging accepted items into the shared branch is approved.', limits: room.limits});
+  expect(await status()).toBe('running');
+  // Work turns run within their item's limits, not the room's limits for conversation replies.
+  await store.updateRoom(room.id, {limits: {...room.limits, maxRunSeconds: 600, maxChainSeconds: 1200}});
+  expect(await status()).toBe('running');
+  const control = await heartbeat(runner, work);
+  expect(control.cancellations).toEqual([]);
+});
+
 it('shows the time left and lets the owner extend a running turn; the new deadline reaches the connector', async () => {
   const {item, work, runner, room} = await setup(CURRENT, {seconds: 3 * 3600});
   const view = await store.work.get(item.id);
