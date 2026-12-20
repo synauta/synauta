@@ -2,6 +2,7 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
+import { once } from 'node:events';
 import { mkdir, lstat, readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import {realpathSync} from 'node:fs';
@@ -45,8 +46,7 @@ export class AcpExecutor implements Executor {
   private readonly verified=new Map<string,number>();
   private readonly advertised = new Map<string, ReturnType<Executor['capabilities']>>();
   private readonly connecting = new Set<ChildProcessWithoutNullStreams>();
-  /** How each agent process ended (v0.4.2): `natural` when it exited on its own, not because the connector ended it. */
-  private readonly exits = new WeakMap<ChildProcessWithoutNullStreams, Promise<{exitCode: number | null; signal: string | null; natural: boolean}>>();
+  /** Agent processes the connector has begun to end (v0.4.2): their exit is not the agent's own. */
   private readonly terminating = new WeakSet<ChildProcessWithoutNullStreams>();
   private readonly lifecycle = new AbortController();
   private stopping = false;
@@ -115,7 +115,6 @@ export class AcpExecutor implements Executor {
     if (agent.harness) env[agent.harness.kind === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'] = agent.harness.executable;
     const child = spawn(agent.command, agent.args, {cwd: agent.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
     this.connecting.add(child);
-    this.exits.set(child, new Promise(resolve => child.once('exit', (exitCode, signal) => resolve({exitCode, signal, natural: !this.terminating.has(child)}))));
     child.stderr.resume();
     try {await new Promise<void>((accept, reject) => {child.once('spawn', accept); child.once('error', reject);});}
     catch (error) {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP process failed to start', {cause: error});}
@@ -187,13 +186,13 @@ export class AcpExecutor implements Executor {
    */
   private async naturalExit(state: Process, signal: AbortSignal): Promise<{exitCode: number | null; signal: string | null} | null> {
     if (signal.aborted || this.stopping) return null;
-    const exit = this.exits.get(state.child);
-    if (!exit) return null;
-    const gone = state.child.exitCode !== null || state.child.signalCode !== null;
-    if (!gone && !state.connection.signal.aborted) return null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ended = await Promise.race([exit, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), NATURAL_EXIT_WAIT_MS); })]).finally(() => clearTimeout(timer));
-    return ended?.natural && !signal.aborted && !this.stopping ? {exitCode: ended.exitCode, signal: ended.signal} : null;
+    const child = state.child;
+    const ended = () => child.exitCode !== null || child.signalCode !== null;
+    if (!ended() && !state.connection.signal.aborted) return null;
+    // Only after a failure, and only for a bounded time: no exit listener is kept while turns run.
+    if (!ended()) await once(child, 'exit', {signal: AbortSignal.timeout(NATURAL_EXIT_WAIT_MS)}).catch(() => undefined);
+    if (!ended() || this.terminating.has(child) || signal.aborted || this.stopping) return null;
+    return {exitCode: child.exitCode, signal: child.signalCode};
   }
   private async disconnect(id: string, expected?:Process):Promise<boolean> {
     const state=expected??this.processes.get(id);if(!state)return false;
