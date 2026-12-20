@@ -412,19 +412,29 @@ decide. Earlier integrations are matched by the reviewed commit, so another
 reviewed branch at the same commit is the same work.
 
 A stop that names an integrated commit says whether it was pushed to the target
-(`"pushed": true`) or exists only on the agent's computer (`false`). A pushed
-commit binds later attempts exactly like a recorded integration: they reconcile
-with it and never merge the same reviewed commit again. When several commits
-were reviewed, the stop names the one it came from (`sourceBranch`,
-`sourceRevision`). A local-only commit binds nothing.
+(`"pushed": true`) or exists only on the agent's computer (`false`), and a stop
+that says it pushed names the commit; a `partial` stop always says which. A
+pushed commit binds later attempts exactly like a recorded integration: they
+reconcile with it and never merge the same reviewed commit again. When several
+commits were reviewed, the stop names the one it came from (`sourceBranch`,
+`sourceRevision`). A local-only commit binds nothing. A finish result whose
+integration was reported but then rejected as the turn ended, for example
+because the owner required another check meanwhile, binds later attempts too:
+they read the missing checks on that commit, or stop with `stale_target`.
 
-**Reported check failures need fresh readings.** Once an attempt reports required
-checks failing on an integrated commit, as readings that block or as a stop of
-kind `checks_failed`, checks that passed on the source no longer carry over to
-it, even when it holds the same tree. Every later attempt of the same pinned
-work reads each required check again on the integrated commit, and the gate
-decides on those readings. A `checks_failed` stop is listed as a check issue,
-before any other issue. Sending the work back and accepting it again starts a new pin, which
+**Reported check failures need fresh readings.** An attempt reports checks
+failing on an integrated commit as readings that block, or as a stop of kind
+`checks_failed` that names the checks (`failedChecks`), the commit and when the
+agent read them (`observedAt`). Each such check stays unresolved until a later
+attempt whose integration is recorded reads it passing on the integrated
+commit, observed after the failure; it is then required even if no earlier
+result reported it. While any is unresolved, checks that passed on the source no
+longer carry over, a result without readings is refused, and a reading taken
+before the failure does not count. Unresolved failures are listed as check
+issues, before any other issue, in the item, the stop's detail and its card,
+whatever stopped a later attempt. Marking such a check not required is the
+explicit way to waive it; sending the work back and accepting it again starts
+a new pin. Sending the work back and accepting it again starts a new pin, which
 can be integrated anew. A replayed result, decision or event is recorded once
 and starts no second finish turn.
 

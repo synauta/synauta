@@ -15,7 +15,9 @@ export type ItemFacts = {title: string; state: string; playbook: string; finishi
   /** Q2: a finish with a target has not reported a valid integration yet, so accepting cannot complete the item. */
   finishRequired?: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean;
   /** Required external checks that block completion (Q2): accepting waives them, and the card says so first. */
-  blocking?: number};
+  blocking?: number;
+  /** finish-recovery: required checks that block plus check failures reported on an integrated commit and not resolved. */
+  unresolved?: number};
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
   /** The lead's question, when the lead paused the plan (P10). */
   ask?: {question: string; options: string[]; recommendation: string} | null;
@@ -120,7 +122,7 @@ type Option = ReturnType<typeof opt>;
 function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accept: Option, stop: Option): Card | null {
   switch (f.pending.kind) {
     case 'finish_no_source': { const c = t.finish_no_source(f.title); return {question: c.q, options: [opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
-    case 'finish_conflict': { const c = t.finish_conflict(f.title); return {question: c.q, options: [opt('answer', c.answer), opt('send_back', c.back), stop], recommendation: f.blocking ? `${t.blockingRec(f.blocking).split(/[.。]/)[0]}. ${c.rec}` : c.rec, byDefault: null}; }
+    case 'finish_conflict': { const c = t.finish_conflict(f.title); return {question: c.q, options: [opt('answer', c.answer), opt('send_back', c.back), stop], recommendation: (f.unresolved ?? f.blocking) ? `${t.blockingRec(f.unresolved ?? f.blocking ?? 0).split(/[.。]/)[0]}. ${c.rec}` : c.rec, byDefault: null}; }
     case 'finish_unassigned': { const c = t.finish_unassigned(f.title); return {question: c.q, options: [opt('answer', c.answer), stop], recommendation: c.rec, byDefault: null}; }
     case 'checks_blocking': { const c = t.checks_blocking(f.title); return {question: c.q, options: [opt('send_back', c.back), accept, stop], recommendation: null, byDefault: null}; }
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }

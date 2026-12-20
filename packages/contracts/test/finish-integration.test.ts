@@ -97,7 +97,7 @@ it('refuses a second merge of a reviewed commit an earlier attempt integrated, a
   expect(FinishProblem.safeParse({kind: 'conflict', detail: 'x'.repeat(1001)}).success).toBe(false);
   expect(FinishProblem.safeParse({kind: 'resolved_it', detail: 'x'}).success).toBe(false);
   expect(FinishProblem.safeParse({kind: 'stale_target', detail: 'x', targetRevision: 'abc123'}).success).toBe(false);
-  const blocked = TurnResult.parse({type: 'blocked', reason: 'r', needed: 'n', finishProblem: {kind: 'partial', detail: 'Merged but not pushed.'}});
+  const blocked = TurnResult.parse({type: 'blocked', reason: 'r', needed: 'n', finishProblem: {kind: 'partial', detail: 'Merged but not pushed.', pushed: false}});
   expect(withoutFinishRecovery(blocked)).toEqual({type: 'blocked', reason: 'r', needed: 'n'});
   const ready = TurnResult.parse({type: 'ready_for_review', summary: 's', integration: integration({reconciled: true})});
   expect(withoutFinishRecovery(ready)).toMatchObject({integration: {integratedRevision: C}});
@@ -111,8 +111,26 @@ it('matches an earlier integration by reviewed commit, whatever branch names it,
   const outputs = (commit: string) => [{kind: 'commit' as const, repository: 'example/fair', branch: 'next', commit}];
   expect(finishResultProblem(spec, {integration: parsed({sourceBranch: 'work/alias', integratedRevision: B}), outputs: outputs(B), externalChecks: [{output: 1, name: 'CI / test', revision: B}]})).toContain(`already integrated ${A} (work/fair) into next as ${C}`);
   // Fresh checks: after a reported failure nothing carries over from the source.
-  expect(finishResultProblem({...spec, freshChecks: true}, {integration: parsed({reconciled: true, sameTreeAsSource: true}), outputs: outputs(C), externalChecks: []})).toContain('read every required check again');
-  expect(finishResultProblem({...spec, freshChecks: true}, {integration: parsed({reconciled: true, sameTreeAsSource: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / test', revision: C}]})).toBeNull();
+  const failedChecks = [{name: 'CI / test', at: '2026-12-19T12:00:00Z'}];
+  expect(finishResultProblem({...spec, failedChecks}, {integration: parsed({reconciled: true, sameTreeAsSource: true}), outputs: outputs(C), externalChecks: []})).toContain('read every required check again');
+  expect(finishResultProblem({...spec, failedChecks}, {integration: parsed({reconciled: true, sameTreeAsSource: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / test', revision: C, observedAt: '2026-12-19T12:05:00Z'}]})).toBeNull();
+  // A reading taken before the failure was reported, or without a time, is no evidence.
+  expect(finishResultProblem({...spec, failedChecks}, {integration: parsed({reconciled: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / test', revision: C, observedAt: '2026-12-18T12:00:00Z'}]})).toContain('read these checks again on');
+  expect(finishResultProblem({...spec, failedChecks}, {integration: parsed({reconciled: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / test', revision: C}]})).toContain('after their failure was reported');
+  // A failure of a check no result reported before is required too, and an empty report never clears it.
+  const targetOnly = {...spec, requiredChecks: [], failedChecks: [{name: 'CI / deploy', at: '2026-12-19T12:00:00Z'}]};
+  expect(finishResultProblem(targetOnly, {integration: parsed({reconciled: true, sameTreeAsSource: true}), outputs: outputs(C), externalChecks: []})).toContain('read every required check again');
+  expect(finishResultProblem(targetOnly, {integration: parsed({reconciled: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / test', revision: C, observedAt: '2026-12-19T12:05:00Z'}]})).toContain('missing: "CI / deploy"');
+  expect(finishResultProblem(targetOnly, {integration: parsed({reconciled: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / deploy', revision: C, observedAt: '2026-12-19T12:05:00Z'}]})).toBeNull();
+  // A pushed stop names its commit; a partial stop says whether it pushed; a checks_failed stop names the checks.
+  const {FinishProblem} = await import('../src/index.js');
+  expect(FinishProblem.safeParse({kind: 'partial', detail: 'Pushed.', pushed: true, targetRevision: C}).success).toBe(false);
+  expect(FinishProblem.safeParse({kind: 'partial', detail: 'Something happened.'}).success).toBe(false);
+  expect(FinishProblem.safeParse({kind: 'partial', detail: 'Merged locally.', pushed: false}).success).toBe(true);
+  expect(FinishProblem.safeParse({kind: 'checks_failed', detail: 'Failed.', integratedRevision: C, pushed: true}).success).toBe(false);
+  expect(FinishProblem.safeParse({kind: 'checks_failed', detail: 'Failed.', failedChecks: ['CI / test']}).success).toBe(false);
+  expect(FinishProblem.safeParse({kind: 'checks_failed', detail: 'Failed.', failedChecks: ['CI / test'], integratedRevision: C, pushed: true}).success).toBe(false);
+  expect(FinishProblem.safeParse({kind: 'checks_failed', detail: 'Failed.', failedChecks: ['CI / test'], integratedRevision: C, pushed: true, observedAt: '2026-12-19T12:00:00Z'}).success).toBe(true);
   // A pushed partial commit names its source when one commit was reviewed under several branches, and cannot replace an earlier one.
   const problem = (over: object) => ({kind: 'partial' as const, detail: 'Pushed.', integratedRevision: B, pushed: true, ...over});
   expect(partialSource(spec, problem({}))).toEqual({branch: 'work/fair', revision: A});

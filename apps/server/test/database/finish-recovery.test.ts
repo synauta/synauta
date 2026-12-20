@@ -203,13 +203,13 @@ it('a reported check failure on the integrated commit is listed first and needs 
   await store.work.decide(id, 'accept', '');
   // Pushed, but the required check failed on next: reported as a stop, with no structured reading.
   await turn(await claim(s.a.executionTarget), {type: 'blocked', reason: 'CI / test fails on next.', needed: 'A decision.',
-    finishProblem: {kind: 'checks_failed', detail: 'CI / test fails on the merge commit.', integratedRevision: C, pushed: true}});
+    finishProblem: {kind: 'checks_failed', detail: 'CI / test fails on the merge commit.', integratedRevision: C, pushed: true, failedChecks: ['CI / test'], observedAt: at(15)}});
   let view = await item(id);
-  expect(view.finishStatus).toMatchObject({state: 'blocked', issues: [{kind: 'check', text: expect.stringContaining('Checks failed')}]});
+  expect(view.finishStatus).toMatchObject({state: 'blocked', issues: [{kind: 'check', text: expect.stringContaining('CI / test: reported failing')}, {kind: 'check', text: expect.stringContaining('Checks failed: CI / test fails on the merge commit.; failing: CI / test')}]});
   await expect(store.work.decide(id, 'accept', 'Ship it.')).rejects.toMatchObject({code: 'work_finish_required'});
   await store.work.decide(id, 'answer', 'Retry.');
   const retry = await claim(s.a.executionTarget);
-  expect(retry.task?.work?.finish).toMatchObject({freshChecks: true, integrated: [{sourceRevision: A, integratedRevision: C}]});
+  expect(retry.task?.work?.finish).toMatchObject({failedChecks: [{name: 'CI / test', at: at(15)}], integrated: [{sourceRevision: A, integratedRevision: C}]});
   // Reconciling with the same tree no longer borrows the source's pass.
   await expect(submit(retry, merged({reconciled: true, sameTreeAsSource: true}, []))).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('read every required check again')}});
   // A fresh failing reading blocks as a check; a fresh pass completes.
@@ -301,4 +301,92 @@ it('numbers attempts from the first even when only the last 10 are described', a
   expect(done).toMatchObject({state: 'succeeded', attempt: 12});
   expect(done?.attempts).toHaveLength(10);
   expect(done?.attempts.map(a => a.attempt)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+});
+
+// Review round 2 regressions.
+const failedStop = (names: string[], minute: number, revision = C) => ({type: 'blocked', reason: 'Checks fail on next.', needed: 'A decision.',
+  finishProblem: {kind: 'checks_failed', detail: 'Checks fail on the merge commit.', integratedRevision: revision, pushed: true, failedChecks: names, observedAt: at(minute)}});
+
+it('keeps a target-only check failure required until a reading newer than the failure passes', async () => {
+  const s = await setup();
+  const created = await store.work.create(s.room.id, s.spec());
+  // No check was reported while making and reviewing: nothing is required on the pin.
+  await turn(await claim(s.a.executionTarget), {...ready, externalChecks: []});
+  await turn(await claim(s.b.executionTarget), {...approve, externalChecks: []});
+  const id = created.id;
+  await store.work.decide(id, 'accept', '');
+  await turn(await claim(s.a.executionTarget), failedStop(['CI / deploy'], 15));
+  await store.work.decide(id, 'answer', '');
+  const retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish).toMatchObject({requiredChecks: [], failedChecks: [{name: 'CI / deploy', at: at(15)}]});
+  const deploy = (status: string, minute: number) => [check('CI / deploy', status, minute, C)];
+  // No readings, a reading of another check, or a pass read before the failure: refused.
+  await expect(submit(retry, merged({reconciled: true, sameTreeAsSource: true}, []))).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('read every required check again')}});
+  await expect(submit(retry, merged({reconciled: true}, passingOn(C, 20)))).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('missing: "CI / deploy"')}});
+  await expect(submit(retry, merged({reconciled: true}, deploy('passing', 5)))).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('after their failure was reported')}});
+  await turn(retry, merged({reconciled: true}, deploy('passing', 20)));
+  expect(await item(id)).toMatchObject({state: 'accepted', outcome: 'completed'});
+});
+
+it('refuses a cached pass of a required check read before the reported failure', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  await turn(await claim(s.a.executionTarget), failedStop(['CI / test'], 15));
+  await store.work.decide(id, 'answer', '');
+  const retry = await claim(s.a.executionTarget);
+  await expect(submit(retry, merged({reconciled: true}, passingOn(C, 5)))).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('"CI / test" (failure reported')}});
+  // The stop's own time cannot be in the future.
+  await turn(retry, merged({reconciled: true}, passingOn(C, 16)));
+  expect(await item(id)).toMatchObject({state: 'accepted'});
+});
+
+it('keeps an unresolved check failure listed first when a later attempt stops for another reason', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  await turn(await claim(s.a.executionTarget), failedStop(['CI / test'], 15));
+  await store.work.decide(id, 'answer', '');
+  await turn(await claim(s.a.executionTarget), {type: 'blocked', reason: 'next lost the merge.', needed: 'The owner checks next.', finishProblem: {kind: 'stale_target', detail: `next no longer holds ${C}.`, targetRevision: B}});
+  const view = await item(id);
+  expect(view.finishStatus?.issues.map(i => i.kind)).toEqual(['check', 'stale_target']);
+  expect(view.finishStatus?.issues[0]?.text).toContain('CI / test: reported failing on the integrated commit, not resolved');
+  expect(view.pending?.detail).toMatch(/^Checks reported failing and not resolved: CI \/ test\n\nTarget changed/);
+  expect(view.decision?.recommendation).toMatch(/^1 required check blocks completion/);
+  // Marking the check not required is the explicit waiver: it is no longer listed.
+  await store.work.setChecksNotRequired(id, ['CI / test']);
+  expect((await item(id)).finishStatus?.issues.map(i => i.kind)).toEqual(['stale_target']);
+});
+
+it('refuses a pushed stop without its commit', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  const attempt = await claim(s.a.executionTarget);
+  await expect(submit(attempt, {type: 'blocked', reason: 'r', needed: 'n', finishProblem: {kind: 'partial', detail: `Pushed to next at ${C}.`, targetRevision: C, pushed: true}})).rejects.toBeTruthy();
+  await expect(submit(attempt, {type: 'blocked', reason: 'r', needed: 'n', finishProblem: {kind: 'partial', detail: 'Pushed, I think.'}})).rejects.toBeTruthy();
+  await expect(submit(attempt, {type: 'blocked', reason: 'r', needed: 'n', finishProblem: {kind: 'checks_failed', detail: 'Failed.', integratedRevision: C, pushed: true}})).rejects.toBeTruthy();
+  expect((await pool.query("SELECT result FROM work_turns WHERE work_item_id=$1 AND stage='finish'", [id])).rows[0]!.result).toBeNull();
+});
+
+it('keeps a reported merge binding when a check policy change rejects it as the turn ends', async () => {
+  const s = await setup();
+  const created = await store.work.create(s.room.id, s.spec());
+  const both = (minute: number, revision = A) => [check('CI / test', 'passing', minute, revision), check('CI / build', 'passing', minute, revision)];
+  await turn(await claim(s.a.executionTarget), {...ready, externalChecks: both(1)});
+  await turn(await claim(s.b.executionTarget), {...approve, externalChecks: both(2)});
+  const id = created.id;
+  await store.work.setChecksNotRequired(id, ['CI / test']);
+  await store.work.decide(id, 'accept', '');
+  const finish = await claim(s.a.executionTarget);
+  await submit(finish, merged({}, [check('CI / build', 'passing', 10, C)]));
+  // CI / test is required again before the turn ends: the result is rejected, but C was merged and stays binding.
+  await store.work.setChecksNotRequired(id, []);
+  await complete(finish);
+  let view = await item(id);
+  expect(view).toMatchObject({pending: {kind: 'blocked'}, integration: null, finishStatus: {state: 'failed', attempts: [{outcome: 'rejected', integratedRevision: C}]}});
+  await store.work.decide(id, 'answer', '');
+  const retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish?.integrated).toEqual([{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]);
+  await expect(submit(retry, {...merged({integratedRevision: D}, both(20, D)), outputs: on(D)})).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('do not merge it again')}});
+  await turn(retry, merged({reconciled: true}, both(20, C)));
+  view = await item(id);
+  expect(view).toMatchObject({state: 'accepted', integration: {integratedRevision: C}});
 });

@@ -31,7 +31,9 @@ type Issue = z.infer<typeof FinishIssue>;
 function problemLine(p: FinishProblemInput) {
   const what = {conflict: 'Merge conflict', stale_target: 'Target changed', stale_source: 'Source branch changed', partial: 'Partial integration', checks_failed: 'Checks failed', other: 'Finish stopped'}[p.kind];
   return [`${what}: ${p.detail}`, p.conflicts?.length ? `conflicting paths: ${p.conflicts.slice(0, 5).join(', ')}${p.conflicts.length > 5 ? ` and ${p.conflicts.length - 5} more` : ''}` : '',
-    p.targetRevision ? `target at ${p.targetRevision}` : '', p.integratedRevision ? `partly integrated as ${p.integratedRevision}` : ''].filter(Boolean).join('; ');
+    p.failedChecks?.length ? `failing: ${p.failedChecks.slice(0, 5).join(', ')}${p.failedChecks.length > 5 ? ` and ${p.failedChecks.length - 5} more` : ''}` : '',
+    p.targetRevision ? `target at ${p.targetRevision}` : '',
+    p.integratedRevision ? `${p.kind === 'partial' ? 'partly integrated' : 'integrated'} as ${p.integratedRevision}${p.pushed ? ', pushed' : ', not pushed'}` : ''].filter(Boolean).join('; ');
 }
 const clip = (text: string, n: number) => text.length > n ? `${text.slice(0, n - 1)}…` : text;
 /** JSON with object keys sorted, for comparing a stored result with a replayed one. */
@@ -163,14 +165,15 @@ export class WorkStore {
     // Q2: an accepted item shows what its last finish integrated; an open one only an integration that still holds now.
     const finish = row.finish_target ? await this.finishOutcome(db as PoolClient, row) : null;
     const integration = finish ? (row.state === 'accepted' ? finish.recorded : finish.problem ? null : finish.integration) : null;
-    const finishStatus = row.finish_target ? await this.finishStatus(db as PoolClient, row, checks.blockingChecks, integration) : null;
+    const status = row.finish_target ? await this.finishStatus(db as PoolClient, row, checks.blockingChecks, integration) : null;
+    const {unresolved = 0, ...finishStatus} = status ?? {};
     const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
-      integration, finishStatus, limits: row.limits, state: row.state, stage: row.stage ?? null,
+      integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
       round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)),
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
@@ -216,7 +219,7 @@ export class WorkStore {
         ...result.finishProblem?.integratedRevision ? {integratedRevision: result.finishProblem.integratedRevision} : {}});
       else if (result.type === 'question') attempts.push({attempt, outcome: 'question', detail: clip(result.question, 300)});
       else if (result.type === 'ready_for_review' && recorded.has(String(t.id))) attempts.push({attempt, outcome: blocked.has(String(t.id)) ? 'checks_blocking' : 'integrated', detail: clip(`Integrated ${result.integration?.sourceBranch ?? ''} as ${recorded.get(String(t.id))}${result.integration?.reconciled ? ', found already on the target' : ''}.`, 300), integratedRevision: recorded.get(String(t.id))!});
-      else attempts.push({attempt, outcome: 'rejected', detail: clip(result.type === 'ready_for_review' && result.integration ? `Reported ${result.integration.integratedRevision}, which did not meet the item's rules; it was not recorded.` : 'The result did not report an integration that could be recorded.', 300),
+      else attempts.push({attempt, outcome: 'rejected', detail: clip(result.type === 'ready_for_review' && result.integration ? `Reported ${result.integration.integratedRevision}, which did not meet the item's rules: it does not complete the item, and later attempts reconcile with it instead of merging again.` : 'The result did not report an integration that could be recorded.', 300),
         ...result.type === 'ready_for_review' && result.integration ? {integratedRevision: result.integration.integratedRevision} : {}});
     }
     return {recent: attempts, total: turns.length};
@@ -235,6 +238,9 @@ export class WorkStore {
     // Required checks that block come first, before any other issue.
     const checkIssues = row.state === 'accepted' ? [] : blocking.map(v => ({kind: 'check' as const, text: clip(`${v.name}: ${v.blockingReason ?? v.status}${v.summary ? ` (${v.summary})` : ''}`, 300)}));
     issues.push(...checkIssues);
+    // Check failures reported on an integrated commit stay listed, after the structured readings and before any other issue, until resolved.
+    const unresolved = row.state === 'accepted' ? [] : (await this.unresolvedFailures(c, row)).filter(f => !blocking.some(v => checkNameKey(v.name) === checkNameKey(f.name)));
+    issues.push(...unresolved.map(f => ({kind: 'check' as const, text: clip(`${f.name}: reported failing on the integrated commit, not resolved; read it again`, 300)})));
     let state: z.infer<typeof FinishStatusView>['state'], next: string;
     if (row.state === 'accepted') { state = 'succeeded'; next = integration ? `Done: ${integration.target.branch} holds the result at ${integration.integratedRevision}.` : 'Done.'; }
     else if (open) {
@@ -265,7 +271,7 @@ export class WorkStore {
       }
       default: state = 'blocked'; if (pending) issues.push({kind: 'other', text: clip(pending.detail, 300)}); next = pending ? 'Decide on the item\'s card.' : 'Waiting.';
     }
-    return {state, attempt: count, issues: issues.slice(0, 12), next, attempts};
+    return {state, attempt: count, issues: issues.slice(0, 12), next, attempts, unresolved: checkIssues.length + unresolved.length};
   }
   /**
    * What the work produced (P2): the outputs of the latest finish, ready_for_review and verdict results,
@@ -818,7 +824,9 @@ export class WorkStore {
       // A conflict or a changed target stops the finish for the owner; nothing is resolved automatically (finish-recovery).
       // Required checks that block are listed before the problem.
       const {blocking} = await this.checkGate(c, item);
-      const detail = [blocking.length ? `Required checks block completion:\n${blockingLines(blocking)}` : '', problemLine(result.finishProblem), `${result.reason}\nNeeded: ${result.needed}`].filter(Boolean).join('\n\n');
+      // Check failures reported earlier and not resolved stay listed first, whatever stopped this attempt.
+      const earlier = (await this.unresolvedFailures(c, item)).filter(f => !blocking.some(v => checkNameKey(v.name) === checkNameKey(f.name)));
+      const detail = [blocking.length ? `Required checks block completion:\n${blockingLines(blocking)}` : '', earlier.length ? `Checks reported failing and not resolved: ${earlier.map(f => f.name).join(', ')}` : '', problemLine(result.finishProblem), `${result.reason}\nNeeded: ${result.needed}`].filter(Boolean).join('\n\n');
       const source = result.finishProblem.integratedRevision && result.finishProblem.pushed ? partialSource(await this.finishSpec(c, item), result.finishProblem) : null;
       await this.event(c, item, 'finish_problem', {turnId: turn.id, ...result.finishProblem, ...source ? {sourceBranch: source.branch, sourceRevision: source.revision} : {}});
       await this.wait(c, item, {kind: 'finish_conflict', detail: detail.slice(0, 4000)}, {...again, carry: clip(`The previous finish attempt stopped: ${problemLine(result.finishProblem)}`, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
@@ -831,6 +839,8 @@ export class WorkStore {
       if (result.type === 'ready_for_review' && item.finish_target) {
         const problem = finishResultProblem(await this.finishSpec(c, item), result);
         if (problem) {
+          // What it reported still binds later attempts: the reported commit is reconciled, never merged again.
+          if (result.integration) await this.event(c, item, 'integration_reported', {turnId: turn.id, sourceBranch: result.integration.sourceBranch, sourceRevision: result.integration.sourceRevision, integratedRevision: result.integration.integratedRevision});
           await this.wait(c, item, {kind: 'blocked', detail: `The finish result no longer meets the item's rules: ${problem}.\nAnswer to run the finish again, or stop.`.slice(0, 4000)},
             {...again, carry: `The previous finish result was not accepted: ${problem}`.slice(0, 3000)}, await this.system(c, item, {reason: 'cannot_start', code: 'finish_result_invalid', role: 'maker'}));
           return;
@@ -841,7 +851,7 @@ export class WorkStore {
       const gate = result.type === 'ready_for_review' ? await this.checkGate(c, item) : null;
       if (gate?.blocking.length) {
         const lines = blockingLines(gate.blocking);
-        if (item.finish_target) await this.event(c, item, 'finish_checks_blocking', {turnId: turn.id, checks: gate.blocking.map(v => v.name).slice(0, 80)});
+        if (item.finish_target) await this.event(c, item, 'finish_checks_blocking', {turnId: turn.id, checks: gate.blocking.map(v => ({name: v.name, observedAt: v.observedAt})).slice(0, 80)});
         await this.wait(c, item, {kind: 'checks_blocking', detail: `Required checks block completion:\n${lines}\nSend it back to carry out the finish again, waive the checks and accept, or stop.`.slice(0, 4000)},
           {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round, carry: `Required checks blocked completion after the finish:\n${lines}`.slice(0, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
         return;
@@ -1088,16 +1098,38 @@ export class WorkStore {
     const notRequired = new Set((await this.notRequired(c, item)).all.map(checkNameKey));
     return {target: FinishTarget.parse(item.finish_target), sources: ((item.finish_sources as FinishSpec['sources'] | null) ?? []).map(x => ({...x, passing: x.passing ?? []})),
       requiredChecks: ((item.finish_required_checks as string[] | null) ?? []).filter(n => !notRequired.has(checkNameKey(n))),
-      integrated: await this.earlierIntegrations(c, item), freshChecks: await this.checksFailedSincePin(c, item, exceptTurn)};
+      integrated: await this.earlierIntegrations(c, item), failedChecks: await this.unresolvedFailures(c, item, exceptTurn)};
   }
   /**
-   * Whether an attempt of the current pin, other than `exceptTurn`, reported required checks failing on an integrated
-   * commit (finish-recovery): structured readings that blocked, or a stop of kind checks_failed. Then checks read on the
-   * source no longer carry over, until the work is sent back and pinned again.
+   * Checks reported failing on an integrated commit by attempts of the current pin (other than `exceptTurn`) and not
+   * resolved since (finish-recovery): as readings that blocked, or by name in a checks_failed stop, whether or not they
+   * were required before. A failure is resolved by a passing reading of the check on an integrated commit, observed
+   * after the failure was reported, in an attempt whose integration was recorded; marking the check not required waives
+   * it. The latest report of each check counts.
    */
-  private async checksFailedSincePin(c: PoolClient, item: Row, exceptTurn?: string) {
-    return Boolean((await c.query(`SELECT 1 FROM work_events WHERE work_item_id=$1 AND (type='finish_checks_blocking' OR (type='finish_problem' AND detail->>'kind'='checks_failed'))
-      AND detail->>'turnId' IS DISTINCT FROM $2 AND created_at > coalesce((SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND type='finish_pinned'), '-infinity') LIMIT 1`, [item.id, exceptTurn ?? null])).rowCount);
+  private async unresolvedFailures(c: PoolClient, item: Row, exceptTurn?: string): Promise<{name: string; at: string}[]> {
+    const rows = (await c.query<Row>(`SELECT type,detail,created_at FROM work_events WHERE work_item_id=$1 AND type IN ('finish_checks_blocking','finish_problem','integrated')
+      AND created_at > coalesce((SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND type='finish_pinned'), '-infinity') ORDER BY created_at, id`, [item.id])).rows;
+    const failed = new Map<string, {name: string; at: string}>();
+    for (const r of rows) {
+      const d = r.detail as {turnId?: string; kind?: string; checks?: {name: string; observedAt: string}[]; failedChecks?: string[]; observedAt?: string};
+      if (r.type === 'integrated' || d.turnId === exceptTurn || (r.type === 'finish_problem' && d.kind !== 'checks_failed')) continue;
+      // Dated by when the agent read the failure, on the same clock as the readings that resolve it.
+      const reported = r.type === 'finish_checks_blocking' ? d.checks ?? [] : (d.failedChecks ?? []).map(name => ({name, observedAt: d.observedAt ?? new Date(r.created_at as Date).toISOString()}));
+      for (const {name, observedAt} of reported) failed.set(checkNameKey(name), {name, at: new Date(observedAt).toISOString()});
+    }
+    if (!failed.size) return [];
+    for (const r of rows.filter(x => x.type === 'integrated')) {
+      const d = r.detail as {turnId: string; integratedRevision: string};
+      const turn = (await c.query<Row>('SELECT result FROM work_turns WHERE id=$1', [d.turnId])).rows[0];
+      const result = turn ? TurnResult.safeParse(turn.result).data : undefined;
+      for (const k of result?.type === 'ready_for_review' ? result.externalChecks ?? [] : []) {
+        const f = failed.get(checkNameKey(k.name));
+        if (f && k.status === 'passing' && (!k.revision || k.revision.toLowerCase() === d.integratedRevision) && Date.parse(k.observedAt) > Date.parse(f.at)) failed.delete(checkNameKey(k.name));
+      }
+    }
+    const notRequired = new Set((await this.notRequired(c, item)).all.map(checkNameKey));
+    return [...failed.values()].filter(f => !notRequired.has(checkNameKey(f.name))).slice(0, 80);
   }
   /**
    * The integrations earlier finish attempts recorded for the pinned work, latest per source (finish-recovery). A retry
@@ -1105,7 +1137,7 @@ export class WorkStore {
    */
   private async earlierIntegrations(c: PoolClient, item: Row) {
     // Only integrations of the current pin count: work sent back, reviewed and accepted again is pinned anew.
-    const rows = (await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND (type='integrated' OR (type='finish_problem' AND (detail->>'pushed')::boolean AND detail ? 'sourceRevision' AND detail ? 'integratedRevision'))
+    const rows = (await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND (type IN ('integrated','integration_reported') OR (type='finish_problem' AND (detail->>'pushed')::boolean AND detail ? 'sourceRevision' AND detail ? 'integratedRevision'))
       AND created_at > coalesce((SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND type='finish_pinned'), '-infinity') ORDER BY created_at DESC, id DESC`, [item.id])).rows;
     const pinned = (item.finish_sources as {branch: string; revision: string}[] | null) ?? [];
     const seen = new Map<string, {sourceBranch: string; sourceRevision: string; integratedRevision: string}>();
@@ -1120,8 +1152,8 @@ export class WorkStore {
   /** The finish context for a connector: the spec, and with `finish-recovery` earlier integrations and attempts. */
   private async finishContext(c: PoolClient, item: Row, features: string[]) {
     const {integrated, ...spec} = await this.finishSpec(c, item);
-    const {freshChecks, ...plain} = spec;
-    return features.includes('finish-recovery') ? {...plain, integrated: integrated ?? [], freshChecks: Boolean(freshChecks), attempts: (await this.finishAttempts(c, item.id)).recent} : plain;
+    const {failedChecks, ...plain} = spec;
+    return features.includes('finish-recovery') ? {...plain, integrated: integrated ?? [], failedChecks: failedChecks ?? [], attempts: (await this.finishAttempts(c, item.id)).recent} : plain;
   }
   /** Why a participant cannot carry out a finish with a target, or null (Q2): it must be an agent of the room whose connector reports integrations. */
   private async finishIneligible(c: PoolClient, roomId: string, participantId: string) {
