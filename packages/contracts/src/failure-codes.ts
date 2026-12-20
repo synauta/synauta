@@ -21,9 +21,19 @@ export const CONNECTOR_END_CODES = ['lease_expired', 'connection_lost', 'runner_
 /** The most failure reports the server keeps per run; later ones still consume the event sequence. */
 export const FAILURE_REPORTS_PER_RUN = 20;
 
-/** Parameters a code may carry, each from a fixed pattern. */
-export const SIGNAL_PATTERN = /^SIG[A-Z0-9]{1,10}$/;
-export const ERRNO_PATTERN = /^E[A-Z0-9]{2,15}$/;
+/**
+ * Parameters a code may carry. Names come from closed lists of real POSIX signal and error names, so
+ * a word that merely looks like one (an uppercase word from the turn) is never accepted.
+ */
+export const FAILURE_SIGNALS = [
+  'SIGABRT', 'SIGALRM', 'SIGBREAK', 'SIGBUS', 'SIGFPE', 'SIGHUP', 'SIGILL', 'SIGINT', 'SIGKILL', 'SIGPIPE',
+  'SIGPROF', 'SIGQUIT', 'SIGSEGV', 'SIGSYS', 'SIGTERM', 'SIGTRAP', 'SIGUSR1', 'SIGUSR2', 'SIGVTALRM', 'SIGXCPU', 'SIGXFSZ',
+] as const;
+/** Error names an agent command can fail to start with. */
+export const START_ERRNOS = ['ENOENT', 'EACCES', 'EPERM', 'ENOEXEC', 'ENOTDIR', 'EISDIR', 'ELOOP', 'ENAMETOOLONG', 'E2BIG', 'ETXTBSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM', 'EINVAL', 'EBUSY'] as const;
+/** Error names for a computer out of memory, disk space, quota or file handles. */
+export const EXHAUSTED_ERRNOS = ['ENOMEM', 'ENOSPC', 'EDQUOT', 'EMFILE', 'ENFILE'] as const;
+export const FAILURE_ERRNOS = [...new Set([...START_ERRNOS, ...EXHAUSTED_ERRNOS])] as readonly string[];
 export const EXIT_CODE_MIN = -2147483648;
 export const EXIT_CODE_MAX = 4294967295;
 /** Which parameters each code may carry; any other combination is rejected. */
@@ -73,13 +83,15 @@ const REASONS: Record<FailureCodeValue, string> = {
 
 const isCode = (code: string): code is FailureCodeValue => (FAILURE_CODES as readonly string[]).includes(code);
 
-/** Whether a report's parameters are allowed for its code and match their patterns. */
+/** Whether a report's parameters are allowed for its code and come from its closed lists. */
 export function validFailureFacts(facts: FailureFacts): boolean {
   if (!isCode(facts.code)) return false;
   const allowed = FAILURE_PARAMETERS[facts.code];
   if (facts.exitCode !== undefined && (!allowed.includes('exitCode') || !Number.isInteger(facts.exitCode) || facts.exitCode < EXIT_CODE_MIN || facts.exitCode > EXIT_CODE_MAX)) return false;
-  if (facts.signal !== undefined && (!allowed.includes('signal') || !SIGNAL_PATTERN.test(facts.signal))) return false;
-  if (facts.errno !== undefined && (!allowed.includes('errno') || !ERRNO_PATTERN.test(facts.errno))) return false;
+  if (facts.signal !== undefined && (!allowed.includes('signal') || !(FAILURE_SIGNALS as readonly string[]).includes(facts.signal))) return false;
+  // A process ends either with an exit code or by a signal, never both.
+  if (facts.signal !== undefined && facts.exitCode !== undefined) return false;
+  if (facts.errno !== undefined && (!allowed.includes('errno') || !((facts.code === 'agent_start_failed' ? START_ERRNOS : EXHAUSTED_ERRNOS) as readonly string[]).includes(facts.errno))) return false;
   return true;
 }
 

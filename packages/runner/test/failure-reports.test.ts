@@ -23,6 +23,16 @@ it('classifies failures into documented codes with parameters only, never text',
   expect(classifyFailure(Object.assign(new Error('write failed'),{code:'ENOSPC'}))).toEqual({code:'resource_exhausted',errno:'ENOSPC'});
   expect(classifyFailure(new Error('Repository binding has no local mapping'))).toEqual({code:'repository_unavailable'});
   expect(classifyFailure(new Error(secretText))).toEqual({code:'adapter_failed'});
+  // A word that looks like an error or signal name but is not on the closed lists is dropped (review round 2).
+  expect(classifyFailure(Object.assign(new Error('spawn failed'),{code:'EMBARGOFRIDAY',syscall:'spawn'}))).toEqual({code:'agent_start_failed'});
+  expect(classifyFailure(Object.assign(new Error('write failed'),{code:'ENOSPC',cause:Object.assign(new Error('x'),{code:'EMBARGOFRIDAY'})}))).toEqual({code:'resource_exhausted',errno:'ENOSPC'});
+  expect(agentExited(null,'SIGNOFF')).toEqual({code:'agent_exited'});
+  expect(agentExited(3,'SIGNOFF')).toEqual({code:'agent_exited',exitCode:3});
+  expect(agentExited(3,'SIGKILL')).toEqual({code:'agent_exited',signal:'SIGKILL'});
+  // An executor's own report that does not validate becomes the fixed code `other`.
+  expect(classifyFailure(new ReportedFailure({code:secretText} as never))).toEqual({code:'other'});
+  expect(classifyFailure(new ReportedFailure({code:'agent_start_failed',errno:'EMBARGOFRIDAY'} as never))).toEqual({code:'other'});
+  expect(new ReportedFailure({code:secretText} as never).message).toBe('Connector failure');
   // An errno-like code that is not an errno is ignored, not passed on.
   expect(classifyFailure(Object.assign(new Error('x'),{code:secretText,syscall:'spawn'}))).toEqual({code:'agent_start_failed'});
   // Abort reasons the server already knows produce no report; a stop or lost connection does.
@@ -78,6 +88,24 @@ it('logs and sends no error text from nested causes when the outer error looks s
   expect(completion.failure).toEqual({code:'adapter_failed'});
   expect(logged.join('\n')).not.toMatch(leaked);
   expect(bodies.join('\n')).not.toMatch(leaked);
+});
+
+it('replaces an invalid executor report with `other` before logging or sending it, and still completes the turn', async () => {
+  for(const invalid of [{code:secretText},{code:'agent_start_failed',errno:'EMBARGOFRIDAY'},{code:'agent_exited',signal:'SIGNOFF'},{code:'agent_exited',exitCode:1,signal:'SIGKILL'}]) {
+    const {calls,completion,events,logged,bodies}=await failingRun(['failure-reports'],new Error('ACP turn failed',{cause:new ReportedFailure(invalid as never,{cause:new Error(secretText)})}));
+    expect(calls,JSON.stringify(invalid)).toEqual(['event','complete']);
+    expect(events).toEqual([{type:'failure_report',report:{code:'other'}}]);
+    expect(completion).toMatchObject({status:'failed',failure:{code:'other'}});
+    const out=bodies.join('\n')+logged.join('\n');
+    expect(out).not.toMatch(leaked);
+    expect(out).not.toMatch(/EMBARGOFRIDAY|SIGNOFF/);
+  }
+});
+
+it('drops an error code from the turn that only looks like a system name', async () => {
+  const {completion,logged,bodies}=await failingRun(['failure-reports'],new Error('ACP process failed to start',{cause:Object.assign(new Error(secretText),{code:'EMBARGOFRIDAY',syscall:'spawn'})}));
+  expect(completion.failure).toEqual({code:'agent_start_failed'});
+  expect(bodies.join('\n')+logged.join('\n')).not.toMatch(/EMBARGOFRIDAY|Falcon/);
 });
 
 it('sends no report to a server without failure-reports, and no error text either', async () => {

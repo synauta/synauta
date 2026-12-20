@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // v0.4.2: connector failure reports carry a documented code and validated parameters, never text.
 import { expect, it } from 'vitest';
-import { FAILURE_CODES, FailureReport, RunEvent, CompletePost, escapeMarkdown, failureLabel, failureReason, parseFailureReport, validFailureFacts } from '../src/index.js';
+import { EXHAUSTED_ERRNOS, FAILURE_SIGNALS, START_ERRNOS, FAILURE_CODES, FailureReport, RunEvent, CompletePost, escapeMarkdown, failureLabel, failureReason, parseFailureReport, validFailureFacts } from '../src/index.js';
 
 const turnText = 'Summarize the secret plan for project Falcon';
 
@@ -24,6 +24,23 @@ it('rejects text, unknown codes and parameters that do not fit the code', () => 
   ]) expect(FailureReport.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
   expect(parseFailureReport({code: 'other', reason: turnText})).toBeNull();
   expect(CompletePost.safeParse({runId: '00000000-0000-4000-8000-000000000000', fencingToken: 1, status: 'failed', failure: {code: 'other', reason: turnText}}).success).toBe(false);
+});
+
+it('accepts only real signal and error names from closed lists, and never exit code and signal together', () => {
+  // Short uppercase words from a turn that look like system names (review round 2).
+  for (const bad of [
+    {code: 'agent_start_failed', errno: 'EMBARGOFRIDAY'}, {code: 'resource_exhausted', errno: 'EMBARGOFRIDAY'},
+    {code: 'agent_exited', signal: 'SIGNOFF'}, {code: 'agent_exited', signal: 'SIGMA'},
+    {code: 'resource_exhausted', errno: 'ENOENT'}, {code: 'agent_start_failed', errno: 'ENOSPC'},
+    {code: 'agent_exited', exitCode: 1, signal: 'SIGKILL'},
+  ]) {
+    expect(FailureReport.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    expect(validFailureFacts(bad), JSON.stringify(bad)).toBe(false);
+    expect(failureReason(bad)).not.toMatch(/EMBARGOFRIDAY|SIGNOFF|SIGMA/);
+  }
+  for (const signal of FAILURE_SIGNALS) expect(FailureReport.safeParse({code: 'agent_exited', signal}).success).toBe(true);
+  for (const errno of START_ERRNOS) expect(FailureReport.safeParse({code: 'agent_start_failed', errno}).success).toBe(true);
+  for (const errno of EXHAUSTED_ERRNOS) expect(FailureReport.safeParse({code: 'resource_exhausted', errno}).success).toBe(true);
 });
 
 it('words every reason itself, from the code and parameters only', () => {

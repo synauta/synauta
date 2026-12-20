@@ -25,7 +25,7 @@ import type { Config } from './config.js';
 import {computerName} from './computer-name.js';
 import {classifyFailure} from './failures.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput, type FailureReportInput, failureReason} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput, type FailureReportInput, failureReason, parseFailureReport} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
@@ -562,7 +562,9 @@ export class RunnerClient {
       // v0.4.2: the log and the server get the same thing: a documented code and the reason Synauta
       // words from it. Error text can carry turn content, paths or credentials, so it is neither
       // logged nor sent.
-      const report = classifyFailure(error, controller.signal.aborted ? String(controller.signal.reason) : undefined);
+      const classified = classifyFailure(error, controller.signal.aborted ? String(controller.signal.reason) : undefined);
+      // Only a report that validates is logged or sent; anything else becomes the fixed code `other`.
+      const report = classified ? parseFailureReport(classified) ?? {code: 'other' as const} : null;
       if (report && !controller.signal.aborted) console.error(`Reply ${work.lease.runId.slice(0, 8)} failed: ${report.code} (${failureReason(report)}).`);
       const reports = work.features?.includes('failure-reports') === true;
       // Sent as an event first, so the server keeps it even if this connector exits before completing.

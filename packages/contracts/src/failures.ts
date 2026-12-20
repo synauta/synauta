@@ -5,7 +5,7 @@
 // travel in a report. The server keeps the latest valid report of a run, so the room can say why a
 // turn failed even after its connector exited or lost its lease. See docs/acp.md, "Failure reports".
 import { z } from '@hono/zod-openapi';
-import { ERRNO_PATTERN, EXIT_CODE_MAX, EXIT_CODE_MIN, FAILURE_CODES, SIGNAL_PATTERN, failureReason, validFailureFacts } from './failure-codes.js';
+import { EXIT_CODE_MAX, EXIT_CODE_MIN, FAILURE_CODES, FAILURE_ERRNOS, FAILURE_SIGNALS, failureReason, validFailureFacts } from './failure-codes.js';
 export * from './failure-codes.js';
 
 export const FailureCode = z.enum(FAILURE_CODES);
@@ -14,8 +14,8 @@ export const FailureCode = z.enum(FAILURE_CODES);
 export const FailureReport = z.strictObject({
   code: FailureCode,
   exitCode: z.number().int().min(EXIT_CODE_MIN).max(EXIT_CODE_MAX).optional(),
-  signal: z.string().regex(SIGNAL_PATTERN).optional(),
-  errno: z.string().regex(ERRNO_PATTERN).optional(),
+  signal: z.enum(FAILURE_SIGNALS).optional(),
+  errno: z.string().refine(value => FAILURE_ERRNOS.includes(value), 'Unknown error name').optional(),
 }).refine(validFailureFacts, 'Parameter not allowed for this code').openapi('FailureReport');
 export type FailureReportInput = z.infer<typeof FailureReport>;
 /** A report as the server shows it: the code, the reason Synauta worded from it, and when it arrived. */

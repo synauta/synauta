@@ -15,7 +15,9 @@ if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new
 const pool = new pg.Pool({connectionString: url, max: 12});
 const caps = {imageInput: false, fileInput: false, fileOutput: false, tools: false, nativeSessions: false, streaming: true, cancellation: true, usage: true, readOnlyEnforced: false};
 // Synthetic turn content: the room message the agent was asked to work on.
-const turnText = 'Summarize the secret plan for project Falcon';
+// It includes uppercase words that look like system names (review round 2).
+const turnText = 'Summarize the secret plan for project Falcon EMBARGOFRIDAY SIGNOFF';
+const leaked = /Falcon|EMBARGOFRIDAY|SIGNOFF/;
 let store: RoomStore;
 let runners: RunnerStore;
 beforeAll(async () => { await applyMigrations(pool); });
@@ -69,7 +71,7 @@ describe('connector failure reports', () => {
     expect(run.failureReport).toMatchObject({code: 'agent_auth_required', reason: 'Agent reports that it needs a sign-in on its computer'});
     const events = (await pool.query("SELECT type,payload FROM run_events WHERE run_id=$1 AND type IN ('failure_report','failed')", [work.lease.runId])).rows;
     expect(events).toEqual(expect.arrayContaining([{type: 'failure_report', payload: {code: 'agent_rate_limited'}}, {type: 'failed', payload: {code: 'adapter_failed', failureCode: 'agent_auth_required'}}]));
-    expect(await everything(work.lease.runId, room.id)).not.toContain('Falcon');
+    expect(await everything(work.lease.runId, room.id)).not.toMatch(leaked);
   });
 
   it('keeps the last report through abrupt connector loss and lease expiry', async () => {
@@ -103,13 +105,18 @@ describe('connector failure reports', () => {
     expect(() => EventPost.parse({runId: work.lease.runId, fencingToken: work.lease.fencingToken, sequence: 9, event: {type: 'failure_report', report: {code: 'other', reason: turnText}}})).toThrow();
     expect(() => CompletePost.parse({runId: work.lease.runId, fencingToken: work.lease.fencingToken, status: 'failed', failure: {code: 'other', reason: turnText}})).toThrow();
     // Skipping the contract, the server refuses it on its own and keeps the earlier report.
-    for (const value of [{code: 'other', reason: turnText}, {code: 'agent_exited', signal: turnText}, {code: 'agent_start_failed', errno: turnText}, {code: turnText}])
-      await expect(raw(value)).rejects.toMatchObject({code: 'invalid_failure_report'});
+    for (const value of [{code: 'other', reason: turnText}, {code: 'agent_exited', signal: turnText}, {code: 'agent_start_failed', errno: turnText}, {code: turnText},
+      {code: 'agent_start_failed', errno: 'EMBARGOFRIDAY'}, {code: 'resource_exhausted', errno: 'EMBARGOFRIDAY'}, {code: 'agent_exited', signal: 'SIGNOFF'}, {code: 'agent_exited', exitCode: 1, signal: 'SIGKILL'}])
+      await expect(raw(value), JSON.stringify(value)).rejects.toMatchObject({code: 'invalid_failure_report'});
+    // Through the contract, the same look-alike names are not reports either.
+    for (const value of [{code: 'agent_start_failed', errno: 'EMBARGOFRIDAY'}, {code: 'agent_exited', signal: 'SIGNOFF'}])
+      expect(() => CompletePost.parse({runId: work.lease.runId, fencingToken: work.lease.fencingToken, status: 'failed', failure: value})).toThrow();
     expect(await stored(work.lease.runId)).toEqual({code: 'agent_exited', exitCode: 1});
     // A completion carrying text in its report is completed without keeping it.
-    await runners.complete(runner.runner.id, {...CompletePost.parse({runId: work.lease.runId, fencingToken: work.lease.fencingToken, status: 'failed', errorCode: 'adapter_failed', errorDetail: turnText}), failure: {code: 'other', reason: turnText}} as never);
+    await runners.complete(runner.runner.id, {...CompletePost.parse({runId: work.lease.runId, fencingToken: work.lease.fencingToken, status: 'failed', errorCode: 'adapter_failed', errorDetail: 'Falcon'}), failure: {code: 'agent_exited', signal: 'SIGNOFF'}} as never);
     expect(await stored(work.lease.runId)).toEqual({code: 'agent_exited', exitCode: 1});
-    expect(await everything(work.lease.runId, room.id)).not.toContain('Falcon');
+    expect(await everything(work.lease.runId, room.id)).not.toMatch(leaked);
+    expect(await lastMessage(room.id)).toContain('Agent process exited with code 1 during the turn');
   });
 
   it('rejects stale reports: wrong fence, after the lease expired, after completion, and from a retried run', async () => {

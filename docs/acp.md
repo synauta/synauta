@@ -98,10 +98,16 @@ Codex and Claude Code have bounded real room evidence. The Hermes preset is cove
 Since 0.4.2 (connector feature `failure-reports`), a connector tells the server why a turn failed, so
 the room can say so even when the connector exits or loses its lease before it completes the turn.
 
-- A report carries no text. It is a documented code and, for a few codes, one value from a fixed
-  pattern: `agent_exited` may carry the process's `exitCode` (an integer) or `signal` (such as
-  `SIGKILL`); `agent_start_failed` and `resource_exhausted` may carry an `errno` (such as `ENOENT`).
-  Any other field, value or combination is rejected. Synauta words the reason shown in the room
+- A report carries no text. It is a documented code and, for a few codes, one value from a closed
+  list: `agent_exited` may carry the process's `exitCode` (an integer) or its `signal` (one of
+  `SIGABRT`, `SIGALRM`, `SIGBREAK`, `SIGBUS`, `SIGFPE`, `SIGHUP`, `SIGILL`, `SIGINT`, `SIGKILL`,
+  `SIGPIPE`, `SIGPROF`, `SIGQUIT`, `SIGSEGV`, `SIGSYS`, `SIGTERM`, `SIGTRAP`, `SIGUSR1`, `SIGUSR2`,
+  `SIGVTALRM`, `SIGXCPU`, `SIGXFSZ`), never both; `agent_start_failed` may carry an `errno` (one of
+  `ENOENT`, `EACCES`, `EPERM`, `ENOEXEC`, `ENOTDIR`, `EISDIR`, `ELOOP`, `ENAMETOOLONG`, `E2BIG`,
+  `ETXTBSY`, `EAGAIN`, `EMFILE`, `ENFILE`, `ENOMEM`, `EINVAL`, `EBUSY`) and `resource_exhausted` one
+  of `ENOMEM`, `ENOSPC`, `EDQUOT`, `EMFILE`, `ENFILE`. Any other field, value or combination is
+  rejected; the connector drops a name that is not on the list and sends the code alone. An
+  executor's own report that does not validate is sent as `other`. Synauta words the reason shown in the room
   from these values, so the agent's output, the room's messages, error messages, file paths and
   credentials cannot travel in a report.
 - The connector's own log records the same code and reason. Error messages and stderr are used on
