@@ -56,6 +56,8 @@ it('records a maker\'s and a reviewer\'s checks per output, shows the latest of 
   let view = await item(created.id);
   expect(view.externalChecks.map(c => [c.name, c.status, c.reportedBy, c.current])).toEqual([['test (linux)', 'failing', 'maker', true], ['test (macos)', 'pending', 'maker', true], ['lint', 'passing', 'maker', true]]);
   // What an agent wrote is cleaned before it is stored and shown.
+  expect(view.outputKeys).toEqual(['url:https://example.com/fair/pull/7']);
+  expect(view.externalChecks.every(c => c.outputKey === view.outputKeys[0])).toBe(true);
   expect(view.externalChecks[0]).toMatchObject({output: PR, summary: 'Two tests failed; token=[redacted] in [local path]', url: 'https://example.com/fair/runs/3', revision: 'aaaaaaa', round: 1});
   const detail = WorkDetail.parse(await store.work.get(created.id));
   expect(detail.turns.find(t => t.stage === 'make')?.result).toMatchObject({externalChecks: [{name: 'lint', system: 'GitHub Actions'}, {name: 'test (macos)'}, {name: 'test (linux)', summary: 'Two tests failed; token=[redacted] in [local path]'}]});
@@ -91,6 +93,7 @@ it('works as before without external checks', async () => {
   await turn(review, approve());
   const view = await item(created.id);
   expect(view).toMatchObject({state: 'ready_for_you', outcome: 'needs_you', externalChecks: [], outputs: [PR], criteria: [{status: 'met'}]});
+  expect(view.outputKeys).toEqual(['url:https://example.com/fair/pull/7']);
   const stored = await pool.query<{result: object}>("SELECT result FROM work_turns WHERE work_item_id=$1 AND stage='make'", [created.id]);
   expect(stored.rows[0]!.result).not.toHaveProperty('externalChecks');
   await store.work.decide(created.id, 'accept', '');

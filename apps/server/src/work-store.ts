@@ -127,7 +127,7 @@ export class WorkStore {
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, outputs: await this.outputs(db as PoolClient, row.id), ...await this.externalChecks(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...await this.outputsAndChecks(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)),
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
@@ -156,14 +156,19 @@ export class WorkStore {
   }
 
   /** The outputs' external checks (Q2): the latest report of each across the item's maker and reviewer results. */
-  private async externalChecks(c: PoolClient, id: unknown) {
+  private async outputsAndChecks(c: PoolClient, id: unknown) {
+    const outputs = await this.outputs(c, id);
+    return {outputs, ...await this.externalChecks(c, id, outputs)};
+  }
+  private async externalChecks(c: PoolClient, id: unknown, outputs: z.infer<typeof OutputReference>[]) {
     const rows = (await c.query<Row>(`SELECT id,stage,participant_id,round,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
       AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at, id`, [id])).rows;
-    const {checks, hidden, hiddenCurrent} = externalCheckViews(rows.flatMap(r => {
+    const {checks, hidden, hiddenCurrent, outputKeys} = externalCheckViews(rows.flatMap(r => {
       const result = TurnResult.safeParse(r.result);
       return result.success ? [{turnId: String(r.id), stage: String(r.stage), participantId: String(r.participant_id), round: Number(r.round), result: result.data}] : [];
-    }));
-    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent};
+    }), outputs);
+    // The page groups checks under outputs by these keys, so it never guesses with less history than the server.
+    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys};
   }
 
   /** Validates a role holder: an enabled agent participant of this room. */

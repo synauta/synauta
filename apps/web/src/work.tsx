@@ -518,14 +518,17 @@ export function resultChecks(result: Extract<TurnResultInput, {type: 'ready_for_
     .sort((a, b) => CHECK_ORDER.indexOf(a.status) - CHECK_ORDER.indexOf(b.status)));
 }
 /** The item's external checks for its outputs, and those of outputs it no longer lists. */
-export function itemChecks(item: Pick<WorkItem, 'outputs'> & Partial<Pick<WorkItem, 'externalChecks'>>): {byOutput: CheckRow[][]; earlier: {outputs: Output[]; checks: CheckRow[][]}} {
+export function itemChecks(item: Pick<WorkItem, 'outputs'> & Partial<Pick<WorkItem, 'externalChecks' | 'outputKeys'>>): {byOutput: CheckRow[][]; earlier: {outputs: Output[]; checks: CheckRow[][]}} {
   // A server before 0.4.2 sends no external checks.
   const all = item.externalChecks ?? [];
-  // The same identities as the server: full commit ids, with an abbreviation counted only when it is unambiguous.
-  const identity = outputResolver([...item.outputs, ...all.map(c => c.output)]);
-  const ids = item.outputs.map(identity), earlier = new Map<string, Output>();
-  for (const c of all) { const id = identity(c.output); if (!ids.includes(id) && !earlier.has(id)) earlier.set(id, c.output); }
-  const of = (id: string) => all.filter(c => identity(c.output) === id);
+  // The server resolves each output and check from the item's whole history; the page uses its decision as given.
+  // Only without keys (a server that sent none) does the page resolve them itself from what it has.
+  const fallback = outputResolver([...item.outputs, ...all.map(c => c.output)]);
+  const keyed = item.outputKeys?.length === item.outputs.length && all.every(c => c.outputKey);
+  const keyOf = (c: (typeof all)[number]) => keyed ? c.outputKey : fallback(c.output);
+  const ids = keyed ? item.outputKeys! : item.outputs.map(fallback), earlier = new Map<string, Output>();
+  for (const c of all) { const id = keyOf(c); if (!ids.includes(id) && !earlier.has(id)) earlier.set(id, c.output); }
+  const of = (id: string) => all.filter(c => keyOf(c) === id);
   return {byOutput: ids.map(of), earlier: {outputs: [...earlier.values()], checks: [...earlier.keys()].map(of)}};
 }
 /** What the item leaves out beyond its limit of check reports, saying how many of them are current. */

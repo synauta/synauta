@@ -465,6 +465,8 @@ export const ExternalCheckView = z.strictObject({
   current: z.boolean(),
   /** Why the check is stale; null when it is current. */
   staleReason: z.string().nullable(),
+  /** The output's identity as the server resolved it from the item's whole history; `WorkItemView.outputKeys` uses the same. */
+  outputKey: z.string().default(''),
 }).openapi('ExternalCheck');
 /**
  * Turns, execution and cost of work (P5). costUsd: the cost agents reported, and for metered agents that
@@ -492,6 +494,8 @@ export const WorkItemView = z.strictObject({
   criteria: z.array(CriterionView).default([]),
   /** What the work produced: the outputs of the latest results, newest first (P2). */
   outputs: z.array(OutputReference).default([]),
+  /** Each output's identity as the server resolved it, in the order of `outputs` (Q2): checks with the same `outputKey` belong to it. */
+  outputKeys: z.array(z.string()).default([]),
   /** The outputs' external checks: the latest report of each, failing and pending first (Q2). */
   externalChecks: z.array(ExternalCheckView).default([]),
   /** How many check reports are left out of `externalChecks`: current ones come first, the newest first. */

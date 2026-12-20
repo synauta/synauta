@@ -142,8 +142,11 @@ agents wrote before it is stored.
 The item's page shows, under each output, the latest report of each of its
 checks, by when it was read: failing and pending first, with its link, commit,
 when it was read and by whom. Each commit is its own output, identified by its
-full id, so two commits never share a check; an abbreviated id counts as a
-longer one only when it can stand for exactly one. A report is marked
+full id, so two commits never share a check. A check that gives the full
+commit it ran on belongs to that commit, even when the output names it by an
+abbreviated id. Otherwise an abbreviated id counts as a longer one only when,
+across the item's whole history, it can stand for exactly one. The page groups
+checks under outputs as the server decided. A report is marked
 **stale** when:
 
 - the maker handed in the output again and did not report the check;

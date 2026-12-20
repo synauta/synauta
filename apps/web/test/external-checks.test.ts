@@ -83,6 +83,19 @@ it('keeps commits apart whose first 7 characters match', () => {
   expect(itemChecks({outputs: [{...two, commit: 'abcdef1'}], externalChecks: [view('failing', two)]}).byOutput[0]).toHaveLength(1);
 });
 
+it('groups by the server\'s keys, even when an earlier candidate commit is no longer listed', () => {
+  const X = {kind: 'commit' as const, repository: 'example/fair', commit: 'abcdef1' + '2'.repeat(33)}, short = {...X, commit: 'abcdef1'};
+  const pass = {output: short, name: 'build', system: null, status: 'passing', url: null, revision: null, observedAt: at, summary: null, reportedBy: 'reviewer',
+    participantId: '00000000-0000-4000-8000-000000000001', round: 1, turnId: '00000000-0000-4000-8000-000000000002', current: true, staleReason: null,
+    outputKey: 'commit:example/fair@abcdef1'} as WorkItem['externalChecks'][number];
+  const grouped = itemChecks({outputs: [X, short], outputKeys: [`commit:example/fair@${X.commit}`, 'commit:example/fair@abcdef1'], externalChecks: [pass]});
+  expect(grouped.byOutput.map(l => l.length)).toEqual([0, 1]);
+  expect(renderToStaticMarkup(createElement(Outputs, {outputs: [X], checks: [grouped.byOutput[0]!]}))).not.toContain('check-status');
+  expect(renderToStaticMarkup(createElement(Outputs, {outputs: [short], checks: [grouped.byOutput[1]!]})).match(/check-status passing/g)).toHaveLength(1);
+  // Without keys from the server, the page's own guess would have put it under X.
+  expect(itemChecks({outputs: [X, short], externalChecks: [{...pass, outputKey: ''}]}).byOutput.map(l => l.length)).toEqual([1, 1]);
+});
+
 it('puts each commit\'s checks under that commit only', () => {
   const a = {kind: 'commit' as const, repository: 'example/fair', commit: 'aaaaaaa1111'}, b = {kind: 'commit' as const, repository: 'example/fair', commit: 'bbbbbbb2222'};
   const view = (status: 'failing' | 'passing', output: typeof a) => ({output, name: 'build', system: null, status, url: null, revision: output.commit, observedAt: at, summary: status === 'failing' ? 'Broken.' : null,

@@ -34,6 +34,13 @@ export const EXTERNAL_CHECK_VIEW_LIMIT = 80;
 function outputSlot(o: Output): string {
   return o.kind === 'commit' && o.branch ? `branch:${o.repository.toLowerCase()}#${o.branch}` : o.kind === 'branch' ? `branch:${o.repository.toLowerCase()}#${o.branch}` : outputIdentity(o);
 }
+/**
+ * The output a check is about, as precisely as the result says: a commit output named by an abbreviated id whose
+ * check gives the longer commit it ran on is that longer commit.
+ */
+function ranOn(output: Output, check: Check): Output {
+  return output.kind === 'commit' && check.revision && check.revision.length > output.commit.length ? {...output, commit: check.revision} : output;
+}
 type Report = {check: Check; output: Output; identity: string; key: string; turn: ReportedTurn; at: number; observed: number};
 /** Whether report `a` is newer than `b`: the later observation, and for the same instant the later result. */
 const newer = (a: Report, b: Report) => a.observed !== b.observed ? a.observed > b.observed : a.at > b.at;
@@ -49,8 +56,10 @@ const newer = (a: Report, b: Report) => a.observed !== b.observed ? a.observed >
  * Current reports come first, failing and pending before passing, the newest observation first; beyond the
  * limit, the rest are counted.
  */
-export function externalCheckViews(turns: ReportedTurn[]): {checks: CheckView[]; hidden: number; hiddenCurrent: number} {
-  const resolve = outputResolver(turns.flatMap(t => t.result.type === 'ready_for_review' || t.result.type === 'verdict' ? t.result.outputs : []));
+export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = []): {checks: CheckView[]; hidden: number; hiddenCurrent: number; outputKeys: string[]} {
+  // Every commit the item's results name, as outputs or as the commits checks ran on, decides which abbreviations are unambiguous.
+  const resolve = outputResolver(turns.flatMap(t => t.result.type === 'ready_for_review' || t.result.type === 'verdict' ? [...t.result.outputs,
+    ...(t.result.externalChecks ?? []).flatMap(c => { const o = (t.result as {outputs: Output[]}).outputs[c.output - 1]; return c.revision && (o?.kind === 'commit' || o?.kind === 'branch') ? [{kind: 'commit' as const, repository: o.repository, commit: c.revision}] : []; })] : []));
   const latest = new Map<string, Report>();
   /** The maker's latest hand-in of each output, with the checks it reported for it. */
   const handedIn = new Map<string, {at: number; round: number; names: Set<string>}>();
@@ -73,9 +82,9 @@ export function externalCheckViews(turns: ReportedTurn[]): {checks: CheckView[];
       }
     });
     for (const check of checks) {
-      const output = r.outputs[check.output - 1];
-      if (!output) continue;
-      const identity = resolve(output), key = `${identity}\u0000${checkNameKey(check.name)}`;
+      const listed = r.outputs[check.output - 1];
+      if (!listed) continue;
+      const output = ranOn(listed, check), identity = resolve(output), key = `${identity}\u0000${checkNameKey(check.name)}`;
       const report: Report = {check, output, identity, key, turn, at, observed: Date.parse(check.observedAt)};
       const known = latest.get(key);
       if (!known || newer(report, known)) latest.set(key, report);
@@ -97,12 +106,12 @@ export function externalCheckViews(turns: ReportedTurn[]): {checks: CheckView[];
       : again && again.at > at && !again.names.has(checkNameKey(check.name)) ? `The maker handed in this output again in round ${again.round}; nobody has reported this check since.` : null;
     return {view: {output, name: check.name, system: check.system ?? null, status: check.status, url: check.url ?? null, revision: ran ?? null,
       observedAt: check.observedAt, summary: check.summary ?? null, reportedBy: turn.stage === 'review' ? 'reviewer' as const : 'maker' as const,
-      participantId: turn.participantId, round: turn.round, turnId: turn.turnId, current: !staleReason, staleReason}, identity, observed, at};
+      participantId: turn.participantId, round: turn.round, turnId: turn.turnId, current: !staleReason, staleReason, outputKey: identity}, identity, observed, at};
   });
   views.sort((a, b) => Number(b.view.current) - Number(a.view.current) || ORDER.indexOf(a.view.status) - ORDER.indexOf(b.view.status)
     || b.observed - a.observed || b.at - a.at || (order.get(a.identity)! - order.get(b.identity)!) || a.view.name.localeCompare(b.view.name));
   const left = views.slice(EXTERNAL_CHECK_VIEW_LIMIT);
-  return {checks: views.slice(0, EXTERNAL_CHECK_VIEW_LIMIT).map(v => v.view), hidden: left.length, hiddenCurrent: left.filter(v => v.view.current).length};
+  return {checks: views.slice(0, EXTERNAL_CHECK_VIEW_LIMIT).map(v => v.view), hidden: left.length, hiddenCurrent: left.filter(v => v.view.current).length, outputKeys: shown.map(resolve)};
 }
 
 function describe(o: Output): string {

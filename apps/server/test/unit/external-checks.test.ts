@@ -15,8 +15,8 @@ const views = (turns: ReportedTurn[]) => externalCheckViews(turns).checks;
 const commitOut = (commit: string, branch?: string) => ({kind: 'commit', repository: 'example/fair', ...branch ? {branch} : {}, commit});
 
 it('has nothing to show for results without external checks', () => {
-  expect(externalCheckViews([])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0});
-  expect(externalCheckViews([turn(1, 'make', 1, ready([pr])), turn(2, 'review', 1, verdict([pr]))])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0});
+  expect(externalCheckViews([])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: []});
+  expect(externalCheckViews([turn(1, 'make', 1, ready([pr])), turn(2, 'review', 1, verdict([pr]))])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: []});
   expect(checkLines([pr], undefined)).toBe('');
 });
 
@@ -95,6 +95,29 @@ it('keeps commits apart whose first 7 characters match, and resolves an abbrevia
   const one = views([turn(1, 'make', 1, ready([commitOut(two)], [check('build', 'failing', {summary: 'Broken.'})])),
     turn(2, 'review', 1, verdict([commitOut('abcdef1')], [check('build', 'passing', {observedAt: '2026-12-19T11:00:00Z'})]))]);
   expect(one.map(v => [v.status, v.reportedBy])).toEqual([['passing', 'reviewer']]);
+});
+
+it('ties a check on an abbreviated commit to the full commit it ran on', () => {
+  const X = 'abcdef1' + '2'.repeat(33), Y = 'abcdef1' + '3'.repeat(33);
+  const maker = turn(1, 'make', 1, ready([commitOut(X)], [check('build', 'failing', {revision: X, summary: 'Broken.', observedAt: '2026-12-19T10:00:00Z'})]));
+  // The reviewer names the output abcdef1, but the check says it ran on Y: it is Y's check, and X's failure stays.
+  const list = views([maker, turn(2, 'review', 1, verdict([commitOut('abcdef1')], [check('build', 'passing', {revision: Y, observedAt: '2026-12-19T11:00:00Z'})]))]);
+  expect(list.map(v => [(v.output as {commit: string}).commit, v.status, v.current, v.outputKey])).toEqual([
+    [X, 'failing', true, `commit:example/fair@${X}`], [Y, 'passing', true, `commit:example/fair@${Y}`]]);
+  // Control: a check that ran on X replaces X's older reading.
+  const same = views([maker, turn(2, 'review', 1, verdict([commitOut('abcdef1')], [check('build', 'passing', {revision: X, observedAt: '2026-12-19T11:00:00Z'})]))]);
+  expect(same.map(v => [(v.output as {commit: string}).commit, v.status, v.reportedBy])).toEqual([[X, 'passing', 'reviewer']]);
+});
+
+it('resolves the outputs it shows with the whole history, so an earlier candidate keeps an abbreviation ambiguous', () => {
+  const X = 'abcdef1' + '2'.repeat(33), Y = 'abcdef1' + '3'.repeat(33);
+  const turns = [turn(1, 'make', 1, ready([commitOut(Y)])),
+    turn(2, 'review', 1, {...verdict([commitOut('abcdef1')], [check('build', 'passing')]), verdict: 'changes_requested', findings: [{severity: 'high', location: '', description: 'Fix.', repeated: false}]}),
+    turn(3, 'make', 2, ready([commitOut(X)]))];
+  // The item lists X and abcdef1 only; Y is no longer among its outputs.
+  const result = externalCheckViews(turns, [commitOut(X), commitOut('abcdef1')] as never);
+  expect(result.outputKeys).toEqual([`commit:example/fair@${X}`, 'commit:example/fair@abcdef1']);
+  expect(result.checks.map(c => c.outputKey)).toEqual(['commit:example/fair@abcdef1']);
 });
 
 it('marks a branch check stale once a commit it did not run on is handed in on that branch', () => {
