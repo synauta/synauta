@@ -34,8 +34,8 @@ it('lists a plan with blocked items in the Inbox, with its briefing first', () =
 });
 
 it('shows each proposed item in full before the owner approves a split, with dependencies by title', () => {
-  const items = [{key: 'park', title: 'Book the park', brief: 'Call the city.', acceptance: ['Booking confirmed in writing'], maker: 'organiser', reviewers: ['checker'], planFirst: false, finishInstruction: 'Post the booking in the room.', dependsOn: ['c'], independent: false, milestone: null},
-    {key: 'volunteers', title: 'Recruit volunteers', brief: 'Ask the school.', acceptance: [], maker: 'organiser', reviewers: ['checker'], planFirst: true, finishInstruction: null, dependsOn: ['park'], independent: true, milestone: 'Read the volunteer list.'}];
+  const items = [{key: 'park', title: 'Book the park', brief: 'Call the city.', acceptance: ['Booking confirmed in writing'], maker: 'organiser', reviewers: ['checker'], planFirst: false, finishInstruction: 'Post the booking in the room.', finishTarget: null, dependsOn: ['c'], independent: false, milestone: null},
+    {key: 'volunteers', title: 'Recruit volunteers', brief: 'Ask the school.', acceptance: [], maker: 'organiser', reviewers: ['checker'], planFirst: true, finishInstruction: null, finishTarget: null, dependsOn: ['park'], independent: true, milestone: 'Read the volunteer list.'}];
   const html = renderToStaticMarkup(createElement(ProposedList, {items, plan}));
   expect(html).toContain('Booking confirmed in writing');
   expect(html).toContain('Post the booking in the room.');

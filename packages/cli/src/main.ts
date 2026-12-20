@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { BUILD_INFO, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@synauta/contracts';
+import { BUILD_INFO, FINISH_BRANCHES, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@synauta/contracts';
 import { planRequest, planSummary, seatId } from './plan.js';
 import { turnSeconds, withTimeLeft } from './turns.js';
 
@@ -12,7 +12,7 @@ const help = `Synauta room and runner commands
 
   login URL
   logout
-  work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--plan-first] [--finish TEXT] [--turn-hours HOURS]
+  work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--plan-first] [--finish TEXT [--finish-repository REPOSITORY]] [--turn-hours HOURS]
   work start --room ROOM --playbook review --reviewer HANDLE[,HANDLE] --brief FILE [--title TITLE]
   work list [--room ROOM]
   work show --item ID | --plan ID   a work item with its running turn's time left, or a plan's items with status, outcome, roles and dependencies
@@ -67,7 +67,7 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}, 'turn-hours': {type: 'string'}, minutes: {type: 'string'}
+    config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, 'finish-repository': {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}, 'turn-hours': {type: 'string'}, minutes: {type: 'string'}
   }});
   if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
@@ -192,7 +192,7 @@ async function main() {
     const allowed = (...keys: string[]) => { const extra = Object.keys(values).filter(k => !keys.includes(k)); if (extra.length) throw new Error(`work ${action} does not take --${extra[0]}`); };
     switch (action) {
       case 'start': {
-        allowed('room', 'maker', 'reviewer', 'brief', 'title', 'playbook', 'plan-first', 'finish', 'turn-hours');
+        allowed('room', 'maker', 'reviewer', 'brief', 'title', 'playbook', 'plan-first', 'finish', 'finish-repository', 'turn-hours');
         const playbook = (values.playbook ?? 'make-and-review').replaceAll('-', '_');
         if (!['make_and_review', 'review'].includes(playbook)) throw new Error('--playbook must be make-and-review or review');
         const roomId = await room();
@@ -202,7 +202,8 @@ async function main() {
         if (!brief) throw new Error('The brief file is empty');
         const title = values.title ?? brief.split('\n')[0]!.replace(/^#+\s*/, '').slice(0, 200);
         return request(`/v1/rooms/${roomId}/work`, {title, brief, playbook, reviewerIds: required('reviewer').split(',').map(seat),
-          ...(playbook === 'make_and_review' ? {makerId: seat(required('maker')), planFirst: Boolean(values['plan-first']), finishInstruction: values.finish ?? null} : {}),
+          ...(playbook === 'make_and_review' ? {makerId: seat(required('maker')), planFirst: Boolean(values['plan-first']), finishInstruction: values.finish ?? null,
+            finishTarget: values['finish-repository'] ? {kind: 'repository', repository: values['finish-repository'], branch: FINISH_BRANCHES[0]} : null} : {}),
           ...(values['turn-hours'] ? {limits: {turnSeconds: turnSeconds(values['turn-hours'])}} : {})});
       }
       case 'list': allowed('room'); return request(values.room ? `/v1/rooms/${await room()}/work` : '/v1/work');

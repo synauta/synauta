@@ -31,6 +31,18 @@ export function checkGatePrompt(work: WorkTurnContextInput): string {
   ].join(' ');
 }
 
+/** How a finish with a target integrates and reports (Q2). Synauta runs no Git and holds no credentials: the agent's own tools do the work. */
+export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>) {
+  const {target, sourceBranch, acceptedRevision} = finish;
+  return [
+    `Integrate the accepted work into ${target.repository}, branch ${target.branch}, with your own tools and credentials. Synauta does not run Git and never receives credentials: do not put any in the result.`,
+    `Integrate ${sourceBranch ? `the accepted branch ${sourceBranch}` : 'the accepted branch'}${acceptedRevision ? ` exactly at commit ${acceptedRevision}, the commit that was reviewed` : ''}. Never push to or merge into main or any branch other than ${target.branch}.`,
+    'If the integration cannot be done as reviewed (a conflict, the target moved in a way that needs new work, a protected branch refuses it), do not change the work: end with "blocked" and say what happened.',
+    `When it is done, end with "ready_for_review" and add "integration": {"target": ${JSON.stringify(target)}, "sourceBranch", "sourceRevision" (full id), "integratedRevision" (the full id of the commit on ${target.branch} that holds the result), "method" (merge, squash, rebase or fast_forward), "sameTreeAsSource" (true only when the integrated commit's tree is the source commit's tree), "pullRequest" (its URL, when one was merged)}.`,
+    `List the integrated commit in "outputs" as a commit on ${target.branch}. Unless it is the source commit or holds the same tree, run the required checks on it and report them in "externalChecks" with its revision. The item completes only when the integration is reported and no required check blocks.`,
+  ].join(' ');
+}
+
 export function workTurnPrompt(work: WorkTurnContextInput, features: readonly string[] = []) {
   const outcomes = features.includes('criteria-status');
   const checks = outcomes && features.includes('external-checks') && work.allowedResults.some(t => t === 'ready_for_review' || t === 'verdict');
@@ -40,6 +52,7 @@ export function workTurnPrompt(work: WorkTurnContextInput, features: readonly st
     ...(outcomes && (work.stage === 'make' || work.stage === 'finish') ? [OUTCOME_OUTPUTS] : []),
     ...(checks ? [EXTERNAL_CHECKS] : []),
     ...(checks && features.includes('check-gates') && work.allowedResults.includes('verdict') ? [checkGatePrompt(work)] : []),
+    ...(work.finish && features.includes('finish-integration') ? [finishPrompt(work.finish)] : []),
     ...(work.planning ? [planningPrompt(work)] : []),
     ...(outcomes && work.stage === 'review' && work.allowedResults.includes('verdict') && work.acceptance.length ? [criteriaPrompt(work)] : []),
     ...(work.briefingLanguage ? [briefingPrompt(work)] : []),

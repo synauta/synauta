@@ -17,7 +17,8 @@ the templates include maker, reviewer and tester instructions.
 
 Optional: ask the maker for a plan first (**Approve plan**), and give a finish
 instruction such as "open a pull request" that the maker carries out after you
-accept.
+accept. A finish instruction can name a **finish target**, where the accepted
+result is integrated; see [Integrating accepted work](#integrating-accepted-work).
 
 ## Starting and steering
 
@@ -278,6 +279,63 @@ blocks. The gate needs a 0.4.2 server; connectors with the `check-gates`
 feature also tell reviewers within their turn. Older reviewers' approvals are
 still checked by the server.
 
+## Integrating accepted work
+
+An item, or a plan item, with a finish instruction can also carry a finish
+target: a repository and its integration branch. In 0.4.2 the only integration
+branch is `next`; `main` and `master` are refused, on the item and in any
+result. The target holds names only. Synauta never runs Git, never contacts the
+repository and never receives the agent's or the repository's credentials: the
+agent integrates with its own tools.
+
+**Accepting starts one finish.** Accepting an item with a target starts one
+finish turn for the maker. Accepting again, a replayed request, or two
+acceptances at the same time start no second turn: only one turn of an item is
+open at a time, and a finish an agent already began is not started again.
+
+**The reviewed commit is pinned.** When the item is first accepted, Synauta
+records the branch of the target's repository that the work delivered (other
+than the target itself) and the commit it was delivered and reviewed at. The
+finish integrates exactly that commit. When the outputs name more than one such
+branch, nothing is pinned and the agent reports what it integrated.
+
+**Who can finish.** The maker's agent carries out the finish when its connector
+negotiated `finish-integration`. If the maker left the room, is not a connected
+agent, or its connector is older, the item waits for the owner (**Finish needs
+an agent**) instead of completing: reconnect or update the agent, or reassign
+the maker, then start the finish.
+
+**What the finish reports.** The finish ends with `ready_for_review` and an
+`integration`: the target, the source branch and its full commit id, the full
+id of the commit on the target that holds the result, the method (merge,
+squash, rebase or fast-forward), whether that commit has the same tree as the
+source, and the merged pull request, if any. It lists the integrated commit in
+its outputs. The server refuses, and the connector tells the agent within its
+turn, a result that:
+
+- has no integration, or names another repository or branch;
+- integrates another commit than the pinned one;
+- calls a merge a fast-forward while the integrated commit is not the source
+  commit;
+- integrates a commit that is neither the source commit nor has its tree,
+  without reporting checks read on the integrated commit.
+
+A push to an integration branch often runs no remote checks. When the
+integrated commit is the reviewed commit, or holds the same tree, the reviewed
+commit's checks still describe it. Otherwise the agent runs the required checks
+on the integrated commit and reports them, and the check gate decides as for
+any result.
+
+**Completion.** The item is completed only when the finish reports a valid
+integration and no required check blocks. A finish that asks a question, is
+blocked, fails or reports blocking checks waits for the owner, who answers or
+sends it back: that starts the finish again, for the same pinned commit. The
+room shows the integration on the item and in the finish's result, and the
+item's history records the pin (`finish_pinned`) and the integration
+(`integrated`).
+
+Items without a target finish as before.
+
 ## From the command line
 
 ```bash
@@ -303,7 +361,7 @@ synauta work extend-turn --item ID --minutes 30
 synauta work guide --item ID --text "Use the March answers only."
 ```
 
-`work start` takes `--turn-hours` for the time per turn.
+`work start` takes `--turn-hours` for the time per turn, and `--finish-repository REPOSITORY` with `--finish TEXT` to integrate the accepted branch into `next` of that repository.
 
 `synauta logout` ends the sign-in; **Account → Access** lists every signed-in
 command line and can revoke it or issue a token for a script.

@@ -30,6 +30,63 @@ export const WorkLimits = z.strictObject({
 });
 
 export const FINISH_PRESETS = ['Open a pull request for the branch.', 'Merge nothing; summarize the result in the room.'] as const;
+/**
+ * Branches a finish never integrates into directly (Q2): they stay the owner's, even when the plan names them.
+ */
+export const PROTECTED_FINISH_BRANCHES = ['main', 'master'] as const;
+/** The integration branches a finish may target in this release (Q2): accepted work goes to `next`. */
+export const FINISH_BRANCHES = ['next'] as const;
+/** A full commit id: SHA-1 or SHA-256. */
+const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/**
+ * Where an accepted item's finish integrates its result (Q2). For a repository: the repository as the agents
+ * name it, and the integration branch. Names only: Synauta never contacts the repository and holds no credentials.
+ */
+export const FinishTarget = z.strictObject({
+  kind: z.literal('repository'),
+  repository: z.string().trim().min(1).max(300).regex(/^[^\s@]+$/, 'A repository name or URL without credentials').refine(v => !/:\/\/[^/]*@/.test(v), 'A repository name or URL without credentials'),
+  branch: z.string().trim().min(1).max(200),
+}).superRefine((v, ctx) => {
+  if ((PROTECTED_FINISH_BRANCHES as readonly string[]).includes(v.branch)) ctx.addIssue({code: 'custom', path: ['branch'], message: `A finish never integrates directly into ${v.branch}: name the integration branch (${FINISH_BRANCHES.join(', ')})`});
+  else if (!(FINISH_BRANCHES as readonly string[]).includes(v.branch)) ctx.addIssue({code: 'custom', path: ['branch'], message: `A finish integrates into ${FINISH_BRANCHES.join(', ')}`});
+});
+export type FinishTargetInput = z.infer<typeof FinishTarget>;
+/** How the finish integrated the accepted branch into the target. */
+export const IntegrationMethod = z.enum(['merge', 'squash', 'rebase', 'fast_forward']);
+/**
+ * What a finish integrated (Q2), as the agent did it with its own tools: the target, the accepted branch and
+ * commit it integrated, and the commit that now holds the result on the target. Synauta records it as reported.
+ */
+export const FinishIntegration = z.strictObject({
+  target: FinishTarget,
+  sourceBranch: z.string().trim().min(1).max(300),
+  /** The accepted commit that was integrated: full id. */
+  sourceRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id'),
+  /** The commit on the target branch that holds the result: full id. */
+  integratedRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id'),
+  method: IntegrationMethod,
+  /** True when the integrated commit's tree is the source commit's tree, so checks read on the source still describe it. */
+  sameTreeAsSource: z.boolean().default(false),
+  /** The pull request that was merged, when there is one. */
+  pullRequest: z.url({protocol: /^https?$/}).max(2000).optional(),
+});
+export type FinishIntegrationInput = z.infer<typeof FinishIntegration>;
+/**
+ * Why a finish result does not integrate the accepted work into the item's target, or null (Q2). Shared by the
+ * connector, which tells the agent within its turn, and the server, which checks again before recording it.
+ */
+export function finishResultProblem(target: FinishTargetInput, acceptedRevision: string | null, result: {integration?: FinishIntegrationInput | undefined; externalChecks?: {revision?: string | undefined}[] | undefined}): string | null {
+  const i = result.integration;
+  if (!i) return `report what you integrated in "integration": the target ${target.repository} ${target.branch}, the source branch and commit, the integrated commit and the method`;
+  if (i.target.repository !== target.repository || i.target.branch !== target.branch) return `the plan's target is ${target.repository} ${target.branch}; integrate there, not into ${i.target.repository} ${i.target.branch}`;
+  if (acceptedRevision && i.sourceRevision !== acceptedRevision.toLowerCase()) return `the accepted commit is ${acceptedRevision}; integrate that commit, not ${i.sourceRevision}`;
+  // Checks read on the source describe the integrated commit only when it is the same commit or holds the same tree.
+  const same = i.method === 'fast_forward' ? i.integratedRevision === i.sourceRevision : i.sameTreeAsSource;
+  if (i.method === 'fast_forward' && i.integratedRevision !== i.sourceRevision) return 'a fast-forward integrates the source commit itself: report it as the integrated commit';
+  if (!same && !(result.externalChecks ?? []).some(c => c.revision?.toLowerCase() === i.integratedRevision))
+    return `the integrated commit ${i.integratedRevision} differs from the accepted one: run the required checks on it and report them in "externalChecks" with that revision`;
+  return null;
+}
 
 export const WorkItemCreate = z.strictObject({
   title: text(200),
@@ -41,9 +98,12 @@ export const WorkItemCreate = z.strictObject({
   reviewerIds: z.array(EntityId).min(1).max(2).refine(v => new Set(v).size === v.length, 'Duplicate reviewer'),
   planFirst: z.boolean().default(false),
   finishInstruction: z.string().trim().max(2000).nullable().default(null),
+  /** Where the finish integrates the accepted result (Q2); it needs a finish instruction. */
+  finishTarget: FinishTarget.nullable().default(null),
   limits: WorkLimits.partial().default({}),
   messageIds: ids, attachmentIds: ids,
-}).refine(v => v.playbook === 'review' ? !v.makerId && !v.planFirst && !v.finishInstruction : Boolean(v.makerId) && v.reviewerIds.length === 1 && !v.reviewerIds.includes(v.makerId!), 'Make and review needs one maker and one different reviewer; Review takes only reviewers');
+}).refine(v => v.playbook === 'review' ? !v.makerId && !v.planFirst && !v.finishInstruction : Boolean(v.makerId) && v.reviewerIds.length === 1 && !v.reviewerIds.includes(v.makerId!), 'Make and review needs one maker and one different reviewer; Review takes only reviewers')
+  .refine(v => !v.finishTarget || Boolean(v.finishInstruction), {message: 'A finish target needs a finish instruction', path: ['finishTarget']});
 
 export const OutputReference = z.discriminatedUnion('kind', [
   z.strictObject({kind: z.literal('link'), url: z.url().max(2000), label: z.string().trim().max(200).optional()}),
@@ -272,6 +332,8 @@ export const ProposedItem = z.strictObject({
   /** Whether the maker should propose a plan for the owner to approve before the work. */
   planFirst: z.boolean().default(false),
   finishInstruction: z.string().trim().max(2000).nullable().default(null),
+  /** Where the finish integrates the accepted result (Q2), for example `{"kind": "repository", "repository": "example/app", "branch": "next"}`. */
+  finishTarget: FinishTarget.nullable().default(null),
   /** A milestone: what the owner can try once this item is accepted; the plan pauses there for the owner (P10). */
   milestone: z.string().trim().max(1000).nullable().optional(),
   /** Keys of other proposed items, or ids of the plan's existing items, that must be accepted first. */
@@ -285,7 +347,9 @@ export const TurnResult = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
   z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]),
     /** The outputs' external checks, from connectors with `external-checks` (Q2). */
-    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(), briefing}),
+    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(),
+    /** In a finish with a target: what was integrated where, from connectors with `finish-integration` (Q2). */
+    integration: FinishIntegration.optional(), briefing}),
   z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]),
     /** A status and reason for every acceptance criterion, from connectors with `criteria-status` (P2). */
     criteria: z.array(CriterionCheck).max(20).optional(),
@@ -342,7 +406,8 @@ export function proposalProblem(items: z.infer<typeof ProposedItem>[], context: 
     if (item.maker) {
       if (item.reviewers.length !== 1) return `${at}: an item with a maker needs exactly one reviewer`;
       if (item.reviewers.includes(item.maker)) return `${at}: the maker cannot also review`;
-    } else if (item.planFirst || item.finishInstruction) return `${at}: an item without a maker is a review and takes no plan gate or finish instruction`;
+    } else if (item.planFirst || item.finishInstruction || item.finishTarget) return `${at}: an item without a maker is a review and takes no plan gate or finish instruction`;
+    if (item.finishTarget && !item.finishInstruction) return `${at}: a finish target needs a finish instruction`;
     for (const handle of [...item.maker ? [item.maker] : [], ...item.reviewers]) { const problem = role(handle); if (problem) return `${at}: ${problem}`; }
     for (const dep of item.dependsOn) {
       if (dep === item.key) return `${at}: depends on itself`;
@@ -399,6 +464,12 @@ export function withoutExternalChecks(result: z.infer<typeof TurnResult>): z.inf
   const {externalChecks: _checks, ...rest} = result; void _checks;
   return rest;
 }
+/** A result as an agent or server without `finish-integration` can read it (Q2): without an integration. */
+export function withoutIntegration(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
+  if (result.type !== 'ready_for_review' || !('integration' in result)) return result;
+  const {integration: _integration, ...rest} = result; void _integration;
+  return rest;
+}
 /** A briefing as stored and shown: who wrote it, and in which language. */
 export const StoredBriefing = Briefing.extend({
   // Stored parts may combine several reviewers' briefings, so they can be longer than one agent's.
@@ -451,6 +522,11 @@ export const WorkTurnContext = z.strictObject({
    * required checks reported failing on the item's outputs, which an approval must report again.
    */
   checks: z.strictObject({notRequired: z.array(z.string().max(200)).max(CHECKS_NOT_REQUIRED_MAX * 2), failing: z.array(KnownFailingCheck).max(80)}).optional(),
+  /**
+   * For a finish turn with a target, through connectors that negotiated `finish-integration` (Q2): where to
+   * integrate, and the accepted commit of the reviewed branch, when one is known.
+   */
+  finish: z.strictObject({target: FinishTarget, sourceBranch: z.string().max(300).nullable(), acceptedRevision: z.string().max(64).nullable()}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;
@@ -477,7 +553,7 @@ export const DecisionCard = z.strictObject({
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned']),
   detail: z.string().max(4000).default(''),
 });
 export const WorkTurnView = z.strictObject({
@@ -551,7 +627,10 @@ export const WorkUsage = z.strictObject({turns: z.number().int(), seconds: z.num
 export const WorkItemView = z.strictObject({
   id: EntityId, roomId: EntityId, title: z.string(), brief: z.string(), acceptance: z.array(z.string()),
   playbook: WorkPlaybook, playbookVersion: z.number().int(), makerId: EntityId.nullable(), reviewerIds: z.array(EntityId),
-  planFirst: z.boolean(), finishInstruction: z.string().nullable(), limits: WorkLimits,
+  planFirst: z.boolean(), finishInstruction: z.string().nullable(),
+  /** Where the finish integrates the accepted result, and what the last finish integrated there (Q2). */
+  finishTarget: FinishTarget.nullable().default(null), acceptedRevision: z.string().nullable().default(null), integration: FinishIntegration.nullable().default(null),
+  limits: WorkLimits,
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: WorkUsage,
   currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),

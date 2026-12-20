@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
 import { useCallback, useEffect, useState } from 'react';
-import { checkCommit, outputIdentity, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
+import { FINISH_BRANCHES, checkCommit, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
@@ -19,7 +19,7 @@ const STATE: Record<WorkItem['state'], string> = {
 const PENDING: Record<string, string> = {
   approve_plan: 'Approve plan', ready: 'Ready for you', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
-  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion',
+  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent',
 };
 const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review', plan: 'Planning', lead: 'Lead'} as const;
 type Outcome = NonNullable<WorkItem['outcome']>;
@@ -211,13 +211,15 @@ function ItemForm({participants, initial, cancel, submit, submitLabel, busyLabel
   const [playbook, setPlaybook] = useState<'make_and_review' | 'review'>(initial?.playbook ?? 'make_and_review');
   const [maker, setMaker] = useState(initial?.makerId ?? agents[0]?.id ?? ''), [reviewer, setReviewer] = useState(initial?.reviewerIds[0] ?? agents[1]?.id ?? ''), [second, setSecond] = useState(initial?.reviewerIds[1] ?? '');
   const [planFirst, setPlanFirst] = useState(initial?.planFirst ?? false), [finish, setFinish] = useState(initial?.finishInstruction ?? '');
+  const [repository, setRepository] = useState(initial?.finishTarget?.repository ?? '');
   const [rounds, setRounds] = useState(initial?.limits.rounds ?? 4), [turns, setTurns] = useState(initial?.limits.turns ?? 12), [hours, setHours] = useState((initial?.limits.seconds ?? 10800) / 3600), [turnHours, setTurnHours] = useState((initial?.limits.turnSeconds ?? 7200) / 3600);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const send = async () => {
     setBusy(true); setError('');
     try {
       await submit({title, brief, acceptance: acceptance.split('\n').map(s => s.trim()).filter(Boolean), playbook,
-        ...(playbook === 'make_and_review' ? {makerId: maker, planFirst, finishInstruction: finish.trim() || null} : {}),
+        ...(playbook === 'make_and_review' ? {makerId: maker, planFirst, finishInstruction: finish.trim() || null,
+          finishTarget: finish.trim() && repository.trim() ? {kind: 'repository', repository: repository.trim(), branch: FINISH_BRANCHES[0]} : null} : {}),
         reviewerIds: [reviewer, ...(playbook === 'review' && second ? [second] : [])], limits: {rounds, turns, seconds: Math.round(hours * 3600), turnSeconds: Math.round(turnHours * 3600)}});
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
@@ -239,6 +241,7 @@ function ItemForm({participants, initial, cancel, submit, submitLabel, busyLabel
     {playbook === 'make_and_review' && <>
       <label className="check"><input type="checkbox" checked={planFirst} onChange={e => setPlanFirst(e.target.checked)}/> Ask the maker for a plan first, and wait for my approval</label>
       <label>Finish instruction <small>(optional, carried out by the maker after you accept)</small><input value={finish} onChange={e => setFinish(e.target.value)} maxLength={2000} placeholder="For example: open a pull request"/></label>
+      <label>Finish target repository <small>(optional; the maker integrates the accepted branch into {FINISH_BRANCHES[0]}, never into main)</small><input value={repository} onChange={e => setRepository(e.target.value)} maxLength={300} disabled={!finish.trim()} placeholder="For example: example/app"/></label>
     </>}
     <fieldset className="work-limits"><legend>Limits</legend>
       <label>Review rounds<input type="number" min={1} max={12} value={rounds} onChange={e => setRounds(Number(e.target.value))}/></label>
@@ -411,6 +414,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
       {open === i.id && <div className="plan-item-body"><p className="pre">{i.spec.brief}</p>
         {i.spec.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{i.spec.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
         {i.spec.finishInstruction && <p><strong>Finish instruction:</strong> {i.spec.finishInstruction}</p>}
+        {i.spec.finishTarget && <p><strong>Finish target:</strong> <FinishTargetText target={i.spec.finishTarget}/></p>}
         <p className="muted">Limits: {i.spec.limits.rounds ?? WORK_LIMIT_DEFAULTS.rounds} rounds, {i.spec.limits.turns ?? WORK_LIMIT_DEFAULTS.turns} turns, {minutes(i.spec.limits.seconds ?? WORK_LIMIT_DEFAULTS.seconds)}</p>
         {!i.workItemId && editable && <DependencyFields plan={plan} item={i} busy={busy} save={change => act(() => api(`/v1/plans/${id}/items/${i.id}`, 'PATCH', change))}/>}
         {editable && !['accepted', 'stopped', 'failed'].includes(i.status) ? <MilestoneField item={i} busy={busy} save={milestone => act(() => api(`/v1/plans/${id}/items/${i.id}`, 'PATCH', {milestone}))}/>
@@ -482,13 +486,14 @@ export function ProposedList({items, plan}: {items: Extract<TurnResultInput, {ty
     <p className="pre">{i.brief}</p>
     {i.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{i.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
     {i.finishInstruction && <p><strong>Finish instruction:</strong> {i.finishInstruction}</p>}
+    {i.finishTarget && <p><strong>Finish target:</strong> <FinishTargetText target={i.finishTarget}/></p>}
     {i.dependsOn.length > 0 && <p><strong>Depends on:</strong> {i.dependsOn.map(named).map(t => `"${t}"`).join(', ')}</p>}</li>)}</ol>;
 }
 
 function ResultView({result, plan, acceptance = []}: {result: TurnResultInput; plan?: WorkPlan | null | undefined; acceptance?: string[]}) {
   switch (result.type) {
     case 'plan': return <div className="work-result"><strong>Plan</strong><p className="pre">{result.plan}</p></div>;
-    case 'ready_for_review': return <div className="work-result"><strong>Ready for review</strong><p className="pre">{result.summary}</p>{result.checks && <p className="muted pre">Checked: {result.checks}</p>}<Outputs outputs={result.outputs} checks={resultChecks(result)}/></div>;
+    case 'ready_for_review': return <div className="work-result"><strong>{result.integration ? 'Integrated' : 'Ready for review'}</strong><p className="pre">{result.summary}</p>{result.integration && <IntegrationView integration={result.integration}/>}{result.checks && <p className="muted pre">Checked: {result.checks}</p>}<Outputs outputs={result.outputs} checks={resultChecks(result)}/></div>;
     case 'verdict': return <div className="work-result"><strong>{result.verdict === 'approve' ? 'Approved' : 'Changes requested'}</strong><p className="pre">{result.summary}</p>
       {result.findings.length > 0 && <ul className="findings">{result.findings.map((f, i) => <li key={i}><span className={`severity ${f.severity}`}>{f.severity}</span>{f.location && <code>{f.location}</code>} {f.description}{f.repeated && <em> (repeated)</em>}</li>)}</ul>}
       {result.criteria && result.criteria.length > 0 && <Criteria criteria={result.criteria.map(c => ({criterion: acceptance[c.criterion - 1] ?? `Criterion ${c.criterion}`, status: c.status, reason: c.reason}))}/>}<Outputs outputs={result.outputs} checks={resultChecks(result)}/></div>;
@@ -507,6 +512,19 @@ export function Criteria({criteria}: {criteria: {criterion: string; status: Work
   </tbody></table>;
 }
 type Output = WorkItem['outputs'][number];
+export function FinishTargetText({target}: {target: FinishTargetInput}) {
+  return <><code>{target.repository}</code>, branch <code>{target.branch}</code></>;
+}
+const METHODS: Record<FinishIntegrationInput['method'], string> = {merge: 'merge', squash: 'squash merge', rebase: 'rebase', fast_forward: 'fast-forward'};
+/** What a finish integrated where (Q2), as its agent reported it. */
+export function IntegrationView({integration: i}: {integration: FinishIntegrationInput}) {
+  return <dl className="integration">
+    <dt>Target</dt><dd><FinishTargetText target={i.target}/></dd>
+    <dt>From</dt><dd><code>{i.sourceBranch}</code> at <code>{i.sourceRevision.slice(0, 12)}</code></dd>
+    <dt>Integrated commit</dt><dd><code>{i.integratedRevision}</code> ({METHODS[i.method]}{i.sameTreeAsSource ? ', same tree as the accepted commit' : ''})</dd>
+    {i.pullRequest && <><dt>Pull request</dt><dd><a href={i.pullRequest} target="_blank" rel="noreferrer">{i.pullRequest}</a></dd></>}
+  </dl>;
+}
 /** An output in words, for one that cannot be a link: a file path, a branch or a commit. */
 export function outputText(o: Output) {
   return o.kind === 'commit' ? `${o.repository}${o.branch ? ` ${o.branch}` : ''} @ ${o.commit.slice(0, 12)}` : o.kind === 'branch' ? `${o.repository} · branch ${o.branch}`
@@ -685,7 +703,9 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     </form>}
     <details className="work-brief" open={turns.length === 0}><summary>Brief</summary><p className="pre">{item.brief}</p>
       {item.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{item.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
-      {item.finishInstruction && <p><strong>Finish instruction:</strong> {item.finishInstruction}</p>}</details>
+      {item.finishInstruction && <p><strong>Finish instruction:</strong> {item.finishInstruction}</p>}
+      {item.finishTarget && <p><strong>Finish target:</strong> <FinishTargetText target={item.finishTarget}/>{item.acceptedRevision ? <> · accepted commit <code>{item.acceptedRevision.slice(0, 12)}</code></> : null}</p>}</details>
+    {item.integration && <div className="work-section"><strong>Integrated</strong><IntegrationView integration={item.integration}/></div>}
     {item.criteria.length > 0 && <div className="work-section"><strong>Acceptance criteria</strong><Criteria criteria={item.criteria}/></div>}
     {open && item.playbook !== 'plan' && (item.externalChecks?.length ?? 0) > 0 && <details className="work-brief"><summary>Checks not required for this item{item.itemChecksNotRequired?.length ? ` (${item.itemChecksNotRequired.length})` : ''}</summary>
       <NotRequiredField key={(item.itemChecksNotRequired ?? []).join('\n')} names={item.itemChecksNotRequired ?? []} busy={busy} scope="this item" save={notRequired => act(() => api(`/v1/work/${id}/checks-not-required`, 'PUT', {notRequired}))}/>
