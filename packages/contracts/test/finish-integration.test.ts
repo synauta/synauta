@@ -4,7 +4,7 @@
 import { expect, it } from 'vitest';
 import { FinishIntegration, FinishTarget, ProposedItem, outputsCredentialProblem, TurnResult, WorkItemCreate, finishResultProblem, proposalProblem } from '../src/index.js';
 
-const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
+const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40), E = 'e'.repeat(40);
 const TARGET = {kind: 'repository', repository: 'example/fair', branch: 'next'} as const;
 const ids = {makerId: '00000000-0000-4000-8000-000000000001', reviewerIds: ['00000000-0000-4000-8000-000000000002']};
 const integration = (over: object = {}) => ({target: TARGET, sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C, method: 'merge', ...over});
@@ -111,14 +111,14 @@ it('matches an earlier integration by reviewed commit, whatever branch names it,
   const outputs = (commit: string) => [{kind: 'commit' as const, repository: 'example/fair', branch: 'next', commit}];
   expect(finishResultProblem(spec, {integration: parsed({sourceBranch: 'work/alias', integratedRevision: B}), outputs: outputs(B), externalChecks: [{output: 1, name: 'CI / test', revision: B}]})).toContain(`already integrated ${A} (work/fair) into next as ${C}`);
   // Fresh checks: after a reported failure nothing carries over from the source.
-  const failedChecks = [{name: 'CI / test', at: '2026-12-19T12:00:00Z'}];
+  const failedChecks = [{name: 'CI / test', at: '2026-12-19T12:00:00Z', revision: C}];
   expect(finishResultProblem({...spec, failedChecks}, {integration: parsed({reconciled: true, sameTreeAsSource: true}), outputs: outputs(C), externalChecks: []})).toContain('read every required check again');
   expect(finishResultProblem({...spec, failedChecks}, {integration: parsed({reconciled: true, sameTreeAsSource: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / test', revision: C, observedAt: '2026-12-19T12:05:00Z'}]})).toBeNull();
   // A reading taken before the failure was reported, or without a time, is no evidence.
   expect(finishResultProblem({...spec, failedChecks}, {integration: parsed({reconciled: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / test', revision: C, observedAt: '2026-12-18T12:00:00Z'}]})).toContain('read these checks again on');
   expect(finishResultProblem({...spec, failedChecks}, {integration: parsed({reconciled: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / test', revision: C}]})).toContain('after their failure was reported');
   // A failure of a check no result reported before is required too, and an empty report never clears it.
-  const targetOnly = {...spec, requiredChecks: [], failedChecks: [{name: 'CI / deploy', at: '2026-12-19T12:00:00Z'}]};
+  const targetOnly = {...spec, requiredChecks: [], failedChecks: [{name: 'CI / deploy', at: '2026-12-19T12:00:00Z', revision: C}]};
   expect(finishResultProblem(targetOnly, {integration: parsed({reconciled: true, sameTreeAsSource: true}), outputs: outputs(C), externalChecks: []})).toContain('read every required check again');
   expect(finishResultProblem(targetOnly, {integration: parsed({reconciled: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / test', revision: C, observedAt: '2026-12-19T12:05:00Z'}]})).toContain('missing: "CI / deploy"');
   expect(finishResultProblem(targetOnly, {integration: parsed({reconciled: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / deploy', revision: C, observedAt: '2026-12-19T12:05:00Z'}]})).toBeNull();
@@ -155,4 +155,33 @@ it('limits a finish problem to checks_failed for failing checks, and shows older
   expect(readingOnIntegration(result, TARGET, C, {output: 1})).toBe(true);
   expect(readingOnIntegration(result, TARGET, C, {output: 2})).toBe(false);
   expect(readingOnIntegration(result, TARGET, C, {output: 1, revision: A})).toBe(false);
+});
+
+it('resolves a failure on a pushed commit only on that commit, and limits failing readings like a stop', async () => {
+  const D = 'd'.repeat(40);
+  const sources = [{branch: 'work/a', revision: A, passing: []}, {branch: 'work/b', revision: B, passing: []}];
+  const at = '2026-12-19T12:00:00Z', later = '2026-12-19T12:05:00Z';
+  const spec = {target: TARGET, sources, requiredChecks: ['CI / test'], integrated: [{sourceBranch: 'work/b', sourceRevision: B, integratedRevision: D}],
+    failedChecks: [{name: 'CI / deploy', at, revision: D}]};
+  const outputs = (commit: string) => [{kind: 'commit' as const, repository: 'example/fair', branch: 'next', commit}];
+  const read = (commit: string, ...names: string[]) => names.map(name => ({output: 1, name, status: 'passing', revision: commit, observedAt: later}));
+  // Integrating the other source does not resolve the failure on D, whatever it reads.
+  expect(finishResultProblem(spec, {integration: parsed({sourceBranch: 'work/a', sourceRevision: A, integratedRevision: C}), outputs: outputs(C), externalChecks: read(C, 'CI / test', 'CI / deploy')})).toContain(`"CI / deploy" on ${D}`);
+  // Unless the result lists D too and reads the check on it again, after the failure.
+  const both = [...outputs(C), ...outputs(D)], onTwo = [...read(C, 'CI / test'), {output: 2, name: 'CI / deploy', status: 'passing', revision: D, observedAt: later}];
+  expect(finishResultProblem(spec, {integration: parsed({sourceBranch: 'work/a', sourceRevision: A, integratedRevision: C}), outputs: both, externalChecks: onTwo})).toBeNull();
+  expect(finishResultProblem(spec, {integration: parsed({sourceBranch: 'work/a', sourceRevision: A, integratedRevision: C}), outputs: both, externalChecks: [...read(C, 'CI / test'), {output: 2, name: 'CI / deploy', status: 'passing', revision: D, observedAt: at}]})).toContain(`"CI / deploy" on ${D}`);
+  // Reconciling D needs the deploy reading on D.
+  const onD = (...names: string[]) => finishResultProblem(spec, {integration: parsed({sourceBranch: 'work/b', sourceRevision: B, integratedRevision: D, reconciled: true}), outputs: outputs(D), externalChecks: read(D, ...names)});
+  expect(onD('CI / test')).toContain('missing: "CI / deploy"');
+  expect(onD('CI / test', 'CI / deploy')).toBeNull();
+  // A failure on a commit nobody pushed is read again on whatever commit is integrated.
+  expect(finishResultProblem({...spec, failedChecks: [{name: 'CI / deploy', at, revision: C}]}, {integration: parsed({sourceBranch: 'work/a', sourceRevision: A, integratedRevision: E}), outputs: outputs(E), externalChecks: read(E, 'CI / test')})).toContain('missing: "CI / deploy"');
+  // At most 40 failing readings beyond the required checks: more would not fit in the retry's one result.
+  const failing = (n: number) => [...read(D, 'CI / test', 'CI / deploy'), ...Array.from({length: n}, (_, i) => ({output: 1, name: `Extra ${i}`, status: 'failing', revision: D, observedAt: later}))];
+  const withExtra = (n: number, over: object = {}) => finishResultProblem({...spec, ...over}, {integration: parsed({sourceBranch: 'work/b', sourceRevision: B, integratedRevision: D, reconciled: true}), outputs: outputs(D), externalChecks: failing(n)});
+  expect(withExtra(40)).toBeNull();
+  expect(withExtra(41)).toContain('41 checks that are not required do not pass');
+  // Checks the owner marked not required never block, so they do not count.
+  expect(withExtra(41, {notRequired: ['Extra 0']})).toBeNull();
 });
