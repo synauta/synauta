@@ -328,7 +328,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
       <button disabled={busy || !revision.trim()}>Ask for a revision</button>
       {plan.planningItemId && <button type="button" className="text-button" onClick={() => openItem(plan.planningItemId!)}>Open planning</button>}
     </form>}
-    {editable && <PlanSelectionBar selection={selection} busy={busy} selectAll={() => setChecked(checkAll(selection))} unselectAll={() => setChecked(uncheckAll())}/>}
+    {editable && <PlanSelectionBar selection={selection} busy={busy} selectAll={() => setChecked(prev => checkAll(prev, selection))} unselectAll={() => setChecked(prev => uncheckAll(prev, selection))}/>}
     <div className="work-actions">
       {editable && <button className="primary" disabled={busy || !startable.length} onClick={() => void act(async () => { await api(`/v1/plans/${id}/start`, 'POST', {itemIds: startable.map(i => i.id)}); setChecked(new Set()); })}>Start selected{startable.length ? ` (${startable.length})` : ''}</button>}
       {editable && <button disabled={busy} onClick={() => setEditing('new')}>Add item</button>}
@@ -366,28 +366,32 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
 
 type PlanItem = WorkPlan['items'][number];
 /**
- * The owner's choice of items to start. Only items not yet selected or started can be checked; checks left on
- * items that were selected, started or removed since are ignored, so Start selected sends each item once.
+ * The owner's choice of items to start. Any item not yet selected or started can be checked by itself; checks
+ * left on items that were selected, started or removed since are ignored, so Start selected sends each item once.
+ * Select all and Unselect all act only on proposed items: the planner's, unedited, not selected or started.
+ * Items the owner added or edited, and items from a split or the lead, are kept and chosen one by one.
  */
-export interface PlanSelection {selectable: PlanItem[]; checked: PlanItem[]; state: 'none' | 'some' | 'all'}
+export interface PlanSelection {selectable: PlanItem[]; proposed: PlanItem[]; checked: PlanItem[]; state: 'none' | 'some' | 'all'}
 export function planSelection(plan: WorkPlan, checked: ReadonlySet<string>, editable = plan.state !== 'stopped'): PlanSelection {
   const selectable = editable ? plan.items.filter(i => !i.workItemId && !i.selected) : [];
-  const on = selectable.filter(i => checked.has(i.id));
-  return {selectable, checked: on, state: !on.length ? 'none' : on.length === selectable.length ? 'all' : 'some'};
+  const proposed = selectable.filter(i => i.origin === 'planner' && !i.edited);
+  const on = proposed.filter(i => checked.has(i.id)).length;
+  return {selectable, proposed, checked: selectable.filter(i => checked.has(i.id)), state: !on ? 'none' : on === proposed.length ? 'all' : 'some'};
 }
 export const toggleChecked = (prev: ReadonlySet<string>, itemId: string) => { const next = new Set(prev); if (next.has(itemId)) next.delete(itemId); else next.add(itemId); return next; };
-/** Checks every selectable item; ineligible items are never added. */
-export const checkAll = (selection: PlanSelection) => new Set(selection.selectable.map(i => i.id));
-/** Clears the checks: nothing is sent to the server, so no item's status or content changes. */
-export const uncheckAll = () => new Set<string>();
-/** Select all / Unselect all for the items the owner can still start, with how many are checked. */
+/** Checks every proposed item and keeps the owner's own checks; kept and ineligible items are never added. */
+export const checkAll = (prev: ReadonlySet<string>, selection: PlanSelection) => new Set(selection.selectable.filter(i => prev.has(i.id) || selection.proposed.includes(i)).map(i => i.id));
+/** Clears the checks on proposed items only. Nothing is sent to the server, so no item's status or content changes. */
+export const uncheckAll = (prev: ReadonlySet<string>, selection: PlanSelection) => new Set(selection.selectable.filter(i => prev.has(i.id) && !selection.proposed.includes(i)).map(i => i.id));
+/** Select all / Unselect all for the proposed items the owner can still start, with how many are checked. */
 export function PlanSelectionBar({selection, busy, selectAll, unselectAll}: {selection: PlanSelection; busy: boolean; selectAll: () => void; unselectAll: () => void}) {
-  const total = selection.selectable.length;
+  const total = selection.proposed.length;
   if (!total) return null;
-  return <div className="plan-selection" role="group" aria-label="Choose items to start">
+  const on = selection.checked.filter(i => selection.proposed.includes(i)).length, others = selection.checked.length - on;
+  return <div className="plan-selection" role="group" aria-label="Choose proposed items to start">
     <button type="button" disabled={busy || selection.state === 'all'} onClick={selectAll}>Select all ({total})</button>
     <button type="button" disabled={busy || selection.state === 'none'} onClick={unselectAll}>Unselect all</button>
-    <span className="muted" aria-live="polite">{selection.state === 'none' ? `None of ${total} chosen` : selection.state === 'all' ? `All ${total} chosen` : `${selection.checked.length} of ${total} chosen`}</span>
+    <span className="muted" aria-live="polite">{selection.state === 'none' ? `None of ${total} proposed items chosen` : selection.state === 'all' ? `All ${total} proposed items chosen` : `${on} of ${total} proposed items chosen`}{others ? `, and ${others} other${others === 1 ? '' : 's'} you chose` : ''}</span>
   </div>;
 }
 /** "Depends on 1, 3": the plan positions of an item's dependencies. */
