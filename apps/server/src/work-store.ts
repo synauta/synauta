@@ -5,14 +5,14 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, type OutputReference, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import { storedFailureReport } from './failure-reports.js';
-import { checkLines, externalCheckViews, publicChecks } from './external-checks.js';
+import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions, type ReportedTurn } from './external-checks.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { itemCard, itemDefault, withDefault } from './decision-card.js';
@@ -20,6 +20,10 @@ import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verd
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
+/** A blocking check the owner waives, as the item listed it (Q2). */
+type Waiver = z.infer<typeof CheckWaiver>;
+/** A verdict as the check gate reads it: its outputs and the checks it reported (Q2). */
+type Approval = {verdict?: string; outputs?: z.infer<typeof OutputReference>[] | undefined; externalChecks?: Parameters<typeof unevaluated>[1]['externalChecks']};
 type Stage = 'plan' | 'make' | 'review' | 'finish' | 'planning' | 'lead';
 type Role = 'maker' | 'reviewer' | 'planner' | 'lead';
 type Pending = z.infer<typeof WorkPending>;
@@ -122,12 +126,13 @@ export class WorkStore {
     const plan = (await db.query<{id: string}>('SELECT plan_id AS id FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
     const criteria = (row.criteria as unknown[] | undefined)?.length ? row.criteria : uncheckedCriteria(row.acceptance as string[]);
     const byDefault = await this.defaultOf(db as PoolClient, row);
+    const checks = await this.outputsAndChecks(db as PoolClient, row);
     const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish', pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...await this.outputsAndChecks(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)),
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
@@ -156,19 +161,41 @@ export class WorkStore {
   }
 
   /** The outputs' external checks (Q2): the latest report of each across the item's maker and reviewer results. */
-  private async outputsAndChecks(c: PoolClient, id: unknown) {
-    const outputs = await this.outputs(c, id);
-    return {outputs, ...await this.externalChecks(c, id, outputs)};
+  private async outputsAndChecks(c: PoolClient, row: Row) {
+    const outputs = await this.outputs(c, row.id);
+    const {blocking, required: _required, requiredChecks: _checks, deliveredRevisions: _delivered, ...rest} = await this.externalChecks(c, row, outputs); void _required; void _checks; void _delivered;
+    return {outputs, ...rest, blockingChecks: blocking};
   }
-  private async externalChecks(c: PoolClient, id: unknown, outputs: z.infer<typeof OutputReference>[]) {
+  /**
+   * The item's check gate (Q2): the checks of its latest outputs, which of them block completion, how many
+   * required checks there are, and the check names the owner does not require.
+   */
+  async checkGate(c: PoolClient, item: Row, prospective?: ReportedTurn) {
+    const outputs = await this.outputs(c, item.id);
+    // A result not recorded yet lists its outputs too: the gate as it would stand with it.
+    if (prospective && (prospective.result.type === 'verdict' || prospective.result.type === 'ready_for_review'))
+      for (const o of prospective.result.outputs) if (!outputs.some(x => JSON.stringify(x) === JSON.stringify(o))) outputs.push(o);
+    return this.externalChecks(c, item, outputs, prospective);
+  }
+  /** The check names the owner does not require for an item: its own, then its plan's (Q2). */
+  private async notRequired(c: PoolClient, item: Row) {
+    const own = (item.checks_not_required as string[] | undefined) ?? [];
+    const plan = (await c.query<{names: string[]}>('SELECT p.checks_not_required AS names FROM work_plan_items pi JOIN work_plans p ON p.id=pi.plan_id WHERE pi.work_item_id=$1', [item.id])).rows[0]?.names ?? [];
+    return {own, all: [...own, ...plan.filter(n => !own.some(o => checkNameKey(o) === checkNameKey(n)))]};
+  }
+  private async externalChecks(c: PoolClient, item: Row, outputs: z.infer<typeof OutputReference>[], prospective?: ReportedTurn) {
+    const id = item.id;
+    const names = await this.notRequired(c, item);
+    const options: GateOptions = {notRequired: names.all, waivers: (item.check_waivers as GateOptions['waivers']) ?? []};
     const rows = (await c.query<Row>(`SELECT id,stage,participant_id,round,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
       AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at, id`, [id])).rows;
-    const {checks, hidden, hiddenCurrent, outputKeys} = externalCheckViews(rows.flatMap(r => {
+    const {checks, hidden, hiddenCurrent, outputKeys, blocking, required, requiredChecks, deliveredRevisions} = externalCheckViews([...rows.flatMap(r => {
       const result = TurnResult.safeParse(r.result);
       return result.success ? [{turnId: String(r.id), stage: String(r.stage), participantId: String(r.participant_id), round: Number(r.round), result: result.data}] : [];
-    }), outputs);
+    }), ...prospective ? [prospective] : []], outputs, options);
     // The page groups checks under outputs by these keys, so it never guesses with less history than the server.
-    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys};
+    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys, blocking, required, requiredChecks, deliveredRevisions,
+      checksNotRequired: names.all, itemChecksNotRequired: names.own};
   }
 
   /** Validates a role holder: an enabled agent participant of this room. */
@@ -472,10 +499,13 @@ export class WorkStore {
     const leading = turn.stage === 'lead' && features.includes('plan-lead');
     const plan = planning && (turn.stage === 'planning' || splits || leading) ? await this.plans.planningContext(db as unknown as PoolClient, String(turn.work_item_id), turn.stage === 'planning' ? 'planning' : leading ? 'lead' : 'split') : undefined;
     const lead = leading ? await this.plans.leadContext(db as unknown as PoolClient, String(turn.work_item_id)) : undefined;
+    // Q2: what the gate holds, so the connector can tell a reviewer within its turn why an approval is refused.
+    const gate = features.includes('check-gates') ? await this.checkGate(db as unknown as PoolClient, await this.item(db as unknown as PoolClient, String(turn.work_item_id), false)) : null;
+    const checks = gate ? {notRequired: gate.checksNotRequired.slice(0, 80), failing: knownFailing(gate.blocking, gate.deliveredRevisions).slice(0, 80)} : undefined;
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
-      ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {})});
+      ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {}), ...(checks ? {checks} : {})});
   }
   /** Records a turn result from the run event stream. One result per turn; a replay of the same result is accepted. */
   async recordResult(c: PoolClient, run: Row, result: TurnResultInput) {
@@ -512,6 +542,17 @@ export class WorkStore {
         parsed.externalChecks = publicChecks(parsed.externalChecks);
         if (externalChecksProblem(parsed.outputs, parsed.externalChecks)) throw new DomainError('external_checks_invalid', 409);
       }
+    }
+    // A reviewer cannot approve while a required check is known to fail: in the verdict, or reported before and not read again (Q2).
+    if (parsed.type === 'verdict' && parsed.verdict === 'approve') {
+      const item = await this.item(c, String(turn.work_item_id), false);
+      const gate = await this.checkGate(c, item);
+      const problem = approvalChecksProblem(parsed, knownFailing(gate.blocking, gate.deliveredRevisions), gate.checksNotRequired);
+      if (problem) throw new DomainError('work_checks_failing', 409, {problem});
+      // And as the gate would stand with this verdict: no required failure may remain that may be about the delivered commit.
+      const after = await this.checkGate(c, item, {turnId: String(turn.id), stage: String(turn.stage), participantId: String(turn.participant_id), round: Number(turn.round), result: parsed});
+      const left = knownFailing(after.blocking, after.deliveredRevisions)[0];
+      if (left) throw new DomainError('work_checks_failing', 409, {problem: `required check "${left.name}" would still be failing${left.revision ? ` on commit ${left.revision}` : ''}: request changes, or read it again on the delivered commit and report its current status`});
     }
     // A connector that can send briefings must send one with every result that can stop for the owner (P6).
     // The error reaches the agent within its turn, so it can add the briefing and submit again.
@@ -609,6 +650,14 @@ export class WorkStore {
     if (result.type === 'question') { await this.wait(c, item, {kind: 'question', detail: [result.question, ...result.options.map((o, i) => `${i + 1}. ${o}`)].join('\n')}, again, await this.resultBriefing(c, item, turn, result, 'question')); return; }
     if (result.type === 'blocked') { await this.wait(c, item, {kind: 'blocked', detail: `${result.reason}\nNeeded: ${result.needed}`}, again, await this.resultBriefing(c, item, turn, result, 'blocked')); return; }
     if (turn.stage === 'finish') {
+      // Delivered work whose required checks block is not completed: the owner sends it back to retry, waives them, or stops (Q2).
+      const gate = result.type === 'ready_for_review' ? await this.checkGate(c, item) : null;
+      if (gate?.blocking.length) {
+        const lines = blockingLines(gate.blocking);
+        await this.wait(c, item, {kind: 'checks_blocking', detail: `Required checks block completion:\n${lines}\nSend it back to carry out the finish again, waive the checks and accept, or stop.`.slice(0, 4000)},
+          {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round, carry: `Required checks blocked completion after the finish:\n${lines}`.slice(0, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
+        return;
+      }
       const briefing = await this.resultBriefing(c, item, turn, result, 'finished');
       await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null, briefing});
       await this.announce(c, item, 'done', briefing);
@@ -641,7 +690,8 @@ export class WorkStore {
       const reviewer = (item.reviewer_ids as string[])[0]!;
       // Changed work: the last verdict's statuses no longer hold until a reviewer checks it again (P2).
       if ((item.criteria as unknown[] | undefined)?.length) await this.set(c, item, {criteria: recheckCriteria(item.criteria as ReturnType<typeof uncheckedCriteria>)});
-      await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: reviewer, round, carry: withExternalChecks(`The maker reports:\n${result.summary}${result.checks ? `\n\nChecks: ${result.checks}` : ''}${result.outputs.length ? `\n\nOutputs:\n${outputs(result.outputs)}` : ''}`, result)});
+      const blocking = blockingLines((await this.checkGate(c, item)).blocking);
+      await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: reviewer, round, carry: withExternalChecks(`${blocking ? `Required checks that block completion now (report each again in your verdict):\n${blocking}\n\n` : ''}The maker reports:\n${result.summary}${result.checks ? `\n\nChecks: ${result.checks}` : ''}${result.outputs.length ? `\n\nOutputs:\n${outputs(result.outputs)}` : ''}`, result)});
       return;
     }
     if (result.type !== 'verdict') return;
@@ -652,20 +702,22 @@ export class WorkStore {
       const remaining = reviewers.find(id => !done.includes(id));
       if (remaining) { await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: remaining, round, carry: ''}); return; }
       // Every reviewer approved, in a plan that asks at milestones: the item is accepted (P10).
+      const verdicts = (await c.query<Row>(`SELECT DISTINCT ON (participant_id) result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review' ORDER BY participant_id,created_at DESC`, [item.id, round])).rows;
       if (await this.plans.autonomyOf(c, item.id) === 'milestones') {
-        const verdicts = (await c.query<Row>(`SELECT DISTINCT ON (participant_id) result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review' ORDER BY participant_id,created_at DESC`, [item.id, round])).rows;
-        if (verdicts.length && verdicts.every(v => (v.result as TurnResultInput | null)?.type === 'verdict' && (v.result as Extract<TurnResultInput, {type: 'verdict'}>).verdict === 'approve') && this.allMet(item)) {
+        if (verdicts.length && verdicts.every(v => (v.result as TurnResultInput | null)?.type === 'verdict' && (v.result as Extract<TurnResultInput, {type: 'verdict'}>).verdict === 'approve') && this.allMet(item)
+          && await this.checksClear(c, item, verdicts.map(v => v.result as Extract<TurnResultInput, {type: 'verdict'}>))) {
           await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewers\' approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return;
         }
       }
       const briefing = reviewers.length > 1 ? await this.reviewsBriefing(c, item, round) : await this.resultBriefing(c, item, turn, result, 'reviews_in');
-      await this.ready(c, item, 'The reviews are in. Accept, send back for another round with a note, or stop.', briefing);
+      await this.ready(c, item, await this.readyDetail(c, item, 'The reviews are in. Accept, send back for another round with a note, or stop.', verdicts.map(v => v.result as Approval)), briefing);
       return;
     }
     if (result.verdict === 'approve') {
       // Accepted on the review only when every acceptance criterion is met; otherwise the owner decides.
-      if (await this.plans.autonomyOf(c, item.id) === 'milestones' && this.allMet(item)) { await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewer\'s approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return; }
-      await this.ready(c, item, 'The reviewer approved. Accept, send back with a note, or stop.', await this.resultBriefing(c, item, turn, result, 'approve'));
+      // Required checks must pass and be current, and the approval must have reported them (Q2).
+      if (await this.plans.autonomyOf(c, item.id) === 'milestones' && this.allMet(item) && await this.checksClear(c, item, [result])) { await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewer\'s approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return; }
+      await this.ready(c, item, await this.readyDetail(c, item, 'The reviewer approved. Accept, send back with a note, or stop.', [result]), await this.resultBriefing(c, item, turn, result, 'approve'));
       return;
     }
     const findings = result.findings.map((f, i) => `${i + 1}. [${f.severity}]${f.location ? ` ${f.location}:` : ''} ${f.description}${f.repeated ? ' (repeated)' : ''}`).join('\n');
@@ -701,18 +753,18 @@ export class WorkStore {
   }
 
   /** Owner decisions at a gate or while the item waits for them. */
-  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string) {
-    return this.locked(id, (c, room, item) => this.decideIn(c, room, item, decision, note));
+  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = []) {
+    return this.locked(id, (c, room, item) => this.decideIn(c, room, item, decision, note, waivers));
   }
   /** An owner decision. Caller holds the room lock and the item row. */
-  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string) {
+  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = []) {
     {
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
       const pending = item.pending as Pending | null;
       if (note) await this.postNote(c, item, note);
       const carry = note ? `The owner says:\n${note}` : '';
       if (item.state === 'ready_for_you') {
-        if (decision === 'accept') { await this.accept(c, room, item, carry); return; }
+        if (decision === 'accept') { await this.waive(c, item, waivers, note); await this.accept(c, room, item, carry); return; }
         if (decision !== 'send_back') throw new DomainError('work_decision_not_allowed', 409);
         // A new review round: the last verdicts no longer hold until a reviewer reports again (P2).
         if (item.playbook === 'review' && (item.criteria as unknown[] | undefined)?.length) await this.set(c, item, {criteria: recheckCriteria(item.criteria as ReturnType<typeof uncheckedCriteria>, 'the owner sent the work back for another review')});
@@ -738,10 +790,40 @@ export class WorkStore {
         await this.set(c, item, {state: 'stopped', stage: null, pending: null, next_turn: null});
         return;
       }
-      if (decision === 'accept') { await this.accept(c, room, item, carry); return; }
+      if (decision === 'accept') { await this.waive(c, item, waivers, note); await this.accept(c, room, item, carry); return; }
       if (!next) throw new DomainError('work_decision_not_allowed', 409);
       await this.start(c, room, item, {...next, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
     }
+  }
+  /**
+   * The owner accepts while required checks block (Q2): only by waiving each blocking check, with a note. Each
+   * waiver is kept on the item with the check's status then and shown with the check; nothing completes silently.
+   * Waivers of checks that no longer block are ignored.
+   */
+  private async waive(c: PoolClient, item: Row, waivers: Waiver[], note: string) {
+    const {blocking} = await this.checkGate(c, item);
+    // Each waiver names the reading the owner saw. A decision made on another list, such as a stale page or a
+    // replayed request after new readings arrived, is refused whole: nothing is waived and the owner decides again.
+    const same = (w: Waiver, v: (typeof blocking)[number]) => w.outputKey === v.outputKey && checkNameKey(w.name) === checkNameKey(v.name)
+      && w.status === v.status && Date.parse(w.observedAt) === Date.parse(v.observedAt) && (w.revision ?? null) === v.revision;
+    const missing = blocking.filter(v => !waivers.some(w => same(w, v)));
+    const changed = waivers.filter(w => !blocking.some(v => same(w, v)));
+    const list = (vs: typeof blocking) => vs.map(v => ({outputKey: v.outputKey, name: v.name, reason: v.blockingReason ?? v.status}));
+    if (changed.length) throw new DomainError('work_checks_changed', 409, {checks: list(blocking)});
+    if (!blocking.length) return;
+    if (missing.length || !note) throw new DomainError('work_checks_blocking', 409, {checks: list(missing)});
+    const at = new Date().toISOString();
+    const added = blocking.map(v => ({outputKey: v.outputKey, name: v.name, status: v.status, blockingReason: v.blockingReason ?? v.status, observedAt: v.observedAt, revision: v.revision, note: note.slice(0, 2000), at}));
+    await c.query('UPDATE work_items SET check_waivers=check_waivers || $2::jsonb WHERE id=$1', [item.id, JSON.stringify(added)]);
+    item.check_waivers = [...(item.check_waivers as object[] | undefined) ?? [], ...added];
+    await this.event(c, item, 'checks_waived', {checks: added.map(({note: _note, ...w}) => w), note});
+  }
+  /** The check names the owner does not require for one item (Q2). */
+  async setChecksNotRequired(id: string, names: string[]) {
+    return this.locked(id, async (c, _room, item) => {
+      await c.query('UPDATE work_items SET checks_not_required=$2::jsonb,updated_at=now() WHERE id=$1', [item.id, JSON.stringify(names)]);
+      await this.event(c, item, 'checks_not_required', {names});
+    });
   }
   /** The owner accepts the work. Every way of accepting runs the finish instruction, so accepted work is delivered work. */
   private async accept(c: PoolClient, room: Row, item: Row, carry: string, byOwner = true) {
@@ -774,6 +856,23 @@ export class WorkStore {
   /** Every acceptance criterion is met by the latest verdicts (or the item has none). */
   private allMet(item: Row) {
     return ((item.criteria as {status: string}[] | undefined) ?? []).every(k => k.status === 'met');
+  }
+  /**
+   * Whether the checks let approved work complete without the owner (Q2): no required check blocks, and when
+   * the item has required checks, every approval reported the checks it evaluated.
+   */
+  private async checksClear(c: PoolClient, item: Row, approvals: Approval[]) {
+    const gate = await this.checkGate(c, item);
+    return !gate.blocking.length && approvals.every(a => !unevaluated(gate.requiredChecks, a).length);
+  }
+  /** What the owner reads when work is ready: blocking checks first, then what reviewers did not evaluate, then the choice (Q2). */
+  private async readyDetail(c: PoolClient, item: Row, choice: string, approvals: Approval[]) {
+    const gate = await this.checkGate(c, item);
+    const blocking = gate.blocking.length ? `Required checks block completion; accepting waives them:\n${blockingLines(gate.blocking)}\n` : '';
+    // Each approval must report every required check; name what it left out.
+    const missing = [...new Map(approvals.filter(a => a.verdict === 'approve').flatMap(a => unevaluated(gate.requiredChecks, a)).map(m => [`${m.outputKey}\u0000${m.name}`, m])).values()];
+    const omitted = missing.length ? `The approval did not report these required checks, so the reviewer did not evaluate them: ${missing.map(m => m.name).join(', ')}.\n` : '';
+    return `${blocking}${omitted}${choice}`.slice(0, 4000);
   }
   /** A step the plan took without the owner (P10): recorded, and said in the room. */
   private async auto(c: PoolClient, item: Row, type: string, text: string) {

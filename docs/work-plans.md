@@ -165,7 +165,10 @@ change it on the plan at any time.
     item runs out of rounds.
 
   A reviewer's approval accepts an item only when every acceptance criterion is
-  met; otherwise you decide. Every make and finish turn of such a plan is told
+  met and no required external check blocks; otherwise you decide. The plan's
+  **External checks not required** setting names checks its items do not need
+  to pass, such as a gate that fails on every pull request to an integration
+  branch (see [when checks block completion](work-items.md#when-checks-block-completion)). Every make and finish turn of such a plan is told
   that its plans and acceptances may not be yours: unless your notes approve it,
   a turn that would publish, deploy to production, merge into a protected
   branch, delete data, spend beyond the plan or message other people stops and

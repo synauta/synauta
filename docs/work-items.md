@@ -171,7 +171,112 @@ and the maker the reviewer's with the findings.
 
 External checks need 0.4.2 connectors and server (`external-checks` feature).
 Older connectors neither send nor receive them, and results without checks
-work as before. Checks do not change an item's outcome or acceptance yet.
+work as before.
+
+### When checks block completion
+
+Checks decide whether an item completes. Only a check's status counts: a
+result's prose (for example "the tests pass locally") never makes a check pass.
+
+**Required checks.** Every check reported on the item's outputs is required,
+unless the owner marked its name as not required: for all items of a plan (the
+plan's "External checks not required" setting, `PATCH /v1/plans/{id}` with
+`checksNotRequired`) or for one item (`PUT /v1/work/{id}/checks-not-required`).
+The page takes one name per line, so names can contain commas. Names match as
+the room compares them: cleaned, on one line, in any case. A check that is not
+required is still shown, marked **Not required**.
+
+**Blocking.** A required check of an output the latest results list blocks
+normal completion unless its latest report is **passing** and current. These
+block:
+
+- failing, cancelled and pending checks;
+- unavailable checks: the agent could not read the check's system. Synauta
+  never contacts it, so an unavailable provider blocks like a pending check
+  until an agent reads it again or the owner waives it;
+- a stale report, even a passing one (see the rules above): a pass on an
+  earlier commit, or one the maker did not report again after handing the
+  output in again;
+- a report whose commit is unknown (a shortened id).
+
+Checks of outputs the latest results no longer list do not block.
+
+**Delivered commit.** Each output is delivered at one commit, and only readings
+of that commit decide its checks:
+
+- a commit output: its own full id;
+- a branch the maker's latest hand-in lists together with a commit on that
+  branch: that commit, even when no check names it;
+- a branch on which a later maker or finish result handed in a commit, without
+  listing the branch: that commit. A verdict listing another commit does not
+  move it;
+- otherwise a pull request, link or branch: the newest commit the checks of the
+  maker's latest hand-in of it name; when they name none, the newest commit any
+  check of it names.
+
+A delivered commit named by a shortened id cannot be matched, so all of its
+checks block until the output is handed in with the full id. A reviewer's
+reading never moves a commit the maker delivered. A reading that does not say
+its commit counts only when no commit is known, or when it was reported in the
+result that delivered the commit.
+
+**Which reading decides.** For each output and check, the newest reading of the
+delivered commit decides: it blocks unless it passes. A newer reading of the
+same check on the same commit replaces an older one, and the item shows which
+report it replaced (its status, commit, when it was read, by whom, in which
+round). Other readings of the check:
+
+- an older reading the deciding one outdates is history, shown as replaced by
+  it: for example a failure that did not say its commit, after a provider
+  recovered and the check was read on the delivered commit. A reading on a
+  shortened id is replaced only by a deciding reading with a full id;
+- a reading on a shortened id that is not replaced blocks, and so does a newer
+  reading that does not say its commit, unless it passes: either may be about
+  the delivered commit;
+- a reading of another commit is shown as stale and neither blocks nor counts,
+  and it is never shown as replaced by an older reading;
+- when no reading of the delivered commit counts, the newest reading blocks as
+  stale.
+
+**Reviewers.** A reviewer reports the checks it evaluated in its verdict's
+`externalChecks`; the reviewer's instructions list the required checks that
+block at that moment. An approval is refused, within the reviewer's turn, while
+a required check is known to fail: failing in the verdict, or a blocking
+failure, on the delivered commit or not saying its commit, that the reviewer did
+not read again with an observation at least as recent, on the same commit (for
+a failure that does not say its commit: on the delivered commit, when one is
+known). An approval is also refused when, with the verdict counted, a required
+failure that may be about the delivered commit would still block. A required check that is pending, cancelled, unavailable or stale does
+not stop an approval, but the item then goes to the owner instead of being
+accepted on the review. So does an approval that does not report every required check
+of the item's outputs read on its delivered commit: the owner is told which
+checks the reviewer did not evaluate. Reporting only checks that are not
+required, or reading another commit, does not count.
+
+**Owner acceptance.** When the owner decides, the blocking checks are listed
+first, before acceptance criteria not met. Accepting while checks block waives
+each of them by the owner's judgement and needs a note. The decision names each
+reading it waives as the item listed it (output, check, status, commit and
+reading time). The server refuses an acceptance that leaves out a blocking check
+(`work_checks_blocking`), and one that names a reading the item no longer lists
+as blocking, such as a stale page or a replayed request after new readings
+arrived (`work_checks_changed`); then nothing is waived.
+Each waiver is kept on the item with the check's status, commit and reading
+time and the note, and shown with the check. A waiver covers only the report
+the owner saw: a later report of the same check, for example a failure after
+the finish, blocks again and needs a new decision. Sending the work back starts another round, as
+before: the maker reruns or fixes the checks and reports them again.
+
+**Finish.** When the finish reports a required check that blocks, for example
+a remote check failing after the result was integrated, the item is not
+completed: it waits for the owner, who sends it back to carry out the finish
+again, waives the checks and accepts, or stops it.
+
+Plans that accept on approved reviews follow the same rules: an item is
+accepted on the review only when every criterion is met and no required check
+blocks. The gate needs a 0.4.2 server; connectors with the `check-gates`
+feature also tell reviewers within their turn. Older reviewers' approvals are
+still checked by the server.
 
 ## From the command line
 

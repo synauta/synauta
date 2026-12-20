@@ -189,6 +189,50 @@ export function checkCommit(output: z.infer<typeof OutputReference>, check: {rev
   if (!revision || (own && revision !== own)) return {ran: null, unknown: true};
   return {ran: revision, unknown: false};
 }
+/** At most this many check names the owner marks as not required, on a plan or an item (Q2). */
+export const CHECKS_NOT_REQUIRED_MAX = 40;
+/** Check names the owner does not require: cleaned, each at most 200 characters, each once. */
+export const ChecksNotRequired = z.array(z.string().trim().min(1).max(200)).max(CHECKS_NOT_REQUIRED_MAX)
+  .refine(v => new Set(v.map(checkNameKey)).size === v.length, 'Duplicate check name');
+/** Whether a check is required (Q2): every check is, unless the owner named it as not required. */
+export function checkRequired(name: string, notRequired: readonly string[]): boolean {
+  const key = checkNameKey(name);
+  return !notRequired.some(n => checkNameKey(n) === key);
+}
+/** A required check reported failing on one of the item's outputs, as a reviewer's turn receives it (Q2). */
+export const KnownFailingCheck = z.strictObject({
+  outputKey: z.string().max(2400), name: z.string().max(200), observedAt: z.iso.datetime({offset: true}),
+  reportedBy: z.enum(['maker', 'reviewer']), round: z.number().int(),
+  /** The full commit the failing report ran on: only a reading of the same commit reads it again. */
+  revision: z.string().max(64).nullable().default(null),
+});
+/**
+ * Why a verdict cannot approve because of external checks, or null (Q2). An approval is refused while a required
+ * check is known to fail: failing in the verdict itself, or reported failing before (`known`) and not reported
+ * again by the verdict with an observation at least as recent. Shared by the connector and the server.
+ */
+export function approvalChecksProblem(result: {verdict: 'approve' | 'changes_requested'; outputs: z.infer<typeof OutputReference>[]; externalChecks?: z.infer<typeof ExternalCheck>[] | undefined},
+  known: z.infer<typeof KnownFailingCheck>[], notRequired: readonly string[]): string | null {
+  if (result.verdict !== 'approve') return null;
+  const checks = result.externalChecks ?? [];
+  for (const c of checks) {
+    const output = result.outputs[c.output - 1];
+    if (c.status === 'failing' && output && checkRequired(c.name, notRequired) && !checkCommit(output, c).unknown)
+      return `required check "${c.name}" is failing on output ${c.output}: request changes, or report a passing rerun before approving`;
+  }
+  for (const k of known) {
+    if (!checkRequired(k.name, notRequired)) continue;
+    const again = checks.find(c => {
+      const output = result.outputs[c.output - 1];
+      const commit = output ? checkCommit(output, c) : null;
+      // A reading of another commit is not a reading of the failing one: the delivered commit must be read again.
+      return output && commit && outputIdentity(output) === k.outputKey && checkNameKey(c.name) === checkNameKey(k.name) && !commit.unknown
+        && (!k.revision || commit.ran === k.revision) && Date.parse(c.observedAt) >= Date.parse(k.observedAt);
+    });
+    if (!again) return `required check "${k.name}" was reported failing by the ${k.reportedBy} in round ${k.round}${k.revision ? ` on commit ${k.revision}` : ''}: request changes, or read the check again${k.revision ? ' on that commit' : ''} and report it in "externalChecks" with its current status`;
+  }
+  return null;
+}
 export const Finding = z.strictObject({
   severity: z.enum(['high', 'medium', 'low']),
   location: z.string().trim().max(500).default(''),
@@ -402,6 +446,11 @@ export const WorkTurnContext = z.strictObject({
    * work, and why the lead is called: an item was accepted, or an item ran out of rounds.
    */
   lead: z.strictObject({integration: z.string().max(4000), reason: z.enum(['accepted', 'out_of_rounds', 'owner_answered']), itemTitle: z.string().max(200)}).optional(),
+  /**
+   * For connectors that negotiated `check-gates` (Q2): the check names the owner does not require, and the
+   * required checks reported failing on the item's outputs, which an approval must report again.
+   */
+  checks: z.strictObject({notRequired: z.array(z.string().max(200)).max(CHECKS_NOT_REQUIRED_MAX * 2), failing: z.array(KnownFailingCheck).max(80)}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;
@@ -428,7 +477,7 @@ export const DecisionCard = z.strictObject({
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking']),
   detail: z.string().max(4000).default(''),
 });
 export const WorkTurnView = z.strictObject({
@@ -450,6 +499,18 @@ export const CriterionView = z.strictObject({
   /** reviewer: the last verdict; owner: the owner accepted the work with it unmet or unchecked; synauta: no verdict reported it. */
   by: z.enum(['reviewer', 'owner', 'synauta']),
 });
+/** A report of a check as the room refers to it: who reported which status, when, in which turn (Q2). */
+export const CheckReportRef = z.strictObject({
+  status: ExternalCheckStatus, observedAt: z.iso.datetime({offset: true}), revision: z.string().nullable(), url: z.string().nullable(), summary: z.string().nullable(),
+  reportedBy: z.enum(['maker', 'reviewer']), participantId: EntityId, round: z.number().int(), turnId: EntityId,
+});
+/** The owner's waiver of a blocking check when accepting an item (Q2). */
+export const CheckWaiverView = z.strictObject({
+  outputKey: z.string(), name: z.string(), status: ExternalCheckStatus, blockingReason: z.string(), observedAt: z.iso.datetime({offset: true}),
+  /** The commit of the waived report: a waiver covers that report only, so a later report needs a new decision. */
+  revision: z.string().nullable().default(null),
+  note: z.string(), at: z.iso.datetime(),
+});
 /**
  * An external check as the room shows it (Q2): the latest report of the check for an output, who reported
  * it and when, and whether it is still current. A check is stale when the maker handed in the output again
@@ -467,6 +528,18 @@ export const ExternalCheckView = z.strictObject({
   commitUnknown: z.boolean().default(false),
   /** The output's identity (`outputIdentity`); `WorkItemView.outputKeys` uses the same. */
   outputKey: z.string().default(''),
+  /** False when the owner marked the check's name as not required, for the item or its plan (Q2). */
+  required: z.boolean().default(true),
+  /** True when the check stops the item from completing normally: required, on an output of the latest results, and not passing and current (Q2). */
+  blocking: z.boolean().default(false),
+  /** Why the check blocks; null when it does not. */
+  blockingReason: z.string().nullable().default(null),
+  /** The earlier report of the same check that this one replaced, for example a failing run before a passing rerun (Q2). */
+  supersedes: CheckReportRef.nullable().default(null),
+  /** The current report of the same check that replaced this one, for example a reading of the delivered commit (Q2). It neither blocks nor counts. */
+  supersededBy: CheckReportRef.nullable().default(null),
+  /** The owner accepted the item with this check blocking, by their judgement (Q2). */
+  waived: CheckWaiverView.nullable().default(null),
 }).openapi('ExternalCheck');
 /**
  * Turns, execution and cost of work (P5). costUsd: the cost agents reported, and for metered agents that
@@ -502,16 +575,33 @@ export const WorkItemView = z.strictObject({
   externalChecksHidden: z.number().int().min(0).default(0),
   /** How many of those left out are current. */
   externalChecksHiddenCurrent: z.number().int().min(0).default(0),
+  /** Every check that stops the item from completing normally, in the order the owner sees them: failing first (Q2). */
+  blockingChecks: z.array(ExternalCheckView).default([]),
+  /** Check names that are not required for this item: its own and its plan's (Q2). */
+  checksNotRequired: z.array(z.string()).default([]),
+  /** Check names the owner marked as not required on this item itself (Q2). */
+  itemChecksNotRequired: z.array(z.string()).default([]),
   /** The turn running now, with its deadline (P3); null when none runs. */
   turn: RunningTurnView.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');
 export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});
 export const WorkDetail = z.strictObject({item: WorkItemView, turns: z.array(WorkTurnView), events: z.array(WorkEventView)});
+/** A blocking check the owner waives when accepting (Q2): the output by its key and the check by its name. */
+export const CheckWaiver = z.strictObject({outputKey: z.string().max(2400), name: z.string().trim().min(1).max(200),
+  /** The reading the owner saw, as the item listed it: a decision made on an older list is refused, not applied to newer readings. */
+  status: ExternalCheckStatus, observedAt: z.iso.datetime({offset: true}), revision: z.string().max(64).nullable()});
 export const WorkDecision = z.strictObject({
   decision: z.enum(['accept', 'send_back', 'answer', 'stop']),
   note: z.string().trim().max(6000).default(''),
-}).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note');
+  /** Accepting while checks block (Q2): every blocking check, waived by the owner's judgement. Needs a note. */
+  // As many as an item can block on: every check of every result, so waiving every listed check always fits.
+  waiveChecks: z.array(CheckWaiver).max(2000).default([]),
+}).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note')
+  .refine(v => !v.waiveChecks.length || v.decision === 'accept', 'Checks are waived only when accepting')
+  .refine(v => !v.waiveChecks.length || v.note.length > 0, 'Waiving checks needs a note');
+/** The check names the owner does not require for one item (Q2). */
+export const WorkChecksUpdate = z.strictObject({notRequired: ChecksNotRequired});
 export const WorkNote = z.strictObject({note: text(6000)});
 export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional(),
   /** The owner's note for the agents, saved with the new limits so the next turn carries it. */

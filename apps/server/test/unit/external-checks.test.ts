@@ -15,8 +15,8 @@ const views = (turns: ReportedTurn[]) => externalCheckViews(turns).checks;
 const commitOut = (commit: string, branch?: string) => ({kind: 'commit', repository: 'example/fair', ...branch ? {branch} : {}, commit});
 
 it('has nothing to show for results without external checks', () => {
-  expect(externalCheckViews([])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: []});
-  expect(externalCheckViews([turn(1, 'make', 1, ready([pr])), turn(2, 'review', 1, verdict([pr]))])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: []});
+  expect(externalCheckViews([])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: [], blocking: [], required: 0, requiredChecks: [], deliveredRevisions: {}});
+  expect(externalCheckViews([turn(1, 'make', 1, ready([pr])), turn(2, 'review', 1, verdict([pr]))])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: [], blocking: [], required: 0, requiredChecks: [], deliveredRevisions: {[`url:${pr.url}`]: null}});
   expect(checkLines([pr], undefined)).toBe('');
 });
 
@@ -44,12 +44,12 @@ it('takes the latest observation, not the latest result, and breaks ties by the 
   expect(list.map(v => [v.status, v.reportedBy, v.current])).toEqual([['failing', 'maker', true]]);
   const tie = views([turn(1, 'make', 1, ready([pr], [check('test', 'failing', {summary: 'Broken.'})])), turn(2, 'review', 1, verdict([pr], [check('test', 'passing')]))]);
   expect(tie.map(v => [v.status, v.reportedBy])).toEqual([['passing', 'reviewer']]);
-  // The commit a pull request is at comes from its newest observed check, across results.
+  // The commit a pull request is at is the one the maker delivered: the newest check of its latest hand-in (check gates).
   const head = views([
     turn(1, 'make', 1, ready([pr], [check('lint', 'passing', {revision: B, observedAt: '2026-12-19T12:00:00Z'})])),
     turn(2, 'review', 1, verdict([pr], [check('test', 'passing', {revision: A, observedAt: '2026-12-19T10:00:00Z'})])),
   ]);
-  expect(head.map(v => [v.name, v.current, v.staleReason])).toEqual([['lint', true, null], ['test', false, `It ran on ${A.slice(0, 12)}; the newest check of this output ran on ${B.slice(0, 12)}.`]]);
+  expect(head.map(v => [v.name, v.current, v.staleReason])).toEqual([['lint', true, null], ['test', false, `It ran on ${A.slice(0, 12)}; the maker handed this output in at ${B.slice(0, 12)}.`]]);
 });
 
 it('marks a report stale when the maker hands in the output again and nobody reports the check since', () => {
@@ -82,9 +82,12 @@ it('keeps two commits of one result apart, and uses a commit output\'s own commi
 it('marks checks of an older commit on a branch stale once another commit is handed in', () => {
   const list = views([
     turn(1, 'make', 1, ready([commitOut(A, 'flyers')], [check('build', 'failing', {summary: 'Broken.'})])),
-    turn(2, 'review', 1, verdict([commitOut(B, 'flyers')])),
+    turn(2, 'make', 2, ready([commitOut(B, 'flyers')])),
   ]);
-  expect(list[0]).toMatchObject({status: 'failing', current: false, staleReason: `A later result handed in ${B.slice(0, 12)} on this branch.`});
+  expect(list.find(v => v.output.kind === 'commit' && v.output.commit === A)).toMatchObject({status: 'failing', current: false, staleReason: `A later result handed in ${B.slice(0, 12)} on this branch.`});
+  // Only a hand-in moves the branch (check gates): a verdict listing another commit on it does not.
+  const listed = views([turn(1, 'make', 1, ready([commitOut(A, 'flyers')], [check('build', 'failing', {summary: 'Broken.'})])), turn(2, 'review', 1, verdict([commitOut(B, 'flyers')]))]);
+  expect(listed[0]).toMatchObject({status: 'failing', current: true, staleReason: null});
 });
 
 it('never matches a shortened commit id: its checks show the commit as unknown', () => {

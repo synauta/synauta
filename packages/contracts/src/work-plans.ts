@@ -5,7 +5,7 @@
 // when they are accepted, and an item that ends unaccepted holds only its dependants.
 import { z } from '@hono/zod-openapi';
 import { EntityId } from './rooms.js';
-import { DecisionCard, StoredBriefing, WorkItemCreate, WorkOutcome, WorkState, WorkUsage } from './dispatch.js';
+import { ChecksNotRequired, DecisionCard, StoredBriefing, WorkItemCreate, WorkOutcome, WorkState, WorkUsage } from './dispatch.js';
 
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
 
@@ -58,7 +58,9 @@ export const WorkPlanCreate = z.strictObject({
 export const WorkPlanUpdate = z.strictObject({autonomy: WorkPlanAutonomy.optional(),
   /** The plan's lead, or null for none (P10). */
   lead: z.strictObject({participantId: EntityId, integration: z.string().trim().max(4000).default('')}).nullable().optional(),
-}).refine(v => v.autonomy !== undefined || v.lead !== undefined, 'Change the plan');
+  /** External check names the plan's items do not require (Q2), for example a contributor agreement gate. */
+  checksNotRequired: ChecksNotRequired.optional(),
+}).refine(v => v.autonomy !== undefined || v.lead !== undefined || v.checksNotRequired !== undefined, 'Change the plan');
 /** The owner's answer to the lead's question (P10): the plan continues and the lead goes on with it. */
 export const WorkPlanAnswer = z.strictObject({note: z.string().trim().min(1).max(6000), questionId: EntityId.optional()});
 /** Asks the planner to propose the items again, with the owner's note. */
@@ -121,6 +123,8 @@ export const WorkPlanView = z.strictObject({
   autonomy: WorkPlanAutonomy.default('every_step'),
   /** The plan's lead and how it integrates accepted work, and the lead's work items, newest first (P10). */
   leadId: EntityId.nullable().default(null), integration: z.string().default(''),
+  /** External check names the plan's items do not require (Q2). */
+  checksNotRequired: z.array(z.string()).default([]),
   leadItems: z.array(z.strictObject({id: EntityId, title: z.string(), state: WorkState})).default([]),
   /** The lead's open question, to send with the answer. */
   leadQuestionId: EntityId.nullable().default(null),
