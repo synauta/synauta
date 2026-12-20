@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, EventPost, TaskRequest, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { CompletePost, EventPost, TaskRequest, WorkExtend, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -203,4 +203,14 @@ it("leaves work items' turns out of the room's task list, and keeps them for the
   expect(listed).toContain(own.id);
   expect(listed).not.toContain(turnTask);
   expect((await store.tasks.cards(room.id)).map(t => t.id)).toContain(turnTask);
+});
+
+it('saves the owner note given with new limits, so the turn that continues the item carries it', async () => {
+  const {room, a, organiser, checker} = await setup();
+  const item = await store.work.create(room.id, spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}}));
+  await turn((await claim(a.executionTarget))!, ready);
+  expect(() => WorkExtend.parse({note: 'Only a note'})).toThrow();
+  await store.work.extend(item.id, WorkExtend.parse({rounds: 3, note: 'Ask the council first.'}));
+  expect(await said(room.id)).toContain('Ask the council first.');
+  expect((await pool.query("SELECT 1 FROM work_events WHERE work_item_id=$1 AND type='note' AND detail->>'note'=$2", [item.id, 'Ask the council first.'])).rowCount).toBe(1);
 });

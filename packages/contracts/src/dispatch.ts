@@ -367,8 +367,10 @@ export const WorkDecision = z.strictObject({
   note: z.string().trim().max(6000).default(''),
 }).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note');
 export const WorkNote = z.strictObject({note: text(6000)});
-export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional()})
-  .refine(v => Object.keys(v).length > 0, 'Extend at least one limit');
+export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional(),
+  /** The owner's note for the agents, saved with the new limits so the next turn carries it. */
+  note: text(6000).optional()})
+  .refine(v => Object.keys(v).some(k => k !== 'note'), 'Extend at least one limit');
 export const WorkReassign = z.strictObject({role: WorkRole, participantId: EntityId, previousId: EntityId.optional()});
 export const WorkControl = z.strictObject({paused: z.boolean()});
 
