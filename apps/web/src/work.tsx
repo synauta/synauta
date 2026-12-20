@@ -533,7 +533,7 @@ export function FinishStatusPanel({status}: {status: NonNullable<WorkItem['finis
     <strong>Finish: {FINISH_STATE[status.state]}</strong>{status.attempt > 1 && <small className="muted"> · attempt {status.attempt}</small>}
     {status.issues.length > 0 && <ul className="finish-issues">{status.issues.map((i, n) => <li key={n} className={`finish-issue ${i.kind}`}>{i.kind === 'check' && <span className="severity high">required check</span>} {i.text}</li>)}</ul>}
     <p><strong>Next:</strong> {status.next}</p>
-    {status.attempts.length > 0 && <details><summary>Finish attempts ({status.attempts.length})</summary>
+    {status.attempts.length > 0 && <details><summary>{status.attempts.length < status.attempt ? `Recent finish attempts (last ${status.attempts.length} of ${status.attempt})` : `Finish attempts (${status.attempts.length})`}</summary>
       <ol>{status.attempts.map(a => <li key={a.attempt} value={a.attempt}>{ATTEMPT[a.outcome]}: {a.detail}</li>)}</ol></details>}
   </div>;
 }

@@ -97,7 +97,7 @@ it('refuses within the turn a second merge of the reviewed commit, and passes th
     const D = 'd'.repeat(40);
     let response = await send({...merged({integratedRevision: D}, [{output: 1, name: 'CI / test', status: 'passing', observedAt: '2026-12-19T10:30:00Z', revision: D}]), outputs: [{kind: 'commit', repository: 'example/fair', branch: 'next', commit: D}]});
     expect(response.status).toBe(409);
-    expect(((await response.json()) as {error: string}).error).toContain(`already integrated work/fair at ${A} into next as ${C}: do not merge it again`);
+    expect(((await response.json()) as {error: string}).error).toContain(`already integrated ${A} (work/fair) into next as ${C}: do not merge it again`);
     response = await send(merged({reconciled: true}));
     expect(response.status).toBe(200);
     expect(submitted[0]).toMatchObject({integration: {integratedRevision: C, reconciled: true}});

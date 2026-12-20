@@ -93,12 +93,20 @@ export const FinishProblem = z.strictObject({
   kind: z.enum(FINISH_PROBLEM_KINDS),
   /** The target branch's head as the agent last read it: full id. */
   targetRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id').optional(),
-  /** For a partial integration: the commit on the target that holds part of the result, when there is one. */
+  /** For a partial integration: the commit that holds the result, when there is one. */
   integratedRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id').optional(),
+  /**
+   * With an integrated commit: true when it is on the target branch (pushed), false when it exists only on the
+   * agent's computer. A pushed commit binds every later attempt: it is reconciled, never merged again.
+   */
+  pushed: z.boolean().optional(),
+  /** The reviewed branch and commit the integrated commit came from; needed when several were reviewed. */
+  sourceBranch: z.string().trim().min(1).max(300).optional(),
+  sourceRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id').optional(),
   /** For a conflict: the conflicting paths, at most 20. */
   conflicts: z.array(z.string().trim().min(1).max(300)).max(20).optional(),
   detail: z.string().trim().min(1).max(1000),
-});
+}).refine(v => !v.integratedRevision || v.pushed !== undefined, {message: 'Say whether the integrated commit was pushed to the target ("pushed": true or false)', path: ['pushed']});
 export type FinishProblemInput = z.infer<typeof FinishProblem>;
 /** An earlier finish attempt's recorded integration (`finish-recovery`): a retry reuses it and never merges the same source again. */
 export const FinishEarlier = z.strictObject({sourceBranch: z.string().max(300), sourceRevision: z.string().regex(FULL_COMMIT), integratedRevision: z.string().regex(FULL_COMMIT)});
@@ -131,7 +139,12 @@ export const FinishSource = z.strictObject({branch: z.string().max(300), revisio
  */
 export type FinishSpec = {target: FinishTargetInput; sources: z.infer<typeof FinishSource>[]; requiredChecks: string[];
   /** Integrations earlier attempts recorded: a retry reports the same one and never merges the same source again. */
-  integrated?: z.infer<typeof FinishEarlier>[] | undefined};
+  integrated?: z.infer<typeof FinishEarlier>[] | undefined;
+  /**
+   * True once an attempt of the current pin reported required checks failing on an integrated commit: checks read on
+   * the source no longer carry over, and every required check is read again on the integrated commit.
+   */
+  freshChecks?: boolean | undefined};
 type FinishResultParts = {outputs?: z.infer<typeof OutputReference>[] | undefined; integration?: FinishIntegrationInput | undefined; externalChecks?: {output: number; name: string; revision?: string | undefined}[] | undefined};
 /**
  * Why a finish result does not integrate the accepted work into the item's target, or null (Q2). Shared by the
@@ -146,9 +159,10 @@ export function finishResultProblem(spec: FinishSpec, result: FinishResultParts)
   if (!sources.some(x => x.branch === i.sourceBranch && x.revision === i.sourceRevision))
     return `integrate the reviewed work: ${sources.map(x => `${x.branch} at ${x.revision}`).join(' or ')}, not ${i.sourceBranch} at ${i.sourceRevision}`;
   // A retry never merges the same reviewed commit twice: it reconciles with what an earlier attempt recorded (finish-recovery).
-  const earlier = (spec.integrated ?? []).find(x => x.sourceBranch === i.sourceBranch && x.sourceRevision === i.sourceRevision);
+  // Matched by the reviewed commit, whatever branch names it, so another branch at the same commit is no way around it.
+  const earlier = (spec.integrated ?? []).find(x => x.sourceRevision === i.sourceRevision);
   if (earlier && earlier.integratedRevision !== i.integratedRevision)
-    return `an earlier finish attempt already integrated ${i.sourceBranch} at ${i.sourceRevision} into ${target.branch} as ${earlier.integratedRevision}: do not merge it again. If ${target.branch} still holds ${earlier.integratedRevision}, report that integration with "reconciled": true; if it no longer does, end with "blocked" and a "finishProblem" of kind "stale_target"`;
+    return `an earlier finish attempt already integrated ${i.sourceRevision} (${earlier.sourceBranch}) into ${target.branch} as ${earlier.integratedRevision}: do not merge it again. If ${target.branch} still holds ${earlier.integratedRevision}, report that integration with "reconciled": true; if it no longer does, end with "blocked" and a "finishProblem" of kind "stale_target"`;
   if (i.method === 'fast_forward' && i.integratedRevision !== i.sourceRevision) return 'a fast-forward integrates the source commit itself: report it as the integrated commit';
   // The integrated commit is an output of the finish: a commit on the target branch of the target repository.
   const at = (result.outputs ?? []).findIndex(o => o.kind === 'commit' && o.repository.toLowerCase() === target.repository.toLowerCase() && o.branch === target.branch && o.commit.toLowerCase() === i.integratedRevision);
@@ -156,12 +170,37 @@ export function finishResultProblem(spec: FinishSpec, result: FinishResultParts)
   // Checks read on the source describe the integrated commit only when it is the same commit or holds the same tree,
   // and then only those that passed on that very source commit; the others are read on the integrated commit.
   const source = sources.find(x => x.branch === i.sourceBranch && x.revision === i.sourceRevision)!;
-  const same = i.method === 'fast_forward' || i.sameTreeAsSource;
+  // After required checks were reported failing on an integrated commit, nothing carries over: they are read again.
+  const same = (i.method === 'fast_forward' || i.sameTreeAsSource) && !spec.freshChecks;
   const carried = same ? new Set(source.passing.map(checkNameKey)) : new Set<string>();
   const onIt = (result.externalChecks ?? []).filter(c => c.output === at + 1 && (!c.revision || c.revision.toLowerCase() === i.integratedRevision));
-  if (!same && !onIt.length) return `the integrated commit ${i.integratedRevision} differs from the reviewed one: run the required checks on it and report them in "externalChecks" for output ${at + 1}`;
+  if (spec.freshChecks && requiredChecks.length && !onIt.length) return `required checks were reported failing on an integrated commit: read every required check again on ${i.integratedRevision} and report it in "externalChecks" for output ${at + 1}`;
+  if (!same && !onIt.length && !spec.freshChecks) return `the integrated commit ${i.integratedRevision} differs from the reviewed one: run the required checks on it and report them in "externalChecks" for output ${at + 1}`;
   const missing = requiredChecks.filter(name => !carried.has(checkNameKey(name)) && !onIt.some(c => checkNameKey(c.name) === checkNameKey(name)));
-  if (missing.length) return `${same ? `these required checks did not pass on the source commit ${i.sourceRevision}` : `the integrated commit ${i.integratedRevision} differs from the reviewed one`}: report every required check on the integrated commit in "externalChecks" for output ${at + 1}; missing: ${missing.map(n => `"${n}"`).join(', ')}`;
+  if (missing.length) return `${spec.freshChecks ? 'required checks were reported failing on an integrated commit, so checks of the source no longer count' : same ? `these required checks did not pass on the source commit ${i.sourceRevision}` : `the integrated commit ${i.integratedRevision} differs from the reviewed one`}: report every required check on the integrated commit in "externalChecks" for output ${at + 1}; missing: ${missing.map(n => `"${n}"`).join(', ')}`;
+  return null;
+}
+/**
+ * The reviewed commit a pushed partial integration came from, or null when it names none (finish-recovery): the one
+ * it names, which must be pinned, or the only pinned commit.
+ */
+export function partialSource(spec: Pick<FinishSpec, 'sources'>, p: FinishProblemInput): {branch: string; revision: string} | null {
+  if (p.sourceRevision) { const x = spec.sources.find(s => s.revision === p.sourceRevision && (!p.sourceBranch || s.branch === p.sourceBranch)); return x ? {branch: x.branch, revision: x.revision} : null; }
+  const revisions = [...new Set(spec.sources.map(s => s.revision))];
+  return revisions.length === 1 ? {branch: spec.sources.find(s => s.revision === revisions[0])!.branch, revision: revisions[0]!} : null;
+}
+/**
+ * Why a finish problem cannot be recorded as reported, or null (finish-recovery). A pushed integrated commit must
+ * name a reviewed commit (unless only one was reviewed), and cannot replace an earlier integration of it: that is a
+ * stale target, reported with kind "stale_target" and without a new commit.
+ */
+export function finishProblemIssue(spec: FinishSpec, p: FinishProblemInput): string | null {
+  if (!p.integratedRevision || !p.pushed) return null;
+  if (p.kind === 'stale_target') return 'a stale target reports no new integrated commit: leave out "integratedRevision" and say in "detail" what the target holds';
+  const source = partialSource(spec, p);
+  if (!source) return `name the reviewed commit the pushed commit came from in "sourceBranch" and "sourceRevision": ${spec.sources.map(x => `${x.branch} at ${x.revision}`).join(' or ') || 'none was reviewed'}`;
+  const earlier = (spec.integrated ?? []).find(x => x.sourceRevision === source.revision);
+  if (earlier && earlier.integratedRevision !== p.integratedRevision) return `${source.revision} was already integrated as ${earlier.integratedRevision}: do not merge it again; if ${spec.target.branch} no longer holds it, report kind "stale_target"`;
   return null;
 }
 
@@ -615,7 +654,9 @@ export const WorkTurnContext = z.strictObject({
     /** The reviewed branch-and-commit pairs the finish may integrate, and the checks required on a new integrated commit. */
     sources: z.array(FinishSource).max(8), requiredChecks: z.array(z.string().max(200)).max(80),
     /** With `finish-recovery`: integrations earlier attempts recorded, and how earlier attempts ended, so a retry reconciles first. */
-    integrated: z.array(FinishEarlier).max(8).optional(), attempts: z.array(FinishAttempt).max(10).optional()}).optional(),
+    integrated: z.array(FinishEarlier).max(8).optional(), attempts: z.array(FinishAttempt).max(10).optional(),
+    /** With `finish-recovery`: required checks were reported failing on an integrated commit, so all are read again. */
+    freshChecks: z.boolean().optional()}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;

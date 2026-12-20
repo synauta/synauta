@@ -379,7 +379,8 @@ connectors with `finish-recovery` for the details below):
 
 Under the state, the page lists the issues, at most 12 of 300 characters each,
 with required checks that block always first, then what you or the agent do
-next, and how each earlier attempt ended.
+next, and how the last 10 attempts ended. Attempts are numbered from the first,
+so the count stays right when older ones are no longer described.
 
 **Conflicts and changed branches stop the finish.** The agent never resolves a
 conflict, resets, rebases or force-pushes by itself. It ends with `blocked` and
@@ -407,7 +408,23 @@ timed out, it merges nothing and reports that integration with
 commit, any later attempt that reports another integrated commit for it is
 refused, by the connector within the turn and by the server; if the target no
 longer holds the recorded commit, the agent stops with `stale_target` and you
-decide. Sending the work back and accepting it again starts a new pin, which
+decide. Earlier integrations are matched by the reviewed commit, so another
+reviewed branch at the same commit is the same work.
+
+A stop that names an integrated commit says whether it was pushed to the target
+(`"pushed": true`) or exists only on the agent's computer (`false`). A pushed
+commit binds later attempts exactly like a recorded integration: they reconcile
+with it and never merge the same reviewed commit again. When several commits
+were reviewed, the stop names the one it came from (`sourceBranch`,
+`sourceRevision`). A local-only commit binds nothing.
+
+**Reported check failures need fresh readings.** Once an attempt reports required
+checks failing on an integrated commit, as readings that block or as a stop of
+kind `checks_failed`, checks that passed on the source no longer carry over to
+it, even when it holds the same tree. Every later attempt of the same pinned
+work reads each required check again on the integrated commit, and the gate
+decides on those readings. A `checks_failed` stop is listed as a check issue,
+before any other issue. Sending the work back and accepting it again starts a new pin, which
 can be integrated anew. A replayed result, decision or event is recorded once
 and starts no second finish turn.
 

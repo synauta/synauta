@@ -89,7 +89,7 @@ it('refuses a second merge of a reviewed commit an earlier attempt integrated, a
   const spec = {target: TARGET, sources: [{branch: 'work/fair', revision: A, passing: ['CI / test']}], requiredChecks: ['CI / test'], integrated: [{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]};
   const outputs = (commit: string) => [{kind: 'commit' as const, repository: 'example/fair', branch: 'next', commit}];
   const checks = (revision: string) => [{output: 1, name: 'CI / test', revision}];
-  expect(finishResultProblem(spec, {integration: parsed({integratedRevision: B}), outputs: outputs(B), externalChecks: checks(B)})).toContain(`already integrated work/fair at ${A} into next as ${C}: do not merge it again`);
+  expect(finishResultProblem(spec, {integration: parsed({integratedRevision: B}), outputs: outputs(B), externalChecks: checks(B)})).toContain(`already integrated ${A} (work/fair) into next as ${C}: do not merge it again`);
   expect(finishResultProblem(spec, {integration: parsed({reconciled: true}), outputs: outputs(C), externalChecks: checks(C)})).toBeNull();
   // Another reviewed source is not blocked by it.
   expect(finishResultProblem({...spec, sources: [...spec.sources, {branch: 'work/other', revision: B, passing: []}]}, {integration: parsed({sourceBranch: 'work/other', sourceRevision: B, integratedRevision: B, method: 'fast_forward'}), outputs: outputs(B), externalChecks: checks(B)})).toBeNull();
@@ -102,4 +102,23 @@ it('refuses a second merge of a reviewed commit an earlier attempt integrated, a
   const ready = TurnResult.parse({type: 'ready_for_review', summary: 's', integration: integration({reconciled: true})});
   expect(withoutFinishRecovery(ready)).toMatchObject({integration: {integratedRevision: C}});
   expect((withoutFinishRecovery(ready) as {integration: object}).integration).not.toHaveProperty('reconciled');
+});
+
+it('matches an earlier integration by reviewed commit, whatever branch names it, and binds pushed partial commits', async () => {
+  const {finishProblemIssue, partialSource} = await import('../src/index.js');
+  const sources = [{branch: 'work/fair', revision: A, passing: ['CI / test']}, {branch: 'work/alias', revision: A, passing: ['CI / test']}];
+  const spec = {target: TARGET, sources, requiredChecks: ['CI / test'], integrated: [{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]};
+  const outputs = (commit: string) => [{kind: 'commit' as const, repository: 'example/fair', branch: 'next', commit}];
+  expect(finishResultProblem(spec, {integration: parsed({sourceBranch: 'work/alias', integratedRevision: B}), outputs: outputs(B), externalChecks: [{output: 1, name: 'CI / test', revision: B}]})).toContain(`already integrated ${A} (work/fair) into next as ${C}`);
+  // Fresh checks: after a reported failure nothing carries over from the source.
+  expect(finishResultProblem({...spec, freshChecks: true}, {integration: parsed({reconciled: true, sameTreeAsSource: true}), outputs: outputs(C), externalChecks: []})).toContain('read every required check again');
+  expect(finishResultProblem({...spec, freshChecks: true}, {integration: parsed({reconciled: true, sameTreeAsSource: true}), outputs: outputs(C), externalChecks: [{output: 1, name: 'CI / test', revision: C}]})).toBeNull();
+  // A pushed partial commit names its source when one commit was reviewed under several branches, and cannot replace an earlier one.
+  const problem = (over: object) => ({kind: 'partial' as const, detail: 'Pushed.', integratedRevision: B, pushed: true, ...over});
+  expect(partialSource(spec, problem({}))).toEqual({branch: 'work/fair', revision: A});
+  expect(finishProblemIssue(spec, problem({}))).toContain(`${A} was already integrated as ${C}`);
+  expect(finishProblemIssue({...spec, integrated: []}, problem({}))).toBeNull();
+  expect(finishProblemIssue({...spec, integrated: []}, problem({pushed: false}))).toBeNull();
+  expect(finishProblemIssue({...spec, integrated: [], sources: [...sources, {branch: 'work/b', revision: B, passing: []}]}, problem({}))).toContain('name the reviewed commit');
+  expect(finishProblemIssue(spec, problem({kind: 'stale_target'}))).toContain('a stale target reports no new integrated commit');
 });

@@ -173,7 +173,7 @@ it('refuses a retry that would merge the same reviewed commit again, after a tim
   expect(retry.task?.work?.finish?.integrated).toEqual([{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]);
   // A second merge of the reviewed commit is refused, and the agent is told to reconcile.
   await expect(submit(retry, {...merged({integratedRevision: D}, [check('CI / test', 'passing', 20, D)]), outputs: [{kind: 'commit', repository: REPO, branch: 'next', commit: D}]}))
-    .rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining(`already integrated work/fair at ${A} into next as ${C}: do not merge it again`)}});
+    .rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining(`already integrated ${A} (work/fair) into next as ${C}: do not merge it again`)}});
   await turn(retry, merged({reconciled: true}, [check('CI / test', 'passing', 20, C)]));
   expect(await item(id)).toMatchObject({state: 'accepted', integration: {integratedRevision: C}, finishStatus: {state: 'succeeded', attempt: 3}});
   expect((await pool.query("SELECT count(*)::int AS n FROM work_events WHERE work_item_id=$1 AND type='integrated'", [id])).rows[0]!.n).toBe(2);
@@ -192,4 +192,113 @@ it('keeps a connector without finish-recovery working: no finish problem or reco
   await store.work.decide(id, 'answer', '');
   await turn(await claim(s.a.executionTarget), merged({reconciled: true}));
   expect((await item(id)).integration).not.toHaveProperty('reconciled');
+});
+
+// Review round 1 regressions.
+const passingOn = (revision: string, minute: number) => [check('CI / test', 'passing', minute, revision)];
+const on = (revision: string) => [{kind: 'commit', repository: REPO, branch: 'next', commit: revision}];
+
+it('a reported check failure on the integrated commit is listed first and needs fresh readings; source passes no longer carry over', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  // Pushed, but the required check failed on next: reported as a stop, with no structured reading.
+  await turn(await claim(s.a.executionTarget), {type: 'blocked', reason: 'CI / test fails on next.', needed: 'A decision.',
+    finishProblem: {kind: 'checks_failed', detail: 'CI / test fails on the merge commit.', integratedRevision: C, pushed: true}});
+  let view = await item(id);
+  expect(view.finishStatus).toMatchObject({state: 'blocked', issues: [{kind: 'check', text: expect.stringContaining('Checks failed')}]});
+  await expect(store.work.decide(id, 'accept', 'Ship it.')).rejects.toMatchObject({code: 'work_finish_required'});
+  await store.work.decide(id, 'answer', 'Retry.');
+  const retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish).toMatchObject({freshChecks: true, integrated: [{sourceRevision: A, integratedRevision: C}]});
+  // Reconciling with the same tree no longer borrows the source's pass.
+  await expect(submit(retry, merged({reconciled: true, sameTreeAsSource: true}, []))).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('read every required check again')}});
+  // A fresh failing reading blocks as a check; a fresh pass completes.
+  await turn(retry, merged({reconciled: true, sameTreeAsSource: true}, [check('CI / test', 'failing', 20, C)]));
+  view = await item(id);
+  expect(view).toMatchObject({pending: {kind: 'checks_blocking'}, finishStatus: {state: 'failed', issues: [{kind: 'check'}]}});
+  expect(view.outcome).not.toBe('completed');
+  await store.work.decide(id, 'send_back', 'Rerun.');
+  await turn(await claim(s.a.executionTarget), merged({reconciled: true, sameTreeAsSource: true}, passingOn(C, 30)));
+  expect(await item(id)).toMatchObject({state: 'accepted', outcome: 'completed', integration: {integratedRevision: C}});
+});
+
+it('binds a pushed partial integration to later attempts; a local-only one does not bind', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  let attempt = await claim(s.a.executionTarget);
+  // Saying whether the commit was pushed is required with an integrated commit.
+  await expect(submit(attempt, {type: 'blocked', reason: 'r', needed: 'n', finishProblem: {kind: 'partial', detail: 'Merged.', integratedRevision: C}})).rejects.toBeTruthy();
+  // Local only: merged on the agent's computer, never pushed. It does not bind.
+  await turn(attempt, {type: 'blocked', reason: 'Push refused.', needed: 'A retry.', finishProblem: {kind: 'partial', detail: 'Merged locally; the push was refused.', integratedRevision: D, pushed: false}});
+  await store.work.decide(id, 'answer', '');
+  attempt = await claim(s.a.executionTarget);
+  expect(attempt.task?.work?.finish?.integrated).toEqual([]);
+  // Pushed to next, then its checks could not be read: a partial result that binds every later attempt.
+  await turn(attempt, {type: 'blocked', reason: 'Checks unavailable.', needed: 'A retry.', finishProblem: {kind: 'partial', detail: 'Pushed; checks could not be read.', targetRevision: C, integratedRevision: C, pushed: true}});
+  expect((await item(id)).finishStatus).toMatchObject({state: 'blocked', issues: [{kind: 'partial', text: expect.stringContaining(`partly integrated as ${C}`)}]});
+  await store.work.decide(id, 'answer', '');
+  const retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish?.integrated).toEqual([{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]);
+  await expect(submit(retry, {...merged({integratedRevision: D}, passingOn(D, 20)), outputs: on(D)})).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('do not merge it again')}});
+  // Another pushed commit for the same reviewed work is refused too: that is a stale target.
+  await expect(submit(retry, {type: 'blocked', reason: 'r', needed: 'n', finishProblem: {kind: 'partial', detail: 'Pushed again.', integratedRevision: D, pushed: true}})).rejects.toMatchObject({code: 'finish_problem_invalid'});
+  await turn(retry, merged({reconciled: true}, passingOn(C, 20)));
+  expect(await item(id)).toMatchObject({state: 'accepted', integration: {integratedRevision: C, reconciled: true}});
+});
+
+it('matches earlier integrations by reviewed commit, so another branch at the same commit cannot merge it again', async () => {
+  const s = await setup();
+  const created = await store.work.create(s.room.id, s.spec());
+  const ALIAS = {kind: 'commit', repository: REPO, branch: 'work/alias', commit: A};
+  await turn(await claim(s.a.executionTarget), {...ready, outputs: [PR, BRANCH, ON_A, ALIAS]});
+  await turn(await claim(s.b.executionTarget), {...approve, outputs: [PR, BRANCH, ON_A, ALIAS]});
+  const id = created.id;
+  await store.work.decide(id, 'accept', '');
+  await turn(await claim(s.a.executionTarget), merged({}, [check('CI / test', 'failing', 10, C)]));
+  await store.work.decide(id, 'send_back', 'Fix it.');
+  const retry = await claim(s.a.executionTarget);
+  await expect(submit(retry, {...merged({sourceBranch: 'work/alias', integratedRevision: D}, passingOn(D, 20)), outputs: on(D)}))
+    .rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining(`already integrated ${A} (work/fair) into next as ${C}`)}});
+  // The same integration through the alias is the same work: reconciled, with fresh checks.
+  await turn(retry, merged({sourceBranch: 'work/alias', reconciled: true}, passingOn(C, 20)));
+  expect(await item(id)).toMatchObject({state: 'accepted', integration: {integratedRevision: C}});
+});
+
+it('reconnects with older features: history carries no recovery or integration fields it cannot read', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  await turn(await claim(s.a.executionTarget), conflict);
+  await store.work.decide(id, 'send_back', 'Rebase.');
+  // The maker's connector reconnects without finish-recovery and without finish-integration.
+  await s.register(s.a.executionTarget, s.a.id, CURRENT.filter(f => f !== 'finish-recovery' && f !== 'finish-integration'));
+  const make = await claim(s.a.executionTarget);
+  const history = JSON.stringify(make.task?.work?.previous);
+  expect(history).toContain('"blocked"');
+  expect(history).not.toContain('finishProblem');
+  expect(history).not.toContain('"integration"');
+  await turn(make, ready);
+  await turn(await claim(s.b.executionTarget), approve);
+  // Reconnected with finish-integration only: the finish carries no recovery fields, and its old stop has no problem.
+  await s.register(s.a.executionTarget, s.a.id, CURRENT.filter(f => f !== 'finish-recovery'));
+  await store.work.decide(id, 'accept', '');
+  const finish = await claim(s.a.executionTarget);
+  expect(Object.keys(finish.task?.work?.finish ?? {}).sort()).toEqual(['acceptedRevision', 'requiredChecks', 'sourceBranch', 'sources', 'target']);
+  expect(JSON.stringify(finish.task?.work?.previous)).not.toContain('finishProblem');
+  await turn(finish, merged());
+  expect(await item(id)).toMatchObject({state: 'accepted', integration: {integratedRevision: C}});
+});
+
+it('numbers attempts from the first even when only the last 10 are described', async () => {
+  const s = await setup(), id = await reviewed(s, {limits: {turns: 30, rounds: 12}});
+  await store.work.decide(id, 'accept', '');
+  for (let n = 0; n < 11; n++) {
+    await turn(await claim(s.a.executionTarget), conflict);
+    await store.work.decide(id, 'answer', '');
+  }
+  expect(await status(id)).toMatchObject({state: 'queued', attempt: 12});
+  await turn(await claim(s.a.executionTarget), merged());
+  const done = await status(id);
+  expect(done).toMatchObject({state: 'succeeded', attempt: 12});
+  expect(done?.attempts).toHaveLength(10);
+  expect(done?.attempts.map(a => a.attempt)).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 });
