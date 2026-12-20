@@ -457,7 +457,13 @@ for new work, or stop. While the finish is held, every later stop of the finish
 new work** first: it clears the pin and starts a new round of making and review,
 even when the latest stop was not the one that held the finish. When every
 failure fits, sending back from blocking checks runs the finish again, and one
-result can read them all. The task still reaches the agent, with the first 120
+result can read them all. A retry that reports the same integrated
+commit again keeps the earlier readings of that commit: a commit does not
+change, so only the required checks and the failures are read again. Once a
+finish result is the latest, it says what its target branch holds: a commit on
+the target that make or review results listed and the finish did not, such as
+an earlier integration a stale target replaced, is history and no longer
+decides completion. The task still reaches the agent, with the first 120
 failures. Results outside a finish still report at most 40 checks, and a
 connector without `finish-recovery` sees at most 40 of a finish's checks,
 failing ones first. Sending the work back and accepting it again starts a new pin, which

@@ -660,3 +660,40 @@ it('budgets failures by commit and check, and still delivers the task when they 
   expect(retry.task?.work?.finish?.failedChecks).toHaveLength(120);
   expect(retry.task?.work?.finish?.incomplete).toMatch(/^180 check failures are not resolved/);
 });
+
+it('treats an earlier integration a stale target replaced as history once new work is integrated', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  // CI / test fails on C; the retry finds C gone from next, and the owner sends the work back for new work on B.
+  await turn(await claim(s.a.executionTarget), merged({}, [check('CI / test', 'failing', 10, C)]));
+  await store.work.decide(id, 'send_back', 'Fix the test.');
+  await turn(await claim(s.a.executionTarget), {type: 'blocked', reason: 'next was rewritten.', needed: 'A decision.', finishProblem: {kind: 'stale_target', detail: 'next no longer holds the earlier merge commit.', targetRevision: D}});
+  await store.work.decide(id, 'send_back', 'Redo it on the new next.');
+  // The make and review results read the check again on C, which still exists as a commit, and hand in B.
+  const ON_C = {kind: 'commit', repository: REPO, branch: 'next', commit: C}, ON_B = {kind: 'commit', repository: REPO, branch: 'work/fair', commit: B};
+  await turn(await claim(s.a.executionTarget), {...ready, outputs: [PR, BRANCH, ON_B, ON_C], externalChecks: [check('CI / test', 'passing', 20, B, 1), check('CI / test', 'passing', 20, B, 3), check('CI / test', 'passing', 20, C, 4)]});
+  await turn(await claim(s.b.executionTarget), {...approve, outputs: [PR, BRANCH, ON_B, ON_C], externalChecks: [check('CI / test', 'passing', 21, B, 1), check('CI / test', 'passing', 21, B, 3), check('CI / test', 'passing', 21, C, 4)]});
+  expect((await item(id)).blockingChecks).toEqual([]);
+  await store.work.decide(id, 'accept', '');
+  // B is integrated as E with every check passing: C, replaced on next, no longer decides anything.
+  const E = 'e'.repeat(40);
+  await turn(await claim(s.a.executionTarget), {...merged({sourceRevision: B, integratedRevision: E, sameTreeAsSource: false}, [check('CI / test', 'passing', 30, E)]), outputs: [{kind: 'commit', repository: REPO, branch: 'next', commit: E}]});
+  expect(await item(id)).toMatchObject({state: 'accepted', outcome: 'completed', integration: {sourceRevision: B, integratedRevision: E}, blockingChecks: []});
+});
+
+for (const [failing, passing] of [[1, 119], [119, 1]]) {
+  it(`keeps earlier passes on the same integrated commit when a retry reconciles it (${failing} failing, ${passing} passing)`, async () => {
+    const s = await setup(), id = await reviewed(s);
+    await store.work.decide(id, 'accept', '');
+    const names = Array.from({length: failing + passing}, (_, i) => `Other ${i}`);
+    // CI / test passed on A and carries over to the same tree; 120 other checks are read on C.
+    await turn(await claim(s.a.executionTarget), merged({sameTreeAsSource: true}, names.map((n, i) => check(n, i < failing ? 'failing' : 'passing', 10, C))));
+    const view = await item(id);
+    expect(view.pending?.kind).toBe('checks_blocking');
+    expect(view.finishStatus?.next).not.toContain('a retry alone is refused');
+    await store.work.decide(id, 'send_back', 'Rerun the failing ones.');
+    // The retry reads the required check and the failures again; the earlier passes on C still hold.
+    await turn(await claim(s.a.executionTarget), merged({reconciled: true}, [check('CI / test', 'passing', 20, C), ...names.slice(0, failing).map(n => check(n, 'passing', 20, C))]));
+    expect(await item(id)).toMatchObject({state: 'accepted', outcome: 'completed', blockingChecks: []});
+  });
+}

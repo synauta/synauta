@@ -281,7 +281,7 @@ export class WorkStore {
    * What the work produced (P2): the outputs of the latest finish, ready_for_review and verdict results,
    * newest first, each once.
    */
-  private async outputs(c: PoolClient, id: unknown) {
+  private async outputs(c: PoolClient, id: unknown, prospective?: ReportedTurn) {
     // Only results that carry outputs: a later question or blocker does not hide them.
     const all = (await c.query<Row>(`SELECT stage,participant_id,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
       AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at DESC`, [id])).rows;
@@ -297,6 +297,16 @@ export class WorkStore {
       if (!result.success || (result.data.type !== 'ready_for_review' && result.data.type !== 'verdict')) continue;
       for (const o of result.data.outputs) { const key = JSON.stringify(o); if (!seen.has(key)) { seen.add(key); list.push(o); } }
     }
+    // finish-recovery: once a finish result is the latest, it says what its target branch holds. A commit or branch on
+    // the target that a make or review result listed and the finish did not, such as an earlier integration a stale
+    // target replaced, is history: its readings no longer decide anything. Failures bound to such a commit are still
+    // followed separately (unresolvedFailures).
+    const latest = prospective?.stage === 'finish' ? prospective.result : all[0]?.stage === 'finish' ? TurnResult.safeParse(all[0].result).data : undefined;
+    const t = latest?.type === 'ready_for_review' ? latest.integration?.target : undefined;
+    if (latest?.type === 'ready_for_review' && t) {
+      const listed = new Set(latest.outputs.map(o => JSON.stringify(o)));
+      return list.filter(o => !((o.kind === 'commit' || o.kind === 'branch') && o.repository.toLowerCase() === t.repository.toLowerCase() && o.branch === t.branch) || listed.has(JSON.stringify(o))).slice(0, 24);
+    }
     return list.slice(0, 24);
   }
 
@@ -311,7 +321,7 @@ export class WorkStore {
    * required checks there are, and the check names the owner does not require.
    */
   async checkGate(c: PoolClient, item: Row, prospective?: ReportedTurn) {
-    const outputs = await this.outputs(c, item.id);
+    const outputs = await this.outputs(c, item.id, prospective);
     // A result not recorded yet lists its outputs too: the gate as it would stand with it.
     if (prospective && (prospective.result.type === 'verdict' || prospective.result.type === 'ready_for_review'))
       for (const o of prospective.result.outputs) if (!outputs.some(x => JSON.stringify(x) === JSON.stringify(o))) outputs.push(o);
