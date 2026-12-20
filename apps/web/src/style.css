@@ -200,6 +200,8 @@
 .work-gate textarea,.work-note textarea{width:100%;font:inherit;padding:8px;border:1px solid #d3e1e3;border-radius:8px;box-sizing:border-box}
 .work-note{display:grid;gap:6px;margin:12px 0}.work-note button{justify-self:end}
 .work-actions{margin:12px 0}
+.plan-selection{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0 0}
+@media(max-width:650px){.plan-selection button,.work-actions button{min-height:44px;flex:1 1 auto}.plan-selection span{flex-basis:100%}}
 .work-brief,.work-notes{margin:12px 0}.work-brief summary{cursor:pointer;font-weight:600}
 .pre{white-space:pre-wrap}
 .work-timeline{list-style:none;padding:0;margin:16px 0;display:grid;gap:10px}

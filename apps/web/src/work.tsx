@@ -291,8 +291,8 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
   if (editing) return <div className="work-detail"><button className="text-button" onClick={() => setEditing(null)}>← {plan.title}</button><h2>{item ? 'Edit item' : 'Add item'}</h2>
     <ItemForm participants={participants} {...item ? {initial: item.spec} : {}} cancel={() => setEditing(null)} submitLabel={item ? 'Save item' : 'Add item'} busyLabel="Saving…"
       submit={async body => { setPlan(item ? await api<WorkPlan>(`/v1/plans/${id}/items/${item.id}`, 'PATCH', {spec: keepUnshown(item.spec, body as Partial<WorkItemInput>)}) : await api<WorkPlan>(`/v1/plans/${id}/items`, 'POST', body)); setEditing(null); }}/></div>;
-  const startable = plan.items.filter(i => !i.workItemId && checked.has(i.id));
-  const toggle = (itemId: string) => setChecked(prev => { const next = new Set(prev); if (next.has(itemId)) next.delete(itemId); else next.add(itemId); return next; });
+  const selection = planSelection(plan, checked, editable), startable = selection.checked;
+  const toggle = (itemId: string) => setChecked(prev => toggleChecked(prev, itemId));
   return <div className="work-detail">
     <div className="work-detail-head"><button className="text-button" onClick={back}>← Plans</button></div>
     <h2>{plan.title}</h2>
@@ -328,6 +328,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
       <button disabled={busy || !revision.trim()}>Ask for a revision</button>
       {plan.planningItemId && <button type="button" className="text-button" onClick={() => openItem(plan.planningItemId!)}>Open planning</button>}
     </form>}
+    {editable && <PlanSelectionBar selection={selection} busy={busy} selectAll={() => setChecked(checkAll(selection))} unselectAll={() => setChecked(uncheckAll())}/>}
     <div className="work-actions">
       {editable && <button className="primary" disabled={busy || !startable.length} onClick={() => void act(async () => { await api(`/v1/plans/${id}/start`, 'POST', {itemIds: startable.map(i => i.id)}); setChecked(new Set()); })}>Start selected{startable.length ? ` (${startable.length})` : ''}</button>}
       {editable && <button disabled={busy} onClick={() => setEditing('new')}>Add item</button>}
@@ -339,7 +340,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
     </div>
     <ol className="plan-items">{plan.items.map(i => <li key={i.id} className={`plan-item ${i.status}`}>
       <div className="plan-item-head">
-        {!i.workItemId && !i.selected && editable ? <input type="checkbox" aria-label={`Select ${i.spec.title}`} checked={checked.has(i.id)} onChange={() => toggle(i.id)}/> : <span className="plan-item-mark" aria-hidden="true">{i.status === 'accepted' ? '✓' : i.workItemId ? '•' : i.selected ? '○' : ''}</span>}
+        {selection.selectable.includes(i) ? <input type="checkbox" aria-label={`Select ${i.spec.title}`} checked={checked.has(i.id)} onChange={() => toggle(i.id)}/> : <span className="plan-item-mark" aria-hidden="true">{i.status === 'accepted' ? '✓' : i.workItemId ? '•' : i.selected ? '○' : ''}</span>}
         <button className="text-button plan-item-title" onClick={() => setOpen(open === i.id ? null : i.id)}><strong>{i.position}. {i.spec.title}</strong></button>
         <span><OutcomeBadge outcome={i.outcome}/> <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span></span>
       </div>
@@ -364,6 +365,31 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
 }
 
 type PlanItem = WorkPlan['items'][number];
+/**
+ * The owner's choice of items to start. Only items not yet selected or started can be checked; checks left on
+ * items that were selected, started or removed since are ignored, so Start selected sends each item once.
+ */
+export interface PlanSelection {selectable: PlanItem[]; checked: PlanItem[]; state: 'none' | 'some' | 'all'}
+export function planSelection(plan: WorkPlan, checked: ReadonlySet<string>, editable = plan.state !== 'stopped'): PlanSelection {
+  const selectable = editable ? plan.items.filter(i => !i.workItemId && !i.selected) : [];
+  const on = selectable.filter(i => checked.has(i.id));
+  return {selectable, checked: on, state: !on.length ? 'none' : on.length === selectable.length ? 'all' : 'some'};
+}
+export const toggleChecked = (prev: ReadonlySet<string>, itemId: string) => { const next = new Set(prev); if (next.has(itemId)) next.delete(itemId); else next.add(itemId); return next; };
+/** Checks every selectable item; ineligible items are never added. */
+export const checkAll = (selection: PlanSelection) => new Set(selection.selectable.map(i => i.id));
+/** Clears the checks: nothing is sent to the server, so no item's status or content changes. */
+export const uncheckAll = () => new Set<string>();
+/** Select all / Unselect all for the items the owner can still start, with how many are checked. */
+export function PlanSelectionBar({selection, busy, selectAll, unselectAll}: {selection: PlanSelection; busy: boolean; selectAll: () => void; unselectAll: () => void}) {
+  const total = selection.selectable.length;
+  if (!total) return null;
+  return <div className="plan-selection" role="group" aria-label="Choose items to start">
+    <button type="button" disabled={busy || selection.state === 'all'} onClick={selectAll}>Select all ({total})</button>
+    <button type="button" disabled={busy || selection.state === 'none'} onClick={unselectAll}>Unselect all</button>
+    <span className="muted" aria-live="polite">{selection.state === 'none' ? `None of ${total} chosen` : selection.state === 'all' ? `All ${total} chosen` : `${selection.checked.length} of ${total} chosen`}</span>
+  </div>;
+}
 /** "Depends on 1, 3": the plan positions of an item's dependencies. */
 export function dependencies(plan: WorkPlan, item: PlanItem) {
   const positions = item.dependsOn.map(d => plan.items.find(i => i.id === d)?.position).filter((n): n is number => n !== undefined).sort((a, b) => a - b);
