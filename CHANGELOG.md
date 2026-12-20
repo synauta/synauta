@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Work in a room
+
+- A room's **Work** is one list instead of tabs: what waits for you first, then
+  each plan with its items under way, then single work items. A plan's planning
+  and lead turns open from the plan instead of being listed as work items.
+- While something waits for you, a bar above the room's conversation names it
+  and opens it directly. Otherwise the bar shows how each running plan stands:
+  items accepted, the item under way and the next milestone.
+- **Open** on a plan in the Inbox opens the plan and its decision card, not only
+  the room. A planning item waiting for you is listed once, with its plan.
+- One-off tasks and schedules moved into **Work → One-off tasks and
+  schedules**; the separate **Tasks & schedules** button is gone. That list
+  now holds only tasks you asked for: the turns of work items, and what they
+  hand off, are shown with their work item. Task links in the conversation still
+  open each turn's task details.
+
 ## 0.4.1 — 2026-12-19
 
 Work plans: from a goal to accepted results. A planner proposes the items, you

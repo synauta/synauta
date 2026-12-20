@@ -14,7 +14,7 @@ const label=(v:string)=>v==='connector_draining'?'Connector is finishing current
 const date=(v:string)=>new Date(v).toLocaleString();
 const empty:TaskInput={title:'',instructions:'',expectedResult:'',participantId:'',messageIds:[],attachmentIds:[]};
 
-export function RoomTasks({room,participants,messages,initialTaskId,showMessage}:{showMessage:(seq:number)=>void;room:Room;participants:RoomParticipant[];messages:Message[];initialTaskId:string|null}) {
+export function RoomTasks({room,participants,messages,initialTaskId,showMessage,back}:{showMessage:(seq:number)=>void;room:Room;participants:RoomParticipant[];messages:Message[];initialTaskId:string|null;back?:()=>void}) {
   const [tasks,setTasks]=useState<Page<Task>>({items:[],nextCursor:null});
   const [schedules,setSchedules]=useState<Page<Schedule>>({items:[],nextCursor:null});
   const [tab,setTab]=useState<'tasks'|'schedules'>('tasks');
@@ -65,7 +65,8 @@ export function RoomTasks({room,participants,messages,initialTaskId,showMessage}
   const name=(id:string)=>participants.find(p=>p.id===id)?.displayName ?? 'Unavailable participant';
   const names=(request:TaskInput)=>recipients(request).map(name).join(', ');
   return <section className="tasks-panel">
-    <p>Give one or more existing room participants a request, now or on a schedule. Their own accounts, tools, permissions and billing still apply.</p>
+    {back&&<button className="text-button" onClick={back}>← Work</button>}
+    <p>Ask one or more room participants once, now or on a schedule, without a reviewer. Their own accounts, tools, permissions and billing still apply. Turns of work items are listed with their work item.</p>
     {room.status==='archived'&&<p className="notice">This room is archived. Restoring it will not resume its schedules.</p>}
     {error&&<p role="alert" className="error">{error}</p>}
     <div className="task-actions"><button className="primary" disabled={busy||room.status!=='active'||!participants.some(p=>p.enabled)} onClick={()=>{setEditor('new');setDetail(null);setHistory(null);}}>New task</button><button disabled={busy} onClick={()=>void perform(refresh)}>Refresh</button></div>

@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { CompletePost, EventPost, TaskRequest, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -192,4 +192,15 @@ it('continues the plan after a milestone the owner has not answered in time', as
   expect(view.state).toBe('running');
   expect(view.items.map(i => i.status)).toEqual(['accepted', 'queued']);
   expect(await said(room.id)).toContain('no answer after 31 minutes at the milestone, so Synauta continued the plan');
+});
+
+it("leaves work items' turns out of the room's task list, and keeps them for the conversation's task cards", async () => {
+  const {room, organiser, checker} = await setup();
+  const item = await store.work.create(room.id, spec(organiser.id, checker.id, 'Book the park'));
+  const turnTask = (await pool.query<{task_id: string}>('SELECT task_id FROM work_turns WHERE work_item_id=$1', [item.id])).rows[0]!.task_id;
+  const own = await store.tasks.create(room.id, {request: TaskRequest.parse({title: 'Weather check', instructions: 'Check the forecast.', participantId: organiser.id})}, randomUUID());
+  const listed = (await store.tasks.list(room.id, 'tasks', {limit: 25})).items.map(t => (t as {id: string}).id);
+  expect(listed).toContain(own.id);
+  expect(listed).not.toContain(turnTask);
+  expect((await store.tasks.cards(room.id)).map(t => t.id)).toContain(turnTask);
 });
