@@ -3,7 +3,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import { IntegrationView, FinishTargetText } from '../src/work.js';
+import { IntegrationView, FinishTargetText, Outputs } from '../src/work.js';
 
 const TARGET = {kind: 'repository' as const, repository: 'example/fair', branch: 'next'};
 
@@ -14,4 +14,11 @@ it('shows the target, the integrated commit, its source and the merged pull requ
   expect(html).toContain(`<code>${'c'.repeat(40)}</code> (merge, same tree as the accepted commit)`);
   expect(html).toContain('href="https://example.com/fair/pull/7"');
   expect(renderToStaticMarkup(createElement(FinishTargetText, {target: TARGET}))).toBe('<code>example/fair</code>, branch <code>next</code>');
+});
+
+it('never links or shows a stored output URL that carries a credential', () => {
+  const html = renderToStaticMarkup(createElement(Outputs, {outputs: [{kind: 'pull_request', url: 'https://example.com/fair/pull/7?token=synthetic'}, {kind: 'link', url: 'https://example.com/run'}]}));
+  expect(html).not.toContain('synthetic');
+  expect(html).toContain('Pull request hidden: its URL carries a credential');
+  expect(html).toContain('href="https://example.com/run"');
 });

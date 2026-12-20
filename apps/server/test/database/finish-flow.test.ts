@@ -74,7 +74,7 @@ it('starts one finish turn on acceptance, pinned to the reviewed commit, and com
   expect(await finishTurns(id)).toEqual(['open']);
   const finish = await claim(s.a.executionTarget);
   // The agent is told where and what to integrate, and never into main.
-  expect(finish.task?.work).toMatchObject({stage: 'finish', finish: {target: TARGET, sourceBranch: 'work/fair', acceptedRevision: A, sources: [{branch: 'work/fair', revision: A}], requiredChecks: ['CI / test']}});
+  expect(finish.task?.work).toMatchObject({stage: 'finish', finish: {target: TARGET, sourceBranch: 'work/fair', acceptedRevision: A, sources: [{branch: 'work/fair', revision: A, passing: ['CI / test']}], requiredChecks: ['CI / test']}});
   const request = (await pool.query<{body: string}>("SELECT body FROM messages WHERE room_id=$1 AND body LIKE 'Task: %· finish%' ORDER BY seq DESC LIMIT 1", [s.room.id])).rows[0]!.body;
   expect(request).toContain(`Finish target: ${REPO}, branch next.`);
   expect(request).toContain(`Integrate the accepted branch work/fair at commit ${A} into next`);
@@ -93,7 +93,7 @@ it('starts one finish turn on acceptance, pinned to the reviewed commit, and com
   expect(view).toMatchObject({state: 'accepted', outcome: 'completed', integration: {target: TARGET, sourceRevision: A, integratedRevision: C, method: 'merge', pullRequest: PR.url}});
   expect(await finishTurns(id)).toEqual(['done']);
   const events = (await pool.query<{type: string; detail: Record<string, unknown>}>("SELECT type,detail FROM work_events WHERE work_item_id=$1 AND type IN ('finish_pinned','integrated') ORDER BY created_at", [id])).rows;
-  expect(events).toEqual([{type: 'finish_pinned', detail: {sources: [{branch: 'work/fair', revision: A}], requiredChecks: ['CI / test']}}, expect.objectContaining({type: 'integrated', detail: expect.objectContaining({integratedRevision: C, sourceRevision: A})})]);
+  expect(events).toEqual([{type: 'finish_pinned', detail: {sources: [{branch: 'work/fair', revision: A, passing: ['CI / test']}], requiredChecks: ['CI / test']}}, expect.objectContaining({type: 'integrated', detail: expect.objectContaining({integratedRevision: C, sourceRevision: A})})]);
   // The room sees the structured result.
   const messages = (await pool.query<{body: string}>("SELECT body FROM messages WHERE room_id=$1 ORDER BY seq", [s.room.id])).rows.map(r => r.body).join('\n');
   expect(messages).toContain(`Finish target: ${REPO}, branch next`);
@@ -217,7 +217,7 @@ it('takes only one of the reviewed branches at its reviewed commit when the work
   await store.work.decide(created.id, 'accept', '');
   expect(await item(created.id)).toMatchObject({stage: 'finish', acceptedRevision: null});
   const finish = await claim(s.a.executionTarget);
-  expect(finish.task?.work?.finish).toEqual({target: TARGET, sourceBranch: null, acceptedRevision: null, sources: [{branch: 'work/fair', revision: A}, {branch: 'work/other', revision: B}], requiredChecks: ['CI / test']});
+  expect(finish.task?.work?.finish).toEqual({target: TARGET, sourceBranch: null, acceptedRevision: null, sources: [{branch: 'work/fair', revision: A, passing: ['CI / test']}, {branch: 'work/other', revision: B, passing: []}], requiredChecks: ['CI / test']});
   // A branch nobody reviewed, or a reviewed branch at another commit, is refused.
   const D = 'd'.repeat(40);
   await expect(submit(finish, merged({sourceBranch: 'work/third', sourceRevision: D}))).rejects.toMatchObject({code: 'finish_result_invalid'});
@@ -268,17 +268,114 @@ it('does not require a check the owner no longer requires', async () => {
   expect(await item(created.id)).toMatchObject({state: 'accepted', outcome: 'completed'});
 });
 
-it('starts no finish when the reviewed work names no branch at a known commit', async () => {
+it('sends work without a reviewed branch back to the maker, and pins the branch handed in after the next review', async () => {
   const s = await setup();
   const created = await store.work.create(s.room.id, s.spec());
   await turn(await claim(s.a.executionTarget), {...ready, outputs: [PR]});
   await turn(await claim(s.b.executionTarget), {...approve, outputs: [PR]});
   await store.work.decide(created.id, 'accept', '');
-  const view = await item(created.id);
-  expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'finish_unassigned'}, outcome: 'needs_you'});
-  expect(view.pending?.detail).toContain('names no branch of example/fair at a known full commit');
+  let view = await item(created.id);
+  expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'finish_no_source'}, outcome: 'needs_you'});
+  expect(view.pending?.detail).toContain('names no branch of example/fair at a full commit');
+  expect(view.decision?.options.map(o => o.action)).toEqual(['send_back', 'stop']);
   expect(await finishTurns(created.id)).toEqual([]);
+  // Neither accepting nor answering starts a finish; sending back starts a new round of making.
+  await expect(store.work.decide(created.id, 'accept', '')).rejects.toMatchObject({code: 'work_decision_not_allowed'});
+  await expect(store.work.decide(created.id, 'answer', '')).rejects.toMatchObject({code: 'work_decision_not_allowed'});
+  await store.work.decide(created.id, 'send_back', 'Hand in the branch with its commit.');
+  const make = await claim(s.a.executionTarget);
+  expect(make.task?.work).toMatchObject({stage: 'make', round: 2});
+  await turn(make, ready);
+  await turn(await claim(s.b.executionTarget), approve);
   await store.work.decide(created.id, 'accept', '');
-  expect(await finishTurns(created.id)).toEqual([]);
-  expect((await item(created.id)).state).toBe('waiting_for_you');
+  view = await item(created.id);
+  expect(view).toMatchObject({stage: 'finish', acceptedRevision: A});
+  await turn(await claim(s.a.executionTarget), merged());
+  expect(await item(created.id)).toMatchObject({state: 'accepted', outcome: 'completed'});
+});
+
+it('takes integration sources only from the maker\'s hand-in, not from a reviewer\'s verdict', async () => {
+  const s = await setup();
+  const created = await store.work.create(s.room.id, s.spec());
+  const other = {kind: 'commit', repository: REPO, branch: 'work/other', commit: B};
+  await turn(await claim(s.a.executionTarget), ready);
+  await turn(await claim(s.b.executionTarget), {...approve, outputs: [PR, BRANCH, ON_A, other]});
+  await store.work.decide(created.id, 'accept', '');
+  const finish = await claim(s.a.executionTarget);
+  expect(finish.task?.work?.finish?.sources.map(x => x.branch)).toEqual(['work/fair']);
+  await expect(submit(finish, merged({sourceBranch: 'work/other', sourceRevision: B}))).rejects.toMatchObject({code: 'finish_result_invalid'});
+});
+
+it('carries checks over a same-tree integration only from the source commit they passed on', async () => {
+  const s = await setup();
+  const created = await store.work.create(s.room.id, s.spec());
+  const other = {kind: 'commit', repository: REPO, branch: 'work/other', commit: B};
+  // CI / test passed on A only.
+  await turn(await claim(s.a.executionTarget), {...ready, outputs: [PR, BRANCH, ON_A, other]});
+  await turn(await claim(s.b.executionTarget), {...approve, outputs: [PR, BRANCH, ON_A, other]});
+  await store.work.decide(created.id, 'accept', '');
+  const finish = await claim(s.a.executionTarget);
+  await expect(submit(finish, merged({sourceBranch: 'work/other', sourceRevision: B, sameTreeAsSource: true}, []))).rejects.toMatchObject({code: 'finish_result_invalid',
+    details: {problem: expect.stringContaining(`these required checks did not pass on the source commit ${B}`)}});
+  await expect(submit(finish, merged({sourceBranch: 'work/other', sourceRevision: B, method: 'fast_forward', integratedRevision: B}, []))).rejects.toMatchObject({code: 'finish_result_invalid'});
+  // Reading CI / test on the integrated commit completes it.
+  await turn(finish, merged({sourceBranch: 'work/other', sourceRevision: B, sameTreeAsSource: true}));
+  expect(await item(created.id)).toMatchObject({state: 'accepted', outcome: 'completed'});
+});
+
+it('requires a check the owner exempted before acceptance once it is required again', async () => {
+  const s = await setup();
+  const created = await store.work.create(s.room.id, s.spec());
+  const both = (minute: number) => [check('CI / test', 'passing', minute), check('CI / lint', 'passing', minute)];
+  await turn(await claim(s.a.executionTarget), {...ready, externalChecks: both(1)});
+  await turn(await claim(s.b.executionTarget), {...approve, externalChecks: both(2)});
+  await store.work.setChecksNotRequired(created.id, ['CI / lint']);
+  await store.work.decide(created.id, 'accept', '');
+  await store.work.setChecksNotRequired(created.id, []);
+  const finish = await claim(s.a.executionTarget);
+  expect(finish.task?.work?.finish?.requiredChecks?.slice().sort()).toEqual(['CI / lint', 'CI / test']);
+  await expect(submit(finish, merged())).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('missing: "CI / lint"')}});
+});
+
+it('checks the integration again as it completes, against the checks required then', async () => {
+  const s = await setup();
+  const created = await store.work.create(s.room.id, s.spec());
+  const both = (minute: number) => [check('CI / test', 'passing', minute), check('CI / lint', 'passing', minute)];
+  await turn(await claim(s.a.executionTarget), {...ready, externalChecks: both(1)});
+  await turn(await claim(s.b.executionTarget), {...approve, externalChecks: both(2)});
+  await store.work.decide(created.id, 'accept', '');
+  await store.work.setChecksNotRequired(created.id, ['CI / lint']);
+  const finish = await claim(s.a.executionTarget);
+  // Accepted when it is submitted, without lint; lint is required again before the turn ends.
+  await submit(finish, merged());
+  await store.work.setChecksNotRequired(created.id, []);
+  await complete(finish);
+  let view = await item(created.id);
+  expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'blocked'}, integration: null});
+  expect(view.pending?.detail).toContain('missing: "CI / lint"');
+  expect(view.decision?.options.map(o => o.action)).not.toContain('accept');
+  await expect(store.work.decide(created.id, 'accept', '')).rejects.toMatchObject({code: 'work_finish_required'});
+  await store.work.decide(created.id, 'answer', '');
+  const again = await claim(s.a.executionTarget);
+  expect(again.task?.work?.carry).toContain('The previous finish result was not accepted');
+  await turn(again, merged({}, [check('CI / test', 'passing', 20, C), check('CI / lint', 'passing', 20, C)]));
+  view = await item(created.id);
+  expect(view).toMatchObject({state: 'accepted', outcome: 'completed', integration: {integratedRevision: C}});
+});
+
+it('refuses outputs with credentials in any result, and in the finish', async () => {
+  const s = await setup();
+  const created = await store.work.create(s.room.id, s.spec());
+  const make = await claim(s.a.executionTarget);
+  await expect(submit(make, {...ready, outputs: [{kind: 'pull_request', url: 'https://example.com/fair/pull/7?token=synthetic'}, BRANCH, ON_A]}))
+    .rejects.toMatchObject({code: 'outputs_invalid'});
+  await turn(make, ready);
+  await turn(await claim(s.b.executionTarget), approve);
+  await store.work.decide(created.id, 'accept', '');
+  const finish = await claim(s.a.executionTarget);
+  for (const extra of [{kind: 'pull_request', url: 'https://example.com/fair/pull/7?access_token=synthetic'}, {kind: 'link', url: 'https://user:synthetic@example.com/run'},
+    {kind: 'commit', repository: 'https://user:synthetic@example.com/fair.git', branch: 'next', commit: C}])
+    await expect(submit(finish, {...merged(), outputs: [...merged().outputs, extra]})).rejects.toMatchObject({code: 'outputs_invalid'});
+  await turn(finish, merged());
+  expect(JSON.stringify((await item(created.id)).outputs)).not.toContain('synthetic');
 });

@@ -14,7 +14,7 @@ const FEATURES = ['dispatch', 'criteria-status', 'external-checks', 'check-gates
 const context = (finish = true): WorkTurnContextInput => ({
   itemId: randomUUID(), turnId: randomUUID(), title: 'Publish the fair page', playbook: 'make_and_review', stage: 'finish', role: 'maker', round: 1,
   allowedResults: ['ready_for_review', 'blocked', 'question'], brief: 'A page for the fair.', acceptance: ['The page builds'], finishInstruction: 'Merge into next.', notes: [], previous: [], carry: '',
-  ...finish ? {finish: {target: TARGET, sourceBranch: 'work/fair', acceptedRevision: A, sources: [{branch: 'work/fair', revision: A}], requiredChecks: ['CI / test']}} : {},
+  ...finish ? {finish: {target: TARGET, sourceBranch: 'work/fair', acceptedRevision: A, sources: [{branch: 'work/fair', revision: A, passing: ['CI / test']}], requiredChecks: ['CI / test']}} : {},
 });
 function work(turn: WorkTurnContextInput, features: string[]): RemoteWork {
   return {lease: {runId: randomUUID(), fencingToken: 1, expiresAt: new Date(Date.now() + 45000).toISOString()}, instance: {id: randomUUID(), name: 'Fixture', kind: 'agent'}, capabilities: {} as RemoteWork['capabilities'],
@@ -55,6 +55,15 @@ it('refuses within the turn an integration that does not fit, and passes a valid
     response = await send(merged());
     expect(response.status).toBe(200);
     expect(submitted[0]).toMatchObject({integration: {integratedRevision: C, sameTreeAsSource: false}});
+  });
+});
+
+it('refuses within the turn an output that carries a credential', async () => {
+  await withTools(context(), FEATURES, async (send, submitted) => {
+    const response = await send({...merged(), outputs: [...merged().outputs, {kind: 'pull_request', url: 'https://example.com/fair/pull/7?token=synthetic'}]});
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as {error: string}).error).toMatch(/^outputs_invalid: output 2 carries a credential/);
+    expect(submitted).toEqual([]);
   });
 });
 

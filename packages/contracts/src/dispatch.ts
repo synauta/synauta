@@ -72,8 +72,21 @@ export const FinishIntegration = z.strictObject({
   pullRequest: z.url({protocol: /^https?$/}).max(2000).refine(v => !credentialInUrl(v), 'A pull request URL without credentials (a user name, password, or a parameter such as a token)').optional(),
 });
 export type FinishIntegrationInput = z.infer<typeof FinishIntegration>;
+/**
+ * Why a result's outputs carry a credential, or null (Q2): a link or pull request URL, or a repository named by a URL,
+ * with a user name, password, or a credential parameter in its query or fragment. Synauta never stores credentials.
+ */
+export function outputsCredentialProblem(outputs: z.infer<typeof OutputReference>[]): string | null {
+  for (const [n, o] of outputs.entries()) {
+    const value = o.kind === 'link' || o.kind === 'pull_request' ? o.url : o.kind === 'commit' || o.kind === 'branch' ? o.repository : null;
+    if (value && credentialInUrl(value)) return `output ${n + 1} carries a credential (a user name, password, or a parameter such as a token): name it without one`;
+  }
+  return null;
+}
 /** A branch and commit of the reviewed work that a finish may integrate (Q2). */
-export const FinishSource = z.strictObject({branch: z.string().max(300), revision: z.string().regex(FULL_COMMIT)});
+export const FinishSource = z.strictObject({branch: z.string().max(300), revision: z.string().regex(FULL_COMMIT),
+  /** The required checks with a current passing reading on this very commit when the item was accepted. */
+  passing: z.array(z.string().max(200)).max(80).default([])});
 /**
  * What a finish must integrate and report (Q2): the target, the reviewed branch-and-commit pairs it may integrate
  * (one, unless the reviewed work delivered several), and the names of the checks required on the integrated commit.
@@ -96,13 +109,15 @@ export function finishResultProblem(spec: FinishSpec, result: FinishResultParts)
   // The integrated commit is an output of the finish: a commit on the target branch of the target repository.
   const at = (result.outputs ?? []).findIndex(o => o.kind === 'commit' && o.repository.toLowerCase() === target.repository.toLowerCase() && o.branch === target.branch && o.commit.toLowerCase() === i.integratedRevision);
   if (at < 0) return `list the integrated commit in "outputs": {"kind": "commit", "repository": "${target.repository}", "branch": "${target.branch}", "commit": "${i.integratedRevision}"}`;
-  // Checks read on the source describe the integrated commit only when it is the same commit or holds the same tree.
+  // Checks read on the source describe the integrated commit only when it is the same commit or holds the same tree,
+  // and then only those that passed on that very source commit; the others are read on the integrated commit.
+  const source = sources.find(x => x.branch === i.sourceBranch && x.revision === i.sourceRevision)!;
   const same = i.method === 'fast_forward' || i.sameTreeAsSource;
-  if (same) return null;
+  const carried = same ? new Set(source.passing.map(checkNameKey)) : new Set<string>();
   const onIt = (result.externalChecks ?? []).filter(c => c.output === at + 1 && (!c.revision || c.revision.toLowerCase() === i.integratedRevision));
-  if (!onIt.length) return `the integrated commit ${i.integratedRevision} differs from the reviewed one: run the required checks on it and report them in "externalChecks" for output ${at + 1}`;
-  const missing = requiredChecks.filter(name => !onIt.some(c => checkNameKey(c.name) === checkNameKey(name)));
-  if (missing.length) return `the integrated commit ${i.integratedRevision} differs from the reviewed one: report every required check on it in "externalChecks" for output ${at + 1}; missing: ${missing.map(n => `"${n}"`).join(', ')}`;
+  if (!same && !onIt.length) return `the integrated commit ${i.integratedRevision} differs from the reviewed one: run the required checks on it and report them in "externalChecks" for output ${at + 1}`;
+  const missing = requiredChecks.filter(name => !carried.has(checkNameKey(name)) && !onIt.some(c => checkNameKey(c.name) === checkNameKey(name)));
+  if (missing.length) return `${same ? `these required checks did not pass on the source commit ${i.sourceRevision}` : `the integrated commit ${i.integratedRevision} differs from the reviewed one`}: report every required check on the integrated commit in "externalChecks" for output ${at + 1}; missing: ${missing.map(n => `"${n}"`).join(', ')}`;
   return null;
 }
 
@@ -573,7 +588,7 @@ export const DecisionCard = z.strictObject({
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source']),
   detail: z.string().max(4000).default(''),
 });
 export const WorkTurnView = z.strictObject({

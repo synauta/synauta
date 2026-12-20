@@ -294,13 +294,17 @@ acceptances at the same time start no second turn: only one turn of an item is
 open at a time, and a finish an agent already began is not started again.
 
 **The reviewed work is pinned.** When the item is first accepted, Synauta
-records each branch of the target's repository that the work delivered (other
-than the target itself) with the full commit it was delivered and reviewed at,
-and the names of the checks required of that work. The finish integrates one
-of these branches exactly at its recorded commit; any other branch or commit is
-refused. A branch whose commit is unknown, or that was handed in at two
-commits, is left out. When no branch is left, no finish starts: the item waits
-for the owner.
+records each branch of the target's repository (other than the target itself)
+that the maker's accepted hand-in listed as a commit output with a full commit
+id; a branch a reviewer lists adds nothing. A branch handed in at two commits is
+left out. For each branch it also records which checks had a current passing
+reading on that very commit. And it records every check name reported on the
+work, before any exemption, so that the owner's choice of required checks when
+the finish reports applies, in both directions. The finish integrates one of
+the recorded branches exactly at its commit; any other branch or commit is
+refused. When no branch is recorded, no finish starts: the item waits for the
+owner (**Nothing to integrate**), who sends it back for another round of making
+and review, after which the next acceptance records the branches again.
 
 **Who can finish.** The maker's agent carries out the finish when its connector
 negotiated `finish-integration`. If the maker left the room, is not a connected
@@ -322,12 +326,15 @@ turn, a result that:
   commit;
 - does not list the integrated commit in its outputs as a commit on the
   target branch of the target repository;
-- integrates a commit that is neither the source commit nor has its tree,
-  without reporting, on that output, every check required of the reviewed
-  work (checks the owner marked as not required are left out).
+- does not report, on that output, every required check that is not carried
+  over. Checks carry over only when the integrated commit is the source commit
+  or holds its tree, and only those that passed on that source commit. Checks
+  the owner marks as not required are left out.
 
 Repository names and pull request URLs carry no user, password, query or
-fragment credentials: such values are refused.
+fragment credentials: such values are refused. So are outputs of any result
+whose URL or repository carries one; the room never links or shows a stored
+output URL with a credential.
 
 A push to an integration branch often runs no remote checks. When the
 integrated commit is the reviewed commit, or holds the same tree, the reviewed
@@ -340,7 +347,9 @@ integration and no required check blocks. A finish that asks a question, is
 blocked, fails or reports blocking checks waits for the owner, who answers or
 sends it back: that starts the finish again, for the same recorded work. Until
 a finish has reported a valid integration, accepting is not offered and is
-refused (`work_finish_required`); once it has, blocking checks of the
+refused (`work_finish_required`). The integration is checked again as the
+finish turn ends, against the checks required then; one that no longer fits is
+not recorded and the finish runs again; once it has, blocking checks of the
 integrated commit can be waived as for any item. The
 room shows the integration on the item and in the finish's result, and the
 item's history records the pin (`finish_pinned`) and the integration

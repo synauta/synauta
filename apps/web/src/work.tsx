@@ -19,7 +19,7 @@ const STATE: Record<WorkItem['state'], string> = {
 const PENDING: Record<string, string> = {
   approve_plan: 'Approve plan', ready: 'Ready for you', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
-  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent',
+  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate',
 };
 const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review', plan: 'Planning', lead: 'Lead'} as const;
 type Outcome = NonNullable<WorkItem['outcome']>;
@@ -537,6 +537,8 @@ export function Outputs({outputs, checks = []}: {outputs: Output[]; checks?: Che
 }
 function OutputLink({output: o}: {output: Output}) {
   return o.kind === 'attachment' ? <a href={`/v1/attachments/${o.attachmentId}`}>Attached file</a>
+    // A stored URL with a credential is never linked or shown (Q2).
+    : (o.kind === 'link' || o.kind === 'pull_request') && credentialInUrl(o.url) ? <span className="muted">{o.kind === 'pull_request' ? 'Pull request' : 'Link'} hidden: its URL carries a credential</span>
     : o.kind === 'link' || o.kind === 'pull_request' ? <a href={o.url} target="_blank" rel="noopener noreferrer">{o.kind === 'pull_request' && !o.label ? `Pull request ${o.url}` : outputText(o)}</a>
       : <><small className="muted">{o.kind === 'file' ? 'File' : o.kind === 'branch' ? 'Branch' : 'Commit'}</small> <code>{outputText(o)}</code></>;
 }

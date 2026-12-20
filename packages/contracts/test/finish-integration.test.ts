@@ -2,7 +2,7 @@
 // Q2: a finish target names where accepted work is integrated: for this release a repository's `next`, never
 // `main`. A finish reports what it integrated; the result is checked against the target and the reviewed commit.
 import { expect, it } from 'vitest';
-import { FinishIntegration, FinishTarget, ProposedItem, TurnResult, WorkItemCreate, finishResultProblem, proposalProblem } from '../src/index.js';
+import { FinishIntegration, FinishTarget, ProposedItem, outputsCredentialProblem, TurnResult, WorkItemCreate, finishResultProblem, proposalProblem } from '../src/index.js';
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
 const TARGET = {kind: 'repository', repository: 'example/fair', branch: 'next'} as const;
@@ -33,15 +33,18 @@ it('lets an item and a proposed item carry a target only with a finish instructi
 });
 
 it('checks a finish result against the target, the reviewed pairs, its outputs and the required checks of the integrated commit', () => {
-  const spec = {target: TARGET, sources: [{branch: 'work/fair', revision: A}], requiredChecks: ['CI / test', 'CI / lint']};
+  const spec = {target: TARGET, sources: [{branch: 'work/fair', revision: A, passing: ['CI / test', 'CI / lint']}, {branch: 'work/other', revision: B, passing: ['CI / test']}], requiredChecks: ['CI / test', 'CI / lint']};
   const out = {kind: 'commit' as const, repository: 'example/fair', branch: 'next', commit: C};
   const checks = (...names: string[]) => names.map(name => ({output: 1, name, revision: C}));
   const ok = {outputs: [out], integration: parsed(), externalChecks: checks('CI / test', 'CI / lint')};
   expect(finishResultProblem(spec, ok)).toBeNull();
   expect(finishResultProblem(spec, {...ok, integration: undefined})).toMatch(/^report what you integrated in "integration"/);
   expect(finishResultProblem(spec, {...ok, integration: parsed({target: {...TARGET, repository: 'example/other'}})})).toMatch(/^the plan's target is example\/fair next/);
-  expect(finishResultProblem(spec, {...ok, integration: parsed({sourceRevision: B})})).toBe(`integrate the reviewed work: work/fair at ${A}, not work/fair at ${B}`);
+  expect(finishResultProblem(spec, {...ok, integration: parsed({sourceRevision: B})})).toBe(`integrate the reviewed work: work/fair at ${A} or work/other at ${B}, not work/fair at ${B}`);
   expect(finishResultProblem(spec, {...ok, integration: parsed({sourceBranch: 'work/other'})})).toMatch(/not work\/other/);
+  // A same tree carries over only the checks that passed on that very source commit.
+  expect(finishResultProblem(spec, {...ok, integration: parsed({sourceBranch: 'work/other', sourceRevision: B, sameTreeAsSource: true}), externalChecks: []})).toMatch(new RegExp(`did not pass on the source commit ${B}.*missing: "CI / lint"`));
+  expect(finishResultProblem(spec, {...ok, integration: parsed({sourceBranch: 'work/other', sourceRevision: B, sameTreeAsSource: true}), externalChecks: checks('CI / lint')})).toBeNull();
   expect(finishResultProblem({...spec, sources: []}, ok)).toMatch(/no reviewed branch and commit is known/);
   // The integrated commit is an output on the target.
   expect(finishResultProblem(spec, {...ok, outputs: []})).toMatch(/list the integrated commit in "outputs"/);
@@ -54,6 +57,13 @@ it('checks a finish result against the target, the reviewed pairs, its outputs a
   expect(finishResultProblem(spec, {...ok, integration: parsed({sameTreeAsSource: true}), externalChecks: []})).toBeNull();
   expect(finishResultProblem(spec, {outputs: [{...out, commit: A}], integration: parsed({method: 'fast_forward', integratedRevision: A})})).toBeNull();
   expect(finishResultProblem(spec, {...ok, integration: parsed({method: 'fast_forward'})})).toMatch(/a fast-forward integrates the source commit itself/);
+});
+
+it('finds credentials in result outputs', () => {
+  expect(outputsCredentialProblem([{kind: 'pull_request', url: 'https://example.com/fair/pull/7'}, {kind: 'commit', repository: 'example/fair', commit: C}])).toBeNull();
+  expect(outputsCredentialProblem([{kind: 'link', url: 'https://example.com/a'}, {kind: 'pull_request', url: 'https://example.com/fair/pull/7?token=x'}])).toMatch(/^output 2 carries a credential/);
+  expect(outputsCredentialProblem([{kind: 'link', url: 'https://user:pw@example.com/a'}])).toMatch(/^output 1/);
+  expect(outputsCredentialProblem([{kind: 'branch', repository: 'https://user:pw@example.com/fair.git', branch: 'work/fair'}])).toMatch(/^output 1/);
 });
 
 it('refuses credentials in the repository and the pull request URL', () => {
