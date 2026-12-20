@@ -153,7 +153,8 @@ export function externalChecksProblem(outputs: z.infer<typeof OutputReference>[]
     if (Date.parse(c.observedAt) > now + EXTERNAL_CHECK_CLOCK_SKEW_MS) return `${at} was observed in the future: give the time you read its status`;
     if ((c.status === 'failing' || c.status === 'unavailable') && !c.summary) return `${at} is ${c.status}: add a short "summary" of ${c.status === 'failing' ? 'what failed' : 'why it could not be read'}`;
     if (c.url && credentialInUrl(c.url)) return `${at} links to a URL with credentials (a user name, password, or a parameter such as a token, key or signature): link to the check run without them`;
-    if (c.revision && output.kind === 'commit' && !sameRevision(c.revision, output.commit)) return `${at} ran on ${c.revision}, not on the output's commit ${output.commit}: point it at the output it ran on`;
+    // Full ids are compared exactly; a shortened one is allowed but never matches (its commit is shown as unknown).
+    if (c.revision && output.kind === 'commit' && fullCommitId(c.revision) && fullCommitId(output.commit) && fullCommitId(c.revision) !== fullCommitId(output.commit)) return `${at} ran on ${c.revision}, not on the output's commit ${output.commit}: point it at the output it ran on`;
   }
   return null;
 }
@@ -174,10 +175,19 @@ export function credentialInUrl(url: string): boolean {
   const names = [...parsed.searchParams.keys(), ...new URLSearchParams(parsed.hash.replace(/^#/, '')).keys()];
   return names.some(n => CREDENTIAL_PARAM.test(n));
 }
-/** Whether two commit ids name the same commit, allowing an abbreviated one. */
-export function sameRevision(a: string, b: string): boolean {
-  const x = a.toLowerCase(), y = b.toLowerCase();
-  return x.startsWith(y) || y.startsWith(x);
+/**
+ * The full commit a check ran on, or null, and whether its commit is unknown (Q2). Commits match by full id
+ * only: a commit output's own full id, or the check's `revision` when it is a full id and agrees with it. A
+ * commit output named by a shortened id, or a `revision` that is a shortened id (or contradicts the output),
+ * leaves the commit unknown. A check without a `revision` on a pull request, link or branch has no commit.
+ */
+export function checkCommit(output: z.infer<typeof OutputReference>, check: {revision?: string | undefined}): {ran: string | null; unknown: boolean} {
+  const own = output.kind === 'commit' ? fullCommitId(output.commit) : null;
+  if (output.kind === 'commit' && !own) return {ran: null, unknown: true};
+  if (check.revision === undefined) return {ran: own, unknown: false};
+  const revision = fullCommitId(check.revision);
+  if (!revision || (own && revision !== own)) return {ran: null, unknown: true};
+  return {ran: revision, unknown: false};
 }
 export const Finding = z.strictObject({
   severity: z.enum(['high', 'medium', 'low']),

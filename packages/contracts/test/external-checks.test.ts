@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Q2: external checks of a result's outputs, and results as connectors without them read them.
 import { expect, it } from 'vitest';
-import { ExternalCheck, TurnResult, WorkItemView, checkNameKey, credentialInUrl, externalChecksProblem, fullCommitId, outputIdentity, publicWorkSummary, publicText, sameRevision, withoutExternalChecks, withoutOutcomes } from '@synauta/contracts';
+import { ExternalCheck, TurnResult, WorkItemView, checkNameKey, credentialInUrl, externalChecksProblem, fullCommitId, outputIdentity, publicWorkSummary, publicText, checkCommit, withoutExternalChecks, withoutOutcomes } from '@synauta/contracts';
 
 const at = '2026-12-19T10:00:00Z';
 const pr = {kind: 'pull_request' as const, url: 'https://example.com/fair/pull/7'};
@@ -43,8 +43,27 @@ it('ties each check to an output of the same result, and asks for what a failure
   expect(externalChecksProblem([pr], [check({status: 'failing'})], now)).toMatch(/is failing: add a short "summary" of what failed/);
   expect(externalChecksProblem([pr], [check({status: 'unavailable'})], now)).toMatch(/is unavailable: add a short "summary" of why it could not be read/);
   expect(externalChecksProblem([pr], [check({status: 'pending'}), check({name: 'CLA', status: 'cancelled'})], now)).toBeNull();
-  expect(externalChecksProblem([commit], [check({revision: '1234567'})], now)).toMatch(/ran on 1234567, not on the output's commit/);
-  expect(sameRevision('ABCDEF1', 'abcdef1234')).toBe(true);
+  // Full ids are compared exactly, in any case: a 40-character id is not the 64-character one it starts.
+  const X = 'abcdef1' + '2'.repeat(33), X64 = X + '4'.repeat(24);
+  expect(externalChecksProblem([{...commit, commit: X}], [check({revision: X.toUpperCase()})], now)).toBeNull();
+  expect(externalChecksProblem([{...commit, commit: X}], [check({revision: 'abcdef1' + '3'.repeat(33)})], now)).toMatch(/not on the output's commit/);
+  expect(externalChecksProblem([{...commit, commit: X64}], [check({revision: X})], now)).toMatch(/not on the output's commit/);
+  // A shortened revision is accepted, but never matches: its commit is unknown.
+  expect(externalChecksProblem([{...commit, commit: X}], [check({revision: 'abcdef1'})], now)).toBeNull();
+});
+
+it('works out the commit a check ran on by full id only', () => {
+  const X = 'abcdef1' + '2'.repeat(33), full = {...commit, commit: X};
+  expect(checkCommit(full, {})).toEqual({ran: X, unknown: false});
+  expect(checkCommit(full, {revision: X.toUpperCase()})).toEqual({ran: X, unknown: false});
+  // Every shortened prefix of a full output's id leaves the commit unknown, and so does another full id.
+  for (let n = 7; n < 40; n++) expect(checkCommit(full, {revision: X.slice(0, n)})).toEqual({ran: null, unknown: true});
+  expect(checkCommit({...commit, commit: X + '4'.repeat(24)}, {revision: X})).toEqual({ran: null, unknown: true});
+  expect(checkCommit({...commit, commit: 'abcdef1'}, {revision: X})).toEqual({ran: null, unknown: true});
+  expect(checkCommit({...commit, commit: 'abcdef1'}, {})).toEqual({ran: null, unknown: true});
+  expect(checkCommit(pr, {})).toEqual({ran: null, unknown: false});
+  expect(checkCommit(pr, {revision: X})).toEqual({ran: X, unknown: false});
+  expect(checkCommit(pr, {revision: 'abcdef1'})).toEqual({ran: null, unknown: true});
 });
 
 it('refuses names that become the same once cleaned for the room', () => {

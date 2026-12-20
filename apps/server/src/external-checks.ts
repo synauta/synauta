@@ -2,7 +2,7 @@
 // Q2: external checks of a work item's outputs, as makers and reviewers reported them. Synauta does not
 // contact the checks' systems; it keeps the latest report of each check for an output and works out
 // from the item's later results whether that report still holds.
-import { checkNameKey, fullCommitId, outputIdentity, publicText, type ExternalCheck, type ExternalCheckView, type OutputReference, type TurnResultInput } from '@synauta/contracts';
+import { checkCommit, checkNameKey, fullCommitId, outputIdentity, publicText, type ExternalCheck, type ExternalCheckView, type OutputReference, type TurnResultInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 
 type Check = z.infer<typeof ExternalCheck>;
@@ -39,15 +39,7 @@ function outputSlot(o: Output): string {
 type Report = {check: Check; output: Output; identity: string; key: string; turn: ReportedTurn; at: number; observed: number};
 /** Whether report `a` is newer than `b`: the later observation, and for the same instant the later result. */
 const newer = (a: Report, b: Report) => a.observed !== b.observed ? a.observed > b.observed : a.at > b.at;
-/**
- * The full commit a check ran on, or null, and whether a commit was named only by a shortened id: for a commit
- * output its own id, for other outputs the check's revision.
- */
-function commitOf(output: Output, check: Check): {ran: string | null; unknown: boolean} {
-  if (output.kind === 'commit') { const ran = fullCommitId(output.commit); return {ran, unknown: !ran}; }
-  const ran = fullCommitId(check.revision);
-  return {ran, unknown: Boolean(check.revision) && !ran};
-}
+const commitOf = checkCommit;
 
 /**
  * The latest report of each check for each output across an item's results: the latest observation, whichever
@@ -77,7 +69,8 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = []):
     r.outputs.forEach((o, i) => {
       const identity = outputIdentity(o);
       if (!order.has(identity)) order.set(identity, order.size);
-      if (turn.stage !== 'review') handedIn.set(identity, {at, round: turn.round, names: new Set(checks.filter(c => c.output === i + 1).map(c => checkNameKey(c.name)))});
+      // A re-report whose commit is unknown does not keep a known report current.
+      if (turn.stage !== 'review') handedIn.set(identity, {at, round: turn.round, names: new Set(checks.filter(c => c.output === i + 1 && !commitOf(o, c).unknown).map(c => checkNameKey(c.name)))});
       if (o.kind === 'commit') {
         const slot = outputSlot(o), known = slots.get(slot), commit = fullCommitId(o.commit) ?? UNKNOWN;
         if (known?.at === at) known.commits.push(commit); else slots.set(slot, {at, commits: [commit]});
@@ -86,12 +79,13 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = []):
     for (const check of checks) {
       const output = r.outputs[check.output - 1];
       if (!output) continue;
-      const identity = outputIdentity(output), key = `${identity}\u0000${checkNameKey(check.name)}`;
+      // A report whose commit is unknown is kept apart from those with a full id, so it never replaces one.
+      const identity = outputIdentity(output), key = `${identity}\u0000${checkNameKey(check.name)}${commitOf(output, check).unknown ? '\u0000unknown' : ''}`;
       const report: Report = {check, output, identity, key, turn, at, observed: Date.parse(check.observedAt)};
       const known = latest.get(key);
       if (!known || newer(report, known)) latest.set(key, report);
       const head = heads.get(identity);
-      if (output.kind !== 'commit' && fullCommitId(check.revision) && (!head || newer(report, head))) heads.set(identity, report);
+      if (output.kind !== 'commit' && commitOf(output, check).ran && (!head || newer(report, head))) heads.set(identity, report);
     }
   });
   const views = [...latest.values()].map(report => {

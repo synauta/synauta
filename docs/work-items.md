@@ -146,8 +146,9 @@ never share a check.
 
 Commits match by full id only (40 or 64 hexadecimal characters). A commit
 named by a shortened id never matches a check: such a check, and a check whose
-`revision` is a shortened id, is shown with its commit as **unknown** and does
-not count as current. Agents are asked to give full commit ids. The page groups
+`revision` is a shortened id (even on an output named by its full id), is shown
+with its commit as **unknown** and does not count as current. It is kept apart
+from readings with a full id, so it never replaces one. Agents are asked to give full commit ids. The page groups
 checks under outputs by the keys the server sends with them.
 
 A report is marked **stale** when:

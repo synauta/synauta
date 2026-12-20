@@ -104,6 +104,32 @@ it('never matches a shortened commit id: its checks show the commit as unknown',
   expect(views([turn(1, 'make', 1, ready([pr], [check('lint', 'passing')]))])[0]).toMatchObject({current: true, commitUnknown: false});
 });
 
+it('never lets a shortened revision on a full output match or replace a full-id reading', () => {
+  // The reviewer's case: a failure on X at 10:00, then a pass at 11:00 on the same output with revision abcdef1.
+  for (const stage of ['review', 'make']) {
+    const list = views([
+      turn(1, 'make', 1, ready([commitOut(X)], [check('build', 'failing', {revision: X, summary: 'Broken.', observedAt: '2026-12-19T10:00:00Z'})])),
+      turn(2, stage, stage === 'make' ? 2 : 1, (stage === 'make' ? ready : verdict)([commitOut(X)], [check('build', 'passing', {revision: 'abcdef1', observedAt: '2026-12-19T11:00:00Z'})])),
+    ]);
+    const pass = list.find(v => v.status === 'passing')!, fail = list.find(v => v.status === 'failing')!;
+    expect(pass).toMatchObject({current: false, commitUnknown: true, revision: null});
+    // The failure is kept: still current after a reviewer's report; stale, never passing, after the maker's.
+    expect(fail).toMatchObject({revision: X, commitUnknown: false, current: stage === 'review'});
+    expect(list.some(v => v.status === 'passing' && v.current)).toBe(false);
+  }
+  // Every shortened prefix behaves the same.
+  for (let n = 7; n < 40; n++) {
+    const list = views([turn(1, 'make', 1, ready([commitOut(X)], [check('build', 'failing', {revision: X, summary: 'Broken.', observedAt: '2026-12-19T10:00:00Z'})])),
+      turn(2, 'review', 1, verdict([commitOut(X)], [check('build', 'passing', {revision: X.slice(0, n), observedAt: '2026-12-19T11:00:00Z'})]))]);
+    expect(list.filter(v => v.current).map(v => v.status)).toEqual(['failing']);
+  }
+  // A 40-character id is not the 64-character one it starts.
+  const long = X + '4'.repeat(24);
+  expect(views([turn(1, 'make', 1, ready([commitOut(long)], [check('build', 'passing', {revision: X})]))])[0]).toMatchObject({current: false, commitUnknown: true});
+  // The carry shows the shortened revision as unknown.
+  expect(checkLines([commitOut(X) as never], [{output: 1, name: 'build', status: 'pending', revision: 'abcdef1', observedAt: 'x'}])).toContain('pending: build @ commit unknown (shortened id)');
+});
+
 it('marks a branch check stale once a commit it did not run on is handed in on that branch', () => {
   const topic = {kind: 'branch' as const, repository: 'example/fair', branch: 'topic'};
   const reviewed = turn(1, 'review', 1, verdict([topic], [check('build', 'passing', {revision: X})]));

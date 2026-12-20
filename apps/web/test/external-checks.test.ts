@@ -110,6 +110,12 @@ it('shows a check whose commit is named by a shortened id as commit unknown', ()
   expect(html).not.toContain('<code>');
   expect(checksRollup(rows[0]!)).toBe('1 passing · 1 with unknown commit');
   expect(renderToStaticMarkup(createElement(ExternalChecks, {checks: rows[1]!}))).not.toContain('Commit unknown');
+  // A full output with a shortened revision is unknown too: the output's full id is not shown in its place.
+  const reverse = resultChecks({...result, outputs: [full], externalChecks: [{output: 1, name: 'build', status: 'passing' as const, revision: 'aaaaaaa', observedAt: at}]});
+  expect(reverse[0]!.map(c => [c.revision, c.commitUnknown])).toEqual([[null, true]]);
+  const reverseHtml = renderToStaticMarkup(createElement(ExternalChecks, {checks: reverse[0]!}));
+  expect(reverseHtml).toContain('Commit unknown');
+  expect(reverseHtml).not.toContain('aaaaaaaaaaaa');
 });
 
 it('puts each commit\'s checks under that commit only', () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
 import { useCallback, useEffect, useState } from 'react';
-import { fullCommitId, outputIdentity, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
+import { checkCommit, outputIdentity, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
@@ -518,9 +518,8 @@ const CHECK_ORDER = Object.keys(CHECK_STATUS) as CheckRow['status'][];
 export function resultChecks(result: Extract<TurnResultInput, {type: 'ready_for_review' | 'verdict'}>): CheckRow[][] {
   return result.outputs.map((o, i) => (result.externalChecks ?? []).filter(c => c.output === i + 1).map(c => {
     // Commits match by full id only: a shortened id leaves the check's commit unknown.
-    const ran = o.kind === 'commit' ? fullCommitId(o.commit) : fullCommitId(c.revision);
-    const commitUnknown = o.kind === 'commit' ? !ran : Boolean(c.revision) && !ran;
-    return {...c, revision: ran, commitUnknown};
+    const {ran, unknown} = checkCommit(o, c);
+    return {...c, revision: ran, commitUnknown: unknown};
   }).sort((a, b) => CHECK_ORDER.indexOf(a.status) - CHECK_ORDER.indexOf(b.status)));
 }
 /** The item's external checks for its outputs, and those of outputs it no longer lists. */
