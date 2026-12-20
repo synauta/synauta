@@ -114,6 +114,7 @@ export const FinishProblem = z.strictObject({
   // A pushed commit is identified, so every later attempt is bound to it; an agent that cannot tell does not claim a push.
   .refine(v => !v.pushed || Boolean(v.integratedRevision), {message: 'A pushed integration names its commit in "integratedRevision"', path: ['integratedRevision']})
   .refine(v => v.kind !== 'partial' || v.pushed !== undefined, {message: 'A partial integration says whether anything was pushed to the target ("pushed": true with "integratedRevision", or false)', path: ['pushed']})
+  .refine(v => v.kind === 'checks_failed' || (!v.failedChecks && !v.observedAt), {message: 'Failing checks are reported only with kind "checks_failed": report them in a separate stop of that kind', path: ['failedChecks']})
   .refine(v => v.kind !== 'checks_failed' || (Boolean(v.failedChecks?.length) && Boolean(v.integratedRevision) && Boolean(v.observedAt)), {message: 'A checks_failed stop names the failing checks in "failedChecks", the commit they ran on in "integratedRevision" and when you read them in "observedAt"', path: ['failedChecks']});
 export type FinishProblemInput = z.infer<typeof FinishProblem>;
 /** An earlier finish attempt's recorded integration (`finish-recovery`): a retry reuses it and never merges the same source again. */
@@ -213,6 +214,12 @@ export function partialSource(spec: Pick<FinishSpec, 'sources'>, p: FinishProble
  */
 export function finishProblemIssue(spec: FinishSpec, p: FinishProblemInput, now = Date.now()): string | null {
   if (p.observedAt && Date.parse(p.observedAt) > now + EXTERNAL_CHECK_CLOCK_SKEW_MS) return '"observedAt" is in the future: give the time you read the failing checks';
+  if (p.kind === 'checks_failed') {
+    // Every failure must fit in one later finish result with the required checks: the limits never make a retry impossible.
+    const required = new Set(spec.requiredChecks.map(checkNameKey));
+    const extra = new Set([...(spec.failedChecks ?? []).map(f => f.name), ...p.failedChecks ?? []].map(checkNameKey).filter(k => !required.has(k)));
+    if (extra.size > FINISH_EXTRA_FAILURES_MAX) return `at most ${FINISH_EXTRA_FAILURES_MAX} failing checks beyond the required ones can be followed (this would make ${extra.size}): end with "question" and ask the owner to mark checks not required or to send the work back`;
+  }
   if (!p.integratedRevision || !p.pushed) return null;
   if (p.kind === 'stale_target') return 'a stale target reports no new integrated commit: leave out "integratedRevision" and say in "detail" what the target holds';
   const source = partialSource(spec, p);
@@ -306,6 +313,13 @@ export function criteriaProblem(criteria: z.infer<typeof CriterionCheck>[], coun
 export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'cancelled', 'unavailable']);
 /** At most this many external checks in one result. */
 export const EXTERNAL_CHECKS_MAX = 40;
+/**
+ * At most this many checks reported failing on an integrated commit beyond the required ones (finish-recovery). With
+ * the required checks (at most 80) they always fit in one finish result (FINISH_EXTERNAL_CHECKS_MAX).
+ */
+export const FINISH_EXTRA_FAILURES_MAX = 40;
+/** At most this many external checks in a finish result: every required check and every unresolved failure fit. */
+export const FINISH_EXTERNAL_CHECKS_MAX = 120;
 /**
  * An external check of one output (Q2), for example a pull request's remote CI job, as an agent read it.
  * Synauta does not contact the check's system: it shows what the agent reported, with where and when it
@@ -480,8 +494,11 @@ export const LEAD_MAX_ITEMS = 10;
 export const TurnResult = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
   z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]),
-    /** The outputs' external checks, from connectors with `external-checks` (Q2). */
-    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(),
+    /**
+     * The outputs' external checks, from connectors with `external-checks` (Q2). At most EXTERNAL_CHECKS_MAX, except in a
+     * finish, which may report up to FINISH_EXTERNAL_CHECKS_MAX (finish-recovery).
+     */
+    externalChecks: z.array(ExternalCheck).max(FINISH_EXTERNAL_CHECKS_MAX).optional(),
     /** In a finish with a target: what was integrated where, from connectors with `finish-integration` (Q2). */
     integration: FinishIntegration.optional(), briefing}),
   z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]),
@@ -609,8 +626,21 @@ export function withoutIntegration(result: z.infer<typeof TurnResult>): z.infer<
 /** A result as an agent or server without `finish-recovery` can read it: no finish problem, no reconciled flag. */
 export function withoutFinishRecovery(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
   if (result.type === 'blocked' && 'finishProblem' in result) { const {finishProblem: _p, ...rest} = result; void _p; return rest; }
-  if (result.type === 'ready_for_review' && result.integration && 'reconciled' in result.integration) { const {reconciled: _r, ...integration} = result.integration; void _r; return {...result, integration}; }
-  return result;
+  if (result.type !== 'ready_for_review') return result;
+  // An older connector takes at most EXTERNAL_CHECKS_MAX checks per result: failing and pending first.
+  const order = {failing: 0, cancelled: 1, unavailable: 2, pending: 3, passing: 4} as const;
+  const checks = (result.externalChecks?.length ?? 0) > EXTERNAL_CHECKS_MAX ? {externalChecks: [...result.externalChecks!].sort((a, b) => order[a.status] - order[b.status]).slice(0, EXTERNAL_CHECKS_MAX)} : {};
+  if (result.integration && 'reconciled' in result.integration) { const {reconciled: _r, ...integration} = result.integration; void _r; return {...result, ...checks, integration}; }
+  return {...result, ...checks};
+}
+/**
+ * Whether a reading of a finish result was taken on its integrated commit (finish-recovery): it names, by number, an
+ * output that is that commit on the target branch of the target repository, and any commit it names is that commit.
+ */
+export function readingOnIntegration(result: {outputs: z.infer<typeof OutputReference>[]}, target: FinishTargetInput, integratedRevision: string, reading: {output: number; revision?: string | undefined}) {
+  const o = result.outputs[reading.output - 1];
+  return Boolean(o && o.kind === 'commit' && o.repository.toLowerCase() === target.repository.toLowerCase() && o.branch === target.branch && o.commit.toLowerCase() === integratedRevision
+    && (!reading.revision || reading.revision.toLowerCase() === integratedRevision));
 }
 /** A briefing as stored and shown: who wrote it, and in which language. */
 export const StoredBriefing = Briefing.extend({
@@ -674,7 +704,7 @@ export const WorkTurnContext = z.strictObject({
     /** With `finish-recovery`: integrations earlier attempts recorded, and how earlier attempts ended, so a retry reconciles first. */
     integrated: z.array(FinishEarlier).max(8).optional(), attempts: z.array(FinishAttempt).max(10).optional(),
     /** With `finish-recovery`: checks reported failing on an integrated commit and not resolved, read again after `at`. */
-    failedChecks: z.array(FailedCheck).max(80).optional()}).optional(),
+    failedChecks: z.array(FailedCheck).max(FINISH_EXTERNAL_CHECKS_MAX).optional()}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;

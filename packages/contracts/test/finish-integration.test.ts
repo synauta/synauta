@@ -140,3 +140,19 @@ it('matches an earlier integration by reviewed commit, whatever branch names it,
   expect(finishProblemIssue({...spec, integrated: [], sources: [...sources, {branch: 'work/b', revision: B, passing: []}]}, problem({}))).toContain('name the reviewed commit');
   expect(finishProblemIssue(spec, problem({kind: 'stale_target'}))).toContain('a stale target reports no new integrated commit');
 });
+
+it('limits a finish problem to checks_failed for failing checks, and shows older connectors at most 40 checks, failing first', async () => {
+  const {FinishProblem, withoutFinishRecovery, readingOnIntegration} = await import('../src/index.js');
+  expect(FinishProblem.safeParse({kind: 'partial', detail: 'x', pushed: true, integratedRevision: C, failedChecks: ['CI / test'], observedAt: '2026-12-19T12:00:00Z'}).success).toBe(false);
+  expect(FinishProblem.safeParse({kind: 'conflict', detail: 'x', observedAt: '2026-12-19T12:00:00Z'}).success).toBe(false);
+  const checks = Array.from({length: 45}, (_, i) => ({output: 1, name: `Check ${i}`, status: i === 44 ? 'failing' : 'passing', observedAt: '2026-12-19T12:00:00Z', revision: C, ...i === 44 ? {summary: 'Failed.'} : {}}));
+  const ready = TurnResult.parse({type: 'ready_for_review', summary: 's', outputs: [{kind: 'commit', repository: 'example/fair', branch: 'next', commit: C}], externalChecks: checks, integration: integration({})});
+  const older = withoutFinishRecovery(ready) as {externalChecks: {name: string}[]};
+  expect(older.externalChecks).toHaveLength(40);
+  expect(older.externalChecks[0]!.name).toBe('Check 44');
+  // A reading counts for the integration only on the integrated commit's own output.
+  const result = {outputs: [{kind: 'commit' as const, repository: 'example/fair', branch: 'next', commit: C}, {kind: 'commit' as const, repository: 'example/fair', branch: 'work/fair', commit: A}]};
+  expect(readingOnIntegration(result, TARGET, C, {output: 1})).toBe(true);
+  expect(readingOnIntegration(result, TARGET, C, {output: 2})).toBe(false);
+  expect(readingOnIntegration(result, TARGET, C, {output: 1, revision: A})).toBe(false);
+});

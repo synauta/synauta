@@ -5,7 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingOnIntegration, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -694,6 +694,9 @@ export class WorkStore {
         // Checked as stored: names that clean up to the same text are one check listed twice.
         parsed.externalChecks = publicChecks(parsed.externalChecks);
         if (externalChecksProblem(parsed.outputs, parsed.externalChecks)) throw new DomainError('external_checks_invalid', 409);
+        // Only a finish with a target may report more than EXTERNAL_CHECKS_MAX checks (finish-recovery).
+        if (parsed.type === 'ready_for_review' && (parsed.externalChecks?.length ?? 0) > EXTERNAL_CHECKS_MAX && !(turn.stage === 'finish' && turn.finish_target && features.includes('finish-recovery')))
+          throw new DomainError('external_checks_invalid', 409, {problem: `at most ${EXTERNAL_CHECKS_MAX} external checks in one result`});
       }
     }
     // Outputs carry no credentials, in any result (Q2).
@@ -1116,20 +1119,28 @@ export class WorkStore {
       if (r.type === 'integrated' || d.turnId === exceptTurn || (r.type === 'finish_problem' && d.kind !== 'checks_failed')) continue;
       // Dated by when the agent read the failure, on the same clock as the readings that resolve it.
       const reported = r.type === 'finish_checks_blocking' ? d.checks ?? [] : (d.failedChecks ?? []).map(name => ({name, observedAt: d.observedAt ?? new Date(r.created_at as Date).toISOString()}));
-      for (const {name, observedAt} of reported) failed.set(checkNameKey(name), {name, at: new Date(observedAt).toISOString()});
+      // The latest observed failure of each check counts, whatever order the reports arrived in.
+      for (const {name, observedAt} of reported) {
+        const at = new Date(observedAt).toISOString(), known = failed.get(checkNameKey(name));
+        if (!known || Date.parse(at) > Date.parse(known.at)) failed.set(checkNameKey(name), {name, at});
+      }
     }
     if (!failed.size) return [];
+    const target = FinishTarget.parse(item.finish_target);
     for (const r of rows.filter(x => x.type === 'integrated')) {
       const d = r.detail as {turnId: string; integratedRevision: string};
       const turn = (await c.query<Row>('SELECT result FROM work_turns WHERE id=$1', [d.turnId])).rows[0];
       const result = turn ? TurnResult.safeParse(turn.result).data : undefined;
-      for (const k of result?.type === 'ready_for_review' ? result.externalChecks ?? [] : []) {
+      if (result?.type !== 'ready_for_review') continue;
+      // Only a reading of the integrated commit itself counts: a check of the same name on another output never does.
+      for (const k of result.externalChecks ?? []) {
         const f = failed.get(checkNameKey(k.name));
-        if (f && k.status === 'passing' && (!k.revision || k.revision.toLowerCase() === d.integratedRevision) && Date.parse(k.observedAt) > Date.parse(f.at)) failed.delete(checkNameKey(k.name));
+        if (f && k.status === 'passing' && readingOnIntegration(result, target, d.integratedRevision, k) && Date.parse(k.observedAt) > Date.parse(f.at)) failed.delete(checkNameKey(k.name));
       }
     }
+    // Not truncated: what is enforced is bounded when a failure is reported (FINISH_EXTRA_FAILURES_MAX beyond the required checks).
     const notRequired = new Set((await this.notRequired(c, item)).all.map(checkNameKey));
-    return [...failed.values()].filter(f => !notRequired.has(checkNameKey(f.name))).slice(0, 80);
+    return [...failed.values()].filter(f => !notRequired.has(checkNameKey(f.name)));
   }
   /**
    * The integrations earlier finish attempts recorded for the pinned work, latest per source (finish-recovery). A retry

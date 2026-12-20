@@ -425,16 +425,25 @@ they read the missing checks on that commit, or stop with `stale_target`.
 **Reported check failures need fresh readings.** An attempt reports checks
 failing on an integrated commit as readings that block, or as a stop of kind
 `checks_failed` that names the checks (`failedChecks`), the commit and when the
-agent read them (`observedAt`). Each such check stays unresolved until a later
-attempt whose integration is recorded reads it passing on the integrated
-commit, observed after the failure; it is then required even if no earlier
-result reported it. While any is unresolved, checks that passed on the source no
+agent read them (`observedAt`); only that kind of stop carries failing checks.
+Each such check stays unresolved until a later attempt whose integration is
+recorded reads it passing on the integrated commit itself (the result's output
+for that commit), observed after the latest reported failure of that check,
+whatever order the reports arrived in; until then it is required even if no
+earlier result reported it. While any is unresolved, checks that passed on the source no
 longer carry over, a result without readings is refused, and a reading taken
 before the failure does not count. Unresolved failures are listed as check
 issues, before any other issue, in the item, the stop's detail and its card,
 whatever stopped a later attempt. Marking such a check not required is the
 explicit way to waive it; sending the work back and accepting it again starts
-a new pin. Sending the work back and accepting it again starts a new pin, which
+a new pin.
+
+All of it fits in one retry: a finish result may report up to 120 checks, room
+for every required check (at most 80) and up to 40 failing checks beyond them.
+A stop that would follow more than 40 such failures is refused, and the agent
+asks you instead to mark checks not required or to send the work back. Results
+outside a finish still report at most 40 checks, and a connector without
+`finish-recovery` sees at most 40 of a finish's checks, failing ones first. Sending the work back and accepting it again starts a new pin, which
 can be integrated anew. A replayed result, decision or event is recorded once
 and starts no second finish turn.
 

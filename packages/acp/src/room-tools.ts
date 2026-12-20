@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
@@ -78,7 +78,9 @@ export class RoomTools {
           // A verdict gives every acceptance criterion a status and reason (P2).
           const criteria=result.type==='verdict'&&active.work.features?.includes('criteria-status')?criteriaProblem(result.criteria??[],turn.acceptance.length,result.verdict):null;
           // Each external check is about one of the result's outputs, with a summary when it fails (Q2).
-          const checks=(result.type==='ready_for_review'||result.type==='verdict')&&result.externalChecks?externalChecksProblem(result.outputs,result.externalChecks):null;
+          const checks=(result.type==='ready_for_review'||result.type==='verdict')&&result.externalChecks?externalChecksProblem(result.outputs,result.externalChecks)
+            // Only a finish may report more than EXTERNAL_CHECKS_MAX checks: every required check and failure fits (finish-recovery).
+            ??(result.externalChecks.length>EXTERNAL_CHECKS_MAX&&!(turn.stage==='finish'&&turn.finish&&active.work.features?.includes('finish-recovery'))?`at most ${EXTERNAL_CHECKS_MAX} external checks in one result`:null):null;
           // An approval cannot stand while a required check is known to fail (Q2); the server checks again.
           const gate=result.type==='verdict'&&turn.checks?approvalChecksProblem(result,turn.checks.failing,turn.checks.notRequired):null;
           const error=!turn.allowedResults.includes(result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`
