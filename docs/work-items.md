@@ -156,6 +156,7 @@ Checks of outputs the latest results no longer list are shown after them. The
 item shows at most 80 reports: current ones first, failing and pending before
 passing, the most recently read first. The page says how many it leaves out and
 how many of those are current.
+
 Everything shown is what agents reported: Synauta does not contact
 the checks' systems. The reviewer receives the maker's checks with the work,
 and the maker the reviewer's with the findings.
