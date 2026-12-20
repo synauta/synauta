@@ -36,6 +36,8 @@ type Turn = {ask?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer
 type Process = {shutdown?:Promise<boolean>;child: ChildProcessWithoutNullStreams; connection: acp.ClientConnection; info: acp.InitializeResponse; sessions: Map<string, Session>; active?: Turn};
 /** Work item conversations kept open per agent process; older ones are reopened from the saved ids when needed. */
 const OPEN_ITEM_SESSIONS = 8;
+/** How long a turn that lost its agent's transport waits for the process's own exit before ending it. */
+const NATURAL_EXIT_WAIT_MS = 2000;
 const cancelOptions = (signal: AbortSignal) => ({cancellationSignal: signal, stopWaitingOnCancel: true});
 
 export class AcpExecutor implements Executor {
@@ -43,6 +45,9 @@ export class AcpExecutor implements Executor {
   private readonly verified=new Map<string,number>();
   private readonly advertised = new Map<string, ReturnType<Executor['capabilities']>>();
   private readonly connecting = new Set<ChildProcessWithoutNullStreams>();
+  /** How each agent process ended (v0.4.2): `natural` when it exited on its own, not because the connector ended it. */
+  private readonly exits = new WeakMap<ChildProcessWithoutNullStreams, Promise<{exitCode: number | null; signal: string | null; natural: boolean}>>();
+  private readonly terminating = new WeakSet<ChildProcessWithoutNullStreams>();
   private readonly lifecycle = new AbortController();
   private stopping = false;
   private mappingRevision='';
@@ -110,6 +115,7 @@ export class AcpExecutor implements Executor {
     if (agent.harness) env[agent.harness.kind === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'] = agent.harness.executable;
     const child = spawn(agent.command, agent.args, {cwd: agent.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
     this.connecting.add(child);
+    this.exits.set(child, new Promise(resolve => child.once('exit', (exitCode, signal) => resolve({exitCode, signal, natural: !this.terminating.has(child)}))));
     child.stderr.resume();
     try {await new Promise<void>((accept, reject) => {child.once('spawn', accept); child.once('error', reject);});}
     catch (error) {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP process failed to start', {cause: error});}
@@ -166,11 +172,28 @@ export class AcpExecutor implements Executor {
   private async terminate(child: ChildProcessWithoutNullStreams):Promise<boolean> {
     const exists=()=>{try{if(process.platform!=='win32'&&child.pid){process.kill(-child.pid,0);return true;}return child.exitCode===null&&child.signalCode===null;}catch(error){return (error as NodeJS.ErrnoException).code!=='ESRCH';}};
     const kill=(signal:NodeJS.Signals)=>{try{if(process.platform!=='win32'&&child.pid)process.kill(-child.pid,signal);else child.kill(signal);}catch{/* Already exited. */}};
+    // From here on an exit is the connector's doing, not the agent's.
+    if(child.exitCode===null&&child.signalCode===null)this.terminating.add(child);
     kill('SIGTERM');
     const end=Date.now()+4000;let forced=false;
     while(exists()&&Date.now()<end){if(!forced&&Date.now()>end-2000){kill('SIGKILL');forced=true;}await new Promise(resolve=>setTimeout(resolve,25));}
     // Windows cannot attest that detached descendants have exited.
     return process.platform!=='win32'&&!exists();
+  }
+  /**
+   * How the agent process ended, when it ended on its own during a turn. The ACP stream can close
+   * before Node reports the exit, so after the transport closed this waits a bounded time for it.
+   * Cancellation, connector shutdown and a process the connector ends itself are not natural exits.
+   */
+  private async naturalExit(state: Process, signal: AbortSignal): Promise<{exitCode: number | null; signal: string | null} | null> {
+    if (signal.aborted || this.stopping) return null;
+    const exit = this.exits.get(state.child);
+    if (!exit) return null;
+    const gone = state.child.exitCode !== null || state.child.signalCode !== null;
+    if (!gone && !state.connection.signal.aborted) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ended = await Promise.race([exit, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), NATURAL_EXIT_WAIT_MS); })]).finally(() => clearTimeout(timer));
+    return ended?.natural && !signal.aborted && !this.stopping ? {exitCode: ended.exitCode, signal: ended.signal} : null;
   }
   private async disconnect(id: string, expected?:Process):Promise<boolean> {
     const state=expected??this.processes.get(id);if(!state)return false;
@@ -389,9 +412,9 @@ export class AcpExecutor implements Executor {
       return {text: turn.text, nativeSession: null, resumed: false, usage: null, ...shared, files};
     } catch (error) {
       // An agent process that exited on its own is reported by its exit code or signal only (v0.4.2).
-      const child = state.child, exited = !signal.aborted && !this.stopping && (child.exitCode !== null || child.signalCode !== null);
+      const exited = await this.naturalExit(state, signal);
       this.settled.set(work.lease.runId,await this.disconnect(key,state)); // No silent replay of failed or interrupted work.
-      if (exited) throw new ReportedFailure(agentExited(child.exitCode, child.signalCode), {cause: error});
+      if (exited) throw new ReportedFailure(agentExited(exited.exitCode, exited.signal), {cause: error});
       throw new Error('ACP turn failed or cancelled. Check the agent connection before explicitly retrying.', {cause: error});
     } finally {signal.removeEventListener('abort', cancel); session.tools.end(); delete state.active; await activity?.close();}
     } finally {this.reservations.delete(work.lease.runId);}

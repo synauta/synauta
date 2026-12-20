@@ -53,6 +53,9 @@ async function handle(message) {
     update(params.sessionId,{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'PRIVATE_REASONING_SENTINEL'}});
     update(params.sessionId,{sessionUpdate:'tool_call',toolCallId:'private',title:'Private tool',kind:'read',status:'completed',rawOutput:'PRIVATE_TOOL_SENTINEL'});
     if(requested.includes('fixture:wait')) {text(params.sessionId,'Waiting');return;}
+    // v0.4.2 failure reports: the agent process exits on its own mid-turn, or closes its transport and stays alive.
+    if(requested.includes('fixture:exit37')) process.exit(37);
+    if(requested.includes('fixture:close-transport')) {await record({type:'closing',pid:process.pid});setInterval(()=>{},1000);process.stdout.end();return;}
     if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
       if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});

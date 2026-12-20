@@ -110,6 +110,10 @@ the room can say so even when the connector exits or loses its lease before it c
   executor's own report that does not validate is sent as `other`. Synauta words the reason shown in the room
   from these values, so the agent's output, the room's messages, error messages, file paths and
   credentials cannot travel in a report.
+- When an agent's ACP stream closes during a turn, the connector waits up to 2 seconds for the agent
+  process to exit on its own and then reports `agent_exited` with its exit code or signal. A process
+  that is still running is ended by the connector and is not reported as `agent_exited`; neither is
+  an exit after the turn was cancelled or the connector began to stop.
 - The connector's own log records the same code and reason. Error messages and stderr are used on
   the agent's computer only to choose the code; they are not logged or sent.
 - The connector sends the report as soon as it knows the cause, as a `failure_report` run event, and
