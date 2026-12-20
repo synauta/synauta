@@ -66,7 +66,7 @@ it('records a maker\'s and a reviewer\'s checks per output, shows the latest of 
   expect(review.task?.work?.previous.at(-1)?.result).toMatchObject({externalChecks: [{name: 'lint'}, {name: 'test (macos)'}, {name: 'test (linux)'}]});
   await turn(review, changes([check('test (macos)', 'passing', {observedAt: recent(1)}), check('test (linux)', 'failing', {observedAt: recent(1), summary: 'Two tests failed.'})]));
   view = await item(created.id);
-  expect(view.externalChecks.map(c => [c.name, c.status, c.reportedBy, c.current])).toEqual([['test (linux)', 'failing', 'reviewer', true], ['lint', 'passing', 'maker', true], ['test (macos)', 'passing', 'reviewer', true]]);
+  expect(view.externalChecks.map(c => [c.name, c.status, c.reportedBy, c.current])).toEqual([['test (linux)', 'failing', 'reviewer', true], ['test (macos)', 'passing', 'reviewer', true], ['lint', 'passing', 'maker', true]]);
   // The maker learns the reviewer's checks with the findings.
   const again = await claim(a.executionTarget);
   expect(again.task?.work?.carry).toContain('External checks:\n- https://example.com/fair/pull/7: 1 failing, 1 passing\n  - failing: test (linux) @ aaaaaaa (Two tests failed.)');
@@ -74,8 +74,8 @@ it('records a maker\'s and a reviewer\'s checks per output, shows the latest of 
   // The maker hands in a new commit with only some checks: the others are stale.
   await turn(again, ready([check('test (linux)', 'passing', {revision: 'bbbbbbb', observedAt: recent(0)})]));
   view = await item(created.id);
-  expect(view.externalChecks.map(c => [c.name, c.status, c.current])).toEqual([['test (linux)', 'passing', true], ['lint', 'passing', false], ['test (macos)', 'passing', false]]);
-  expect(view.externalChecks[1]!.staleReason).toBe('It ran on aaaaaaa; the newest check of this output ran on bbbbbbb.');
+  expect(view.externalChecks.map(c => [c.name, c.status, c.current])).toEqual([['test (linux)', 'passing', true], ['test (macos)', 'passing', false], ['lint', 'passing', false]]);
+  expect(view.externalChecks[2]!.staleReason).toBe('It ran on aaaaaaa; the newest check of this output ran on bbbbbbb.');
   await turn(await claim(b.executionTarget), approve([check('lint', 'passing', {revision: 'bbbbbbb', observedAt: recent(0)}), check('test (macos)', 'passing', {revision: 'bbbbbbb', observedAt: recent(0)})]));
   view = await item(created.id);
   expect(view.externalChecks.every(c => c.current && c.status === 'passing')).toBe(true);

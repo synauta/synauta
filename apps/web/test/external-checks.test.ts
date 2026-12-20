@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorkItem } from '@synauta/contracts';
-import { CHECK_STATUS, ExternalChecks, Outputs, checksRollup, itemChecks, resultChecks, safeCheckUrl, type CheckRow } from '../src/work.js';
+import { CHECK_STATUS, ExternalChecks, Outputs, checksRollup, hiddenChecksText, itemChecks, resultChecks, safeCheckUrl, type CheckRow } from '../src/work.js';
 
 const PR = {kind: 'pull_request' as const, url: 'https://example.com/fair/pull/7'};
 const at = '2026-12-19T10:00:00Z';
@@ -17,7 +17,7 @@ it('shows each of the five statuses with its name, link, commit and when it was 
     row('test (macos)', 'pending'), row('deploy', 'cancelled'), row('CLA', 'unavailable', {summary: 'No access to the check.'}), row('lint', 'passing')]}));
   for (const s of Object.keys(CHECK_STATUS)) expect(html).toContain(`<span class="check-status ${s}">${CHECK_STATUS[s as CheckRow['status']]}</span>`);
   expect(html).toContain('<a href="https://example.com/runs/3" target="_blank" rel="noopener noreferrer">test (linux)</a>');
-  expect(html).toContain('<code>abcdef1</code>');
+  expect(html).toContain('<code>abcdef1234</code>');
   expect(html).toContain('GitHub Actions');
   expect(html).toContain('by the reviewer');
   expect(html).toContain('Two tests failed.');
@@ -61,6 +61,26 @@ it('shows outputs without checks as before', () => {
   expect(itemChecks({outputs: [PR], externalChecks: []})).toEqual({byOutput: [[]], earlier: {outputs: [], checks: []}});
   // A server before 0.4.2 sends no external checks at all.
   expect(itemChecks({outputs: [PR]})).toEqual({byOutput: [[]], earlier: {outputs: [], checks: []}});
+});
+
+it('says how many check reports are left out, and how many of them are current', () => {
+  expect(hiddenChecksText(1, 1)).toBe('1 more check report is not shown (1 current). Failing and pending ones are shown first, the newest first.');
+  expect(hiddenChecksText(3, 1)).toBe('3 more check reports are not shown (1 current, 2 stale). Failing and pending ones are shown first, the newest first.');
+  expect(hiddenChecksText(2, 0)).toBe('2 more check reports are not shown (2 stale). Failing and pending ones are shown first, the newest first.');
+});
+
+it('keeps commits apart whose first 7 characters match', () => {
+  const two = {kind: 'commit' as const, repository: 'example/fair', commit: 'abcdef1' + '2'.repeat(33)}, three = {...two, commit: 'abcdef1' + '3'.repeat(33)};
+  const view = (status: 'failing' | 'passing', output: typeof two) => ({output, name: 'build', system: null, status, url: null, revision: output.commit, observedAt: at, summary: status === 'failing' ? 'Broken.' : null,
+    reportedBy: 'maker', participantId: '00000000-0000-4000-8000-000000000001', round: 1, turnId: '00000000-0000-4000-8000-000000000002', current: true, staleReason: null}) as WorkItem['externalChecks'][number];
+  const grouped = itemChecks({outputs: [two, three], externalChecks: [view('failing', two), view('passing', three)]});
+  expect(grouped.byOutput.map(l => l.map(c => c.status))).toEqual([['failing'], ['passing']]);
+  const html = renderToStaticMarkup(createElement(Outputs, {outputs: [two, three], checks: grouped.byOutput}));
+  expect(html.match(/check-status failing/g)).toHaveLength(1);
+  expect(html.match(/check-status passing/g)).toHaveLength(1);
+  expect(html.indexOf('check-status failing')).toBeLessThan(html.indexOf('abcdef1333'));
+  // An item output given by its unambiguous abbreviation still shows the checks of the full commit.
+  expect(itemChecks({outputs: [{...two, commit: 'abcdef1'}], externalChecks: [view('failing', two)]}).byOutput[0]).toHaveLength(1);
 });
 
 it('puts each commit\'s checks under that commit only', () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
 import { useCallback, useEffect, useState } from 'react';
-import { outputIdentity, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
+import { outputResolver, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
@@ -521,10 +521,17 @@ export function resultChecks(result: Extract<TurnResultInput, {type: 'ready_for_
 export function itemChecks(item: Pick<WorkItem, 'outputs'> & Partial<Pick<WorkItem, 'externalChecks'>>): {byOutput: CheckRow[][]; earlier: {outputs: Output[]; checks: CheckRow[][]}} {
   // A server before 0.4.2 sends no external checks.
   const all = item.externalChecks ?? [];
-  const ids = item.outputs.map(outputIdentity), earlier = new Map<string, Output>();
-  for (const c of all) { const id = outputIdentity(c.output); if (!ids.includes(id) && !earlier.has(id)) earlier.set(id, c.output); }
-  const of = (id: string) => all.filter(c => outputIdentity(c.output) === id);
+  // The same identities as the server: full commit ids, with an abbreviation counted only when it is unambiguous.
+  const identity = outputResolver([...item.outputs, ...all.map(c => c.output)]);
+  const ids = item.outputs.map(identity), earlier = new Map<string, Output>();
+  for (const c of all) { const id = identity(c.output); if (!ids.includes(id) && !earlier.has(id)) earlier.set(id, c.output); }
+  const of = (id: string) => all.filter(c => identity(c.output) === id);
   return {byOutput: ids.map(of), earlier: {outputs: [...earlier.values()], checks: [...earlier.keys()].map(of)}};
+}
+/** What the item leaves out beyond its limit of check reports, saying how many of them are current. */
+export function hiddenChecksText(hidden: number, current: number): string {
+  const parts = [current ? `${current} current` : '', hidden - current ? `${hidden - current} stale` : ''].filter(Boolean).join(', ');
+  return `${hidden} more check report${hidden === 1 ? ' is' : 's are'} not shown (${parts}). Failing and pending ones are shown first, the newest first.`;
 }
 /** Only web links: a check's URL is what an agent reported. */
 export function safeCheckUrl(url: string | null | undefined): string | null {
@@ -542,7 +549,7 @@ export function ExternalChecks({checks}: {checks: CheckRow[]}) {
   return <div className="external-checks"><small className="muted">Checks: {checksRollup(checks)}</small><ul>
     {checks.map((c, i) => { const url = safeCheckUrl(c.url); return <li key={i} className={c.current === false ? 'stale' : undefined}>
       <span className={`check-status ${c.status}`}>{CHECK_STATUS[c.status]}</span> {url ? <a href={url} target="_blank" rel="noopener noreferrer">{c.name}</a> : c.name}
-      {c.system && <small className="muted"> · {c.system}</small>}{c.revision && <> <code>{c.revision.slice(0, 7)}</code></>}
+      {c.system && <small className="muted"> · {c.system}</small>}{c.revision && <> <code>{c.revision.slice(0, 12)}</code></>}
       <small className="muted"> · read {new Date(c.observedAt).toLocaleString()}{c.reportedBy ? ` by the ${c.reportedBy}` : ''}</small>
       {c.current === false && <> <span className="check-stale">Stale</span></>}
       {c.summary && <div className="muted pre">{c.summary}</div>}
@@ -630,7 +637,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     {item.criteria.length > 0 && <div className="work-section"><strong>Acceptance criteria</strong><Criteria criteria={item.criteria}/></div>}
     {(item.outputs.length > 0 || !open) && item.playbook !== 'plan' && <div className="work-section"><strong>Outputs</strong>{item.outputs.length ? <Outputs outputs={item.outputs} checks={checks.byOutput}/> : <p className="muted">No output linked.</p>}
       {checks.earlier.outputs.length > 0 && <><small className="muted">Checks of outputs reported earlier:</small><Outputs outputs={checks.earlier.outputs} checks={checks.earlier.checks}/></>}
-      {(item.externalChecksHidden ?? 0) > 0 && <p className="muted">{item.externalChecksHidden} older or stale check report{item.externalChecksHidden === 1 ? ' is' : 's are'} not shown.</p>}</div>}
+      {(item.externalChecksHidden ?? 0) > 0 && <p className="muted">{hiddenChecksText(item.externalChecksHidden, item.externalChecksHiddenCurrent ?? 0)}</p>}</div>}
     {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}</small></p>)}</div>}
     <ol className="work-timeline">{turns.slice().reverse().map(turn => <li key={turn.id} className={turn.state}>
       <div className="work-turn-head"><strong>{turn.stage} · round {turn.round}</strong><span>{name(turn.participantId)} ({turn.role})</span><span className="muted">{turn.state === 'open' ? 'in progress' : turn.state}{turn.reason ? `: ${turn.reason.replaceAll('_', ' ')}` : ''}{turn.finishedAt ? ` · ${minutes((Date.parse(turn.finishedAt) - Date.parse(turn.createdAt)) / 1000)}` : ''}</span></div>

@@ -57,17 +57,36 @@ export const OutputReference = z.discriminatedUnion('kind', [
 ]);
 /**
  * What identifies an output across results (Q2): a pull request or link by its URL, a commit by its repository
- * and commit id, a branch by its repository and name, a file by its path and an attachment by its id. Two
- * commits are two outputs, even on the same branch; a commit id may be abbreviated to its first 7 characters.
+ * and full commit id as given, a branch by its repository and name, a file by its path and an attachment by its
+ * id. Two commits are two outputs, even on the same branch. Use `outputResolver` to treat an abbreviated id
+ * as the full one it stands for.
  */
 export function outputIdentity(o: z.infer<typeof OutputReference>): string {
   switch (o.kind) {
-    case 'commit': return `commit:${o.repository.toLowerCase()}@${o.commit.toLowerCase().slice(0, 7)}`;
+    case 'commit': return `commit:${o.repository.toLowerCase()}@${o.commit.toLowerCase()}`;
     case 'branch': return `branch:${o.repository.toLowerCase()}#${o.branch}`;
     case 'pull_request': case 'link': return `url:${o.url}`;
     case 'file': return `file:${o.path}`;
     case 'attachment': return `attachment:${o.attachmentId}`;
   }
+}
+/**
+ * Output identities among a set of known outputs (Q2): an abbreviated commit id counts as the one longer id of the
+ * same repository it starts with. When it could be several commits, or none, it stays as given.
+ */
+export function outputResolver(known: z.infer<typeof OutputReference>[]): (o: z.infer<typeof OutputReference>) => string {
+  const commits = new Map<string, Set<string>>();
+  for (const o of known) if (o.kind === 'commit') {
+    const repo = o.repository.toLowerCase();
+    commits.set(repo, (commits.get(repo) ?? new Set()).add(o.commit.toLowerCase()));
+  }
+  return o => {
+    if (o.kind !== 'commit') return outputIdentity(o);
+    const repo = o.repository.toLowerCase(), id = o.commit.toLowerCase();
+    const longer = [...commits.get(repo) ?? []].filter(c => c !== id && c.startsWith(id));
+    const full = longer.filter(c => !longer.some(d => d !== c && d.startsWith(c)));
+    return `commit:${repo}@${full.length === 1 ? full[0] : id}`;
+  };
 }
 
 /** Output kinds that only connectors with the `criteria-status` feature know (P2). */
@@ -475,8 +494,10 @@ export const WorkItemView = z.strictObject({
   outputs: z.array(OutputReference).default([]),
   /** The outputs' external checks: the latest report of each, failing and pending first (Q2). */
   externalChecks: z.array(ExternalCheckView).default([]),
-  /** How many older or stale check reports are left out of `externalChecks`; current ones come first. */
+  /** How many check reports are left out of `externalChecks`: current ones come first, the newest first. */
   externalChecksHidden: z.number().int().min(0).default(0),
+  /** How many of those left out are current. */
+  externalChecksHiddenCurrent: z.number().int().min(0).default(0),
   /** The turn running now, with its deadline (P3); null when none runs. */
   turn: RunningTurnView.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),

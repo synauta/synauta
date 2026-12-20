@@ -2,7 +2,7 @@
 // Q2: external checks of a work item's outputs, as makers and reviewers reported them. Synauta does not
 // contact the checks' systems; it keeps the latest report of each check for an output and works out
 // from the item's later results whether that report still holds.
-import { checkNameKey, outputIdentity, publicText, sameRevision, type ExternalCheck, type ExternalCheckView, type OutputReference, type TurnResultInput } from '@synauta/contracts';
+import { checkNameKey, outputIdentity, outputResolver, publicText, sameRevision, type ExternalCheck, type ExternalCheckView, type OutputReference, type TurnResultInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 
 type Check = z.infer<typeof ExternalCheck>;
@@ -13,7 +13,8 @@ export type ReportedTurn = {turnId: string; stage: string; participantId: string
 
 /** Statuses in the order the room lists them: what needs attention first. */
 const ORDER = ['failing', 'unavailable', 'pending', 'cancelled', 'passing'] as const;
-const short = (rev: string) => rev.slice(0, 7);
+/** A commit id as shown: 12 characters, enough to tell commits apart that share their first 7. */
+const short = (rev: string) => rev.slice(0, 12);
 
 /** A result's external checks, with what an agent wrote cleaned for the room: no credentials or local paths. */
 export function publicChecks(checks: Check[]): Check[] {
@@ -41,12 +42,15 @@ const newer = (a: Report, b: Report) => a.observed !== b.observed ? a.observed >
  * The latest report of each check for each output across an item's results: the latest observation, whichever
  * result reported it. A report is stale when:
  * - the maker handed in the output again after it without reporting the check;
- * - it ran on another commit than the output: a commit output's own, or for a pull request or link the commit
- *   its newest observed check ran on;
- * - a later result handed in a newer commit on the same branch.
- * Current reports come first, failing and pending before passing; beyond the limit, stale and passing ones go.
+ * - it ran on another commit than the output: a commit output's own, or for a pull request, link or branch the
+ *   commit its newest observed check ran on;
+ * - a result handed in another commit on its branch: for a commit, a later result; for a branch, a result at or
+ *   after the report, when the check ran on another commit or does not say which.
+ * Current reports come first, failing and pending before passing, the newest observation first; beyond the
+ * limit, the rest are counted.
  */
-export function externalCheckViews(turns: ReportedTurn[]): {checks: CheckView[]; hidden: number} {
+export function externalCheckViews(turns: ReportedTurn[]): {checks: CheckView[]; hidden: number; hiddenCurrent: number} {
+  const resolve = outputResolver(turns.flatMap(t => t.result.type === 'ready_for_review' || t.result.type === 'verdict' ? t.result.outputs : []));
   const latest = new Map<string, Report>();
   /** The maker's latest hand-in of each output, with the checks it reported for it. */
   const handedIn = new Map<string, {at: number; round: number; names: Set<string>}>();
@@ -60,7 +64,7 @@ export function externalCheckViews(turns: ReportedTurn[]): {checks: CheckView[];
     if (r.type !== 'ready_for_review' && r.type !== 'verdict') return;
     const checks = r.externalChecks ?? [];
     r.outputs.forEach((o, i) => {
-      const identity = outputIdentity(o);
+      const identity = resolve(o);
       if (!order.has(identity)) order.set(identity, order.size);
       if (turn.stage !== 'review') handedIn.set(identity, {at, round: turn.round, names: new Set(checks.filter(c => c.output === i + 1).map(c => checkNameKey(c.name)))});
       if (o.kind === 'commit') {
@@ -71,7 +75,7 @@ export function externalCheckViews(turns: ReportedTurn[]): {checks: CheckView[];
     for (const check of checks) {
       const output = r.outputs[check.output - 1];
       if (!output) continue;
-      const identity = outputIdentity(output), key = `${identity}\u0000${checkNameKey(check.name)}`;
+      const identity = resolve(output), key = `${identity}\u0000${checkNameKey(check.name)}`;
       const report: Report = {check, output, identity, key, turn, at, observed: Date.parse(check.observedAt)};
       const known = latest.get(key);
       if (!known || newer(report, known)) latest.set(key, report);
@@ -80,21 +84,25 @@ export function externalCheckViews(turns: ReportedTurn[]): {checks: CheckView[];
     }
   });
   const views = [...latest.values()].map(report => {
-    const {check, output, identity, turn, at} = report;
+    const {check, output, identity, turn, at, observed} = report;
     const ran = check.revision ?? (output.kind === 'commit' ? output.commit : undefined);
-    const again = handedIn.get(identity), slot = output.kind === 'commit' ? slots.get(outputSlot(output)) : undefined;
+    const again = handedIn.get(identity), slot = output.kind === 'commit' || output.kind === 'branch' ? slots.get(outputSlot(output)) : undefined;
     const head = output.kind === 'commit' ? undefined : heads.get(identity)?.check.revision;
-    const own = output.kind === 'commit' ? output.commit : '';
-    const staleReason = slot && !slot.commits.some(c => sameRevision(c, own)) ? `A later result handed in ${short(slot.commits[0]!)} on this branch.`
+    const moved = !slot ? null
+      : output.kind === 'commit' ? (slot.commits.some(c => sameRevision(c, output.commit)) ? null : slot.commits[0]!)
+      // A branch check: the branch moved when a result at or after it handed in commits there that the check did not run on.
+      : (ran ? slot.at >= at && !slot.commits.some(c => sameRevision(c, ran)) : slot.at > at) ? slot.commits[0]! : null;
+    const staleReason = moved ? `A later result handed in ${short(moved)} on this branch${ran && output.kind === 'branch' ? `; the check ran on ${short(ran)}` : ''}.`
       : ran && head && !sameRevision(ran, head) ? `It ran on ${short(ran)}; the newest check of this output ran on ${short(head)}.`
       : again && again.at > at && !again.names.has(checkNameKey(check.name)) ? `The maker handed in this output again in round ${again.round}; nobody has reported this check since.` : null;
     return {view: {output, name: check.name, system: check.system ?? null, status: check.status, url: check.url ?? null, revision: ran ?? null,
       observedAt: check.observedAt, summary: check.summary ?? null, reportedBy: turn.stage === 'review' ? 'reviewer' as const : 'maker' as const,
-      participantId: turn.participantId, round: turn.round, turnId: turn.turnId, current: !staleReason, staleReason}, identity};
+      participantId: turn.participantId, round: turn.round, turnId: turn.turnId, current: !staleReason, staleReason}, identity, observed, at};
   });
   views.sort((a, b) => Number(b.view.current) - Number(a.view.current) || ORDER.indexOf(a.view.status) - ORDER.indexOf(b.view.status)
-    || (order.get(a.identity)! - order.get(b.identity)!) || a.view.name.localeCompare(b.view.name));
-  return {checks: views.slice(0, EXTERNAL_CHECK_VIEW_LIMIT).map(v => v.view), hidden: Math.max(0, views.length - EXTERNAL_CHECK_VIEW_LIMIT)};
+    || b.observed - a.observed || b.at - a.at || (order.get(a.identity)! - order.get(b.identity)!) || a.view.name.localeCompare(b.view.name));
+  const left = views.slice(EXTERNAL_CHECK_VIEW_LIMIT);
+  return {checks: views.slice(0, EXTERNAL_CHECK_VIEW_LIMIT).map(v => v.view), hidden: left.length, hiddenCurrent: left.filter(v => v.view.current).length};
 }
 
 function describe(o: Output): string {

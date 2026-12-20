@@ -15,8 +15,8 @@ const views = (turns: ReportedTurn[]) => externalCheckViews(turns).checks;
 const commitOut = (commit: string, branch?: string) => ({kind: 'commit', repository: 'example/fair', ...branch ? {branch} : {}, commit});
 
 it('has nothing to show for results without external checks', () => {
-  expect(externalCheckViews([])).toEqual({checks: [], hidden: 0});
-  expect(externalCheckViews([turn(1, 'make', 1, ready([pr])), turn(2, 'review', 1, verdict([pr]))])).toEqual({checks: [], hidden: 0});
+  expect(externalCheckViews([])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0});
+  expect(externalCheckViews([turn(1, 'make', 1, ready([pr])), turn(2, 'review', 1, verdict([pr]))])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0});
   expect(checkLines([pr], undefined)).toBe('');
 });
 
@@ -79,7 +79,37 @@ it('marks checks of an older commit on a branch stale once a newer commit is han
     turn(1, 'make', 1, ready([commitOut('aaaaaaa1111', 'flyers')], [check('build', 'failing', {summary: 'Broken.'})])),
     turn(2, 'review', 1, verdict([commitOut('bbbbbbb2222', 'flyers')])),
   ]);
-  expect(list[0]).toMatchObject({status: 'failing', current: false, staleReason: 'A later result handed in bbbbbbb on this branch.'});
+  expect(list[0]).toMatchObject({status: 'failing', current: false, staleReason: 'A later result handed in bbbbbbb2222 on this branch.'});
+});
+
+it('keeps commits apart whose first 7 characters match, and resolves an abbreviation only when unambiguous', () => {
+  const two = 'abcdef1' + '2'.repeat(33), three = 'abcdef1' + '3'.repeat(33);
+  const list = views([turn(1, 'make', 1, ready([commitOut(two), commitOut(three)], [
+    check('build', 'failing', {output: 1, summary: 'Broken.', observedAt: '2026-12-19T10:00:00Z'}), check('build', 'passing', {output: 2, observedAt: '2026-12-19T11:00:00Z'})]))]);
+  expect(list.map(v => [(v.output as {commit: string}).commit, v.status, v.current])).toEqual([[two, 'failing', true], [three, 'passing', true]]);
+  // A later result names the first commit by its abbreviation: with two candidates it stays its own output.
+  const ambiguous = views([turn(1, 'make', 1, ready([commitOut(two), commitOut(three)], [check('build', 'failing', {output: 1, summary: 'Broken.'})])),
+    turn(2, 'review', 1, verdict([commitOut('abcdef1')], [check('build', 'passing', {observedAt: '2026-12-19T11:00:00Z'})]))]);
+  expect(ambiguous.map(v => [(v.output as {commit: string}).commit, v.status])).toEqual([[two, 'failing'], ['abcdef1', 'passing']]);
+  // With one candidate, the abbreviation is that commit, and its newer reading replaces the older one.
+  const one = views([turn(1, 'make', 1, ready([commitOut(two)], [check('build', 'failing', {summary: 'Broken.'})])),
+    turn(2, 'review', 1, verdict([commitOut('abcdef1')], [check('build', 'passing', {observedAt: '2026-12-19T11:00:00Z'})]))]);
+  expect(one.map(v => [v.status, v.reportedBy])).toEqual([['passing', 'reviewer']]);
+});
+
+it('marks a branch check stale once a commit it did not run on is handed in on that branch', () => {
+  const topic = {kind: 'branch' as const, repository: 'example/fair', branch: 'topic'};
+  const reviewed = turn(1, 'review', 1, verdict([topic], [check('build', 'passing', {revision: 'aaaaaaa'})]));
+  const moved = views([reviewed, turn(2, 'make', 2, ready([commitOut('bbbbbbb', 'topic')]))]);
+  expect(moved[0]).toMatchObject({current: false, staleReason: 'A later result handed in bbbbbbb on this branch; the check ran on aaaaaaa.'});
+  // Control: the maker hands in the commit the check ran on.
+  expect(views([reviewed, turn(2, 'make', 2, ready([commitOut('aaaaaaa', 'topic')]))])[0]).toMatchObject({current: true, staleReason: null});
+  // A branch check that does not say its commit is stale after a later hand-in, not after one in the same result.
+  const unknown = turn(1, 'review', 1, verdict([topic], [check('build', 'passing')]));
+  expect(views([unknown, turn(2, 'make', 2, ready([commitOut('bbbbbbb', 'topic')]))])[0]!.current).toBe(false);
+  expect(views([turn(1, 'make', 1, ready([topic, commitOut('aaaaaaa', 'topic')], [check('build', 'passing')]))])[0]!.current).toBe(true);
+  // Another branch is not affected.
+  expect(views([reviewed, turn(2, 'make', 2, ready([commitOut('bbbbbbb', 'other')]))])[0]!.current).toBe(true);
 });
 
 it('keeps checks of an output the latest results no longer list', () => {
@@ -94,7 +124,22 @@ it('keeps current checks within the limit, and counts what it leaves out', () =>
   const result = externalCheckViews([turn(1, 'make', 1, passes(pr)), turn(2, 'make', 2, passes(pr2)), turn(3, 'make', 3, ready([pr3], [check('test', 'failing', {summary: 'Broken.'})]))]);
   expect(result.checks).toHaveLength(80);
   expect(result.hidden).toBe(1);
+  // The earlier pull requests were not handed in again, so their passes are still current.
+  expect(result.hiddenCurrent).toBe(1);
   expect(result.checks[0]).toMatchObject({name: 'test', status: 'failing', output: pr3, current: true});
+});
+
+it('shows the newest current failure first when more failures than the limit are current', () => {
+  const pr2 = {...pr, url: 'https://example.com/fair/pull/8'}, pr3 = {...pr, url: 'https://example.com/fair/pull/9'};
+  const failures = (n: number) => Array.from({length: 40}, (_, i) => check(`job ${i}`, 'failing', {summary: 'Broken.', observedAt: `2026-12-19T10:${String(n).padStart(2, '0')}:00Z`}));
+  const result = externalCheckViews([
+    turn(1, 'make', 1, ready([pr], failures(0))),
+    turn(2, 'review', 1, {...verdict([pr2], failures(10)), verdict: 'changes_requested', findings: [{severity: 'high', location: '', description: 'Fix.', repeated: false}]}),
+    turn(3, 'make', 2, ready([pr3], [check('test', 'failing', {summary: 'New failure.', observedAt: '2026-12-19T10:20:00Z'})])),
+  ]);
+  expect(result.checks[0]).toMatchObject({name: 'test', output: pr3, current: true});
+  expect(result.checks.filter(c => c.output.kind === 'pull_request' && c.output.url === pr2.url)).toHaveLength(40);
+  expect(result).toMatchObject({hidden: 1, hiddenCurrent: 1});
 });
 
 it('cleans what agents wrote, and summarizes checks for the next agent', () => {
@@ -103,5 +148,5 @@ it('cleans what agents wrote, and summarizes checks for the next agent', () => {
   const lines = checkLines([pr, {kind: 'link', url: 'https://example.com/preview'}], [
     {output: 1, name: 'lint', status: 'passing', observedAt: 'x'}, {output: 1, name: 'test', status: 'failing', revision: 'abcdef123', summary: 'Two failures.', url: 'https://example.com/runs/1', observedAt: 'x'},
     {output: 1, name: 'e2e', status: 'pending', observedAt: 'x'}]);
-  expect(lines).toBe('- Fair PR (https://example.com/fair/pull/7): 1 failing, 1 pending, 1 passing\n  - failing: test @ abcdef1 (Two failures.) https://example.com/runs/1\n  - pending: e2e');
+  expect(lines).toBe('- Fair PR (https://example.com/fair/pull/7): 1 failing, 1 pending, 1 passing\n  - failing: test @ abcdef123 (Two failures.) https://example.com/runs/1\n  - pending: e2e');
 });

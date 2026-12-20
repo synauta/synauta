@@ -141,17 +141,22 @@ agents wrote before it is stored.
 
 The item's page shows, under each output, the latest report of each of its
 checks, by when it was read: failing and pending first, with its link, commit,
-when it was read and by whom. Each commit is its own output, so two commits
-never share a check. A report is marked **stale** when:
+when it was read and by whom. Each commit is its own output, identified by its
+full id, so two commits never share a check; an abbreviated id counts as a
+longer one only when it can stand for exactly one. A report is marked
+**stale** when:
 
 - the maker handed in the output again and did not report the check;
-- a later result handed in a newer commit on the same branch;
-- for a pull request or link, it ran on another commit than the output's newest
-  observed check.
+- a later result handed in another commit on the same branch (for a check of a
+  branch: a commit the check did not run on);
+- for a pull request, link or branch, it ran on another commit than the
+  output's newest observed check.
 
 Checks of outputs the latest results no longer list are shown after them. The
-item shows at most 80 reports, current ones first; the page says how many older
-or stale ones it leaves out. Everything shown is what agents reported: Synauta does not contact
+item shows at most 80 reports: current ones first, failing and pending before
+passing, the most recently read first. The page says how many it leaves out and
+how many of those are current.
+Everything shown is what agents reported: Synauta does not contact
 the checks' systems. The reviewer receives the maker's checks with the work,
 and the maker the reviewer's with the findings.
 

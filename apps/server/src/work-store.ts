@@ -159,11 +159,11 @@ export class WorkStore {
   private async externalChecks(c: PoolClient, id: unknown) {
     const rows = (await c.query<Row>(`SELECT id,stage,participant_id,round,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
       AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at, id`, [id])).rows;
-    const {checks, hidden} = externalCheckViews(rows.flatMap(r => {
+    const {checks, hidden, hiddenCurrent} = externalCheckViews(rows.flatMap(r => {
       const result = TurnResult.safeParse(r.result);
       return result.success ? [{turnId: String(r.id), stage: String(r.stage), participantId: String(r.participant_id), round: Number(r.round), result: result.data}] : [];
     }));
-    return {externalChecks: checks, externalChecksHidden: hidden};
+    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent};
   }
 
   /** Validates a role holder: an enabled agent participant of this room. */
