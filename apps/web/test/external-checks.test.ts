@@ -79,8 +79,8 @@ it('keeps commits apart whose first 7 characters match', () => {
   expect(html.match(/check-status failing/g)).toHaveLength(1);
   expect(html.match(/check-status passing/g)).toHaveLength(1);
   expect(html.indexOf('check-status failing')).toBeLessThan(html.indexOf('abcdef1333'));
-  // An item output given by its unambiguous abbreviation still shows the checks of the full commit.
-  expect(itemChecks({outputs: [{...two, commit: 'abcdef1'}], externalChecks: [view('failing', two)]}).byOutput[0]).toHaveLength(1);
+  // A shortened id never matches: an item output named abcdef1 does not show the full commit's checks.
+  expect(itemChecks({outputs: [{...two, commit: 'abcdef1'}], externalChecks: [view('failing', two)]}).byOutput[0]).toHaveLength(0);
 });
 
 it('groups by the server\'s keys, even when an earlier candidate commit is no longer listed', () => {
@@ -92,8 +92,24 @@ it('groups by the server\'s keys, even when an earlier candidate commit is no lo
   expect(grouped.byOutput.map(l => l.length)).toEqual([0, 1]);
   expect(renderToStaticMarkup(createElement(Outputs, {outputs: [X], checks: [grouped.byOutput[0]!]}))).not.toContain('check-status');
   expect(renderToStaticMarkup(createElement(Outputs, {outputs: [short], checks: [grouped.byOutput[1]!]})).match(/check-status passing/g)).toHaveLength(1);
-  // Without keys from the server, the page's own guess would have put it under X.
-  expect(itemChecks({outputs: [X, short], externalChecks: [{...pass, outputKey: ''}]}).byOutput.map(l => l.length)).toEqual([1, 1]);
+  // Without keys from the server, the page groups by the same identity: the shortened id still never matches X.
+  expect(itemChecks({outputs: [X, short], externalChecks: [{...pass, outputKey: ''}]}).byOutput.map(l => l.length)).toEqual([0, 1]);
+});
+
+it('shows a check whose commit is named by a shortened id as commit unknown', () => {
+  const short = {kind: 'commit' as const, repository: 'example/fair', commit: 'abcdef1'}, full = {...short, commit: 'a'.repeat(40)};
+  const result = {type: 'ready_for_review' as const, summary: 'Built.', checks: '', outputs: [short, full, PR],
+    externalChecks: [{output: 1, name: 'build', status: 'passing' as const, observedAt: at}, {output: 2, name: 'build', status: 'passing' as const, observedAt: at},
+      {output: 3, name: 'lint', status: 'passing' as const, revision: 'abcdef1', observedAt: at}]};
+  const rows = resultChecks(result);
+  expect(rows.map(l => l.map(c => [c.revision, c.commitUnknown]))).toEqual([[[null, true]], [['a'.repeat(40), false]], [[null, true]]]);
+  const html = renderToStaticMarkup(createElement(ExternalChecks, {checks: rows[0]!}));
+  expect(html).toContain('<span class="check-stale">Commit unknown</span>');
+  expect(html).toContain('commit unknown');
+  expect(html).toContain('cannot be matched to a commit');
+  expect(html).not.toContain('<code>');
+  expect(checksRollup(rows[0]!)).toBe('1 passing · 1 with unknown commit');
+  expect(renderToStaticMarkup(createElement(ExternalChecks, {checks: rows[1]!}))).not.toContain('Commit unknown');
 });
 
 it('puts each commit\'s checks under that commit only', () => {

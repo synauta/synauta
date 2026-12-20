@@ -34,7 +34,9 @@ const complete = (w: RemoteWork) => runners.complete(w.instance.executionTarget.
 async function turn(w: RemoteWork, result: object) { await submit(w, result); await complete(w); }
 const PR = {kind: 'pull_request', url: 'https://example.com/fair/pull/7'};
 const recent = (minutes = 0) => new Date(Date.now() - minutes * 60000).toISOString();
-const check = (name: string, status: string, over: object = {}) => ({output: 1, name, status, observedAt: recent(5), revision: 'aaaaaaa', ...over});
+/** Full commit ids: commits match by full id only. */
+const A = 'a'.repeat(40), B = 'b'.repeat(40);
+const check = (name: string, status: string, over: object = {}) => ({output: 1, name, status, observedAt: recent(5), revision: A, ...over});
 const ready = (externalChecks?: object[], outputs: object[] = [PR]) => ({type: 'ready_for_review', summary: 'Built.', checks: 'Ran the build.', outputs, ...externalChecks ? {externalChecks} : {}});
 const approve = (externalChecks?: object[]) => ({type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: [PR], criteria: [{criterion: 1, status: 'met', reason: 'Built.'}], ...externalChecks ? {externalChecks} : {}});
 const changes = (externalChecks?: object[]) => ({type: 'verdict', verdict: 'changes_requested', summary: 'The tests fail.', findings: [{severity: 'high', description: 'Fix the test.'}], outputs: [PR], criteria: [{criterion: 1, status: 'not_met', reason: 'Fails.'}], ...externalChecks ? {externalChecks} : {}});
@@ -58,27 +60,27 @@ it('records a maker\'s and a reviewer\'s checks per output, shows the latest of 
   // What an agent wrote is cleaned before it is stored and shown.
   expect(view.outputKeys).toEqual(['url:https://example.com/fair/pull/7']);
   expect(view.externalChecks.every(c => c.outputKey === view.outputKeys[0])).toBe(true);
-  expect(view.externalChecks[0]).toMatchObject({output: PR, summary: 'Two tests failed; token=[redacted] in [local path]', url: 'https://example.com/fair/runs/3', revision: 'aaaaaaa', round: 1});
+  expect(view.externalChecks[0]).toMatchObject({output: PR, summary: 'Two tests failed; token=[redacted] in [local path]', url: 'https://example.com/fair/runs/3', revision: A, round: 1});
   const detail = WorkDetail.parse(await store.work.get(created.id));
   expect(detail.turns.find(t => t.stage === 'make')?.result).toMatchObject({externalChecks: [{name: 'lint', system: 'GitHub Actions'}, {name: 'test (macos)'}, {name: 'test (linux)', summary: 'Two tests failed; token=[redacted] in [local path]'}]});
 
   // The reviewer learns about them in its instructions and in the earlier results.
   const review = await claim(b.executionTarget);
-  expect(review.task?.work?.carry).toContain('External checks:\n- https://example.com/fair/pull/7: 1 failing, 1 pending, 1 passing\n  - failing: test (linux) @ aaaaaaa (Two tests failed; token=[redacted] in [local path]) https://example.com/fair/runs/3\n  - pending: test (macos) @ aaaaaaa');
+  expect(review.task?.work?.carry).toContain('External checks:\n- https://example.com/fair/pull/7: 1 failing, 1 pending, 1 passing\n  - failing: test (linux) @ aaaaaaaaaaaa (Two tests failed; token=[redacted] in [local path]) https://example.com/fair/runs/3\n  - pending: test (macos) @ aaaaaaaaaaaa');
   expect(review.task?.work?.previous.at(-1)?.result).toMatchObject({externalChecks: [{name: 'lint'}, {name: 'test (macos)'}, {name: 'test (linux)'}]});
   await turn(review, changes([check('test (macos)', 'passing', {observedAt: recent(1)}), check('test (linux)', 'failing', {observedAt: recent(1), summary: 'Two tests failed.'})]));
   view = await item(created.id);
   expect(view.externalChecks.map(c => [c.name, c.status, c.reportedBy, c.current])).toEqual([['test (linux)', 'failing', 'reviewer', true], ['test (macos)', 'passing', 'reviewer', true], ['lint', 'passing', 'maker', true]]);
   // The maker learns the reviewer's checks with the findings.
   const again = await claim(a.executionTarget);
-  expect(again.task?.work?.carry).toContain('External checks:\n- https://example.com/fair/pull/7: 1 failing, 1 passing\n  - failing: test (linux) @ aaaaaaa (Two tests failed.)');
+  expect(again.task?.work?.carry).toContain('External checks:\n- https://example.com/fair/pull/7: 1 failing, 1 passing\n  - failing: test (linux) @ aaaaaaaaaaaa (Two tests failed.)');
 
   // The maker hands in a new commit with only some checks: the others are stale.
-  await turn(again, ready([check('test (linux)', 'passing', {revision: 'bbbbbbb', observedAt: recent(0)})]));
+  await turn(again, ready([check('test (linux)', 'passing', {revision: B, observedAt: recent(0)})]));
   view = await item(created.id);
   expect(view.externalChecks.map(c => [c.name, c.status, c.current])).toEqual([['test (linux)', 'passing', true], ['test (macos)', 'passing', false], ['lint', 'passing', false]]);
-  expect(view.externalChecks[2]!.staleReason).toBe('It ran on aaaaaaa; the newest check of this output ran on bbbbbbb.');
-  await turn(await claim(b.executionTarget), approve([check('lint', 'passing', {revision: 'bbbbbbb', observedAt: recent(0)}), check('test (macos)', 'passing', {revision: 'bbbbbbb', observedAt: recent(0)})]));
+  expect(view.externalChecks[2]!.staleReason).toBe('It ran on aaaaaaaaaaaa; the newest check of this output ran on bbbbbbbbbbbb.');
+  await turn(await claim(b.executionTarget), approve([check('lint', 'passing', {revision: B, observedAt: recent(0)}), check('test (macos)', 'passing', {revision: B, observedAt: recent(0)})]));
   view = await item(created.id);
   expect(view.externalChecks.every(c => c.current && c.status === 'passing')).toBe(true);
   expect(view).toMatchObject({state: 'ready_for_you', outputs: [PR]});
@@ -122,5 +124,15 @@ it('keeps the checks in the reviewer\'s instructions when the maker\'s report is
   await turn(await claim(a.executionTarget), {...ready([check('test', 'failing', {summary: 'Two tests failed.'})]), summary: 'Long report. '.repeat(600)});
   const carry = (await claim(b.executionTarget)).task!.work!.carry;
   expect(carry.length).toBeLessThanOrEqual(3000);
-  expect(carry).toMatch(/External checks:\n- https:\/\/example.com\/fair\/pull\/7: 1 failing\n {2}- failing: test @ aaaaaaa \(Two tests failed.\)$/);
+  expect(carry).toMatch(/External checks:\n- https:\/\/example.com\/fair\/pull\/7: 1 failing\n {2}- failing: test @ aaaaaaaaaaaa \(Two tests failed.\)$/);
+});
+
+it('shows a check of a commit named by a shortened id as commit unknown, and never on the full commit', async () => {
+  const {a, item: created} = await setup();
+  await turn(await claim(a.executionTarget), ready([check('build', 'failing', {summary: 'Broken.'}), check('build', 'passing', {output: 2, revision: undefined})],
+    [{kind: 'commit', repository: 'example/fair', branch: 'topic', commit: A}, {kind: 'commit', repository: 'example/fair', branch: 'topic', commit: 'aaaaaaa'}]));
+  const view = await item(created.id);
+  expect(view.outputKeys).toEqual([`commit:example/fair@${A}`, 'commit:example/fair@aaaaaaa']);
+  expect(view.externalChecks.map(c => [c.status, c.outputKey, c.current, c.commitUnknown])).toEqual([
+    ['failing', `commit:example/fair@${A}`, true, false], ['passing', 'commit:example/fair@aaaaaaa', false, true]]);
 });

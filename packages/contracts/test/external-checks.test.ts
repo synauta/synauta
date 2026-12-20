@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Q2: external checks of a result's outputs, and results as connectors without them read them.
 import { expect, it } from 'vitest';
-import { ExternalCheck, TurnResult, WorkItemView, checkNameKey, credentialInUrl, externalChecksProblem, outputIdentity, outputResolver, publicWorkSummary, publicText, sameRevision, withoutExternalChecks, withoutOutcomes } from '@synauta/contracts';
+import { ExternalCheck, TurnResult, WorkItemView, checkNameKey, credentialInUrl, externalChecksProblem, fullCommitId, outputIdentity, publicWorkSummary, publicText, sameRevision, withoutExternalChecks, withoutOutcomes } from '@synauta/contracts';
 
 const at = '2026-12-19T10:00:00Z';
 const pr = {kind: 'pull_request' as const, url: 'https://example.com/fair/pull/7'};
@@ -85,12 +85,14 @@ it('identifies outputs across results, and an item view without checks still par
   const two = 'abcdef1' + '2'.repeat(33), three = 'abcdef1' + '3'.repeat(33);
   expect(outputIdentity({...commit, commit: two})).not.toBe(outputIdentity({...commit, commit: three}));
   expect(outputIdentity({kind: 'branch', repository: 'Example/Fair', branch: 'flyers'})).toBe(outputIdentity({kind: 'branch', repository: 'example/fair', branch: 'flyers'}));
-  // An abbreviation counts as the full id only when it stands for exactly one.
-  const one = outputResolver([commit, {...commit, commit: 'abcdef1'}]);
-  expect(one({...commit, commit: 'abcdef1'})).toBe(one(commit));
-  const ambiguous = outputResolver([{...commit, commit: two}, {...commit, commit: three}, {...commit, commit: 'abcdef1'}]);
-  expect(new Set([ambiguous({...commit, commit: 'abcdef1'}), ambiguous({...commit, commit: two}), ambiguous({...commit, commit: three})]).size).toBe(3);
-  expect(outputResolver([])({...commit, commit: 'ABCDEF1'})).toBe('commit:example/fair@abcdef1');
+  // Commits match by full id only: a shortened id is never the same output as the full one.
+  expect(outputIdentity({...commit, commit: 'abcdef1'})).not.toBe(outputIdentity(commit));
+  expect(fullCommitId(two)).toBe(two);
+  expect(fullCommitId('ABCDEF1' + '2'.repeat(33))).toBe(two);
+  expect(fullCommitId('abcdef1')).toBeNull();
+  expect(fullCommitId('a'.repeat(64))).toBe('a'.repeat(64));
+  expect(fullCommitId('a'.repeat(41))).toBeNull();
+  expect(fullCommitId(undefined)).toBeNull();
   const now = new Date().toISOString();
   const view = WorkItemView.parse({id: '00000000-0000-4000-8000-000000000001', roomId: '00000000-0000-4000-8000-000000000002', title: 'T', brief: 'B', acceptance: [], playbook: 'make_and_review', playbookVersion: 1,
     makerId: null, reviewerIds: [], planFirst: false, finishInstruction: null, limits: {}, state: 'working', stage: 'make', round: 1, paused: false, pending: null, used: {turns: 0, seconds: 0, costUsd: 0},

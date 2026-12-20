@@ -57,9 +57,9 @@ export const OutputReference = z.discriminatedUnion('kind', [
 ]);
 /**
  * What identifies an output across results (Q2): a pull request or link by its URL, a commit by its repository
- * and full commit id as given, a branch by its repository and name, a file by its path and an attachment by its
- * id. Two commits are two outputs, even on the same branch. Use `outputResolver` to treat an abbreviated id
- * as the full one it stands for.
+ * and commit id as given, a branch by its repository and name, a file by its path and an attachment by its id.
+ * Two commits are two outputs, even on the same branch. Commits match by full id only: a shortened id is never
+ * the same output as a full one.
  */
 export function outputIdentity(o: z.infer<typeof OutputReference>): string {
   switch (o.kind) {
@@ -71,24 +71,12 @@ export function outputIdentity(o: z.infer<typeof OutputReference>): string {
   }
 }
 /**
- * Output identities among a set of known outputs (Q2): an abbreviated commit id counts as the one longer id of the
- * same repository it starts with. When it could be several commits, or none, it stays as given.
+ * A commit id that identifies a commit: a full SHA-1 (40) or SHA-256 (64) id, in lower case. Commits match by
+ * full id only; a shortened id never matches a check, and its checks show the commit as unknown.
  */
-export function outputResolver(known: z.infer<typeof OutputReference>[]): (o: z.infer<typeof OutputReference>) => string {
-  const commits = new Map<string, Set<string>>();
-  for (const o of known) if (o.kind === 'commit') {
-    const repo = o.repository.toLowerCase();
-    commits.set(repo, (commits.get(repo) ?? new Set()).add(o.commit.toLowerCase()));
-  }
-  return o => {
-    if (o.kind !== 'commit') return outputIdentity(o);
-    const repo = o.repository.toLowerCase(), id = o.commit.toLowerCase();
-    const longer = [...commits.get(repo) ?? []].filter(c => c !== id && c.startsWith(id));
-    const full = longer.filter(c => !longer.some(d => d !== c && d.startsWith(c)));
-    return `commit:${repo}@${full.length === 1 ? full[0] : id}`;
-  };
+export function fullCommitId(id: string | undefined): string | null {
+  return id && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(id) ? id.toLowerCase() : null;
 }
-
 /** Output kinds that only connectors with the `criteria-status` feature know (P2). */
 export const OUTCOME_OUTPUT_KINDS = ['file', 'branch'] as const;
 /** How a reviewer judged one acceptance criterion (P2). */
@@ -465,7 +453,9 @@ export const ExternalCheckView = z.strictObject({
   current: z.boolean(),
   /** Why the check is stale; null when it is current. */
   staleReason: z.string().nullable(),
-  /** The output's identity as the server resolved it from the item's whole history; `WorkItemView.outputKeys` uses the same. */
+  /** True when the commit is named only by a shortened id: the check cannot be matched to a commit and is not current. */
+  commitUnknown: z.boolean().default(false),
+  /** The output's identity (`outputIdentity`); `WorkItemView.outputKeys` uses the same. */
   outputKey: z.string().default(''),
 }).openapi('ExternalCheck');
 /**
@@ -494,7 +484,7 @@ export const WorkItemView = z.strictObject({
   criteria: z.array(CriterionView).default([]),
   /** What the work produced: the outputs of the latest results, newest first (P2). */
   outputs: z.array(OutputReference).default([]),
-  /** Each output's identity as the server resolved it, in the order of `outputs` (Q2): checks with the same `outputKey` belong to it. */
+  /** Each output's identity, in the order of `outputs` (Q2): checks with the same `outputKey` belong to it. */
   outputKeys: z.array(z.string()).default([]),
   /** The outputs' external checks: the latest report of each, failing and pending first (Q2). */
   externalChecks: z.array(ExternalCheckView).default([]),

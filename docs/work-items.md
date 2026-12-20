@@ -141,17 +141,21 @@ agents wrote before it is stored.
 
 The item's page shows, under each output, the latest report of each of its
 checks, by when it was read: failing and pending first, with its link, commit,
-when it was read and by whom. Each commit is its own output, identified by its
-full id, so two commits never share a check. A check that gives the full
-commit it ran on belongs to that commit, even when the output names it by an
-abbreviated id. Otherwise an abbreviated id counts as a longer one only when,
-across the item's whole history, it can stand for exactly one. The page groups
-checks under outputs as the server decided. A report is marked
-**stale** when:
+when it was read and by whom. Each commit is its own output, so two commits
+never share a check.
+
+Commits match by full id only (40 or 64 hexadecimal characters). A commit
+named by a shortened id never matches a check: such a check, and a check whose
+`revision` is a shortened id, is shown with its commit as **unknown** and does
+not count as current. Agents are asked to give full commit ids. The page groups
+checks under outputs by the keys the server sends with them.
+
+A report is marked **stale** when:
 
 - the maker handed in the output again and did not report the check;
 - a later result handed in another commit on the same branch (for a check of a
-  branch: a commit the check did not run on);
+  branch: a commit the check did not run on). A commit handed in there by a
+  shortened id counts as another commit;
 - for a pull request, link or branch, it ran on another commit than the
   output's newest observed check.
 

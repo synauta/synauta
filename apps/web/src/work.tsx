@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
 import { useCallback, useEffect, useState } from 'react';
-import { outputResolver, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
+import { fullCommitId, outputIdentity, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
@@ -509,24 +509,28 @@ function OutputLink({output: o}: {output: Output}) {
 
 /** An external check as the room shows it: from one result, or the item's latest report with whether it is current (Q2). */
 export type CheckRow = {name: string; system?: string | null | undefined; status: WorkItem['externalChecks'][number]['status']; url?: string | null | undefined; revision?: string | null | undefined;
-  observedAt: string; summary?: string | null | undefined; reportedBy?: 'maker' | 'reviewer'; current?: boolean; staleReason?: string | null};
+  observedAt: string; summary?: string | null | undefined; reportedBy?: 'maker' | 'reviewer'; current?: boolean; staleReason?: string | null;
+  /** The commit is named only by a shortened id: the check cannot be matched to a commit. */
+  commitUnknown?: boolean};
 export const CHECK_STATUS: Record<CheckRow['status'], string> = {failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', passing: 'Passing'};
 const CHECK_ORDER = Object.keys(CHECK_STATUS) as CheckRow['status'][];
 /** A result's external checks, by output. */
 export function resultChecks(result: Extract<TurnResultInput, {type: 'ready_for_review' | 'verdict'}>): CheckRow[][] {
-  return result.outputs.map((_, i) => (result.externalChecks ?? []).filter(c => c.output === i + 1)
-    .sort((a, b) => CHECK_ORDER.indexOf(a.status) - CHECK_ORDER.indexOf(b.status)));
+  return result.outputs.map((o, i) => (result.externalChecks ?? []).filter(c => c.output === i + 1).map(c => {
+    // Commits match by full id only: a shortened id leaves the check's commit unknown.
+    const ran = o.kind === 'commit' ? fullCommitId(o.commit) : fullCommitId(c.revision);
+    const commitUnknown = o.kind === 'commit' ? !ran : Boolean(c.revision) && !ran;
+    return {...c, revision: ran, commitUnknown};
+  }).sort((a, b) => CHECK_ORDER.indexOf(a.status) - CHECK_ORDER.indexOf(b.status)));
 }
 /** The item's external checks for its outputs, and those of outputs it no longer lists. */
 export function itemChecks(item: Pick<WorkItem, 'outputs'> & Partial<Pick<WorkItem, 'externalChecks' | 'outputKeys'>>): {byOutput: CheckRow[][]; earlier: {outputs: Output[]; checks: CheckRow[][]}} {
   // A server before 0.4.2 sends no external checks.
   const all = item.externalChecks ?? [];
-  // The server resolves each output and check from the item's whole history; the page uses its decision as given.
-  // Only without keys (a server that sent none) does the page resolve them itself from what it has.
-  const fallback = outputResolver([...item.outputs, ...all.map(c => c.output)]);
+  // The server sends each output's and check's key; a server that sent none is grouped by the same identity here.
   const keyed = item.outputKeys?.length === item.outputs.length && all.every(c => c.outputKey);
-  const keyOf = (c: (typeof all)[number]) => keyed ? c.outputKey : fallback(c.output);
-  const ids = keyed ? item.outputKeys! : item.outputs.map(fallback), earlier = new Map<string, Output>();
+  const keyOf = (c: (typeof all)[number]) => keyed ? c.outputKey : outputIdentity(c.output);
+  const ids = keyed ? item.outputKeys! : item.outputs.map(outputIdentity), earlier = new Map<string, Output>();
   for (const c of all) { const id = keyOf(c); if (!ids.includes(id) && !earlier.has(id)) earlier.set(id, c.output); }
   const of = (id: string) => all.filter(c => keyOf(c) === id);
   return {byOutput: ids.map(of), earlier: {outputs: [...earlier.values()], checks: [...earlier.keys()].map(of)}};
@@ -544,19 +548,20 @@ export function safeCheckUrl(url: string | null | undefined): string | null {
 /** How many checks stand where, what needs attention first: for example "1 failing, 5 passing · 2 stale". */
 export function checksRollup(checks: CheckRow[]): string {
   const counts = CHECK_ORDER.map(s => [s, checks.filter(c => c.status === s).length] as const).filter(([, n]) => n).map(([s, n]) => `${n} ${CHECK_STATUS[s].toLowerCase()}`).join(', ');
-  const stale = checks.filter(c => c.current === false).length;
-  return `${counts}${stale ? ` · ${stale} stale` : ''}`;
+  const unknown = checks.filter(c => c.commitUnknown).length, stale = checks.filter(c => c.current === false && !c.commitUnknown).length;
+  return `${counts}${stale ? ` · ${stale} stale` : ''}${unknown ? ` · ${unknown} with unknown commit` : ''}`;
 }
 /** External checks of one output: status, name, link, commit, when it was read, and what failed (Q2). */
 export function ExternalChecks({checks}: {checks: CheckRow[]}) {
   return <div className="external-checks"><small className="muted">Checks: {checksRollup(checks)}</small><ul>
     {checks.map((c, i) => { const url = safeCheckUrl(c.url); return <li key={i} className={c.current === false ? 'stale' : undefined}>
       <span className={`check-status ${c.status}`}>{CHECK_STATUS[c.status]}</span> {url ? <a href={url} target="_blank" rel="noopener noreferrer">{c.name}</a> : c.name}
-      {c.system && <small className="muted"> · {c.system}</small>}{c.revision && <> <code>{c.revision.slice(0, 12)}</code></>}
+      {c.system && <small className="muted"> · {c.system}</small>}{c.revision ? <> <code>{c.revision.slice(0, 12)}</code></> : c.commitUnknown ? <small className="muted"> · commit unknown</small> : null}
       <small className="muted"> · read {new Date(c.observedAt).toLocaleString()}{c.reportedBy ? ` by the ${c.reportedBy}` : ''}</small>
-      {c.current === false && <> <span className="check-stale">Stale</span></>}
+      {c.commitUnknown ? <> <span className="check-stale">Commit unknown</span></> : c.current === false && <> <span className="check-stale">Stale</span></>}
       {c.summary && <div className="muted pre">{c.summary}</div>}
-      {c.current === false && c.staleReason && <div className="muted">{c.staleReason}</div>}
+      {c.commitUnknown && !c.staleReason ? <div className="muted">The commit is named by a shortened id, so this check cannot be matched to a commit.</div>
+        : c.current === false && c.staleReason && <div className="muted">{c.staleReason}</div>}
     </li>; })}
   </ul></div>;
 }
