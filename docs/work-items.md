@@ -114,6 +114,42 @@ can be. An item that ended without any shows "No output
 linked". Files and branches as outputs need 0.4.1 connectors; older connectors
 can report links, commits, pull requests and attached files.
 
+## External checks
+
+A result can also say how its outputs' external checks stand, for example the
+remote CI jobs of a pull request. Makers report them when they hand in work
+and in the finish; reviewers report them in their verdict. Each check names:
+
+- the output it is about, by its number in the result's outputs;
+- its name, and optionally the system that ran it;
+- its status, as that system reports it: **pending**, **passing**,
+  **failing**, **cancelled**, or **unavailable** when the agent could not read
+  it;
+- where it can be seen (a web link) and the commit it ran on, when there are
+  any;
+- when the agent read it;
+- for a failing or unavailable check, a short summary of what failed or why it
+  could not be read.
+
+Only the status field says how a check stands; a result's prose is never read as
+a status. The connector refuses checks about an output the result does not
+list, a failure without a summary or a time in the future, and tells the agent
+within its turn. Credentials and local paths are removed from what agents
+wrote before it is stored.
+
+The item's page shows, under each output, the latest report of each of its
+checks: failing and pending first, with its link, commit, when it was read and
+by whom. A report is marked **stale** when the maker handed in the output again
+and nobody reported the check since, or when it ran on another commit than the
+output's latest. Checks of outputs the latest results no longer list are shown
+after them. Everything shown is what agents reported: Synauta does not contact
+the checks' systems. The reviewer receives the maker's checks with the work,
+and the maker the reviewer's with the findings.
+
+External checks need 0.4.2 connectors and server (`external-checks` feature).
+Older connectors neither send nor receive them, and results without checks
+work as before. Checks do not change an item's outcome or acceptance yet.
+
 ## From the command line
 
 ```bash

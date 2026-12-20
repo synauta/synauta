@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
 import { useCallback, useEffect, useState } from 'react';
-import type { Room, RoomParticipant, TurnResultInput, WorkItem, WorkItemInput, WorkPlan, WorkTurn } from '@synauta/contracts';
+import { outputIdentity, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
@@ -472,10 +472,10 @@ export function ProposedList({items, plan}: {items: Extract<TurnResultInput, {ty
 function ResultView({result, plan, acceptance = []}: {result: TurnResultInput; plan?: WorkPlan | null | undefined; acceptance?: string[]}) {
   switch (result.type) {
     case 'plan': return <div className="work-result"><strong>Plan</strong><p className="pre">{result.plan}</p></div>;
-    case 'ready_for_review': return <div className="work-result"><strong>Ready for review</strong><p className="pre">{result.summary}</p>{result.checks && <p className="muted pre">Checked: {result.checks}</p>}<Outputs outputs={result.outputs}/></div>;
+    case 'ready_for_review': return <div className="work-result"><strong>Ready for review</strong><p className="pre">{result.summary}</p>{result.checks && <p className="muted pre">Checked: {result.checks}</p>}<Outputs outputs={result.outputs} checks={resultChecks(result)}/></div>;
     case 'verdict': return <div className="work-result"><strong>{result.verdict === 'approve' ? 'Approved' : 'Changes requested'}</strong><p className="pre">{result.summary}</p>
       {result.findings.length > 0 && <ul className="findings">{result.findings.map((f, i) => <li key={i}><span className={`severity ${f.severity}`}>{f.severity}</span>{f.location && <code>{f.location}</code>} {f.description}{f.repeated && <em> (repeated)</em>}</li>)}</ul>}
-      {result.criteria && result.criteria.length > 0 && <Criteria criteria={result.criteria.map(c => ({criterion: acceptance[c.criterion - 1] ?? `Criterion ${c.criterion}`, status: c.status, reason: c.reason}))}/>}<Outputs outputs={result.outputs}/></div>;
+      {result.criteria && result.criteria.length > 0 && <Criteria criteria={result.criteria.map(c => ({criterion: acceptance[c.criterion - 1] ?? `Criterion ${c.criterion}`, status: c.status, reason: c.reason}))}/>}<Outputs outputs={result.outputs} checks={resultChecks(result)}/></div>;
     case 'blocked': return <div className="work-result"><strong>Blocked</strong><p className="pre">{result.reason}</p><p className="muted pre">Needed: {result.needed}</p></div>;
     case 'question': return <div className="work-result"><strong>Question</strong><p className="pre">{result.question}</p>{result.options.length > 0 && <ol>{result.options.map(o => <li key={o}>{o}</li>)}</ol>}</div>;
     case 'proposal': return <div className="work-result"><strong>Proposed items</strong>{result.summary && <p className="pre">{result.summary}</p>}<ProposedList items={result.items} plan={plan}/></div>;
@@ -496,11 +496,57 @@ export function outputText(o: Output) {
   return o.kind === 'commit' ? `${o.repository}${o.branch ? ` ${o.branch}` : ''} @ ${o.commit.slice(0, 12)}` : o.kind === 'branch' ? `${o.repository} · branch ${o.branch}`
     : o.kind === 'file' ? `${o.label ? `${o.label}: ` : ''}${o.path}` : o.kind === 'attachment' ? 'Attached file' : o.label ?? o.url;
 }
-export function Outputs({outputs}: {outputs: Output[]}) {
+/** Outputs, each with its external checks when any were reported (Q2): `checks[i]` belongs to `outputs[i]`. */
+export function Outputs({outputs, checks = []}: {outputs: Output[]; checks?: CheckRow[][]}) {
   if (!outputs.length) return null;
-  return <ul className="outputs">{outputs.map((o, i) => <li key={i}>{o.kind === 'attachment' ? <a href={`/v1/attachments/${o.attachmentId}`}>Attached file</a>
+  return <ul className="outputs">{outputs.map((o, i) => <li key={i}><OutputLink output={o}/>{checks[i]?.length ? <ExternalChecks checks={checks[i]}/> : null}</li>)}</ul>;
+}
+function OutputLink({output: o}: {output: Output}) {
+  return o.kind === 'attachment' ? <a href={`/v1/attachments/${o.attachmentId}`}>Attached file</a>
     : o.kind === 'link' || o.kind === 'pull_request' ? <a href={o.url} target="_blank" rel="noopener noreferrer">{o.kind === 'pull_request' && !o.label ? `Pull request ${o.url}` : outputText(o)}</a>
-      : <><small className="muted">{o.kind === 'file' ? 'File' : o.kind === 'branch' ? 'Branch' : 'Commit'}</small> <code>{outputText(o)}</code></>}</li>)}</ul>;
+      : <><small className="muted">{o.kind === 'file' ? 'File' : o.kind === 'branch' ? 'Branch' : 'Commit'}</small> <code>{outputText(o)}</code></>;
+}
+
+/** An external check as the room shows it: from one result, or the item's latest report with whether it is current (Q2). */
+export type CheckRow = {name: string; system?: string | null | undefined; status: WorkItem['externalChecks'][number]['status']; url?: string | null | undefined; revision?: string | null | undefined;
+  observedAt: string; summary?: string | null | undefined; reportedBy?: 'maker' | 'reviewer'; current?: boolean; staleReason?: string | null};
+export const CHECK_STATUS: Record<CheckRow['status'], string> = {failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', passing: 'Passing'};
+const CHECK_ORDER = Object.keys(CHECK_STATUS) as CheckRow['status'][];
+/** A result's external checks, by output. */
+export function resultChecks(result: Extract<TurnResultInput, {type: 'ready_for_review' | 'verdict'}>): CheckRow[][] {
+  return result.outputs.map((_, i) => (result.externalChecks ?? []).filter(c => c.output === i + 1)
+    .sort((a, b) => CHECK_ORDER.indexOf(a.status) - CHECK_ORDER.indexOf(b.status)));
+}
+/** The item's external checks for its outputs, and those of outputs it no longer lists. */
+export function itemChecks(item: Pick<WorkItem, 'outputs' | 'externalChecks'>): {byOutput: CheckRow[][]; earlier: {outputs: Output[]; checks: CheckRow[][]}} {
+  const ids = item.outputs.map(outputIdentity), earlier = new Map<string, Output>();
+  for (const c of item.externalChecks) { const id = outputIdentity(c.output); if (!ids.includes(id) && !earlier.has(id)) earlier.set(id, c.output); }
+  const of = (id: string) => item.externalChecks.filter(c => outputIdentity(c.output) === id);
+  return {byOutput: ids.map(of), earlier: {outputs: [...earlier.values()], checks: [...earlier.keys()].map(of)}};
+}
+/** Only web links: a check's URL is what an agent reported. */
+export function safeCheckUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try { const parsed = new URL(url); return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null; } catch { return null; }
+}
+/** How many checks stand where, what needs attention first: for example "1 failing, 5 passing · 2 stale". */
+export function checksRollup(checks: CheckRow[]): string {
+  const counts = CHECK_ORDER.map(s => [s, checks.filter(c => c.status === s).length] as const).filter(([, n]) => n).map(([s, n]) => `${n} ${CHECK_STATUS[s].toLowerCase()}`).join(', ');
+  const stale = checks.filter(c => c.current === false).length;
+  return `${counts}${stale ? ` · ${stale} stale` : ''}`;
+}
+/** External checks of one output: status, name, link, commit, when it was read, and what failed (Q2). */
+export function ExternalChecks({checks}: {checks: CheckRow[]}) {
+  return <div className="external-checks"><small className="muted">Checks: {checksRollup(checks)}</small><ul>
+    {checks.map((c, i) => { const url = safeCheckUrl(c.url); return <li key={i} className={c.current === false ? 'stale' : undefined}>
+      <span className={`check-status ${c.status}`}>{CHECK_STATUS[c.status]}</span> {url ? <a href={url} target="_blank" rel="noopener noreferrer">{c.name}</a> : c.name}
+      {c.system && <small className="muted"> · {c.system}</small>}{c.revision && <> <code>{c.revision.slice(0, 7)}</code></>}
+      <small className="muted"> · read {new Date(c.observedAt).toLocaleString()}{c.reportedBy ? ` by the ${c.reportedBy}` : ''}</small>
+      {c.current === false && <> <span className="check-stale">Stale</span></>}
+      {c.summary && <div className="muted pre">{c.summary}</div>}
+      {c.current === false && c.staleReason && <div className="muted">{c.staleReason}</div>}
+    </li>; })}
+  </ul></div>;
 }
 
 export function WorkItemDetail({id, participants, back, openRoom, backLabel = '← Work'}: {id: string; participants: RoomParticipant[]; back: () => void; openRoom?: () => void; backLabel?: string}) {
@@ -514,6 +560,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); setNote(''); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
   if (!detail) return <div className="work-detail"><button className="text-button" onClick={back}>{backLabel}</button>{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
   const {item, turns, events} = detail;
+  const checks = itemChecks(item);
   const name = (pid: string | null) => pid ? participants.find(p => p.id === pid)?.displayName ?? 'Agent' : '';
   const open = !['accepted', 'stopped', 'failed'].includes(item.state);
   const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop') => act(() => api(`/v1/work/${id}/decision`, 'POST', {decision, note}));
@@ -579,7 +626,8 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {item.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{item.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
       {item.finishInstruction && <p><strong>Finish instruction:</strong> {item.finishInstruction}</p>}</details>
     {item.criteria.length > 0 && <div className="work-section"><strong>Acceptance criteria</strong><Criteria criteria={item.criteria}/></div>}
-    {(item.outputs.length > 0 || !open) && item.playbook !== 'plan' && <div className="work-section"><strong>Outputs</strong>{item.outputs.length ? <Outputs outputs={item.outputs}/> : <p className="muted">No output linked.</p>}</div>}
+    {(item.outputs.length > 0 || !open) && item.playbook !== 'plan' && <div className="work-section"><strong>Outputs</strong>{item.outputs.length ? <Outputs outputs={item.outputs} checks={checks.byOutput}/> : <p className="muted">No output linked.</p>}
+      {checks.earlier.outputs.length > 0 && <><small className="muted">Checks of outputs reported earlier:</small><Outputs outputs={checks.earlier.outputs} checks={checks.earlier.checks}/></>}</div>}
     {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}</small></p>)}</div>}
     <ol className="work-timeline">{turns.slice().reverse().map(turn => <li key={turn.id} className={turn.state}>
       <div className="work-turn-head"><strong>{turn.stage} · round {turn.round}</strong><span>{name(turn.participantId)} ({turn.role})</span><span className="muted">{turn.state === 'open' ? 'in progress' : turn.state}{turn.reason ? `: ${turn.reason.replaceAll('_', ' ')}` : ''}{turn.finishedAt ? ` · ${minutes((Date.parse(turn.finishedAt) - Date.parse(turn.createdAt)) / 1000)}` : ''}</span></div>

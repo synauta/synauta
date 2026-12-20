@@ -14,12 +14,20 @@ const GUIDE: Record<WorkTurnContextInput['stage'], string> = {
 /** Output kinds and criteria need the `criteria-status` feature: the server's result schema knows them only then (P2). */
 const OUTCOME_OUTPUTS = 'Outputs can also be a document or file by its path ("file": path and label) and a repository branch ("branch": repository and branch).';
 
+/**
+ * How makers and reviewers report their outputs' external checks (Q2). The status is what the check's own system
+ * shows; prose elsewhere in the result does not count as a status.
+ */
+export const EXTERNAL_CHECKS = 'When an output has external checks, such as a pull request\'s remote CI jobs, report each in "externalChecks": "output" (the output\'s number in "outputs", from 1), "name" (as the check\'s system shows it), optional "system", "status" as that system reports it ("pending", "passing", "failing", "cancelled", or "unavailable" when you cannot read it), "url" of the check run when there is one, "revision" (the commit it ran on), "observedAt" (when you read it, ISO 8601) and, for failing or unavailable checks, a short "summary" of what failed or why it could not be read, with no logs or secrets. Read the statuses just before you submit, and never guess one.';
+
 export function workTurnPrompt(work: WorkTurnContextInput, features: readonly string[] = []) {
   const outcomes = features.includes('criteria-status');
+  const checks = outcomes && features.includes('external-checks') && work.allowedResults.some(t => t === 'ready_for_review' || t === 'verdict');
   return [
     `This turn is part of work item "${work.title}" (${work.playbook}): stage ${work.stage}, round ${work.round}, your role ${work.role}.`,
     GUIDE[work.stage],
     ...(outcomes && (work.stage === 'make' || work.stage === 'finish') ? [OUTCOME_OUTPUTS] : []),
+    ...(checks ? [EXTERNAL_CHECKS] : []),
     ...(work.planning ? [planningPrompt(work)] : []),
     ...(outcomes && work.stage === 'review' && work.allowedResults.includes('verdict') && work.acceptance.length ? [criteriaPrompt(work)] : []),
     ...(work.briefingLanguage ? [briefingPrompt(work)] : []),

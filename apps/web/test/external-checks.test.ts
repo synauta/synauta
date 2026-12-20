@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Q2: external checks of outputs as the owner sees them, from what agents reported.
+import { expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { WorkItem } from '@synauta/contracts';
+import { CHECK_STATUS, ExternalChecks, Outputs, checksRollup, itemChecks, resultChecks, safeCheckUrl, type CheckRow } from '../src/work.js';
+
+const PR = {kind: 'pull_request' as const, url: 'https://example.com/fair/pull/7'};
+const at = '2026-12-19T10:00:00Z';
+const row = (name: string, status: CheckRow['status'], over: Partial<CheckRow> = {}): CheckRow => ({name, status, observedAt: at, ...over});
+
+it('shows each of the five statuses with its name, link, commit and when it was read', () => {
+  expect(CHECK_STATUS).toEqual({failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', passing: 'Passing'});
+  const html = renderToStaticMarkup(createElement(ExternalChecks, {checks: [
+    row('test (linux)', 'failing', {system: 'GitHub Actions', url: 'https://example.com/runs/3', revision: 'abcdef1234', summary: 'Two tests failed.', reportedBy: 'reviewer', current: true}),
+    row('test (macos)', 'pending'), row('deploy', 'cancelled'), row('CLA', 'unavailable', {summary: 'No access to the check.'}), row('lint', 'passing')]}));
+  for (const s of Object.keys(CHECK_STATUS)) expect(html).toContain(`<span class="check-status ${s}">${CHECK_STATUS[s as CheckRow['status']]}</span>`);
+  expect(html).toContain('<a href="https://example.com/runs/3" target="_blank" rel="noopener noreferrer">test (linux)</a>');
+  expect(html).toContain('<code>abcdef1</code>');
+  expect(html).toContain('GitHub Actions');
+  expect(html).toContain('by the reviewer');
+  expect(html).toContain('Two tests failed.');
+  expect(html).toContain('No access to the check.');
+  expect(html).toContain('Checks: 1 failing, 1 unavailable, 1 pending, 1 cancelled, 1 passing');
+  expect(html).not.toContain('Stale');
+});
+
+it('marks stale reports with the reason, and links only web addresses', () => {
+  const html = renderToStaticMarkup(createElement(ExternalChecks, {checks: [row('lint', 'passing', {current: false, staleReason: 'The maker handed in this output again in round 2; nobody has reported this check since.', url: 'javascript:alert(1)'})]}));
+  expect(html).toContain('<span class="check-stale">Stale</span>');
+  expect(html).toContain('nobody has reported this check since.');
+  expect(html).not.toContain('javascript:');
+  expect(html).not.toContain('<a ');
+  expect(checksRollup([row('a', 'passing', {current: false}), row('b', 'passing')])).toBe('2 passing · 1 stale');
+  expect(safeCheckUrl('http://example.com/x')).toBe('http://example.com/x');
+  expect(safeCheckUrl('data:text/html,x')).toBeNull();
+  expect(safeCheckUrl('not a url')).toBeNull();
+});
+
+it('puts checks under their outputs, from a result and from the item', () => {
+  const result = {type: 'ready_for_review' as const, summary: 'Built.', checks: '', outputs: [{kind: 'link' as const, url: 'https://example.com/preview'}, PR],
+    externalChecks: [{output: 2, name: 'lint', status: 'passing' as const, observedAt: at}, {output: 2, name: 'test', status: 'failing' as const, observedAt: at, summary: 'Failed.'}]};
+  const byOutput = resultChecks(result);
+  expect(byOutput.map(list => list.map(c => c.name))).toEqual([[], ['test', 'lint']]);
+  const html = renderToStaticMarkup(createElement(Outputs, {outputs: result.outputs, checks: byOutput}));
+  expect(html.indexOf('https://example.com/preview')).toBeLessThan(html.indexOf('external-checks'));
+  expect(html.match(/class="external-checks"/g)).toHaveLength(1);
+
+  const view = (name: string, output: WorkItem['outputs'][number]) => ({output, name, system: null, status: 'passing', url: null, revision: null, observedAt: at, summary: null, reportedBy: 'maker',
+    participantId: '00000000-0000-4000-8000-000000000001', round: 1, turnId: '00000000-0000-4000-8000-000000000002', current: true, staleReason: null}) as WorkItem['externalChecks'][number];
+  const old = {kind: 'commit' as const, repository: 'example/fair', branch: 'old', commit: 'abcdef1'};
+  const grouped = itemChecks({outputs: [PR], externalChecks: [view('lint', PR), view('build', old)]});
+  expect(grouped.byOutput.map(l => l.map(c => c.name))).toEqual([['lint']]);
+  expect(grouped.earlier).toEqual({outputs: [old], checks: [[view('build', old)]]});
+});
+
+it('shows outputs without checks as before', () => {
+  expect(renderToStaticMarkup(createElement(Outputs, {outputs: [PR]}))).toBe('<ul class="outputs"><li><a href="https://example.com/fair/pull/7" target="_blank" rel="noopener noreferrer">Pull request https://example.com/fair/pull/7</a></li></ul>');
+  expect(resultChecks({type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: [PR]})).toEqual([[]]);
+  expect(itemChecks({outputs: [PR], externalChecks: []})).toEqual({byOutput: [[]], earlier: {outputs: [], checks: []}});
+});

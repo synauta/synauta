@@ -6,7 +6,7 @@ import { ApprovalContinuation } from './approvals.js';
 import { WorkTurnContext } from './dispatch.js';
 import { GuidanceView, RunningTurnView, TurnActivity } from './turns.js';
 
-export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports']);
+export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks']);
 // Servers before 0.4.1 take at most 16 features; against them the connector drops the newest until they fit.
 export const WorkFeatures = z.array(WorkFeature).max(24).refine(v => new Set(v).size === v.length, 'Duplicate feature');
 export const HandoffRequest = TaskRequest.omit({participantId: true}).extend({requestId: EntityId, target: Handle});
@@ -32,13 +32,17 @@ export type WorkReportInput = z.infer<typeof WorkReport>;
 export type WorkStatus = z.infer<typeof WorkStatusView>;
 // Defense in depth for public progress summaries, not a general secret detector.
 export function publicWorkSummary(value:string):string {
+  return publicText(value,300) || 'Progress updated.';
+}
+/** Text an agent wrote for the room, with credentials and local paths removed, on one line and at most `max` characters. */
+export function publicText(value:string,max:number):string {
   return value.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g,'[redacted]')
     .replace(/Bearer\s+[^\s]+/gi,'Bearer [redacted]')
     .replace(/\b(?:sk-|gh[pousr]_|github_pat_|npm_)[A-Za-z0-9_-]{8,}/g,'[redacted]')
     .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*)[^\s,;]+/gi,'$1[redacted]')
     .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/gi,'$1[redacted]@')
     .replace(/(?:file:\/\/|\/(?:Users|home|tmp|private|var)\/|[A-Za-z]:\\)[^\s]+/g,'[local path]')
-    .split('').map(ch=>ch.charCodeAt(0)<32||ch.charCodeAt(0)===127?' ':ch).join('').trim().slice(0,300) || 'Progress updated.';
+    .split('').map(ch=>ch.charCodeAt(0)<32||ch.charCodeAt(0)===127?' ':ch).join('').trim().slice(0,max).trim();
 }
 
 export const ArtifactRequest = z.strictObject({requestId:EntityId,filename:z.string().trim().min(1).max(255).refine(v=>!/[\\/]/.test(v)&&v!=='.'&&v!=='..'&&![...v].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127),'Use a filename, not a path').transform(v=>v.normalize('NFC')),encoding:z.enum(['utf8','base64']),content:z.string().max(28*1024*1024)});

@@ -54,6 +54,21 @@ export const OutputReference = z.discriminatedUnion('kind', [
   /** A branch of a repository, when there is no single commit to point to (P2). */
   z.strictObject({kind: z.literal('branch'), repository: z.string().trim().min(1).max(300), branch: z.string().trim().min(1).max(300)}),
 ]);
+/**
+ * What identifies an output across results (Q2): a pull request or link by its URL, a commit or branch by its
+ * repository and branch (so a new commit on the same branch is the same output, handed in again), a file
+ * by its path and an attachment by its id.
+ */
+export function outputIdentity(o: z.infer<typeof OutputReference>): string {
+  switch (o.kind) {
+    case 'commit': return `repository:${o.repository.toLowerCase()}#${o.branch ?? ''}`;
+    case 'branch': return `repository:${o.repository.toLowerCase()}#${o.branch}`;
+    case 'pull_request': case 'link': return `url:${o.url}`;
+    case 'file': return `file:${o.path}`;
+    case 'attachment': return `attachment:${o.attachmentId}`;
+  }
+}
+
 /** Output kinds that only connectors with the `criteria-status` feature know (P2). */
 export const OUTCOME_OUTPUT_KINDS = ['file', 'branch'] as const;
 /** How a reviewer judged one acceptance criterion (P2). */
@@ -80,6 +95,62 @@ export function criteriaProblem(criteria: z.infer<typeof CriterionCheck>[], coun
   if (missing.length) return `give a status and reason for criteri${missing.length === 1 ? 'on' : 'a'} ${missing.join(', ')}`;
   if (verdict === 'approve' && criteria.some(c => c.status === 'not_met')) return 'an approval cannot have a criterion that is not met: request changes instead';
   return null;
+}
+/**
+ * The status of an external check, as the check's own system reports it (Q2): waiting or running, passed,
+ * failed, cancelled, or not readable by the agent. Only this field says how a check stands; the result's
+ * prose (its summary and `checks` text) is never read as a status.
+ */
+export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'cancelled', 'unavailable']);
+/** At most this many external checks in one result. */
+export const EXTERNAL_CHECKS_MAX = 40;
+/**
+ * An external check of one output (Q2), for example a pull request's remote CI job, as an agent read it.
+ * Synauta does not contact the check's system: it shows what the agent reported, with where and when it
+ * was read, so the room can tell current results from stale ones.
+ */
+export const ExternalCheck = z.strictObject({
+  /** The output the check is about: its number in the same result's `outputs`, starting at 1. */
+  output: z.number().int().min(1).max(8),
+  /** The check's name in its system, for example `CI / test (macos, node 26)`. */
+  name: text(200),
+  /** The system that ran it, for example `GitHub Actions`. */
+  system: z.string().trim().min(1).max(100).optional(),
+  status: ExternalCheckStatus,
+  /** Where the check's run or output can be seen. */
+  url: z.url({protocol: /^https?$/}).max(2000).optional(),
+  /** The commit the check ran on, when the check has one. */
+  revision: z.string().trim().regex(/^[0-9a-f]{7,64}$/i).optional(),
+  /** When the agent read the status. */
+  observedAt: z.iso.datetime({offset: true}),
+  /** What failed, or why the check could not be read: a short summary, no logs. Needed for failing and unavailable checks. */
+  summary: z.string().trim().max(500).optional(),
+});
+/** How far in the future an observation time may be, for clock differences between computers. */
+export const EXTERNAL_CHECK_CLOCK_SKEW_MS = 5 * 60 * 1000;
+/**
+ * Why a result's external checks do not fit its outputs, or null. Shared by the connector, which tells the
+ * agent within its turn, and the server, which checks again.
+ */
+export function externalChecksProblem(outputs: z.infer<typeof OutputReference>[], checks: z.infer<typeof ExternalCheck>[], now = Date.now()): string | null {
+  const seen = new Set<string>();
+  for (const c of checks) {
+    const at = `check "${c.name}"`;
+    const output = outputs[c.output - 1];
+    if (!output) return `${at} is about output ${c.output}, but the result lists ${outputs.length} output${outputs.length === 1 ? '' : 's'}: add the output to "outputs" or correct its number`;
+    const key = `${c.output}\u0000${c.name.toLowerCase()}`;
+    if (seen.has(key)) return `${at} is listed twice for output ${c.output}`;
+    seen.add(key);
+    if (Date.parse(c.observedAt) > now + EXTERNAL_CHECK_CLOCK_SKEW_MS) return `${at} was observed in the future: give the time you read its status`;
+    if ((c.status === 'failing' || c.status === 'unavailable') && !c.summary) return `${at} is ${c.status}: add a short "summary" of ${c.status === 'failing' ? 'what failed' : 'why it could not be read'}`;
+    if (c.revision && output.kind === 'commit' && !sameRevision(c.revision, output.commit)) return `${at} ran on ${c.revision}, not on the output's commit ${output.commit}: point it at the output it ran on`;
+  }
+  return null;
+}
+/** Whether two commit ids name the same commit, allowing an abbreviated one. */
+export function sameRevision(a: string, b: string): boolean {
+  const x = a.toLowerCase(), y = b.toLowerCase();
+  return x.startsWith(y) || y.startsWith(x);
 }
 export const Finding = z.strictObject({
   severity: z.enum(['high', 'medium', 'low']),
@@ -131,10 +202,14 @@ export const ProposedItem = z.strictObject({
 export const LEAD_MAX_ITEMS = 10;
 export const TurnResult = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
-  z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]), briefing}),
+  z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]),
+    /** The outputs' external checks, from connectors with `external-checks` (Q2). */
+    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(), briefing}),
   z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]),
     /** A status and reason for every acceptance criterion, from connectors with `criteria-status` (P2). */
-    criteria: z.array(CriterionCheck).max(20).optional(), briefing})
+    criteria: z.array(CriterionCheck).max(20).optional(),
+    /** The outputs' external checks, from connectors with `external-checks` (Q2). */
+    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(), briefing})
     .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
   z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000), briefing}),
   z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing}),
@@ -230,10 +305,18 @@ export function withoutBriefing<T extends {briefing?: unknown}>(result: T): Omit
  */
 export function withoutOutcomes(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
   if (result.type !== 'verdict' && result.type !== 'ready_for_review') return result;
-  const outputs = result.outputs.filter(o => !(OUTCOME_OUTPUT_KINDS as readonly string[]).includes(o.kind));
-  if (result.type === 'ready_for_review') return {...result, outputs};
-  const {criteria: _criteria, ...rest} = result; void _criteria;
+  // Filtering outputs renumbers them, so external checks, which need a newer connector anyway, go too.
+  const stripped = withoutExternalChecks(result) as typeof result;
+  const outputs = stripped.outputs.filter(o => !(OUTCOME_OUTPUT_KINDS as readonly string[]).includes(o.kind));
+  if (stripped.type === 'ready_for_review') return {...stripped, outputs};
+  const {criteria: _criteria, ...rest} = stripped; void _criteria;
   return {...rest, outputs};
+}
+/** A result as an agent whose connector lacks `external-checks` can read it (Q2): without external checks. */
+export function withoutExternalChecks(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
+  if ((result.type !== 'verdict' && result.type !== 'ready_for_review') || !('externalChecks' in result)) return result;
+  const {externalChecks: _checks, ...rest} = result; void _checks;
+  return rest;
 }
 /** A briefing as stored and shown: who wrote it, and in which language. */
 export const StoredBriefing = Briefing.extend({
@@ -331,6 +414,20 @@ export const CriterionView = z.strictObject({
   by: z.enum(['reviewer', 'owner', 'synauta']),
 });
 /**
+ * An external check as the room shows it (Q2): the latest report of the check for an output, who reported
+ * it and when, and whether it is still current. A check is stale when the maker handed in the output again
+ * and nobody reported the check since, or when it ran on another commit than the output's latest.
+ */
+export const ExternalCheckView = z.strictObject({
+  output: OutputReference,
+  name: z.string(), system: z.string().nullable(), status: ExternalCheckStatus,
+  url: z.string().nullable(), revision: z.string().nullable(), observedAt: z.iso.datetime({offset: true}), summary: z.string().nullable(),
+  reportedBy: z.enum(['maker', 'reviewer']), participantId: EntityId, round: z.number().int(), turnId: EntityId,
+  current: z.boolean(),
+  /** Why the check is stale; null when it is current. */
+  staleReason: z.string().nullable(),
+}).openapi('ExternalCheck');
+/**
  * Turns, execution and cost of work (P5). costUsd: the cost agents reported, and for metered agents that
  * report none an estimate; estimatedUsd is the estimated part. meteredUsd: what metered agents cost, which
  * is what cost limits count. unpricedRuns: runs whose cost is not known (not reported, not metered).
@@ -356,6 +453,8 @@ export const WorkItemView = z.strictObject({
   criteria: z.array(CriterionView).default([]),
   /** What the work produced: the outputs of the latest results, newest first (P2). */
   outputs: z.array(OutputReference).default([]),
+  /** The outputs' external checks: the latest report of each, failing and pending first (Q2). */
+  externalChecks: z.array(ExternalCheckView).default([]),
   /** The turn running now, with its deadline (P3); null when none runs. */
   turn: RunningTurnView.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
