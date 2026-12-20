@@ -118,12 +118,12 @@ describe('runner protocol persisted ownership and replay protection', () => {
     ).toHaveLength(1);
     expect((await runners.claim(runner.runner.id, requestId)).work).toBeNull();
   });
-  it('shows why an agent failed in the room', async () => {
+  it('does not show an agent\'s own error text in the room (v0.4.2: failure reports instead)', async () => {
     const { runner, room } = await setup();
     const work = (await runners.claim(runner.runner.id, randomUUID())).work!;
     await runners.complete(runner.runner.id, CompletePost.parse({runId: work.lease.runId, fencingToken: work.lease.fencingToken, status: 'failed', errorCode: 'adapter_failed', errorDetail: 'Authentication required (-32000)'}));
     const last = (await store.history(room.id)).messages.at(-1)!;
-    expect(last.body).toBe('Run stopped: adapter_failed. Reason: Authentication required (-32000)');
+    expect(last.body).toBe('Run stopped: adapter_failed. The connector did not report a reason before it stopped.');
     expect(() => CompletePost.parse({runId: work.lease.runId, fencingToken: 1, status: 'failed', errorDetail: 'two\nlines'})).toThrow();
   });
   it('recovers an interrupted claim without being handed work queued since', async () => {

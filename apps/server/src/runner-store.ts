@@ -2,7 +2,8 @@
 import { isSupportedAdapter } from './integrations.js';
 import { deadlineReason } from './execution.js';
 import {admissionLock} from './admission.js';
-import { RUNNER_POLICY, RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary } from '@synauta/contracts';
+import { RUNNER_POLICY, RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary, FAILURE_REPORTS_PER_RUN } from '@synauta/contracts';
+import { keepFailureReport } from './failure-reports.js';
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -396,6 +397,15 @@ export class RunnerStore {
           await client.query('UPDATE runs SET activity=$2 WHERE id=$1', [input.runId, JSON.stringify(mergeActivity(row.activity, update))]);
         } else await client.query("UPDATE run_guidance SET state='delivered',delivered_at=now() WHERE run_id=$1 AND id=ANY($2::uuid[]) AND state='pending'", [input.runId, input.event.ids]);
       }
+      if (input.event.type === 'failure_report') {
+        if (!(row.runner_features as string[]).includes('failure-reports')) throw new DomainError('feature_not_negotiated', 409);
+        // Consume the sequence but stop recording at the cap, like work status.
+        const count = await client.query("SELECT count(*)::int AS n FROM run_events WHERE run_id=$1 AND type='failure_report'", [input.runId]);
+        if (count.rows[0].n >= FAILURE_REPORTS_PER_RUN) return row;
+        if (!await keepFailureReport(client, input.runId, input.event.report)) throw new DomainError('invalid_failure_report');
+        // The event log keeps the code only; the reason lives on the run.
+        await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'failure_report',$2)", [input.runId, JSON.stringify({code: input.event.report.code})]);
+      }
       if (input.event.type === 'tool_activity')
         await client.query(
           'INSERT INTO run_events(run_id,type,payload) VALUES ($1,$2,$3)',
@@ -434,6 +444,7 @@ export class RunnerStore {
       )
     ).rows[0];
     if (!row) throw new DomainError('run_not_found', 404);
+    if (input.failure && !(row.runner_features as string[]).includes('failure-reports')) throw new DomainError('feature_not_negotiated', 409);
     const claim = await this.store.claimed(this.store.pool, row);
     claim.fence = input.fencingToken;
     const usage = input.usage

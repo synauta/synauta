@@ -25,6 +25,10 @@
       "types": "./dist/briefing-language.d.ts",
       "default": "./dist/briefing-language.js"
     },
+    "./failure-codes": {
+      "types": "./dist/failure-codes.d.ts",
+      "default": "./dist/failure-codes.js"
+    },
     "./updates": {
       "types": "./dist/updates.d.ts",
       "default": "./dist/updates.js"

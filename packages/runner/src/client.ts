@@ -23,8 +23,9 @@ import {
 import type { z } from 'zod';
 import type { Config } from './config.js';
 import {computerName} from './computer-name.js';
+import {classifyFailure} from './failures.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput, type FailureReportInput} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
@@ -253,6 +254,8 @@ export class RunnerClient {
     }).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('long-turns')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='long-turns')}]:[variant])
     // P4: an agent's browser tool is a capability field that older servers reject, so it goes only with browser-tools.
     .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='browser-tools')}]:[variant])
+    // Newest feature (0.4.2): failure reports, dropped first against an older server.
+    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('failure-reports')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='failure-reports')}]:[variant])
     .map(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?variant:{...variant,instances:variant.instances.map(instance=>{const {browser:_browser,...capabilities}=instance.capabilities;void _browser;return {...instance,capabilities};})});
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}
@@ -436,6 +439,16 @@ export class RunnerClient {
       eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next.catch(()=>{});
     };
     const secret=()=>{try{return readSecret(this.config.credentialFile);}catch{return '';}};
+    // A failure report (v0.4.2) goes out even after the run was aborted, in order with other events,
+    // with its own short timeout; when it cannot be delivered, the completion still carries it.
+    const reportFailure=(report:FailureReportInput)=>{
+      const next=eventQueue.catch(()=>{}).then(async()=>{
+        if(eventsUnavailable)return;
+        try {await this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'failure_report',report}},AbortSignal.timeout(5000));sequence++;}
+        catch {/* The completion carries the report. */}
+      });
+      eventQueue=next;return next;
+    };
     const channel:TurnChannel|undefined=longTurns?{
       activity:async update=>{const hide=(text:string)=>{const value=secret();return value?text.replaceAll(value,'[redacted]'):text;};
         await optional({type:'activity',...update,steps:update.steps.map(step=>({...step,title:hide(step.title)})),...(update.plan?{plan:update.plan.map(entry=>({...entry,content:hide(entry.content)}))}:{})});},
@@ -546,16 +559,20 @@ export class RunnerClient {
         attachmentIds,
       });
     } catch (error) {
-      // The local log says why; the server only records the error code.
+      // The local log says why. The server gets a documented code and a templated reason (v0.4.2),
+      // never the error text, which can carry turn content, paths or credentials.
       const detail = controller.signal.aborted ? '' : failureText(error);
       if (detail) console.error(`Reply ${work.lease.runId.slice(0, 8)} failed: ${detail}`);
-      // The innermost cause is the agent's own words; servers with dispatch show it in the room.
-      const shown = detail.split(' ← ').at(-1)!.replace(/\p{Cc}/gu, ' ').trim().slice(0, 300);
+      const classified = classifyFailure(error, controller.signal.aborted ? String(controller.signal.reason) : undefined), credential = secret();
+      const report = classified && credential ? {...classified, reason: classified.reason.replaceAll(credential, '[redacted]')} : classified;
+      const reports = work.features?.includes('failure-reports') === true;
+      // Sent as an event first, so the server keeps it even if this connector exits before completing.
+      if (report && reports) await reportFailure(report);
       completion = CompletePost.parse({
         ...fences,
         status: controller.signal.aborted && ['runner_stopped','server_cancelled'].includes(String(controller.signal.reason)) ? 'cancelled' : 'failed',
         errorCode: controller.signal.aborted ? String(controller.signal.reason) : 'adapter_failed',
-        ...(this.recoversClaims && shown ? {errorDetail: shown} : {}),
+        ...(report && reports ? {failure: report} : report && this.recoversClaims ? {errorDetail: report.reason} : {}),
       });
     } finally {
       clearInterval(heartbeat);

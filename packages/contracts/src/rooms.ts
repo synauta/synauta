@@ -3,6 +3,7 @@ import { z } from '@hono/zod-openapi';
 import { DEFAULT_ROOM_LIMITS as defaults } from './defaults.js';
 import { ROOM_RULES_MAX_LENGTH, ROOM_TEMPLATE_IDS } from './room-templates.js';
 import { BRIEFING_LANGUAGE_PATTERN, DEFAULT_BRIEFING_LANGUAGE } from './briefing-language.js';
+import { FailureReportView } from './failures.js';
 
 export const EntityId = z.uuid();
 export const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).refine(value => value !== 'all', 'Reserved handle');
@@ -85,7 +86,9 @@ export const RunView = z.strictObject({
   resultMessageId: EntityId.nullable(), createdAt: z.iso.datetime(), startedAt: z.iso.datetime().nullable().default(null), finishedAt: z.iso.datetime().nullable().default(null),
   executionRemainingSeconds: z.number().nonnegative().optional(),
   executionSeconds: z.number().nonnegative().optional(), waitingSeconds: z.number().nonnegative().optional(),
-  cancelRequested: z.boolean().default(false), reservedCostUsd: z.number().nonnegative().nullable().default(null)
+  cancelRequested: z.boolean().default(false), reservedCostUsd: z.number().nonnegative().nullable().default(null),
+  /** v0.4.2: what the run's connector last reported about a failure; null when it reported none. */
+  failureReport: FailureReportView.nullable().default(null)
 }).openapi('Run');
 /** spentUsd and reservedUsd count metered agents only, as the room's cost limit does (P5); unknownCost: some run reported no cost. */
 export const ChainView = z.strictObject({id: EntityId, roomId: EntityId, status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(), followups: z.number().int(), invocations: z.number().int(), spentUsd: z.number().nonnegative(), reservedUsd: z.number().nonnegative(), unknownCost: z.boolean(), limits: RoomLimits, startedAt: z.iso.datetime()}).openapi('Chain');

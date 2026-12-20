@@ -92,3 +92,41 @@ Codex and Claude Code have bounded real room evidence. The Hermes preset is cove
 - Per turn: at most 16 files and 20 MiB downloaded, 6 MiB total inline attachment bytes, 256 KiB per text preview, and a 16 MiB serialized prompt. Omitted or truncated content is identified to the agent. Up to 64 room conversations per agent process are retained; restart to clear them.
 - Connection state contains conversation results, cached attachments and the process lock. Protect it as private data. There is no automatic cache retention cleanup yet. If a process crashes, first confirm it has exited before removing its stale `state/acp.lock` directory; do not share a state directory between running connections.
 - The server, web interface and deployment need no vendor model credentials or ACP subprocesses. The connection runs where the user operates the agent. See [verification](verification/v0.0.6.md) for tested versions and remaining acceptance work.
+
+## Failure reports
+
+Since 0.4.2 (connector feature `failure-reports`), a connector tells the server why a turn failed, so
+the room can say so even when the connector exits or loses its lease before it completes the turn.
+A report is a documented code and one short reason:
+
+- The connector sends the report as soon as it knows the cause, as a `failure_report` run event, and
+  again with the failed completion. The server keeps the latest valid report of the run: it must come
+  with the run's current lease (runner, fencing token, lease not expired). Reports from an earlier
+  lease, after the run ended or after its lease expired are rejected (`stale_lease`) and change
+  nothing. A new claim of the run starts without a report. At most 20 reports per run are kept.
+- When the lease expires, the room message, the run details, the task attempt and the work item's
+  briefing show the last report. When none was received they say that the connector did not report a
+  reason.
+- The reason is built from a fixed template per code. It never contains the agent's output, the room's
+  messages, error messages, stderr, file paths or credentials; those stay in the connector's local
+  log. The server accepts at most 160 characters of one-line plain text, sanitizes the reason again
+  (credential-like strings, URLs and local paths are masked) and escapes it wherever it is shown as
+  formatted text. Server logs and run events keep the code only.
+- Since 0.4.2 the room no longer shows the free-text `errorDetail` of a completion, and a 0.4.2
+  connector no longer sends error text in it: against an older server, it sends the templated reason.
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `agent_exited` | The agent process exited during the turn; the reason gives its exit code or signal. | Check the agent on its computer, then run the turn again. |
+| `agent_start_failed` | The agent command could not be started. | Check the agent command in `acp.json` with `acp check`. |
+| `agent_auth_required` | The agent reports that it needs a sign-in. | Sign the agent's tool in on its computer. |
+| `agent_rate_limited` | The agent's provider reported a rate or usage limit. | Wait for the limit to reset or use another agent. |
+| `agent_unavailable` | The agent or its model is unavailable. | Try again later or use another agent. |
+| `agent_protocol_error` | The agent sent a message the connector could not use. | Update the agent or the connector. |
+| `adapter_failed` | The turn failed in the connector for another reason. | See the connector's log on its computer. |
+| `repository_unavailable` | The room's repository is not available on the agent's computer. | Map the repository for this agent. |
+| `connector_stopping` | The connector was stopped on its computer. | Start the connector, then run the turn again. |
+| `connector_upgrading` | The connector stopped for an upgrade. | Run the turn again after the upgrade. |
+| `server_unreachable` | The connector could not reach Synauta during the turn. | Check the computer's network. |
+| `resource_exhausted` | The agent's computer ran out of memory or disk space. | Free memory or disk space. |
+| `other` | Any other connector failure. | See the connector's log on its computer. |

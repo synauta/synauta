@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
 import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { continuationPrompt, guidancePrompt, ownershipPrompt, roomRulesPrompt, workTurnPrompt } from './work-prompt.js';
-import { commandName, type Executor, type AdapterResult, type StepQuestion, type StepAnswer, type TurnChannel } from '@synauta/runner';
+import { commandName, ReportedFailure, agentExited, type Executor, type AdapterResult, type StepQuestion, type StepAnswer, type TurnChannel } from '@synauta/runner';
 import { NoticeFilter } from './notices.js';
 import { ActivityRelay } from './activity.js';
 import { SessionStore, type SessionStart } from './sessions.js';
@@ -73,7 +73,7 @@ export class AcpExecutor implements Executor {
     await active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'});
     return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
   }
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -388,7 +388,10 @@ export class AcpExecutor implements Executor {
       }
       return {text: turn.text, nativeSession: null, resumed: false, usage: null, ...shared, files};
     } catch (error) {
+      // An agent process that exited on its own is reported by its exit code or signal only (v0.4.2).
+      const child = state.child, exited = !signal.aborted && !this.stopping && (child.exitCode !== null || child.signalCode !== null);
       this.settled.set(work.lease.runId,await this.disconnect(key,state)); // No silent replay of failed or interrupted work.
+      if (exited) throw new ReportedFailure(agentExited(child.exitCode, child.signalCode), {cause: error});
       throw new Error('ACP turn failed or cancelled. Check the agent connection before explicitly retrying.', {cause: error});
     } finally {signal.removeEventListener('abort', cancel); session.tools.end(); delete state.active; await activity?.close();}
     } finally {this.reservations.delete(work.lease.runId);}

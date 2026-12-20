@@ -11,6 +11,7 @@ import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
+import { storedFailureReport } from './failure-reports.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { itemCard, itemDefault, withDefault } from './decision-card.js';
@@ -551,11 +552,17 @@ export class WorkStore {
       }
       if (!result) {
         await this.wait(c, item, {kind: 'turn_failed', detail: reason === 'no_result' ? 'The turn ended without a structured result. Answer to run it again, or stop the work.' : `The turn ended: ${reason}. Answer to run it again, or stop the work.`}, again,
-          await this.system(c, item, {reason: 'turn_failed', code: String(reason), role: turn.role as Role}));
+          await this.system(c, item, {reason: 'turn_failed', code: String(reason), role: turn.role as Role, report: await this.lastFailureReport(c, String(turn.task_id))}));
         continue;
       }
       await this.afterResult(c, room, item, turn, result, again);
     }
+  }
+  /** The latest failure report of the turn's runs (v0.4.2), from the turn's task chains; null when none was reported. */
+  private async lastFailureReport(c: PoolClient, taskId: string): Promise<{code: string; reason: string} | null> {
+    const rows = (await c.query<Row>("SELECT q.failure_report,q.failure_reported_at FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id WHERE a.task_id=$1 AND q.failure_report IS NOT NULL AND q.status<>'succeeded' ORDER BY q.failure_reported_at DESC LIMIT 1", [taskId])).rows;
+    const report = rows[0] ? storedFailureReport(rows[0]) : null;
+    return report ? {code: report.code, reason: report.reason} : null;
   }
   /** Whether less than one second of the item's execution time allowance is left. */
   private async outOfTime(c: PoolClient, item: Row) {

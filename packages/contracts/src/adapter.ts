@@ -5,6 +5,7 @@ import { BrowserTool } from './rooms.js';
 import { WorkReport } from './work.js';
 import { TurnResult } from './dispatch.js';
 import { ActivityUpdate } from './turns.js';
+import { FailureReport } from './failures.js';
 
 export const API_VERSION = 'v1' as const;
 export const ROOMS_VERSION = '0.4.1' as const;
@@ -47,6 +48,8 @@ export const RunEvent = z.discriminatedUnion('type', [
   // v0.4.1, with `long-turns`: the agent's steps during the turn, and which owner guidance it received.
   ActivityUpdate.extend({type: z.literal('activity')}),
   z.strictObject({type: z.literal('guidance_delivered'), ids: z.array(id).min(1).max(16)}),
+  // v0.4.2, with `failure-reports`: why the turn is failing, sent as soon as the connector knows. The latest valid one is kept.
+  z.strictObject({type: z.literal('failure_report'), report: FailureReport}),
 ]);
 export const RunInput = z.strictObject({
   runId: id, roomId: id, participantId: id, idempotencyKey: key,

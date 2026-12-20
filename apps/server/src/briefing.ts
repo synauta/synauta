@@ -7,6 +7,7 @@
 // questions, findings) is not translated: it stays in the technical detail below the briefing.
 import { StoredBriefing, briefingHeadings, builtInBriefingLanguage, renderedBriefingLanguage, type Briefing } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
+import { plainFailureSentence } from './failure-reports.js';
 
 export type StoredBriefingValue = z.infer<typeof StoredBriefing>;
 type Parts = z.infer<typeof Briefing>;
@@ -16,7 +17,8 @@ type Role = 'maker' | 'reviewer' | 'planner' | 'lead';
 /** Why the system made a briefing, with the facts it is built from. */
 export type SystemStop =
   | {reason: 'limit'; limit: 'rounds' | 'turns' | 'time' | 'cost'; value: string; duringTurn?: boolean}
-  | {reason: 'turn_failed'; code: string; role: Role}
+  /** report: the connector's last failure report (v0.4.2); undefined when not looked up. */
+  | {reason: 'turn_failed'; code: string; role: Role; report?: {code: string; reason: string} | null}
   | {reason: 'cannot_start'; code: string; role: Role}
   | {reason: 'approval_pending'}
   | {reason: 'legacy_connector'; result: 'plan' | 'question' | 'blocked' | 'approve' | 'reviews_in' | 'finished' | 'repeated_finding'}
@@ -54,6 +56,12 @@ export function failureKind(code: string): Failure {
   return 'other';
 }
 
+/** What the connector last reported, for a failed turn: always for connector failures, else only when it reported something. */
+function reported(stop: {code: string; report?: {code: string; reason: string} | null}, lang: 'en' | 'zh'): string {
+  if (stop.report === undefined || (!stop.report && failureKind(stop.code) !== 'connector')) return '';
+  return ' ' + plainFailureSentence(stop.report, lang);
+}
+
 const EN = {
   role: (r: Role) => r === 'maker' ? 'the maker' : r === 'planner' ? 'the planner' : r === 'lead' ? 'the lead' : 'the reviewer',
   limit: {rounds: 'round limit', turns: 'turn limit', time: 'execution time allowance', cost: 'cost allowance'},
@@ -85,7 +93,7 @@ function en(stop: SystemStop, title: string): Parts {
     };
     case 'turn_failed': return {
       done: `A turn of ${EN.role(stop.role)} on "${title}" did not finish. ${EN.failure[failureKind(stop.code)]}`,
-      problems: `Nothing from this turn was reviewed. Technical reason: ${stop.code}.`,
+      problems: `Nothing from this turn was reviewed. Technical reason: ${stop.code}.${reported(stop, 'en')}`,
       decision: failureKind(stop.code) === 'connector'
         ? 'Check that the agent\'s connector is running, then run the turn again. You can also give the role to another agent, or stop the work.'
         : 'Choose one: run the turn again, give the role to another agent, accept the work as it is, or stop it.',
@@ -215,7 +223,7 @@ function zh(stop: SystemStop, title: string): Parts {
     };
     case 'turn_failed': return {
       done: `"${title}" 中${ZH.role(stop.role)}的一个回合没有完成。${ZH.failure[failureKind(stop.code)]}`,
-      problems: `这一回合的内容没有经过评审。技术原因：${stop.code}。`,
+      problems: `这一回合的内容没有经过评审。技术原因：${stop.code}。${reported(stop, 'zh')}`,
       decision: failureKind(stop.code) === 'connector'
         ? '请先确认代理的连接器正在运行，然后重新运行这一回合。也可以把这个角色交给另一个代理，或者停止这项工作。'
         : '请选择：重新运行这一回合、把这个角色交给另一个代理、按现状验收，或者停止这项工作。',
