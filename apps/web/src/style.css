@@ -168,6 +168,7 @@
 /* v0.4 work items */
 .work-panel,.modal .work-detail{padding:1.25rem 1.5rem}
 .work-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.work-extend{display:flex;flex-direction:column;gap:8px;margin-top:8px}.work-extend small{display:block}
 .work-panel-actions{display:flex;gap:8px;flex-shrink:0}
 .work-section{margin:0 0 18px}.work-section h3{font-size:13px;font-weight:600;color:#5b6f78;text-transform:uppercase;letter-spacing:.04em;margin:0 0 8px}
 .work-plan-group{display:flex;flex-direction:column;gap:6px}.work-plan-items{margin-left:18px;padding-left:12px;border-left:2px solid #d3e1e3}

@@ -774,9 +774,11 @@ export class WorkStore {
       await this.postNote(c, item, note);
     });
   }
-  async extend(id: string, change: z.infer<typeof WorkExtend>) {
+  async extend(id: string, {note, ...change}: z.infer<typeof WorkExtend>) {
     return this.locked(id, async (c, room, item) => {
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
+      // The note is saved first, so the turn that continues the item carries it.
+      if (note) await this.postNote(c, item, note);
       const before = WorkLimits.parse(item.limits), after = WorkLimits.parse({...before, ...change});
       await this.set(c, item, {limits: after});
       await this.event(c, item, 'extended', {by: 'owner', before, after});

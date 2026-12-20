@@ -517,6 +517,16 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
   const name = (pid: string | null) => pid ? participants.find(p => p.id === pid)?.displayName ?? 'Agent' : '';
   const open = !['accepted', 'stopped', 'failed'].includes(item.state);
   const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop') => act(() => api(`/v1/work/${id}/decision`, 'POST', {decision, note}));
+  // The owner's decision gate: a question, a limit, a review to accept. Extend opens in it, with the gate's note.
+  const gate = item.pending != null || item.state === 'ready_for_you';
+  const extendForm = extend && <form className={gate ? 'work-extend' : 'work-gate'} onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600), turnSeconds: Math.round((extend.turnHours ?? item.limits.turnSeconds / 3600) * 3600), ...note.trim() ? {note: note.trim()} : {}})).then(() => setExtend(null)); }}>
+      <strong>Extend limits</strong>{gate && <small className="muted">{note.trim() ? 'Your note above is sent to the agents with the new limits.' : 'Add a note above to give the agents a direction.'}</small>}
+      <div className="work-limits"><label>Rounds<input type="number" min={1} max={12} value={extend.rounds} onChange={e => setExtend({...extend, rounds: Number(e.target.value)})}/></label>
+        <label>Turns<input type="number" min={1} max={40} value={extend.turns} onChange={e => setExtend({...extend, turns: Number(e.target.value)})}/></label>
+        <label>Hours<input type="number" min={0.1} max={24} step="any" value={extend.hours} onChange={e => setExtend({...extend, hours: Number(e.target.value)})}/></label>
+        <label>Hours per turn<input type="number" min={0.1} max={24} step="any" value={extend.turnHours ?? item.limits.turnSeconds / 3600} onChange={e => setExtend({...extend, turnHours: Number(e.target.value)})}/></label></div>
+      <div className="form-actions"><button type="button" onClick={() => setExtend(null)}>Cancel</button><button className="primary" disabled={busy}>Extend</button></div>
+    </form>;
   const pending = item.pending;
   const notes = events.filter(e => e.type === 'note');
   // Reassigning needs an enabled agent in the room that holds no role yet.
@@ -538,7 +548,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
         <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
       {pending?.kind === 'approval_pending' ? <p className="muted">Answer it in the Inbox; the turn continues afterwards.</p> : pending?.kind === 'with_lead' ? <p className="muted">The plan's lead is settling the finding. The maker continues with its guidance, or the item comes to you.</p> : <>
         <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>
-        {item.decision ? <DecisionCardView card={item.decision} busy={busy} note={note} choose={action => {
+        {extend ? extendForm : item.decision ? <DecisionCardView card={item.decision} busy={busy} note={note} choose={action => {
           if (action === 'extend') setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)});
           else if (action === 'accept' || action === 'send_back' || action === 'answer' || action === 'stop') void decide(action);
         }}/> : <div className="form-actions">
@@ -552,14 +562,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
         </div>}</>}
     </div>}
     {!open && item.briefing && <div className="work-gate done"><BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></div>}
-    {extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600), turnSeconds: Math.round((extend.turnHours ?? item.limits.turnSeconds / 3600) * 3600)})).then(() => setExtend(null)); }}>
-      <strong>Extend limits</strong>
-      <div className="work-limits"><label>Rounds<input type="number" min={1} max={12} value={extend.rounds} onChange={e => setExtend({...extend, rounds: Number(e.target.value)})}/></label>
-        <label>Turns<input type="number" min={1} max={40} value={extend.turns} onChange={e => setExtend({...extend, turns: Number(e.target.value)})}/></label>
-        <label>Hours<input type="number" min={0.1} max={24} step="any" value={extend.hours} onChange={e => setExtend({...extend, hours: Number(e.target.value)})}/></label>
-        <label>Hours per turn<input type="number" min={0.1} max={24} step="any" value={extend.turnHours ?? item.limits.turnSeconds / 3600} onChange={e => setExtend({...extend, turnHours: Number(e.target.value)})}/></label></div>
-      <div className="form-actions"><button type="button" onClick={() => setExtend(null)}>Cancel</button><button className="primary" disabled={busy}>Extend</button></div>
-    </form>}
+    {extend && !gate && extendForm}
     {reassign && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/reassign`, 'POST', reassign)).then(() => setReassign(null)); }}>
       <strong>Reassign the {reassign.role}</strong>
       <select value={reassign.participantId} onChange={e => setReassign({...reassign, participantId: e.target.value})}>{participants.filter(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id)).map(p => <option key={p.id} value={p.id}>{p.displayName} (@{p.handle})</option>)}</select>
