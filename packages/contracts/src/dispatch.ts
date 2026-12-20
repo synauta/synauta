@@ -203,6 +203,8 @@ export function checkRequired(name: string, notRequired: readonly string[]): boo
 export const KnownFailingCheck = z.strictObject({
   outputKey: z.string().max(2400), name: z.string().max(200), observedAt: z.iso.datetime({offset: true}),
   reportedBy: z.enum(['maker', 'reviewer']), round: z.number().int(),
+  /** The full commit the failing report ran on: only a reading of the same commit reads it again. */
+  revision: z.string().max(64).nullable().default(null),
 });
 /**
  * Why a verdict cannot approve because of external checks, or null (Q2). An approval is refused while a required
@@ -222,10 +224,12 @@ export function approvalChecksProblem(result: {verdict: 'approve' | 'changes_req
     if (!checkRequired(k.name, notRequired)) continue;
     const again = checks.find(c => {
       const output = result.outputs[c.output - 1];
-      return output && outputIdentity(output) === k.outputKey && checkNameKey(c.name) === checkNameKey(k.name) && !checkCommit(output, c).unknown
-        && Date.parse(c.observedAt) >= Date.parse(k.observedAt);
+      const commit = output ? checkCommit(output, c) : null;
+      // A reading of another commit is not a reading of the failing one: the delivered commit must be read again.
+      return output && commit && outputIdentity(output) === k.outputKey && checkNameKey(c.name) === checkNameKey(k.name) && !commit.unknown
+        && (!k.revision || commit.ran === k.revision) && Date.parse(c.observedAt) >= Date.parse(k.observedAt);
     });
-    if (!again) return `required check "${k.name}" was reported failing by the ${k.reportedBy} in round ${k.round}: request changes, or read the check again and report it in "externalChecks" with its current status`;
+    if (!again) return `required check "${k.name}" was reported failing by the ${k.reportedBy} in round ${k.round}${k.revision ? ` on commit ${k.revision}` : ''}: request changes, or read the check again${k.revision ? ' on that commit' : ''} and report it in "externalChecks" with its current status`;
   }
   return null;
 }
@@ -503,6 +507,8 @@ export const CheckReportRef = z.strictObject({
 /** The owner's waiver of a blocking check when accepting an item (Q2). */
 export const CheckWaiverView = z.strictObject({
   outputKey: z.string(), name: z.string(), status: ExternalCheckStatus, blockingReason: z.string(), observedAt: z.iso.datetime({offset: true}),
+  /** The commit of the waived report: a waiver covers that report only, so a later report needs a new decision. */
+  revision: z.string().nullable().default(null),
   note: z.string(), at: z.iso.datetime(),
 });
 /**
@@ -530,6 +536,8 @@ export const ExternalCheckView = z.strictObject({
   blockingReason: z.string().nullable().default(null),
   /** The earlier report of the same check that this one replaced, for example a failing run before a passing rerun (Q2). */
   supersedes: CheckReportRef.nullable().default(null),
+  /** The current report of the same check that replaced this one, for example a reading of the delivered commit (Q2). It neither blocks nor counts. */
+  supersededBy: CheckReportRef.nullable().default(null),
   /** The owner accepted the item with this check blocking, by their judgement (Q2). */
   waived: CheckWaiverView.nullable().default(null),
 }).openapi('ExternalCheck');
@@ -585,7 +593,8 @@ export const WorkDecision = z.strictObject({
   decision: z.enum(['accept', 'send_back', 'answer', 'stop']),
   note: z.string().trim().max(6000).default(''),
   /** Accepting while checks block (Q2): every blocking check, waived by the owner's judgement. Needs a note. */
-  waiveChecks: z.array(CheckWaiver).max(80).default([]),
+  // As many as an item can block on: every check of every result, so waiving every listed check always fits.
+  waiveChecks: z.array(CheckWaiver).max(2000).default([]),
 }).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note')
   .refine(v => !v.waiveChecks.length || v.decision === 'accept', 'Checks are waived only when accepting')
   .refine(v => !v.waiveChecks.length || v.note.length > 0, 'Waiving checks needs a note');

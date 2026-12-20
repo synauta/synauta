@@ -70,7 +70,7 @@ it('does not block on checks the owner does not require, or on outputs no longer
 
 it('keeps a waived check visible with the waiver and stops it blocking', () => {
   const turns = [turn(1, 'make', 1, ready([pr], [check('deploy', 'unavailable')]))];
-  const waiver = {outputKey: `url:${pr.url}`, name: 'Deploy', status: 'unavailable' as const, blockingReason: 'Could not be read.', observedAt: at(0), note: 'The provider is down; checked by hand.', at: '2026-12-19T11:00:00.000Z'};
+  const waiver = {outputKey: `url:${pr.url}`, name: 'Deploy', status: 'unavailable' as const, blockingReason: 'Could not be read.', observedAt: at(0), revision: A, note: 'The provider is down; checked by hand.', at: '2026-12-19T11:00:00.000Z'};
   const r = gateOf(turns, [pr], {waivers: [waiver]});
   expect(r.blocking).toEqual([]);
   expect(r.checks[0]).toMatchObject({blocking: false, blockingReason: 'Could not be read: deploy unavailable.', waived: waiver});
@@ -79,13 +79,13 @@ it('keeps a waived check visible with the waiver and stops it blocking', () => {
 it('lists blocking checks for the owner and the next agent', () => {
   const r = gateOf([turn(1, 'make', 1, ready([pr], [check('test', 'failing', {url: 'https://example.com/runs/1'}), check('docs', 'pending')]))]);
   expect(blockingLines(r.blocking)).toBe(`- test on ${pr.url}: Failing: test failing. https://example.com/runs/1\n- docs on ${pr.url}: Not finished yet.`);
-  expect(knownFailing(r.blocking)).toEqual([{outputKey: `url:${pr.url}`, name: 'test', observedAt: at(0), reportedBy: 'maker', round: 1}]);
+  expect(knownFailing(r.blocking)).toEqual([{outputKey: `url:${pr.url}`, name: 'test', observedAt: at(0), reportedBy: 'maker', round: 1, revision: A}]);
   expect(gate(r.checks, [`url:${pr.url}`], {notRequired: ['test', 'docs']})).toEqual([]);
 });
 
 it('refuses an approval while a required check is known to fail', () => {
   const approve = (checks?: object[]) => verdict([pr], checks) as never;
-  const known = [{outputKey: `url:${pr.url}`, name: 'test', observedAt: at(0), reportedBy: 'maker' as const, round: 1}];
+  const known = [{outputKey: `url:${pr.url}`, name: 'test', observedAt: at(0), reportedBy: 'maker' as const, round: 1, revision: null as string | null}];
   // Failing in the verdict itself.
   expect(approvalChecksProblem(approve([check('test', 'failing')]), [], [])).toBe('required check "test" is failing on output 1: request changes, or report a passing rerun before approving');
   expect(approvalChecksProblem(approve([check('test', 'failing')]), [], ['test'])).toBeNull();
@@ -96,6 +96,9 @@ it('refuses an approval while a required check is known to fail', () => {
   expect(approvalChecksProblem(approve([check('test', 'passing', {observedAt: '2026-12-19T09:00:00Z'})]), known, [])).not.toBeNull();
   expect(approvalChecksProblem({...verdict([pr], [check('test', 'passing', {observedAt: at(5), revision: 'aaaaaaa'})]), outputs: [{kind: 'commit', repository: 'example/fair', commit: A}]} as never,
     [{...known[0]!, outputKey: `commit:example/fair@${A}`}], [])).not.toBeNull();
+  // A reading of another commit than the failing one does not read it again.
+  expect(approvalChecksProblem(approve([check('test', 'passing', {observedAt: at(5), revision: B})]), [{...known[0]!, revision: A}], [])).toMatch(/on commit a{40}: request changes, or read the check again on that commit/);
+  expect(approvalChecksProblem(approve([check('test', 'passing', {observedAt: at(5)})]), [{...known[0]!, revision: A}], [])).toBeNull();
   // Pending or unavailable checks do not stop an approval, and changes requested are never refused.
   expect(approvalChecksProblem(approve([check('docs', 'pending'), check('deploy', 'unavailable')]), [], [])).toBeNull();
   expect(approvalChecksProblem(verdict([pr], [check('test', 'failing')], 'changes_requested') as never, known, [])).toBeNull();

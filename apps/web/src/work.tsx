@@ -293,10 +293,11 @@ function LeadField({plan, participants, busy, save}: {plan: WorkPlan; participan
     {lead && <label>How the lead integrates accepted work<textarea rows={2} maxLength={4000} value={integration} onChange={e => setIntegration(e.target.value)} placeholder="For example: merge each accepted branch into release/next and run the tests"/></label>}
     <button disabled={busy || !changed}>Save lead</button></form>;
 }
-/** Check names, one per line or separated by commas, as the owner types them (Q2). */
+/** Check names, one per line, as the owner types them (Q2). */
 export function checkNames(text: string): string[] {
   const seen = new Set<string>(), names: string[] = [];
-  for (const n of text.split(/[\n,]/).map(s => s.trim()).filter(Boolean)) { const key = n.replace(/\s+/g, ' ').toLowerCase(); if (!seen.has(key)) { seen.add(key); names.push(n.slice(0, 200)); } }
+  // One name per line: names can contain commas, such as "CI / test (macos, node 26)".
+  for (const n of text.split('\n').map(s => s.trim()).filter(Boolean)) { const key = n.replace(/\s+/g, ' ').toLowerCase(); if (!seen.has(key)) { seen.add(key); names.push(n.slice(0, 200)); } }
   return names.slice(0, 40);
 }
 /** External checks the owner does not require, for a plan's items or one item (Q2): every other reported check is required. */
@@ -530,6 +531,7 @@ export type CheckRow = {name: string; system?: string | null | undefined; status
   /** Q2: whether the owner requires it, whether it blocks completion and why, the report it replaced, and the owner's waiver. */
   required?: boolean; blocking?: boolean; blockingReason?: string | null;
   supersedes?: {status: CheckRow['status']; observedAt: string; reportedBy: 'maker' | 'reviewer'; round: number} | null;
+  supersededBy?: {status: CheckRow['status']; observedAt: string; reportedBy: 'maker' | 'reviewer'; round: number} | null;
   waived?: {note: string; at: string; status: CheckRow['status']} | null};
 export const CHECK_STATUS: Record<CheckRow['status'], string> = {failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', passing: 'Passing'};
 const CHECK_ORDER = Object.keys(CHECK_STATUS) as CheckRow['status'][];
@@ -592,6 +594,7 @@ export function ExternalChecks({checks}: {checks: CheckRow[]}) {
       {c.summary && <div className="muted pre">{c.summary}</div>}
       {c.waived && <div className="muted">Waived by you {new Date(c.waived.at).toLocaleString()} while {c.waived.status}: {c.waived.note}</div>}
       {c.supersedes && <div className="muted">{supersedesText(c.supersedes)}</div>}
+      {c.supersededBy && <div className="muted">{`Replaced by the ${CHECK_STATUS[c.supersededBy.status].toLowerCase()} report read ${new Date(c.supersededBy.observedAt).toLocaleString()} by the ${c.supersededBy.reportedBy} in round ${c.supersededBy.round}; it no longer blocks.`}</div>}
       {c.commitUnknown && !c.staleReason ? <div className="muted">The commit is named by a shortened id, so this check cannot be matched to a commit.</div>
         : c.current === false && c.staleReason && <div className="muted">{c.staleReason}</div>}
     </li>; })}

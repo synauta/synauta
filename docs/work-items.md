@@ -182,8 +182,9 @@ result's prose (for example "the tests pass locally") never makes a check pass.
 unless the owner marked its name as not required: for all items of a plan (the
 plan's "External checks not required" setting, `PATCH /v1/plans/{id}` with
 `checksNotRequired`) or for one item (`PUT /v1/work/{id}/checks-not-required`).
-Names match as the room compares them: cleaned, on one line, in any case. A
-check that is not required is still shown, marked **Not required**.
+The page takes one name per line, so names can contain commas. Names match as
+the room compares them: cleaned, on one line, in any case. A check that is not
+required is still shown, marked **Not required**.
 
 **Blocking.** A required check of an output the latest results list blocks
 normal completion unless its latest report is **passing** and current. These
@@ -200,28 +201,40 @@ block:
 
 Checks of outputs the latest results no longer list do not block.
 
-**Reruns.** The latest observation of a check for an output is its result. A
-passing rerun read after a failure replaces it; the item shows which report it
-replaced (its status, when it was read, by whom, in which round), and every
-result stays in the item's history. A report never replaces one that was read
-later, and a report whose commit is unknown never replaces one with a full id.
+**Delivered commit.** For a pull request, link or branch, the commit the maker
+delivered is the one the newest check of the maker's latest hand-in of the
+output ran on. A check read on another commit, for example a reviewer's pass on
+an older commit, does not count for the delivered one: it is shown as stale,
+and the delivered commit's own report decides.
+
+**Reruns.** For an output, a check and a commit, the latest observation is the
+result. A passing rerun read after a failure replaces it; the item shows which
+report it replaced (its status, commit, when it was read, by whom, in which
+round). Once a check has a current report, its reports on other commits are
+history: they are shown as replaced by the current one and do not block. A
+report never replaces one that was read later. A report whose commit is unknown
+never replaces one with a full id; it is retired only by a current report with
+a full id read after it, which then names it as the report it replaced.
 
 **Reviewers.** A reviewer reports the checks it evaluated in its verdict's
 `externalChecks`; the reviewer's instructions list the required checks that
 block at that moment. An approval is refused, within the reviewer's turn, while
 a required check is known to fail: failing in the verdict, or reported failing
-before and not read again by the reviewer with an observation at least as
-recent. A required check that is pending, cancelled, unavailable or stale does
+before and not read again by the reviewer, on the same commit, with an
+observation at least as recent. A required check that is pending, cancelled, unavailable or stale does
 not stop an approval, but the item then goes to the owner instead of being
-accepted on the review. So does an approval that reports no checks while the
-item has required checks: the owner is told the reviewer did not evaluate them.
+accepted on the review. So does an approval that leaves out any required check of
+the item's outputs: the owner is told which checks the reviewer did not
+evaluate. Reporting only checks that are not required does not count.
 
 **Owner acceptance.** When the owner decides, the blocking checks are listed
 first, before acceptance criteria not met. Accepting while checks block waives
 each of them by the owner's judgement and needs a note; the server refuses an
 acceptance that does not name every blocking check (`work_checks_blocking`).
-Each waiver is kept on the item with the check's status at the time and the
-note, and shown with the check. Sending the work back starts another round, as
+Each waiver is kept on the item with the check's status, commit and reading
+time and the note, and shown with the check. A waiver covers only the report
+the owner saw: a later report of the same check, for example a failure after
+the finish, blocks again and needs a new decision. Sending the work back starts another round, as
 before: the maker reruns or fixes the checks and reports them again.
 
 **Finish.** When the finish reports a required check that blocks, for example

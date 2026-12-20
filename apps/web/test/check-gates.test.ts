@@ -29,7 +29,9 @@ it('shows which report a rerun replaced, waivers, and checks that are not requir
     {name: 'CI / test', status: 'passing', observedAt: at, current: true, supersedes: {status: 'failing', observedAt: at, reportedBy: 'reviewer', round: 1}},
     {name: 'deploy', status: 'cancelled', observedAt: at, current: true, waived: {status: 'cancelled', note: 'Not part of this item.', at}},
     {name: 'license/cla', status: 'failing', observedAt: at, current: true, required: false},
-    {name: 'docs', status: 'pending', observedAt: at, current: true, blocking: true}]}));
+    {name: 'docs', status: 'pending', observedAt: at, current: true, blocking: true},
+    {name: 'build', status: 'failing', observedAt: at, current: false, supersededBy: {status: 'passing', observedAt: at, reportedBy: 'maker', round: 2}}]}));
+  expect(html).toMatch(/Replaced by the passing report read .+ by the maker in round 2; it no longer blocks\./);
   expect(html).toContain(supersedesText({status: 'failing', observedAt: at, reportedBy: 'reviewer', round: 1}));
   expect(supersedesText({status: 'failing', observedAt: at, reportedBy: 'reviewer', round: 1})).toMatch(/^Replaces the failing report read .+ by the reviewer in round 1\.$/);
   expect(html).toContain('Not part of this item.');
@@ -37,6 +39,6 @@ it('shows which report a rerun replaced, waivers, and checks that are not requir
   expect(html).toContain('<span class="check-blocking">Blocks completion</span>');
 });
 
-it('reads check names one per line or separated by commas, each once', () => {
-  expect(checkNames('license/cla\nCI / test,  ci  / TEST\n\n')).toEqual(['license/cla', 'CI / test']);
+it('reads check names one per line, keeping commas in names, each once', () => {
+  expect(checkNames('license/cla\nCI / test (macos, node 26)\n  ci  / TEST (macos, node 26)\n\n')).toEqual(['license/cla', 'CI / test (macos, node 26)']);
 });

@@ -60,7 +60,7 @@ it('local pass, remote fail: the reviewer cannot approve, and a fresh passing re
   const review = await claim(s.b.executionTarget);
   // The reviewer is told what blocks, and the connector learns what is known to fail.
   expect(review.task?.work?.carry).toMatch(/^Required checks that block completion now \(report each again in your verdict\):\n- CI \/ test on https:\/\/example.com\/fair\/pull\/7: Failing: Two tests failed\./);
-  expect(review.task?.work?.checks).toEqual({notRequired: [], failing: [{outputKey: KEY, name: 'CI / test', observedAt: at(1), reportedBy: 'maker', round: 1}]});
+  expect(review.task?.work?.checks).toEqual({notRequired: [], failing: [{outputKey: KEY, name: 'CI / test', observedAt: at(1), reportedBy: 'maker', round: 1, revision: A}]});
   // An approval that does not read the failing check again, or reports it failing, is refused.
   await expect(submit(review, approve())).rejects.toMatchObject({code: 'work_checks_failing'});
   await expect(submit(review, approve([check('CI / test', 'failing', 2)]))).rejects.toMatchObject({code: 'work_checks_failing'});
@@ -153,14 +153,97 @@ it('holds a finish whose required checks fail for the owner; sending it back run
   expect(view).toMatchObject({state: 'accepted', outcome: 'completed'});
 });
 
-it('does not complete on an approval that reports no checks while the item has required checks', async () => {
-  const s = await setup(), {id} = await inPlan(s);
-  await turn(await claim(s.a.executionTarget), ready([check('CI / test', 'passing', 1)]));
-  await turn(await claim(s.b.executionTarget), approve());
-  const view = await item(id);
+it('does not complete on an approval that leaves out a required check, and names what it left out', async () => {
+  const s = await setup(), {plan, id} = await inPlan(s);
+  await store.work.plans.update(plan.id, {checksNotRequired: ['docs']});
+  await turn(await claim(s.a.executionTarget), ready([check('CI / test', 'passing', 1), check('docs', 'passing', 1)]));
+  // Reporting only a check that is not required does not evaluate the required one.
+  await turn(await claim(s.b.executionTarget), approve([check('docs', 'passing', 2)]));
+  let view = await item(id);
   expect(view.state).toBe('ready_for_you');
   expect(view.blockingChecks).toEqual([]);
-  expect(view.pending?.detail).toMatch(/^The approval reported no external checks: the reviewer did not evaluate them\./);
+  expect(view.pending?.detail).toMatch(/^The approval did not report these required checks, so the reviewer did not evaluate them: CI \/ test\./);
+  // The same with no checks at all.
+  const other = await inPlan(s);
+  await turn(await claim(s.a.executionTarget), ready([check('CI / test', 'passing', 1)]));
+  await turn(await claim(s.b.executionTarget), approve());
+  view = await item(other.id);
+  expect(view.state).toBe('ready_for_you');
+  expect(view.pending?.detail).toMatch(/did not evaluate them: CI \/ test\./);
+});
+
+it('keeps a failure on the delivered commit when a reviewer reads a pass on another commit', async () => {
+  const s = await setup(), {id} = await inPlan(s);
+  const branch = {kind: 'branch', repository: 'example/fair', branch: 'next'};
+  // The maker delivers the branch at B, where CI fails.
+  await turn(await claim(s.a.executionTarget), {...ready([check('CI / test', 'failing', 1, {revision: B})]), outputs: [branch]});
+  const review = await claim(s.b.executionTarget);
+  expect(review.task?.work?.checks?.failing).toMatchObject([{name: 'CI / test', revision: B}]);
+  // A later pass on A is not a reading of B: the approval is refused.
+  await expect(submit(review, {...approve([check('CI / test', 'passing', 5, {revision: A})]), outputs: [branch]})).rejects.toMatchObject({code: 'work_checks_failing'});
+  await turn(review, {...changes([check('CI / test', 'passing', 5, {revision: A})]), outputs: [branch]});
+  let view = await item(id);
+  expect(view.blockingChecks.map(c => [c.name, c.status, c.revision])).toEqual([['CI / test', 'failing', B]]);
+  const other = view.externalChecks.find(c => c.revision === A)!;
+  expect(other).toMatchObject({current: false, blocking: false, staleReason: `It ran on ${A.slice(0, 12)}; the maker handed this output in at ${B.slice(0, 12)}.`});
+  // A pass read on B supersedes the failure; reports of A stay as history.
+  await turn(await claim(s.a.executionTarget), {...ready([check('CI / test', 'passing', 10, {revision: B})]), outputs: [branch]});
+  await turn(await claim(s.b.executionTarget), {...approve([check('CI / test', 'passing', 11, {revision: B})]), outputs: [branch]});
+  view = await item(id);
+  expect(view).toMatchObject({state: 'accepted', blockingChecks: []});
+  expect(view.externalChecks.find(c => c.revision === A)?.supersededBy).toMatchObject({status: 'passing', revision: B});
+});
+
+it('does not carry a waiver over to a later report of the same check', async () => {
+  const s = await setup(), {id} = await inPlan(s, {finishInstruction: 'Merge the pull request and report its checks.'});
+  await turn(await claim(s.a.executionTarget), ready([check('CI / test', 'pending', 1)]));
+  await turn(await claim(s.b.executionTarget), approve([check('CI / test', 'pending', 2)]));
+  await store.work.decide(id, 'accept', 'CI is slow today; accepting.', [{outputKey: KEY, name: 'CI / test'}]);
+  expect((await item(id)).externalChecks[0]?.waived).toMatchObject({status: 'pending', observedAt: at(2), revision: A});
+  // The finish reads CI failing on B: the waiver of the pending reading on A does not cover it.
+  const finish = await claim(s.a.executionTarget);
+  await turn(finish, {...ready([check('CI / test', 'failing', 5, {revision: B})]), summary: 'Merged.'});
+  const view = await item(id);
+  expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'checks_blocking'}});
+  expect(view.blockingChecks.map(c => [c.status, c.revision, c.waived])).toEqual([['failing', B, null]]);
+});
+
+it('lets a newer full-id report retire an older report on a shortened id, with provenance', async () => {
+  const s = await setup(), {id} = await inPlan(s);
+  await turn(await claim(s.a.executionTarget), ready([check('CI / test', 'failing', 1, {revision: 'aaaaaaa'})]));
+  expect((await item(id)).blockingChecks.map(c => [c.status, c.commitUnknown])).toEqual([['failing', true]]);
+  await turn(await claim(s.b.executionTarget), approve([check('CI / test', 'passing', 5)]));
+  const view = await item(id);
+  expect(view).toMatchObject({state: 'accepted', blockingChecks: []});
+  const pass = view.externalChecks.find(c => c.status === 'passing')!, old = view.externalChecks.find(c => c.commitUnknown)!;
+  expect(pass.supersedes).toMatchObject({status: 'failing', reportedBy: 'maker', revision: null});
+  expect(old).toMatchObject({blocking: false, supersededBy: {status: 'passing', reportedBy: 'reviewer', revision: A}});
+});
+
+it('does not let an older full-id pass retire a newer report on a shortened id', async () => {
+  const s = await setup(), {id} = await inPlan(s);
+  await turn(await claim(s.a.executionTarget), ready([check('CI / test', 'passing', 1)]));
+  // A later failure read on a shortened id: it cannot be matched to the commit, but an older pass does not hide it.
+  await turn(await claim(s.b.executionTarget), approve([check('CI / test', 'failing', 5, {revision: 'aaaaaaa'})]));
+  const view = await item(id);
+  expect(view.state).toBe('ready_for_you');
+  expect(view.blockingChecks.map(c => [c.status, c.commitUnknown])).toEqual([['failing', true]]);
+});
+
+it('accepts a waiver of every blocking check, however many there are', async () => {
+  const s = await setup();
+  const created = await store.work.create(s.room.id, s.spec());
+  const names = (prefix: string) => Array.from({length: 40}, (_, i) => check(`${prefix} ${i}`, 'pending', 1));
+  await turn(await claim(s.a.executionTarget), ready(names('maker')));
+  await turn(await claim(s.b.executionTarget), changes(names('reviewer')));
+  // The retry hands the output in again without the earlier checks: those 80 are stale, and 40 new ones are pending.
+  await turn(await claim(s.a.executionTarget), ready(names('retry')));
+  await turn(await claim(s.b.executionTarget), approve(names('retry')));
+  const view = await item(created.id);
+  expect(view.blockingChecks.length).toBe(120);
+  const body = WorkDecision.parse({decision: 'accept', note: 'Waive them all.', waiveChecks: view.blockingChecks.map(c => ({outputKey: c.outputKey, name: c.name}))});
+  await store.work.decide(created.id, body.decision, body.note, body.waiveChecks);
+  expect((await item(created.id)).state).toBe('accepted');
 });
 
 it('does not block on checks the owner marked as not required, on the plan or on the item', async () => {

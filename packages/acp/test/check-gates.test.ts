@@ -9,7 +9,7 @@ import { workTurnPrompt } from '../src/work-prompt.js';
 
 const PR = {kind: 'pull_request', url: 'https://example.com/fair/pull/7'};
 const FEATURES = ['dispatch', 'criteria-status', 'external-checks', 'check-gates'];
-const failing = [{outputKey: `url:${PR.url}`, name: 'CI / test', observedAt: '2026-12-19T10:00:00Z', reportedBy: 'maker' as const, round: 1}];
+const failing = [{outputKey: `url:${PR.url}`, name: 'CI / test', observedAt: '2026-12-19T10:00:00Z', reportedBy: 'maker' as const, round: 1, revision: null}];
 const context = (checks?: WorkTurnContextInput['checks']): WorkTurnContextInput => ({
   itemId: randomUUID(), turnId: randomUUID(), title: 'Publish the fair page', playbook: 'make_and_review', stage: 'review', role: 'reviewer', round: 1,
   allowedResults: ['verdict', 'blocked', 'question'], brief: 'A page for the fair.', acceptance: ['The page builds'], finishInstruction: null, notes: [], previous: [], carry: '',

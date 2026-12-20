@@ -12,7 +12,7 @@ import { DomainError } from './errors.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import { storedFailureReport } from './failure-reports.js';
-import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, type GateOptions } from './external-checks.js';
+import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions } from './external-checks.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { itemCard, itemDefault, withDefault } from './decision-card.js';
@@ -20,6 +20,8 @@ import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verd
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
+/** A verdict as the check gate reads it: its outputs and the checks it reported (Q2). */
+type Approval = {verdict?: string; outputs?: z.infer<typeof OutputReference>[] | undefined; externalChecks?: Parameters<typeof unevaluated>[1]['externalChecks']};
 type Stage = 'plan' | 'make' | 'review' | 'finish' | 'planning' | 'lead';
 type Role = 'maker' | 'reviewer' | 'planner' | 'lead';
 type Pending = z.infer<typeof WorkPending>;
@@ -159,7 +161,7 @@ export class WorkStore {
   /** The outputs' external checks (Q2): the latest report of each across the item's maker and reviewer results. */
   private async outputsAndChecks(c: PoolClient, row: Row) {
     const outputs = await this.outputs(c, row.id);
-    const {blocking, required: _required, ...rest} = await this.externalChecks(c, row, outputs); void _required;
+    const {blocking, required: _required, requiredChecks: _checks, ...rest} = await this.externalChecks(c, row, outputs); void _required; void _checks;
     return {outputs, ...rest, blockingChecks: blocking};
   }
   /**
@@ -181,12 +183,12 @@ export class WorkStore {
     const options: GateOptions = {notRequired: names.all, waivers: (item.check_waivers as GateOptions['waivers']) ?? []};
     const rows = (await c.query<Row>(`SELECT id,stage,participant_id,round,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
       AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at, id`, [id])).rows;
-    const {checks, hidden, hiddenCurrent, outputKeys, blocking, required} = externalCheckViews(rows.flatMap(r => {
+    const {checks, hidden, hiddenCurrent, outputKeys, blocking, required, requiredChecks} = externalCheckViews(rows.flatMap(r => {
       const result = TurnResult.safeParse(r.result);
       return result.success ? [{turnId: String(r.id), stage: String(r.stage), participantId: String(r.participant_id), round: Number(r.round), result: result.data}] : [];
     }), outputs, options);
     // The page groups checks under outputs by these keys, so it never guesses with less history than the server.
-    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys, blocking, required,
+    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys, blocking, required, requiredChecks,
       checksNotRequired: names.all, itemChecksNotRequired: names.own};
   }
 
@@ -697,7 +699,7 @@ export class WorkStore {
         }
       }
       const briefing = reviewers.length > 1 ? await this.reviewsBriefing(c, item, round) : await this.resultBriefing(c, item, turn, result, 'reviews_in');
-      await this.ready(c, item, await this.readyDetail(c, item, 'The reviews are in. Accept, send back for another round with a note, or stop.', verdicts.map(v => v.result as {verdict?: string; externalChecks?: unknown[]})), briefing);
+      await this.ready(c, item, await this.readyDetail(c, item, 'The reviews are in. Accept, send back for another round with a note, or stop.', verdicts.map(v => v.result as Approval)), briefing);
       return;
     }
     if (result.verdict === 'approve') {
@@ -794,7 +796,7 @@ export class WorkStore {
     const missing = blocking.filter(v => !waived(v));
     if (missing.length || !note) throw new DomainError('work_checks_blocking', 409, {checks: missing.map(v => ({outputKey: v.outputKey, name: v.name, reason: v.blockingReason ?? v.status}))});
     const at = new Date().toISOString();
-    const added = blocking.map(v => ({outputKey: v.outputKey, name: v.name, status: v.status, blockingReason: v.blockingReason ?? v.status, observedAt: v.observedAt, note: note.slice(0, 2000), at}));
+    const added = blocking.map(v => ({outputKey: v.outputKey, name: v.name, status: v.status, blockingReason: v.blockingReason ?? v.status, observedAt: v.observedAt, revision: v.revision, note: note.slice(0, 2000), at}));
     await c.query('UPDATE work_items SET check_waivers=check_waivers || $2::jsonb WHERE id=$1', [item.id, JSON.stringify(added)]);
     item.check_waivers = [...(item.check_waivers as object[] | undefined) ?? [], ...added];
     await this.event(c, item, 'checks_waived', {checks: added.map(({note: _note, ...w}) => w), note});
@@ -842,16 +844,18 @@ export class WorkStore {
    * Whether the checks let approved work complete without the owner (Q2): no required check blocks, and when
    * the item has required checks, every approval reported the checks it evaluated.
    */
-  private async checksClear(c: PoolClient, item: Row, approvals: {externalChecks?: unknown[] | undefined}[]) {
+  private async checksClear(c: PoolClient, item: Row, approvals: Approval[]) {
     const gate = await this.checkGate(c, item);
-    return !gate.blocking.length && (!gate.required || approvals.every(a => Boolean(a.externalChecks?.length)));
+    return !gate.blocking.length && approvals.every(a => !unevaluated(gate.requiredChecks, a).length);
   }
   /** What the owner reads when work is ready: blocking checks first, then what reviewers did not evaluate, then the choice (Q2). */
-  private async readyDetail(c: PoolClient, item: Row, choice: string, approvals: {verdict?: string; externalChecks?: unknown[] | undefined}[]) {
+  private async readyDetail(c: PoolClient, item: Row, choice: string, approvals: Approval[]) {
     const gate = await this.checkGate(c, item);
     const blocking = gate.blocking.length ? `Required checks block completion; accepting waives them:\n${blockingLines(gate.blocking)}\n` : '';
-    const unevaluated = gate.required && approvals.some(a => a.verdict === 'approve' && !a.externalChecks?.length) ? 'The approval reported no external checks: the reviewer did not evaluate them.\n' : '';
-    return `${blocking}${unevaluated}${choice}`.slice(0, 4000);
+    // Each approval must report every required check; name what it left out.
+    const missing = [...new Map(approvals.filter(a => a.verdict === 'approve').flatMap(a => unevaluated(gate.requiredChecks, a)).map(m => [`${m.outputKey}\u0000${m.name}`, m])).values()];
+    const omitted = missing.length ? `The approval did not report these required checks, so the reviewer did not evaluate them: ${missing.map(m => m.name).join(', ')}.\n` : '';
+    return `${blocking}${omitted}${choice}`.slice(0, 4000);
   }
   /** A step the plan took without the owner (P10): recorded, and said in the room. */
   private async auto(c: PoolClient, item: Row, type: string, text: string) {

@@ -78,12 +78,15 @@ it('records a maker\'s and a reviewer\'s checks per output, shows the latest of 
   // The maker hands in a new commit with only some checks: the others are stale.
   await turn(again, ready([check('test (linux)', 'passing', {revision: B, observedAt: recent(0)})]));
   view = await item(created.id);
-  expect(view.externalChecks.map(c => [c.name, c.status, c.current])).toEqual([['test (linux)', 'passing', true], ['test (macos)', 'passing', false], ['lint', 'passing', false]]);
-  expect(view.externalChecks[2]!.staleReason).toBe('It ran on aaaaaaaaaaaa; the newest check of this output ran on bbbbbbbbbbbb.');
+  // Reports of different commits are kept apart (check gates): the failure on A stays as history, replaced by the pass on B.
+  expect(view.externalChecks.map(c => [c.name, c.status, c.current])).toEqual([['test (linux)', 'passing', true], ['test (linux)', 'failing', false], ['test (macos)', 'passing', false], ['lint', 'passing', false]]);
+  expect(view.externalChecks[1]!.supersededBy).toMatchObject({status: 'passing', revision: B, reportedBy: 'maker', round: 2});
+  expect(view.externalChecks[0]!.supersedes).toMatchObject({status: 'failing', revision: A, reportedBy: 'reviewer'});
+  expect(view.externalChecks[3]!.staleReason).toBe('It ran on aaaaaaaaaaaa; the maker handed this output in at bbbbbbbbbbbb.');
   await turn(await claim(b.executionTarget), approve([check('lint', 'passing', {revision: B, observedAt: recent(0)}), check('test (macos)', 'passing', {revision: B, observedAt: recent(0)})]));
   view = await item(created.id);
-  expect(view.externalChecks.every(c => c.current && c.status === 'passing')).toBe(true);
-  expect(view).toMatchObject({state: 'ready_for_you', outputs: [PR]});
+  expect(view.externalChecks.filter(c => !c.supersededBy).every(c => c.current && c.status === 'passing')).toBe(true);
+  expect(view).toMatchObject({state: 'ready_for_you', outputs: [PR], blockingChecks: []});
 });
 
 it('works as before without external checks', async () => {
