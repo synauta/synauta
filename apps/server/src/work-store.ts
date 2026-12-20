@@ -5,7 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, FinishIntegration, FinishTarget, finishResultProblem, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, FinishIntegration, FinishTarget, finishResultProblem, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -137,9 +137,11 @@ export class WorkStore {
     const criteria = (row.criteria as unknown[] | undefined)?.length ? row.criteria : uncheckedCriteria(row.acceptance as string[]);
     const byDefault = await this.defaultOf(db as PoolClient, row);
     const checks = await this.outputsAndChecks(db as PoolClient, row);
-    const integration = await this.lastIntegration(db as PoolClient, row.id);
+    // Q2: an accepted item shows what its last finish integrated; an open one only an integration that still holds now.
+    const finish = row.finish_target ? await this.finishOutcome(db as PoolClient, row) : null;
+    const integration = finish ? (row.state === 'accepted' ? finish.recorded : finish.problem ? null : finish.integration) : null;
     const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
-      finishRequired: row.stage === 'finish' && Boolean(row.finish_target) && !integration, pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
+      finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
       unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
@@ -150,12 +152,23 @@ export class WorkStore {
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
 
-  /** What the latest finish integrated, as its agent reported it and Synauta validated it (Q2). */
-  private async lastIntegration(c: PoolClient, id: unknown) {
-    const row = (await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND type='integrated' ORDER BY created_at DESC LIMIT 1`, [id])).rows[0];
-    if (!row) return null;
-    const {turnId: _turn, ...integration} = row.detail as Record<string, unknown>; void _turn;
-    return FinishIntegration.safeParse(integration).data ?? null;
+  /**
+   * The outcome of an item's latest finish attempt (Q2). Completion is bound to that one attempt: it must have ended
+   * with a result Synauta validated as it ended, and that result must still meet the item's rules now, such as the
+   * checks the owner requires at this moment. An earlier attempt never stands in for a later one; it stays in history.
+   * `recorded`: the integration the attempt recorded, if any; `problem`: why it cannot complete the item now.
+   */
+  private async finishOutcome(c: PoolClient, item: Row): Promise<{integration: FinishIntegrationInput | null; recorded: FinishIntegrationInput | null; problem: string | null}> {
+    const latest = (await c.query<Row>(`SELECT id,state,result FROM work_turns WHERE work_item_id=$1 AND stage='finish' AND state<>'open' ORDER BY created_at DESC, id DESC LIMIT 1`, [item.id])).rows[0];
+    if (!latest) return {integration: null, recorded: null, problem: 'no finish has run yet'};
+    const event = (await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND type='integrated' AND detail->>'turnId'=$2 ORDER BY created_at DESC LIMIT 1`, [item.id, String(latest.id)])).rows[0];
+    const {turnId: _turn, ...detail} = (event?.detail as Record<string, unknown> | undefined) ?? {}; void _turn;
+    const recorded = event ? FinishIntegration.safeParse(detail).data ?? null : null;
+    const result = latest.state === 'done' ? TurnResult.safeParse(latest.result).data : undefined;
+    if (!result || result.type !== 'ready_for_review' || !result.integration) return {integration: null, recorded, problem: 'the latest finish did not report an integration'};
+    if (!recorded) return {integration: null, recorded, problem: 'the latest finish result was not accepted'};
+    const problem = finishResultProblem(await this.finishSpec(c, item), result);
+    return {integration: result.integration, recorded, problem};
   }
   /**
    * What the work produced (P2): the outputs of the latest finish, ready_for_review and verdict results,
@@ -909,7 +922,12 @@ export class WorkStore {
     }
     // Q2: an item with a target completes only by a finish that reported a valid integration. A finish that began and then
     // was blocked or failed is answered or sent back, which runs it again; accepting cannot complete it without one.
-    if (item.finish_target && item.stage === 'finish' && !(await this.lastIntegration(c, item.id))) throw new DomainError('work_finish_required', 409);
+    if (item.finish_target && item.stage === 'finish') {
+      // Checked as the owner accepts: the latest attempt, against the rules as they stand now. A waiver covers a reported
+      // check that blocks, never a required check that was not reported.
+      const {problem} = await this.finishOutcome(c, item);
+      if (problem) throw new DomainError('work_finish_required', 409, {problem});
+    }
     await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
   }
   /**

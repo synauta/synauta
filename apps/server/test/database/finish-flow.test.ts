@@ -379,3 +379,71 @@ it('refuses outputs with credentials in any result, and in the finish', async ()
   await turn(finish, merged());
   expect(JSON.stringify((await item(created.id)).outputs)).not.toContain('synthetic');
 });
+
+/** The owner's waiver of a blocking check as the item lists it. */
+const waiverOf = (v: {outputKey: string; name: string; status: 'pending' | 'passing' | 'failing' | 'cancelled' | 'unavailable'; observedAt: string; revision: string | null}) => ({outputKey: v.outputKey, name: v.name, status: v.status, observedAt: v.observedAt, revision: v.revision});
+/** Reviewed with CI / test and CI / lint passing on A, accepted, and lint exempted: a finish merges C with test failing. */
+async function failingOnC(s: Awaited<ReturnType<typeof setup>>) {
+  const created = await store.work.create(s.room.id, s.spec());
+  const both = (minute: number) => [check('CI / test', 'passing', minute), check('CI / lint', 'passing', minute)];
+  await turn(await claim(s.a.executionTarget), {...ready, externalChecks: both(1)});
+  await turn(await claim(s.b.executionTarget), {...approve, externalChecks: both(2)});
+  await store.work.setChecksNotRequired(created.id, ['CI / lint']);
+  await store.work.decide(created.id, 'accept', '');
+  await turn(await claim(s.a.executionTarget), merged({}, [check('CI / test', 'failing', 10, C)]));
+  const view = await item(created.id);
+  expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'checks_blocking'}, integration: {integratedRevision: C}});
+  return {id: created.id, view};
+}
+
+it('refuses acceptance when a check required again was not read on the integrated commit, even with the reported failure waived', async () => {
+  const s = await setup(), {id, view} = await failingOnC(s);
+  await store.work.setChecksNotRequired(id, []);
+  const now = await item(id);
+  expect(now.integration).toBeNull();
+  expect(now.decision?.options.map(o => o.action)).toEqual(['send_back', 'stop']);
+  await expect(store.work.decide(id, 'accept', 'Test is flaky.', view.blockingChecks.map(waiverOf))).rejects.toMatchObject({code: 'work_finish_required', details: {problem: expect.stringContaining('missing: "CI / lint"')}});
+  expect(await item(id)).toMatchObject({state: 'waiting_for_you', outcome: 'needs_you'});
+  // Sending it back runs the finish again; reading both checks on C completes it.
+  await store.work.decide(id, 'send_back', 'Read lint on next too.');
+  await turn(await claim(s.a.executionTarget), merged({}, [check('CI / test', 'passing', 20, C), check('CI / lint', 'passing', 20, C)]));
+  expect(await item(id)).toMatchObject({state: 'accepted', outcome: 'completed', integration: {integratedRevision: C}});
+});
+
+it('refuses acceptance when the owner swaps which check is exempted', async () => {
+  const s = await setup(), {id} = await failingOnC(s);
+  // Exempting test instead of lint unblocks the failure, but lint was never read on C.
+  await store.work.setChecksNotRequired(id, ['CI / test']);
+  expect((await item(id)).blockingChecks).toEqual([]);
+  await expect(store.work.decide(id, 'accept', '')).rejects.toMatchObject({code: 'work_finish_required', details: {problem: expect.stringContaining('missing: "CI / lint"')}});
+  expect((await item(id)).state).toBe('waiting_for_you');
+});
+
+it('binds completion to the latest finish attempt: a rejected retry cannot complete on an earlier integration', async () => {
+  const s = await setup(), {id} = await failingOnC(s);
+  await store.work.setChecksNotRequired(id, []);
+  await store.work.setChecksNotRequired(id, ['CI / lint']);
+  await store.work.decide(id, 'send_back', 'Fix the test.');
+  // The retry merges a different commit D with test passing; lint is required again before the turn ends.
+  const D = 'd'.repeat(40);
+  const retry = await claim(s.a.executionTarget);
+  await submit(retry, {...merged({integratedRevision: D}, [check('CI / test', 'passing', 30, D)]), outputs: [{kind: 'commit', repository: REPO, branch: 'next', commit: D}]});
+  await store.work.setChecksNotRequired(id, []);
+  await complete(retry);
+  let view = await item(id);
+  expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'blocked'}, integration: null});
+  expect(view.decision?.options.map(o => o.action)).not.toContain('accept');
+  // The earlier integration of C does not stand in for the rejected retry, with or without a note.
+  await expect(store.work.decide(id, 'accept', 'Ship it.')).rejects.toMatchObject({code: 'work_finish_required', details: {problem: 'the latest finish result was not accepted'}});
+  // A blocked retry after a valid integration does not complete it either.
+  await store.work.decide(id, 'answer', '');
+  await turn(await claim(s.a.executionTarget), {type: 'blocked', reason: 'next moved.', needed: 'A rebase decision.'});
+  await expect(store.work.decide(id, 'accept', '')).rejects.toMatchObject({code: 'work_finish_required', details: {problem: 'the latest finish did not report an integration'}});
+  // A corrected attempt completes, and the item shows that attempt's integration and outputs.
+  await store.work.decide(id, 'answer', 'Merge again.');
+  await turn(await claim(s.a.executionTarget), {...merged({integratedRevision: D}, [check('CI / test', 'passing', 40, D), check('CI / lint', 'passing', 40, D)]), outputs: [{kind: 'commit', repository: REPO, branch: 'next', commit: D}]});
+  view = await item(id);
+  expect(view).toMatchObject({state: 'accepted', outcome: 'completed', integration: {integratedRevision: D}});
+  expect(view.outputs).toContainEqual({kind: 'commit', repository: REPO, branch: 'next', commit: D});
+  expect(await finishTurns(id)).toEqual(['done', 'done', 'done', 'done']);
+});

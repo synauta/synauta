@@ -349,9 +349,16 @@ sends it back: that starts the finish again, for the same recorded work. Until
 a finish has reported a valid integration, accepting is not offered and is
 refused (`work_finish_required`). The integration is checked again as the
 finish turn ends, against the checks required then; one that no longer fits is
-not recorded and the finish runs again; once it has, blocking checks of the
-integrated commit can be waived as for any item. The
-room shows the integration on the item and in the finish's result, and the
+not recorded and the finish runs again.
+
+Completion is bound to the latest finish attempt. Accepting is refused unless
+that attempt ended with an integration Synauta validated, and that integration
+still meets the item's rules at the moment of acceptance, including the checks
+the owner requires then. An earlier integration never stands in for a later
+attempt that was blocked, failed or rejected; earlier attempts stay in the
+item's history. A waiver covers a reported check that blocks, never a required
+check that was not reported on the integrated commit. Otherwise blocking checks of
+the integrated commit can be waived as for any item. The room shows the integration on the item and in the finish's result, and the
 item's history records the pin (`finish_pinned`) and the integration
 (`integrated`).
 
