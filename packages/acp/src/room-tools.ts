@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutOutcomes, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutOutcomes, finishResultProblem, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
@@ -62,7 +62,13 @@ export class RoomTools {
           // Criteria and the newer output kinds reach only a server that negotiated them (P2); compatible outputs stay.
           const outcomes=active.work.features?.includes('criteria-status')?briefed:withoutOutcomes(briefed);
           // External checks reach only a server that negotiated them (Q2).
-          const result=active.work.features?.includes('external-checks')?outcomes:withoutExternalChecks(outcomes);
+          const checked=active.work.features?.includes('external-checks')?outcomes:withoutExternalChecks(outcomes);
+          // An integration reaches only a server that negotiated it (Q2).
+          const result=active.work.features?.includes('finish-integration')?checked:withoutIntegration(checked);
+          // A finish with a target reports what it integrated where; the server checks again (Q2).
+          const finish=result.type==='ready_for_review'&&turn.stage==='finish'&&turn.finish?finishResultProblem(turn.finish,result):null;
+          // Outputs carry no credentials (Q2); the server checks again.
+          const secret=(result.type==='ready_for_review'||result.type==='verdict'||result.type==='lead')?outputsCredentialProblem(result.outputs):null;
           // A planner's proposal or a maker's split is checked here too, so the agent learns what to correct (P1).
           const proposal=(result.type==='proposal'||result.type==='split'||result.type==='lead')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.map(i=>i.id),room:turn.planning.room}):null;
           // A verdict gives every acceptance criterion a status and reason (P2).
@@ -77,6 +83,8 @@ export class RoomTools {
             :criteria?`criteria_invalid: ${criteria}. Add "criteria" with, for each acceptance criterion by number, a status (met, not_met or not_checked) and a short reason, then submit again`
             :checks?`external_checks_invalid: ${checks}. Correct "externalChecks", then submit again`
             :gate?`work_checks_failing: ${gate}`
+            :secret?`outputs_invalid: ${secret}. Correct "outputs", then submit again`
+            :finish?`finish_result_invalid: ${finish}. Correct "integration" or "externalChecks", then submit again`
             // Guidance the agent has not seen yet comes first, with this response, so the result can take it into account.
             :active.guidance?.(false).length?'guidance_pending: the owner added guidance while you worked; it follows below. Take it into account, then submit the result again'
             :await active.submit(result);

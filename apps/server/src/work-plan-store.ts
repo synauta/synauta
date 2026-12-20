@@ -1018,7 +1018,7 @@ export class WorkPlanStore {
     for (const item of items) {
       const makerId = item.maker ? id(item.maker) : undefined, reviewerIds = item.reviewers.map(id);
       const spec = (!item.maker || makerId) && reviewerIds.every(Boolean) ? WorkItemCreate.safeParse({title: item.title, brief: item.brief, acceptance: item.acceptance,
-        playbook: item.maker ? 'make_and_review' : 'review', ...makerId ? {makerId} : {}, reviewerIds, planFirst: item.planFirst, finishInstruction: item.finishInstruction}) : null;
+        playbook: item.maker ? 'make_and_review' : 'review', ...makerId ? {makerId} : {}, reviewerIds, planFirst: item.planFirst, finishInstruction: item.finishInstruction, finishTarget: item.finishTarget}) : null;
       if (spec?.success) out.push({item, spec: spec.data}); else skipped.push(item.title);
     }
     // An item that depends on one left out is left out too: it must not run without its prerequisite.

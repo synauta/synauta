@@ -17,7 +17,8 @@ the templates include maker, reviewer and tester instructions.
 
 Optional: ask the maker for a plan first (**Approve plan**), and give a finish
 instruction such as "open a pull request" that the maker carries out after you
-accept.
+accept. A finish instruction can name a **finish target**, where the accepted
+result is integrated; see [Integrating accepted work](#integrating-accepted-work).
 
 ## Starting and steering
 
@@ -278,6 +279,91 @@ blocks. The gate needs a 0.4.2 server; connectors with the `check-gates`
 feature also tell reviewers within their turn. Older reviewers' approvals are
 still checked by the server.
 
+## Integrating accepted work
+
+An item, or a plan item, with a finish instruction can also carry a finish
+target: a repository and its integration branch. In 0.4.2 the only integration
+branch is `next`; `main` and `master` are refused, on the item and in any
+result. The target holds names only. Synauta never runs Git, never contacts the
+repository and never receives the agent's or the repository's credentials: the
+agent integrates with its own tools.
+
+**Accepting starts one finish.** Accepting an item with a target starts one
+finish turn for the maker. Accepting again, a replayed request, or two
+acceptances at the same time start no second turn: only one turn of an item is
+open at a time, and a finish an agent already began is not started again.
+
+**The reviewed work is pinned.** When the item is first accepted, Synauta
+records each branch of the target's repository (other than the target itself)
+that the maker's accepted hand-in listed as a commit output with a full commit
+id; a branch a reviewer lists adds nothing. A branch handed in at two commits is
+left out. For each branch it also records which checks had a current passing
+reading on that very commit. And it records every check name reported on the
+work, before any exemption, so that the owner's choice of required checks when
+the finish reports applies, in both directions. The finish integrates one of
+the recorded branches exactly at its commit; any other branch or commit is
+refused. When no branch is recorded, no finish starts: the item waits for the
+owner (**Nothing to integrate**), who sends it back for another round of making
+and review, after which the next acceptance records the branches again.
+
+**Who can finish.** The maker's agent carries out the finish when its connector
+negotiated `finish-integration`. If the maker left the room, is not a connected
+agent, or its connector is older, the item waits for the owner (**Finish needs
+an agent**) instead of completing: reconnect or update the agent, or reassign
+the maker, then start the finish.
+
+**What the finish reports.** The finish ends with `ready_for_review` and an
+`integration`: the target, the source branch and its full commit id, the full
+id of the commit on the target that holds the result, the method (merge,
+squash, rebase or fast-forward), whether that commit has the same tree as the
+source, and the merged pull request, if any. It lists the integrated commit in
+its outputs. The server refuses, and the connector tells the agent within its
+turn, a result that:
+
+- has no integration, or names another repository or branch;
+- integrates a branch or commit other than a recorded reviewed pair;
+- calls a merge a fast-forward while the integrated commit is not the source
+  commit;
+- does not list the integrated commit in its outputs as a commit on the
+  target branch of the target repository;
+- does not report, on that output, every required check that is not carried
+  over. Checks carry over only when the integrated commit is the source commit
+  or holds its tree, and only those that passed on that source commit. Checks
+  the owner marks as not required are left out.
+
+Repository names and pull request URLs carry no user, password, query or
+fragment credentials: such values are refused. So are outputs of any result
+whose URL or repository carries one; the room never links or shows a stored
+output URL with a credential.
+
+A push to an integration branch often runs no remote checks. When the
+integrated commit is the reviewed commit, or holds the same tree, the reviewed
+commit's checks still describe it. Otherwise the agent runs the required checks
+on the integrated commit and reports them, and the check gate decides as for
+any result.
+
+**Completion.** The item is completed only when the finish reports a valid
+integration and no required check blocks. A finish that asks a question, is
+blocked, fails or reports blocking checks waits for the owner, who answers or
+sends it back: that starts the finish again, for the same recorded work. Until
+a finish has reported a valid integration, accepting is not offered and is
+refused (`work_finish_required`). The integration is checked again as the
+finish turn ends, against the checks required then; one that no longer fits is
+not recorded and the finish runs again.
+
+Completion is bound to the latest finish attempt. Accepting is refused unless
+that attempt ended with an integration Synauta validated, and that integration
+still meets the item's rules at the moment of acceptance, including the checks
+the owner requires then. An earlier integration never stands in for a later
+attempt that was blocked, failed or rejected; earlier attempts stay in the
+item's history. A waiver covers a reported check that blocks, never a required
+check that was not reported on the integrated commit. Otherwise blocking checks of
+the integrated commit can be waived as for any item. The room shows the integration on the item and in the finish's result, and the
+item's history records the pin (`finish_pinned`) and the integration
+(`integrated`).
+
+Items without a target finish as before.
+
 ## From the command line
 
 ```bash
@@ -303,7 +389,7 @@ synauta work extend-turn --item ID --minutes 30
 synauta work guide --item ID --text "Use the March answers only."
 ```
 
-`work start` takes `--turn-hours` for the time per turn.
+`work start` takes `--turn-hours` for the time per turn, and `--finish-repository REPOSITORY` with `--finish TEXT` to integrate the accepted branch into `next` of that repository.
 
 `synauta logout` ends the sign-in; **Account → Access** lists every signed-in
 command line and can revoke it or issue a token for a script.

@@ -31,6 +31,20 @@ export function checkGatePrompt(work: WorkTurnContextInput): string {
   ].join(' ');
 }
 
+/** How a finish with a target integrates and reports (Q2). Synauta runs no Git and holds no credentials: the agent's own tools do the work. */
+export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>) {
+  const {target, sources, requiredChecks} = finish;
+  const what = sources.length === 1 ? `the accepted branch ${sources[0]!.branch} exactly at commit ${sources[0]!.revision}, the commit that was reviewed`
+    : sources.length ? `one of the reviewed branches, exactly at its reviewed commit: ${sources.map(x => `${x.branch} at ${x.revision}`).join('; ')}` : 'nothing: no reviewed branch and commit is known, so end with "blocked"';
+  return [
+    `Integrate the accepted work into ${target.repository}, branch ${target.branch}, with your own tools and credentials. Synauta does not run Git and never receives credentials: do not put any in the result, in URLs or elsewhere.`,
+    `Integrate ${what}. Never push to or merge into main or any branch other than ${target.branch}.`,
+    'If the integration cannot be done as reviewed (a conflict, the target moved in a way that needs new work, a protected branch refuses it), do not change the work: end with "blocked" and say what happened.',
+    `When it is done, end with "ready_for_review" and add "integration": {"target": ${JSON.stringify(target)}, "sourceBranch", "sourceRevision" (full id), "integratedRevision" (the full id of the commit on ${target.branch} that holds the result), "method" (merge, squash, rebase or fast_forward), "sameTreeAsSource" (true only when the integrated commit's tree is the source commit's tree), "pullRequest" (its URL, when one was merged)}.`,
+    `List the integrated commit in "outputs" as {"kind": "commit", "repository": "${target.repository}", "branch": "${target.branch}", "commit": its full id}. Unless it is the source commit or holds the same tree, run every required check on it and report each in "externalChecks" for that output${requiredChecks.length ? `: ${requiredChecks.join(', ')}` : ''}. The item completes only when the integration is reported and no required check blocks.`,
+  ].join(' ');
+}
+
 export function workTurnPrompt(work: WorkTurnContextInput, features: readonly string[] = []) {
   const outcomes = features.includes('criteria-status');
   const checks = outcomes && features.includes('external-checks') && work.allowedResults.some(t => t === 'ready_for_review' || t === 'verdict');
@@ -40,6 +54,7 @@ export function workTurnPrompt(work: WorkTurnContextInput, features: readonly st
     ...(outcomes && (work.stage === 'make' || work.stage === 'finish') ? [OUTCOME_OUTPUTS] : []),
     ...(checks ? [EXTERNAL_CHECKS] : []),
     ...(checks && features.includes('check-gates') && work.allowedResults.includes('verdict') ? [checkGatePrompt(work)] : []),
+    ...(work.finish && features.includes('finish-integration') ? [finishPrompt(work.finish)] : []),
     ...(work.planning ? [planningPrompt(work)] : []),
     ...(outcomes && work.stage === 'review' && work.allowedResults.includes('verdict') && work.acceptance.length ? [criteriaPrompt(work)] : []),
     ...(work.briefingLanguage ? [briefingPrompt(work)] : []),
@@ -107,7 +122,7 @@ export function planningPrompt(work: WorkTurnContextInput) {
   const plan = work.planning!;
   const people = plan.participants.filter(p => p.canWork).map(p => `@${p.handle} (${p.name})`).join(', ') || 'none';
   const items = plan.items.map(i => `- ${i.id}${i.key ? ` (key ${i.key})` : ''}: ${i.title} [${i.status}${i.kept ? ', kept' : ''}]${i.dependsOn.length ? ` depends on ${i.dependsOn.join(', ')}` : ''}`).join('\n');
-  const fields = 'Each item has: "key" (a short name, unique in the list), "title", "brief", "acceptance" (criteria), "maker" (a handle, or null for a review-only item) and "reviewers" (one handle with a maker, or one or two without), "planFirst" (true when the owner should approve a plan before the work), "finishInstruction" (or null), "dependsOn" (keys of other items, or ids of the plan\'s existing items, that must be accepted first) and "independent" (true when it need not wait for the item before it). The maker cannot also be a reviewer. The work need not be software; write briefs and criteria in terms of the goal.';
+  const fields = 'Each item has: "key" (a short name, unique in the list), "title", "brief", "acceptance" (criteria), "maker" (a handle, or null for a review-only item) and "reviewers" (one handle with a maker, or one or two without), "planFirst" (true when the owner should approve a plan before the work), "finishInstruction" (or null), "finishTarget" (or null: where the finish integrates the accepted result, {"kind": "repository", "repository": its name, "branch": "next"}; never main; only with a finish instruction), "dependsOn" (keys of other items, or ids of the plan\'s existing items, that must be accepted first) and "independent" (true when it need not wait for the item before it). The maker cannot also be a reviewer. The work need not be software; write briefs and criteria in terms of the goal.';
   if (work.stage === 'lead') return [
     ...(work.lead ? [`Why you are called: ${work.lead.reason === 'accepted' ? `accepted work to integrate (${work.lead.itemTitle})` : work.lead.reason === 'out_of_rounds' ? `"${work.lead.itemTitle}" ran out of review rounds` : 'the owner answered your question'}.`,
       `How the plan integrates accepted work: ${work.lead.integration || 'not set; check that the accepted work fits together'}.`] : []),
