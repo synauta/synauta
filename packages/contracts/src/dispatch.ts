@@ -588,7 +588,9 @@ export const WorkItemView = z.strictObject({
 export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});
 export const WorkDetail = z.strictObject({item: WorkItemView, turns: z.array(WorkTurnView), events: z.array(WorkEventView)});
 /** A blocking check the owner waives when accepting (Q2): the output by its key and the check by its name. */
-export const CheckWaiver = z.strictObject({outputKey: z.string().max(2400), name: z.string().trim().min(1).max(200)});
+export const CheckWaiver = z.strictObject({outputKey: z.string().max(2400), name: z.string().trim().min(1).max(200),
+  /** The reading the owner saw, as the item listed it: a decision made on an older list is refused, not applied to newer readings. */
+  status: ExternalCheckStatus, observedAt: z.iso.datetime({offset: true}), revision: z.string().max(64).nullable()});
 export const WorkDecision = z.strictObject({
   decision: z.enum(['accept', 'send_back', 'answer', 'stop']),
   note: z.string().trim().max(6000).default(''),

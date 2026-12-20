@@ -201,36 +201,63 @@ block:
 
 Checks of outputs the latest results no longer list do not block.
 
-**Delivered commit.** For a pull request, link or branch, the commit the maker
-delivered is the one the newest check of the maker's latest hand-in of the
-output ran on. A check read on another commit, for example a reviewer's pass on
-an older commit, does not count for the delivered one: it is shown as stale,
-and the delivered commit's own report decides.
+**Delivered commit.** Each output is delivered at one commit, and only readings
+of that commit decide its checks:
 
-**Reruns.** For an output, a check and a commit, the latest observation is the
-result. A passing rerun read after a failure replaces it; the item shows which
+- a commit output: its own full id;
+- a branch the maker's latest hand-in lists together with a commit on that
+  branch: that commit, even when no check names it;
+- a branch on which a later result handed in a commit, without listing the
+  branch: that commit;
+- otherwise a pull request, link or branch: the newest commit the checks of the
+  maker's latest hand-in of it name; when they name none, the newest commit any
+  check of it names.
+
+A delivered commit named by a shortened id cannot be matched, so all of its
+checks block until the output is handed in with the full id. A reviewer's
+reading never moves a commit the maker delivered. A reading that does not say
+its commit counts only when no commit is known, or when it was reported in the
+result that delivered the commit.
+
+**Which reading decides.** For each output and check, the newest reading of the
+delivered commit decides: it blocks unless it passes. A newer reading of the
+same check on the same commit replaces an older one, and the item shows which
 report it replaced (its status, commit, when it was read, by whom, in which
-round). Once a check has a current report, its reports on other commits are
-history: they are shown as replaced by the current one and do not block. A
-report never replaces one that was read later. A report whose commit is unknown
-never replaces one with a full id; it is retired only by a current report with
-a full id read after it, which then names it as the report it replaced.
+round). Other readings of the check:
+
+- an older reading the deciding one outdates is history, shown as replaced by
+  it: for example a failure that did not say its commit, after a provider
+  recovered and the check was read on the delivered commit. A reading on a
+  shortened id is replaced only by a deciding reading with a full id;
+- a reading on a shortened id that is not replaced blocks, and so does a newer
+  reading that does not say its commit, unless it passes: either may be about
+  the delivered commit;
+- a reading of another commit is shown as stale and neither blocks nor counts,
+  and it is never shown as replaced by an older reading;
+- when no reading of the delivered commit counts, the newest reading blocks as
+  stale.
 
 **Reviewers.** A reviewer reports the checks it evaluated in its verdict's
 `externalChecks`; the reviewer's instructions list the required checks that
 block at that moment. An approval is refused, within the reviewer's turn, while
-a required check is known to fail: failing in the verdict, or reported failing
-before and not read again by the reviewer, on the same commit, with an
-observation at least as recent. A required check that is pending, cancelled, unavailable or stale does
+a required check is known to fail: failing in the verdict, or a blocking
+failure, on the delivered commit or not saying its commit, that the reviewer did
+not read again (on the same commit, when it names one) with an observation at
+least as recent. A required check that is pending, cancelled, unavailable or stale does
 not stop an approval, but the item then goes to the owner instead of being
-accepted on the review. So does an approval that leaves out any required check of
-the item's outputs: the owner is told which checks the reviewer did not
-evaluate. Reporting only checks that are not required does not count.
+accepted on the review. So does an approval that does not report every required check
+of the item's outputs read on its delivered commit: the owner is told which
+checks the reviewer did not evaluate. Reporting only checks that are not
+required, or reading another commit, does not count.
 
 **Owner acceptance.** When the owner decides, the blocking checks are listed
 first, before acceptance criteria not met. Accepting while checks block waives
-each of them by the owner's judgement and needs a note; the server refuses an
-acceptance that does not name every blocking check (`work_checks_blocking`).
+each of them by the owner's judgement and needs a note. The decision names each
+reading it waives as the item listed it (output, check, status, commit and
+reading time). The server refuses an acceptance that leaves out a blocking check
+(`work_checks_blocking`), and one that names a reading the item no longer lists
+as blocking, such as a stale page or a replayed request after new readings
+arrived (`work_checks_changed`); then nothing is waived.
 Each waiver is kept on the item with the check's status, commit and reading
 time and the note, and shown with the check. A waiver covers only the report
 the owner saw: a later report of the same check, for example a failure after

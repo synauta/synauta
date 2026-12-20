@@ -44,30 +44,43 @@ const newer = (a: Report, b: Report) => a.observed !== b.observed ? a.observed >
 const commitOf = checkCommit;
 
 /**
- * The latest report of each check for each output across an item's results: the latest observation, whichever
- * result reported it. Commits match by full id only. A report is not current when:
- * - its commit is known only by a shortened id (shown as unknown);
- * - the maker handed in the output again after it without reporting the check;
- * - for a pull request, link or branch, it ran on another commit than the newest observed check of that output;
- * - a result handed in another commit on its branch: for a commit, a later result; for a branch, a result at or
- *   after the report, when the check ran on another commit or does not say which. A commit handed in by a
- *   shortened id there counts as another commit.
+ * The commit an output was delivered at (Q2), which decides which readings of its checks count:
+ * - a commit: its own full id; a shortened id leaves it unknown;
+ * - a branch the maker's latest hand-in lists with a commit on that branch: that commit (unknown if shortened);
+ * - a branch on which a later result handed in a commit: that commit (unknown if shortened or several);
+ * - otherwise a pull request, link or branch: the newest commit the checks of the maker's latest hand-in of it
+ *   name; when they name none, the newest commit any check of it names; when none does, no commit.
+ * A reviewer's reading never moves a commit the maker delivered.
+ */
+type Delivered = {commit: string | null; unknown: boolean; byMaker: boolean;
+  /** The result that delivered it, when one did: readings in that result that do not say their commit are about it. */
+  at: number | null;
+  /** Delivered by a later result that handed in a commit on the branch without listing the branch. */
+  bySlot: boolean};
+/**
+ * Every report of each check for each output across an item's results, and which of them decides (Q2).
+ * Readings of the same check on the same commit replace each other by observation time, keeping the one they
+ * replaced as provenance. A report counts (is current) when it ran on the delivered commit, it is not on a
+ * commit known only by a shortened id, a later result did not hand in another commit on its branch, and the
+ * maker did not hand the output in again after it without reporting the check. For each output and check:
+ * - the newest current report decides: it blocks unless it passes;
+ * - an older report it outdates is history, replaced by it; a report on a shortened id only by a decider with a
+ *   full id;
+ * - a report on a shortened id that is not replaced blocks, and so does a newer reading that does not say its
+ *   commit, unless it passes: either may be about the delivered commit;
+ * - with no current report, the newest report blocks as stale; reports on other commits are history.
  * Current reports come first, failing and pending before passing, the newest observation first; beyond the
  * limit, the rest are counted.
  */
-export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], options: GateOptions = {}): {checks: CheckView[]; hidden: number; hiddenCurrent: number; outputKeys: string[]; blocking: CheckView[]; required: number; requiredChecks: {outputKey: string; name: string}[]} {
+export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], options: GateOptions = {}): {checks: CheckView[]; hidden: number; hiddenCurrent: number; outputKeys: string[]; blocking: CheckView[]; required: number; requiredChecks: RequiredCheck[]} {
   const latest = new Map<string, Report>();
-  /** The maker's latest hand-in of each output, with the checks it reported for it. */
-  const handedIn = new Map<string, {at: number; round: number; names: Set<string>}>();
+  /** The maker's latest hand-in of each output: the checks it reported, a commit it listed on the same branch, and its newest named commit. */
+  const handedIn = new Map<string, {at: number; round: number; names: Set<string>; commit: string | null; revision: Report | null}>();
   /** The full commits (or UNKNOWN) of the latest result that handed in commits on each branch. */
   const slots = new Map<string, {at: number; commits: string[]}>();
   /** For outputs without a commit of their own: the newest check that names the full commit it ran on. */
   const heads = new Map<string, Report>();
-  /**
-   * For outputs without a commit of their own: the commit the maker delivered, as the newest check of the
-   * maker's latest hand-in of the output names it. A reviewer's reading of another commit does not move it.
-   */
-  const delivered = new Map<string, {at: number; report: Report | null}>();
+  const outputs = new Map<string, Output>();
   const order = new Map<string, number>();
   turns.forEach((turn, at) => {
     const r = turn.result;
@@ -76,9 +89,14 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
     r.outputs.forEach((o, i) => {
       const identity = outputIdentity(o);
       if (!order.has(identity)) order.set(identity, order.size);
-      // A re-report whose commit is unknown does not keep a known report current.
-      if (turn.stage !== 'review') handedIn.set(identity, {at, round: turn.round, names: new Set(checks.filter(c => c.output === i + 1 && !commitOf(o, c).unknown).map(c => checkNameKey(c.name)))});
-      if (turn.stage !== 'review' && o.kind !== 'commit') delivered.set(identity, {at, report: null});
+      outputs.set(identity, o);
+      if (turn.stage !== 'review') {
+        // A branch handed in with a commit on it is delivered at that commit, whether or not checks name it.
+        const onBranch = o.kind === 'branch' ? r.outputs.find(x => x.kind === 'commit' && x.branch === o.branch && x.repository.toLowerCase() === o.repository.toLowerCase()) : undefined;
+        // A re-report whose commit is unknown does not keep a known report current.
+        handedIn.set(identity, {at, round: turn.round, names: new Set(checks.filter(c => c.output === i + 1 && !commitOf(o, c).unknown).map(c => checkNameKey(c.name))),
+          commit: onBranch?.kind === 'commit' ? fullCommitId(onBranch.commit) ?? UNKNOWN : null, revision: null});
+      }
       if (o.kind === 'commit') {
         const slot = outputSlot(o), known = slots.get(slot), commit = fullCommitId(o.commit) ?? UNKNOWN;
         if (known?.at === at) known.commits.push(commit); else slots.set(slot, {at, commits: [commit]});
@@ -87,42 +105,56 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
     for (const check of checks) {
       const output = r.outputs[check.output - 1];
       if (!output) continue;
-      // A report whose commit is unknown is kept apart from those with a full id, so it never replaces one. Reports
-      // of different commits are kept apart too: a reading of another commit never replaces the delivered one's.
+      // Readings of one check on one commit replace each other; a commit known only by a shortened id stands apart.
       const {ran, unknown} = commitOf(output, check);
       const identity = outputIdentity(output), key = `${identity}\u0000${checkNameKey(check.name)}\u0000${unknown ? 'unknown' : ran ?? ''}`;
       const report: Report = {check, output, identity, key, turn, at, observed: Date.parse(check.observedAt)};
       const known = latest.get(key);
-      // A newer report replaces the known one and keeps it as provenance: a passing rerun says which failure it replaced.
+      // A newer reading replaces the known one and keeps it as provenance: a passing rerun says which failure it replaced.
       if (!known) latest.set(key, report);
       else if (newer(report, known)) latest.set(key, {...report, replaced: known});
       const head = heads.get(identity);
       if (output.kind !== 'commit' && ran && (!head || newer(report, head))) heads.set(identity, report);
-      const handed = delivered.get(identity);
-      if (handed?.at === at && ran && (!handed.report || newer(report, handed.report))) handed.report = report;
+      const handed = handedIn.get(identity);
+      if (turn.stage !== 'review' && handed?.at === at && ran && (!handed.revision || newer(report, handed.revision))) handed.revision = report;
     }
   });
-  const views = [...latest.values()].map(report => {
+  const deliveredOf = (identity: string): Delivered => {
+    const output = outputs.get(identity)!;
+    if (output.kind === 'commit') { const own = fullCommitId(output.commit); return {commit: own, unknown: !own, byMaker: true, at: null, bySlot: false}; }
+    const handed = handedIn.get(identity);
+    // A later result that handed in commits on the branch moves it, even when it did not list the branch.
+    const slot = output.kind === 'branch' ? slots.get(outputSlot(output)) : undefined;
+    const one = slot && slot.commits.length === 1 && slot.commits[0] !== UNKNOWN ? slot.commits[0]! : null;
+    // A result that lists the commit the branch was already delivered at, such as a verdict repeating the outputs, does not move it.
+    if (slot && slot.at > (handed?.at ?? -1) && !(one && handed?.commit === one)) return {commit: one, unknown: !one, byMaker: true, at: slot.at, bySlot: true};
+    if (handed?.commit === UNKNOWN) return {commit: null, unknown: true, byMaker: true, at: handed.at, bySlot: false};
+    if (handed?.commit) return {commit: handed.commit, unknown: false, byMaker: true, at: handed.at, bySlot: false};
+    if (handed?.revision) return {commit: fullCommitId(handed.revision.check.revision), unknown: false, byMaker: true, at: handed.at, bySlot: false};
+    const head = heads.get(identity);
+    return {commit: fullCommitId(head?.check.revision), unknown: false, byMaker: false, at: head?.at ?? null, bySlot: false};
+  };
+  const delivered = new Map([...outputs.keys()].map(k => [k, deliveredOf(k)]));
+  type Entry = {view: CheckView; identity: string; observed: number; at: number; report: Report; ran: string | null; unknown: boolean};
+  const views: Entry[] = [...latest.values()].map(report => {
     const {check, output, identity, turn, at, observed, replaced} = report;
     const {ran, unknown} = commitOf(output, check);
-    const again = handedIn.get(identity), slot = output.kind === 'commit' || output.kind === 'branch' ? slots.get(outputSlot(output)) : undefined;
-    // The delivered commit when the maker named one; otherwise the newest commit any check of the output ran on.
-    const handed = output.kind === 'commit' ? null : delivered.get(identity)?.report ?? null;
-    const head = output.kind === 'commit' ? null : fullCommitId((handed ?? heads.get(identity))?.check.revision);
-    const moved = !slot || unknown ? null
-      : output.kind === 'commit' ? (slot.commits.includes(ran!) ? null : slot.commits.find(c => c !== ran) ?? UNKNOWN)
-      // A branch check: the branch moved when a result at or after it handed in commits there that the check did not run on.
-      : (ran ? slot.at >= at && !slot.commits.includes(ran) : slot.at > at) ? slot.commits.find(c => c !== ran) ?? UNKNOWN : null;
+    const target = delivered.get(identity)!;
+    const again = handedIn.get(identity), slot = output.kind === 'commit' ? slots.get(outputSlot(output)) : undefined;
+    const moved = !slot || unknown ? null : slot.commits.includes(ran!) ? null : slot.commits.find(c => c !== ran) ?? UNKNOWN;
     const staleReason = unknown ? `The commit is named by a shortened id, so this check cannot be matched to a commit. Report the full commit id.`
-      : moved !== null ? `A later result handed in ${moved ? short(moved) : 'a commit named by a shortened id'} on this branch${ran && output.kind === 'branch' ? `; the check ran on ${short(ran)}` : ''}.`
-      : ran && head && ran !== head ? (handed ? `It ran on ${short(ran)}; the maker handed this output in at ${short(head)}.` : `It ran on ${short(ran)}; the newest check of this output ran on ${short(head)}.`)
+      : moved !== null ? `A later result handed in ${moved ? short(moved) : 'a commit named by a shortened id'} on this branch.`
+      : target.bySlot && (target.unknown || ran !== target.commit) && !(ran === null && target.at === at) ? `A later result handed in ${target.commit ? short(target.commit) : 'a commit named by a shortened id'} on this branch${ran ? `; the check ran on ${short(ran)}` : ''}.`
+      : target.unknown ? 'The output was handed in at a commit named by a shortened id, so no check can be matched to it. Hand it in with the full commit id.'
+      // A reading that does not say its commit counts only in the result that delivered the commit.
+      : target.commit && ran !== target.commit && !(ran === null && target.at === at) ? `${ran ? `It ran on ${short(ran)}` : 'It does not say which commit it ran on'}; ${target.byMaker ? 'the maker handed this output in at' : 'the newest check of this output ran on'} ${short(target.commit)}.`
       : again && again.at > at && !again.names.has(checkNameKey(check.name)) ? `The maker handed in this output again in round ${again.round}; nobody has reported this check since.` : null;
     return {view: {output, name: check.name, system: check.system ?? null, status: check.status, url: check.url ?? null, revision: ran,
       observedAt: check.observedAt, summary: check.summary ?? null, reportedBy: turn.stage === 'review' ? 'reviewer' as const : 'maker' as const,
       participantId: turn.participantId, round: turn.round, turnId: turn.turnId, current: !staleReason, staleReason, commitUnknown: unknown, outputKey: identity,
-      required: true, blocking: false, blockingReason: null, supersedes: replaced ? refOf(replaced) : null, supersededBy: null, waived: null} as CheckView, identity, observed, at, report};
+      required: true, blocking: false, blockingReason: null, supersedes: replaced ? refOf(replaced) : null, supersededBy: null, waived: null} as CheckView, identity, observed, at, report, ran, unknown};
   });
-  retire(views);
+  decide(views, delivered);
   views.sort((a, b) => Number(b.view.current) - Number(a.view.current) || ORDER.indexOf(a.view.status) - ORDER.indexOf(b.view.status)
     || b.observed - a.observed || b.at - a.at || (order.get(a.identity)! - order.get(b.identity)!) || a.view.name.localeCompare(b.view.name));
   const outputKeys = shown.map(outputIdentity);
@@ -130,28 +162,42 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
   gate(views.map(v => v.view), outputKeys, options);
   const left = views.slice(EXTERNAL_CHECK_VIEW_LIMIT);
   const blocking = views.map(v => v.view).filter(v => v.blocking).sort((a, b) => BLOCKING_ORDER.indexOf(blockingKind(a)) - BLOCKING_ORDER.indexOf(blockingKind(b)));
-  // The required checks a reviewer must evaluate: each check of a listed output, once.
+  // The required checks a reviewer must evaluate on the delivered commit: each check of a listed output, once.
   const requiredChecks = [...new Map(views.filter(v => v.view.required && outputKeys.includes(v.view.outputKey))
-    .map(v => [`${v.view.outputKey}\u0000${checkNameKey(v.view.name)}`, {outputKey: v.view.outputKey, name: v.view.name}])).values()];
+    .map(v => { const d = delivered.get(v.identity)!; return [`${v.view.outputKey}\u0000${checkNameKey(v.view.name)}`, {outputKey: v.view.outputKey, name: v.view.name, revision: d.commit, revisionUnknown: d.unknown}] as const; })).values()];
   return {checks: views.slice(0, EXTERNAL_CHECK_VIEW_LIMIT).map(v => v.view), hidden: left.length, hiddenCurrent: left.filter(v => v.view.current).length, outputKeys, blocking, required: requiredChecks.length, requiredChecks};
 }
+/** A required check of a listed output and the commit a reviewer must read it on (Q2). */
+export type RequiredCheck = {outputKey: string; name: string; revision: string | null; revisionUnknown: boolean};
 
-/**
- * Reports that a current report of the same check and output replaces (Q2). While a check has a current report,
- * its reports of other commits are history: they neither block nor count, and name the report that replaced them,
- * which names them in turn when it has no other provenance. A report whose commit is unknown is replaced only by
- * a current report read after it, so a newer reading on a shortened id is never hidden by an older one.
- */
-function retire(views: {view: CheckView; observed: number; at: number; report: Report}[]) {
+/** Why each report would block before the owner's settings apply (Q2); `gate` applies required names and waivers. */
+const wouldBlock = new WeakMap<CheckView, string | null>();
+const statusReason = (v: CheckView) => v.status === 'passing' ? null
+  : v.status === 'failing' ? `Failing${v.summary ? `: ${v.summary}` : '.'}`
+  : v.status === 'unavailable' ? `Could not be read${v.summary ? `: ${v.summary}` : '.'}`
+  : v.status === 'cancelled' ? 'Cancelled before it finished.' : 'Not finished yet.';
+const staleBlock = (v: CheckView) => `${v.status === 'passing' ? 'Passed, but the result is stale' : `${capital(v.status)} and stale`}: ${v.staleReason ?? 'it no longer applies to the output.'}`;
+/** Which report decides each check of each output, which are history, and which block (see `externalCheckViews`). */
+function decide(views: {view: CheckView; observed: number; at: number; report: Report; ran: string | null; unknown: boolean; identity: string}[], delivered: Map<string, Delivered>) {
   const groups = new Map<string, typeof views>();
   for (const v of views) { const k = `${v.view.outputKey}\u0000${checkNameKey(v.view.name)}`; groups.set(k, [...groups.get(k) ?? [], v]); }
+  const later = (a: {observed: number; at: number}, b: {observed: number; at: number}) => a.observed !== b.observed ? a.observed > b.observed : a.at > b.at;
   for (const group of groups.values()) {
-    const current = group.filter(v => v.view.current).sort((a, b) => b.observed - a.observed || b.at - a.at)[0];
-    if (!current) continue;
+    group.sort((a, b) => b.observed - a.observed || b.at - a.at);
+    const decider = group.find(v => v.view.current), newest = group[0]!, target = delivered.get(newest.identity)!;
     for (const v of group) {
-      if (v === current || v.view.current || (v.view.commitUnknown && !(current.observed > v.observed))) continue;
-      v.view.supersededBy = refOf(current.report);
-      if (!current.view.supersedes && v.observed < current.observed) current.view.supersedes = refOf(v.report);
+      if (v === decider) { wouldBlock.set(v.view, statusReason(v.view)); continue; }
+      // Outdated by a newer current reading: history, replaced by it. A shortened id needs a decider with a full id.
+      if (decider && later(decider, v) && (!v.unknown || decider.ran !== null)) {
+        v.view.supersededBy = refOf(decider.report);
+        if (!decider.view.supersedes) decider.view.supersedes = refOf(v.report);
+        wouldBlock.set(v.view, null);
+        continue;
+      }
+      // A reading that may be about the delivered commit, newer than the decider or with none: it blocks unless it passes.
+      const ambiguous = v.unknown || (v.ran === null && target.commit !== null);
+      const blocks = v.unknown ? true : ambiguous && decider ? v.view.status !== 'passing' : !decider && v === newest;
+      wouldBlock.set(v.view, blocks ? staleBlock(v.view) : null);
     }
   }
 }
@@ -174,12 +220,8 @@ export function gate(views: CheckView[], outputKeys: readonly string[], options:
   const shown = new Set(outputKeys), notRequired = options.notRequired ?? [];
   for (const v of views) {
     v.required = checkRequired(v.name, notRequired);
-    const reason = !v.required || !shown.has(v.outputKey) || v.supersededBy ? null
-      : !v.current ? `${v.status === 'passing' ? 'Passed, but the result is stale' : `${capital(v.status)} and stale`}: ${v.staleReason ?? 'it no longer applies to the output.'}`
-      : v.status === 'passing' ? null
-      : v.status === 'failing' ? `Failing${v.summary ? `: ${v.summary}` : '.'}`
-      : v.status === 'unavailable' ? `Could not be read${v.summary ? `: ${v.summary}` : '.'}`
-      : v.status === 'cancelled' ? 'Cancelled before it finished.' : 'Not finished yet.';
+    const candidate = wouldBlock.has(v) ? wouldBlock.get(v)! : v.supersededBy ? null : v.current ? statusReason(v) : staleBlock(v);
+    const reason = !v.required || !shown.has(v.outputKey) ? null : candidate;
     // A waiver covers the report the owner saw: the same check read at the same time on the same commit. A later report needs a new decision.
     const waiver = reason ? options.waivers?.find(w => w.outputKey === v.outputKey && checkNameKey(w.name) === checkNameKey(v.name)
       && w.status === v.status && w.observedAt === v.observedAt && (w.revision ?? null) === v.revision) : undefined;
@@ -193,14 +235,24 @@ const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** The required checks known to fail: the current failing reports that block, for a reviewer's approval to report again. */
 export function knownFailing(blocking: CheckView[]): z.infer<typeof KnownFailingCheck>[] {
-  return blocking.filter(v => v.current && v.status === 'failing' && !v.commitUnknown)
+  // The decider, or a newer reading that does not say its commit: either may be about the delivered commit.
+  return blocking.filter(v => v.status === 'failing' && !v.commitUnknown && (v.current || v.revision === null))
     .map(v => ({outputKey: v.outputKey, name: v.name, observedAt: v.observedAt, reportedBy: v.reportedBy, round: v.round, revision: v.revision}));
 }
 
-/** The required checks an approval did not report (Q2): each check of a listed output must be in its `externalChecks`. */
-export function unevaluated(required: {outputKey: string; name: string}[], approval: {outputs?: Output[] | undefined; externalChecks?: Check[] | undefined}): {outputKey: string; name: string}[] {
-  const reported = new Set((approval.externalChecks ?? []).flatMap(c => { const o = approval.outputs?.[c.output - 1]; return o ? [`${outputIdentity(o)}\u0000${checkNameKey(c.name)}`] : []; }));
-  return required.filter(r => !reported.has(`${r.outputKey}\u0000${checkNameKey(r.name)}`));
+/**
+ * The required checks an approval did not evaluate (Q2): each check of a listed output must be in its
+ * `externalChecks`, read on the commit the output was delivered at. A reading of another commit, one on a
+ * shortened id, or one that does not say its commit when the delivered commit is known does not evaluate it.
+ */
+export function unevaluated(required: RequiredCheck[], approval: {outputs?: Output[] | undefined; externalChecks?: Check[] | undefined}): RequiredCheck[] {
+  const reported = new Set((approval.externalChecks ?? []).flatMap(c => {
+    const o = approval.outputs?.[c.output - 1];
+    if (!o) return [];
+    const {ran, unknown} = commitOf(o, c);
+    return unknown ? [] : [`${outputIdentity(o)}\u0000${checkNameKey(c.name)}\u0000${ran ?? ''}`];
+  }));
+  return required.filter(r => !r.revisionUnknown && reported.has(`${r.outputKey}\u0000${checkNameKey(r.name)}\u0000${r.revision ?? ''}`) ? false : true);
 }
 
 /** Blocking checks as plain lines, first in what the owner and the next agent read (Q2). */

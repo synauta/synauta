@@ -5,7 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -20,6 +20,8 @@ import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verd
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
+/** A blocking check the owner waives, as the item listed it (Q2). */
+type Waiver = z.infer<typeof CheckWaiver>;
 /** A verdict as the check gate reads it: its outputs and the checks it reported (Q2). */
 type Approval = {verdict?: string; outputs?: z.infer<typeof OutputReference>[] | undefined; externalChecks?: Parameters<typeof unevaluated>[1]['externalChecks']};
 type Stage = 'plan' | 'make' | 'review' | 'finish' | 'planning' | 'lead';
@@ -742,11 +744,11 @@ export class WorkStore {
   }
 
   /** Owner decisions at a gate or while the item waits for them. */
-  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: {outputKey: string; name: string}[] = []) {
+  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = []) {
     return this.locked(id, (c, room, item) => this.decideIn(c, room, item, decision, note, waivers));
   }
   /** An owner decision. Caller holds the room lock and the item row. */
-  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: {outputKey: string; name: string}[] = []) {
+  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = []) {
     {
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
       const pending = item.pending as Pending | null;
@@ -789,12 +791,18 @@ export class WorkStore {
    * waiver is kept on the item with the check's status then and shown with the check; nothing completes silently.
    * Waivers of checks that no longer block are ignored.
    */
-  private async waive(c: PoolClient, item: Row, waivers: {outputKey: string; name: string}[], note: string) {
+  private async waive(c: PoolClient, item: Row, waivers: Waiver[], note: string) {
     const {blocking} = await this.checkGate(c, item);
+    // Each waiver names the reading the owner saw. A decision made on another list, such as a stale page or a
+    // replayed request after new readings arrived, is refused whole: nothing is waived and the owner decides again.
+    const same = (w: Waiver, v: (typeof blocking)[number]) => w.outputKey === v.outputKey && checkNameKey(w.name) === checkNameKey(v.name)
+      && w.status === v.status && Date.parse(w.observedAt) === Date.parse(v.observedAt) && (w.revision ?? null) === v.revision;
+    const missing = blocking.filter(v => !waivers.some(w => same(w, v)));
+    const changed = waivers.filter(w => !blocking.some(v => same(w, v)));
+    const list = (vs: typeof blocking) => vs.map(v => ({outputKey: v.outputKey, name: v.name, reason: v.blockingReason ?? v.status}));
+    if (changed.length) throw new DomainError('work_checks_changed', 409, {checks: list(blocking)});
     if (!blocking.length) return;
-    const waived = (v: {outputKey: string; name: string}) => waivers.some(w => w.outputKey === v.outputKey && checkNameKey(w.name) === checkNameKey(v.name));
-    const missing = blocking.filter(v => !waived(v));
-    if (missing.length || !note) throw new DomainError('work_checks_blocking', 409, {checks: missing.map(v => ({outputKey: v.outputKey, name: v.name, reason: v.blockingReason ?? v.status}))});
+    if (missing.length || !note) throw new DomainError('work_checks_blocking', 409, {checks: list(missing)});
     const at = new Date().toISOString();
     const added = blocking.map(v => ({outputKey: v.outputKey, name: v.name, status: v.status, blockingReason: v.blockingReason ?? v.status, observedAt: v.observedAt, revision: v.revision, note: note.slice(0, 2000), at}));
     await c.query('UPDATE work_items SET check_waivers=check_waivers || $2::jsonb WHERE id=$1', [item.id, JSON.stringify(added)]);
