@@ -5,13 +5,14 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, type OutputReference, criteriaProblem, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, type OutputReference, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import { storedFailureReport } from './failure-reports.js';
+import { checkLines, externalCheckViews, publicChecks } from './external-checks.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { itemCard, itemDefault, withDefault } from './decision-card.js';
@@ -126,7 +127,7 @@ export class WorkStore {
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, outputs: await this.outputs(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...await this.outputsAndChecks(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)),
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
@@ -152,6 +153,22 @@ export class WorkStore {
       for (const o of result.data.outputs) { const key = JSON.stringify(o); if (!seen.has(key)) { seen.add(key); list.push(o); } }
     }
     return list.slice(0, 24);
+  }
+
+  /** The outputs' external checks (Q2): the latest report of each across the item's maker and reviewer results. */
+  private async outputsAndChecks(c: PoolClient, id: unknown) {
+    const outputs = await this.outputs(c, id);
+    return {outputs, ...await this.externalChecks(c, id, outputs)};
+  }
+  private async externalChecks(c: PoolClient, id: unknown, outputs: z.infer<typeof OutputReference>[]) {
+    const rows = (await c.query<Row>(`SELECT id,stage,participant_id,round,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
+      AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at, id`, [id])).rows;
+    const {checks, hidden, hiddenCurrent, outputKeys} = externalCheckViews(rows.flatMap(r => {
+      const result = TurnResult.safeParse(r.result);
+      return result.success ? [{turnId: String(r.id), stage: String(r.stage), participantId: String(r.participant_id), round: Number(r.round), result: result.data}] : [];
+    }), outputs);
+    // The page groups checks under outputs by these keys, so it never guesses with less history than the server.
+    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys};
   }
 
   /** Validates a role holder: an enabled agent participant of this room. */
@@ -445,7 +462,8 @@ export class WorkStore {
       // Briefings are for the owner, in the owner's language; agents receive results without them.
       // This also keeps the context valid for older connectors, whose result schema has no briefing.
       // An older connector knows neither criteria nor the newer output kinds (P2).
-      .map(r => ({stage: r.stage, role: r.role, round: r.round, result: withoutBriefing(features.includes('criteria-status') ? r.result as TurnResultInput : withoutOutcomes(TurnResult.parse(r.result)))}));
+      // External checks reach only connectors that know them (Q2).
+      .map(r => ({stage: r.stage, role: r.role, round: r.round, result: withoutBriefing(features.includes('criteria-status') ? features.includes('external-checks') ? r.result as TurnResultInput : withoutExternalChecks(TurnResult.parse(r.result)) : withoutOutcomes(TurnResult.parse(r.result)))}));
     const language = String(turn.briefing_language ?? turn.room_briefing_language ?? 'en');
     // What only the owner may decide stays with the owner in a plan that runs at milestones, on every try of a turn (P10).
     const guard = ['make', 'finish'].includes(String(turn.stage)) && await this.plans.autonomyOf(db as unknown as PoolClient, turn.work_item_id) === 'milestones' ? OWNER_ONLY : '';
@@ -484,6 +502,15 @@ export class WorkStore {
       else {
         const problem = criteriaProblem(parsed.criteria ?? [], (turn.acceptance as string[]).length, parsed.verdict);
         if (problem) throw new DomainError('criteria_invalid', 409);
+      }
+    }
+    // External checks come from connectors that negotiated them, each about one of the result's outputs (Q2).
+    if ((parsed.type === 'ready_for_review' || parsed.type === 'verdict') && parsed.externalChecks) {
+      if (!features.includes('external-checks')) delete parsed.externalChecks;
+      else {
+        // Checked as stored: names that clean up to the same text are one check listed twice.
+        parsed.externalChecks = publicChecks(parsed.externalChecks);
+        if (externalChecksProblem(parsed.outputs, parsed.externalChecks)) throw new DomainError('external_checks_invalid', 409);
       }
     }
     // A connector that can send briefings must send one with every result that can stop for the owner (P6).
@@ -614,7 +641,7 @@ export class WorkStore {
       const reviewer = (item.reviewer_ids as string[])[0]!;
       // Changed work: the last verdict's statuses no longer hold until a reviewer checks it again (P2).
       if ((item.criteria as unknown[] | undefined)?.length) await this.set(c, item, {criteria: recheckCriteria(item.criteria as ReturnType<typeof uncheckedCriteria>)});
-      await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: reviewer, round, carry: `The maker reports:\n${result.summary}${result.checks ? `\n\nChecks: ${result.checks}` : ''}${result.outputs.length ? `\n\nOutputs:\n${outputs(result.outputs)}` : ''}`.slice(0, 3000)});
+      await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: reviewer, round, carry: withExternalChecks(`The maker reports:\n${result.summary}${result.checks ? `\n\nChecks: ${result.checks}` : ''}${result.outputs.length ? `\n\nOutputs:\n${outputs(result.outputs)}` : ''}`, result)});
       return;
     }
     if (result.type !== 'verdict') return;
@@ -643,7 +670,7 @@ export class WorkStore {
     }
     const findings = result.findings.map((f, i) => `${i + 1}. [${f.severity}]${f.location ? ` ${f.location}:` : ''} ${f.description}${f.repeated ? ' (repeated)' : ''}`).join('\n');
     const unmet = (result.criteria ?? []).filter(k => k.status !== 'met').map(k => `${k.criterion}. ${k.status === 'not_met' ? 'Not met' : 'Not checked'}: ${k.reason}`).join('\n');
-    const next: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: round + 1, carry: `The reviewer requested changes:\n${result.summary}\n\nFindings:\n${findings}${unmet ? `\n\nCriteria not met yet:\n${unmet}` : ''}`.slice(0, 3000)};
+    const next: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: round + 1, carry: withExternalChecks(`The reviewer requested changes:\n${result.summary}\n\nFindings:\n${findings}${unmet ? `\n\nCriteria not met yet:\n${unmet}` : ''}`, result)};
     // The same finding in two consecutive rounds goes to the owner.
     // In a plan that asks at milestones the maker goes on; the owner is asked when the rounds run out (P10).
     if (result.findings.some(f => f.repeated) && round > 1 && await this.plans.autonomyOf(c, item.id) === 'milestones') await this.auto(c, item, 'finding_repeated', 'the reviewer repeated a finding; it goes back to the maker, as the plan asks at milestones');
@@ -958,6 +985,15 @@ export class WorkStore {
   }
 }
 
+/**
+ * The next agent's instructions from a result (at most 3000 characters), with the result's external checks (Q2)
+ * at the end: a long report is shortened so that they still fit.
+ */
+function withExternalChecks(text: string, result: Extract<TurnResultInput, {type: 'ready_for_review' | 'verdict'}>) {
+  const lines = checkLines(result.outputs, result.externalChecks);
+  const tail = lines ? `\n\nExternal checks:\n${lines}`.slice(0, 1200) : '';
+  return text.slice(0, 3000 - tail.length) + tail;
+}
 function outputs(list: Extract<TurnResultInput, {type: 'ready_for_review'}>['outputs']) {
   return list.map(o => o.kind === 'commit' ? `- ${o.repository}${o.branch ? ` ${o.branch}` : ''} @ ${o.commit}` : o.kind === 'attachment' ? `- attachment ${o.attachmentId}`
     : o.kind === 'file' ? `- file ${o.label ? `${o.label}: ` : ''}${o.path}` : o.kind === 'branch' ? `- ${o.repository} branch ${o.branch}` : `- ${o.label ? o.label + ': ' : ''}${o.url}`).join('\n');

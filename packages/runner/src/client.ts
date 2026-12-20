@@ -256,6 +256,8 @@ export class RunnerClient {
     .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='browser-tools')}]:[variant])
     // Newest feature (0.4.2): failure reports, dropped first against an older server.
     .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('failure-reports')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='failure-reports')}]:[variant])
+    // Q2: external checks in results, dropped first against a server that does not know them.
+    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('external-checks')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='external-checks')}]:[variant])
     .map(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?variant:{...variant,instances:variant.instances.map(instance=>{const {browser:_browser,...capabilities}=instance.capabilities;void _browser;return {...instance,capabilities};})});
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}

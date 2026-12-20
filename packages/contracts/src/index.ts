@@ -8,6 +8,7 @@ export * from './pairing.js';
 export * from './tasks.js';
 
 export * from './work.js';
+export * from './public-text.js';
 export * from './turns.js';
 export * from './dispatch.js';
 export * from './work-plans.js';

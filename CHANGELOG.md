@@ -21,6 +21,12 @@
   now holds only tasks you asked for: the turns of work items, and what they
   hand off, are shown with their work item. Task links in the conversation still
   open each turn's task details.
+- Results can carry the status of their outputs' **external checks**, such as a
+  pull request's remote CI: pending, passing, failing, cancelled or
+  unavailable, with the check's link, commit, when it was read and a short
+  failure summary. The item shows the latest report of each check under its
+  output and marks stale reports. Needs 0.4.2 connectors (`external-checks`);
+  see [external checks](docs/work-items.md#external-checks).
 
 ## 0.4.1 — 2026-12-19
 

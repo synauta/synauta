@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, briefingRequired, criteriaProblem, proposalProblem, withoutBriefing, withoutOutcomes, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutOutcomes, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
@@ -60,15 +60,20 @@ export class RoomTools {
           // A result that can stop for the owner needs a briefing (P6). Without the feature the server cannot take one.
           const briefed=briefings?value.result:withoutBriefing(value.result) as typeof value.result;
           // Criteria and the newer output kinds reach only a server that negotiated them (P2); compatible outputs stay.
-          const result=active.work.features?.includes('criteria-status')?briefed:withoutOutcomes(briefed);
+          const outcomes=active.work.features?.includes('criteria-status')?briefed:withoutOutcomes(briefed);
+          // External checks reach only a server that negotiated them (Q2).
+          const result=active.work.features?.includes('external-checks')?outcomes:withoutExternalChecks(outcomes);
           // A planner's proposal or a maker's split is checked here too, so the agent learns what to correct (P1).
           const proposal=(result.type==='proposal'||result.type==='split'||result.type==='lead')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.map(i=>i.id),room:turn.planning.room}):null;
           // A verdict gives every acceptance criterion a status and reason (P2).
           const criteria=result.type==='verdict'&&active.work.features?.includes('criteria-status')?criteriaProblem(result.criteria??[],turn.acceptance.length,result.verdict):null;
+          // Each external check is about one of the result's outputs, with a summary when it fails (Q2).
+          const checks=(result.type==='ready_for_review'||result.type==='verdict')&&result.externalChecks?externalChecksProblem(result.outputs,result.externalChecks):null;
           const error=!turn.allowedResults.includes(result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`
             :briefings&&!result.briefing&&briefingRequired(turn.stage,result.type)?`briefing_required: add "briefing" with done, problems, decision and next, written for the owner in ${turn.briefingLanguage!.name}, then submit again`
             :proposal?`proposal_invalid: ${proposal}. Correct the items and submit again`
             :criteria?`criteria_invalid: ${criteria}. Add "criteria" with, for each acceptance criterion by number, a status (met, not_met or not_checked) and a short reason, then submit again`
+            :checks?`external_checks_invalid: ${checks}. Correct "externalChecks", then submit again`
             // Guidance the agent has not seen yet comes first, with this response, so the result can take it into account.
             :active.guidance?.(false).length?'guidance_pending: the owner added guidance while you worked; it follows below. Take it into account, then submit the result again'
             :await active.submit(result);

@@ -114,6 +114,65 @@ can be. An item that ended without any shows "No output
 linked". Files and branches as outputs need 0.4.1 connectors; older connectors
 can report links, commits, pull requests and attached files.
 
+## External checks
+
+A result can also say how its outputs' external checks stand, for example the
+remote CI jobs of a pull request. Makers report them when they hand in work
+and in the finish; reviewers report them in their verdict. Each check names:
+
+- the output it is about, by its number in the result's outputs;
+- its name, and optionally the system that ran it;
+- its status, as that system reports it: **pending**, **passing**,
+  **failing**, **cancelled**, or **unavailable** when the agent could not read
+  it;
+- where it can be seen (a web link) and the commit it ran on, when there are
+  any;
+- when the agent read it;
+- for a failing or unavailable check, a short summary of what failed or why it
+  could not be read.
+
+Only the status field says how a check stands; a result's prose is never read as
+a status. The connector refuses checks about an output the result does not
+list, a failure without a summary, a time in the future, a link that carries
+credentials (a user name, password, or a token, key or signature parameter),
+and two checks of one output whose names are the same once cleaned, and tells
+the agent within its turn. Credentials and local paths are removed from what
+agents wrote before it is stored.
+
+The item's page shows, under each output, the latest report of each of its
+checks, by when it was read: failing and pending first, with its link, commit,
+when it was read and by whom. Each commit is its own output, so two commits
+never share a check.
+
+Commits match by full id only (40 or 64 hexadecimal characters). A commit
+named by a shortened id never matches a check: such a check, and a check whose
+`revision` is a shortened id (even on an output named by its full id), is shown
+with its commit as **unknown** and does not count as current. It is kept apart
+from readings with a full id, so it never replaces one. Agents are asked to give full commit ids. The page groups
+checks under outputs by the keys the server sends with them.
+
+A report is marked **stale** when:
+
+- the maker handed in the output again and did not report the check;
+- a later result handed in another commit on the same branch (for a check of a
+  branch: a commit the check did not run on). A commit handed in there by a
+  shortened id counts as another commit;
+- for a pull request, link or branch, it ran on another commit than the
+  output's newest observed check.
+
+Checks of outputs the latest results no longer list are shown after them. The
+item shows at most 80 reports: current ones first, failing and pending before
+passing, the most recently read first. The page says how many it leaves out and
+how many of those are current.
+
+Everything shown is what agents reported: Synauta does not contact
+the checks' systems. The reviewer receives the maker's checks with the work,
+and the maker the reviewer's with the findings.
+
+External checks need 0.4.2 connectors and server (`external-checks` feature).
+Older connectors neither send nor receive them, and results without checks
+work as before. Checks do not change an item's outcome or acceptance yet.
+
 ## From the command line
 
 ```bash
