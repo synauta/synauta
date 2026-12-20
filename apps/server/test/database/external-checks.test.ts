@@ -142,7 +142,9 @@ it('keeps a full-id failure when a later reading on the same output gives a shor
   const out = [{kind: 'commit', repository: 'example/fair', commit: A}];
   await turn(await claim(a.executionTarget), ready([check('build', 'failing', {summary: 'Broken.', observedAt: recent(10)})], out));
   const review = await claim(b.executionTarget);
-  await turn(review, {...approve([check('build', 'passing', {revision: 'aaaaaaa', observedAt: recent(1)})]), outputs: out});
+  // A pass on a shortened id does not supersede the failure, so an approval is refused (check gates); request changes instead.
+  await expect(submit(review, {...approve([check('build', 'passing', {revision: 'aaaaaaa', observedAt: recent(1)})]), outputs: out})).rejects.toMatchObject({code: 'work_checks_failing'});
+  await turn(review, {...changes([check('build', 'passing', {revision: 'aaaaaaa', observedAt: recent(1)})]), outputs: out});
   const view = await item(created.id);
   expect(view.externalChecks.map(c => [c.status, c.current, c.commitUnknown, c.revision])).toEqual([['failing', true, false, A], ['passing', false, true, null]]);
   const stored = await pool.query<{result: {externalChecks: {revision: string}[]}}>("SELECT result FROM work_turns WHERE work_item_id=$1 AND stage='review'", [created.id]);

@@ -20,6 +20,17 @@ const OUTCOME_OUTPUTS = 'Outputs can also be a document or file by its path ("fi
  */
 export const EXTERNAL_CHECKS = 'When an output has external checks, such as a pull request\'s remote CI jobs, report each in "externalChecks": "output" (the output\'s number in "outputs", from 1), "name" (as the check\'s system shows it), optional "system", "status" as that system reports it ("pending", "passing", "failing", "cancelled", or "unavailable" when you cannot read it), "url" of the check run when there is one, "revision" (the full commit id it ran on; a shortened id cannot be matched, so name commits in "outputs" by their full id too), "observedAt" (when you read it, ISO 8601) and, for failing or unavailable checks, a short "summary" of what failed or why it could not be read, with no logs or secrets. Read the statuses just before you submit, and never guess one.';
 
+/** How required checks decide completion (Q2), for reviewers through connectors with `check-gates`. */
+export function checkGatePrompt(work: WorkTurnContextInput): string {
+  const failing = work.checks?.failing ?? [], notRequired = work.checks?.notRequired ?? [];
+  return [
+    'Report in "externalChecks" every external check of the outputs you evaluated, read just before you submit: the room uses them to decide whether the item completes.',
+    'Every check is required unless the owner marked it as not required. You cannot approve while a required check is failing, in your verdict or as reported before and not read again by you. A required check that is pending, cancelled, unavailable or stale does not stop an approval, but the item then goes to the owner instead of completing.',
+    ...notRequired.length ? [`Not required here: ${notRequired.join(', ')}.`] : [],
+    ...failing.length ? [`Reported failing so far: ${failing.map(f => `"${f.name}" (by the ${f.reportedBy} in round ${f.round}, read ${f.observedAt})`).join('; ')}. Read each again and report its current status.`] : [],
+  ].join(' ');
+}
+
 export function workTurnPrompt(work: WorkTurnContextInput, features: readonly string[] = []) {
   const outcomes = features.includes('criteria-status');
   const checks = outcomes && features.includes('external-checks') && work.allowedResults.some(t => t === 'ready_for_review' || t === 'verdict');
@@ -28,6 +39,7 @@ export function workTurnPrompt(work: WorkTurnContextInput, features: readonly st
     GUIDE[work.stage],
     ...(outcomes && (work.stage === 'make' || work.stage === 'finish') ? [OUTCOME_OUTPUTS] : []),
     ...(checks ? [EXTERNAL_CHECKS] : []),
+    ...(checks && features.includes('check-gates') && work.allowedResults.includes('verdict') ? [checkGatePrompt(work)] : []),
     ...(work.planning ? [planningPrompt(work)] : []),
     ...(outcomes && work.stage === 'review' && work.allowedResults.includes('verdict') && work.acceptance.length ? [criteriaPrompt(work)] : []),
     ...(work.briefingLanguage ? [briefingPrompt(work)] : []),

@@ -19,7 +19,7 @@ const STATE: Record<WorkItem['state'], string> = {
 const PENDING: Record<string, string> = {
   approve_plan: 'Approve plan', ready: 'Ready for you', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
-  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead',
+  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion',
 };
 const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review', plan: 'Planning', lead: 'Lead'} as const;
 type Outcome = NonNullable<WorkItem['outcome']>;
@@ -293,6 +293,20 @@ function LeadField({plan, participants, busy, save}: {plan: WorkPlan; participan
     {lead && <label>How the lead integrates accepted work<textarea rows={2} maxLength={4000} value={integration} onChange={e => setIntegration(e.target.value)} placeholder="For example: merge each accepted branch into release/next and run the tests"/></label>}
     <button disabled={busy || !changed}>Save lead</button></form>;
 }
+/** Check names, one per line or separated by commas, as the owner types them (Q2). */
+export function checkNames(text: string): string[] {
+  const seen = new Set<string>(), names: string[] = [];
+  for (const n of text.split(/[\n,]/).map(s => s.trim()).filter(Boolean)) { const key = n.replace(/\s+/g, ' ').toLowerCase(); if (!seen.has(key)) { seen.add(key); names.push(n.slice(0, 200)); } }
+  return names.slice(0, 40);
+}
+/** External checks the owner does not require, for a plan's items or one item (Q2): every other reported check is required. */
+function NotRequiredField({names, busy, save, scope}: {names: string[]; busy: boolean; save: (names: string[]) => Promise<void>; scope: string}) {
+  const [value, setValue] = useState(names.join('\n'));
+  const changed = checkNames(value).join('\n') !== names.join('\n');
+  return <form className="plan-milestone" onSubmit={e => { e.preventDefault(); void save(checkNames(value)); }}>
+    <label>External checks not required for {scope} <small>(one name per line; every other reported check must pass before the work completes)</small><textarea rows={2} maxLength={9000} value={value} onChange={e => setValue(e.target.value)} placeholder="For example: license/cla"/></label>
+    <button disabled={busy || !changed}>Save checks</button></form>;
+}
 function MilestoneField({item, busy, save}: {item: WorkPlan['items'][number]; busy: boolean; save: (milestone: string | null) => Promise<void>}) {
   const [value, setValue] = useState(item.milestone ?? '');
   return <form className="plan-milestone" onSubmit={e => { e.preventDefault(); void save(value.trim() || null); }}>
@@ -345,6 +359,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
     <p className="muted"><OutcomeBadge outcome={plan.outcome}/> {PLAN_STATE[plan.state]} · {plan.items.filter(i => i.outcome === 'completed' && !i.replacedBy.length).length} of {plan.items.filter(i => i.selected && !i.replacedBy.length).length} selected items completed · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
     <p className="muted plan-measures">{planMeasures(plan)}</p>
     {editable && <AutonomyField value={plan.autonomy} disabled={busy} change={autonomy => void act(() => api(`/v1/plans/${id}`, 'PATCH', {autonomy}))}/>}
+    {editable && <NotRequiredField key={plan.checksNotRequired.join('\n')} names={plan.checksNotRequired} busy={busy} scope="this plan's items" save={checksNotRequired => act(() => api(`/v1/plans/${id}`, 'PATCH', {checksNotRequired}))}/>}
     {editable && <details className="work-brief" open={Boolean(plan.leadId)}><summary>Experimental: a lead for this plan</summary>
       <p className="muted">Off unless you choose one. Without a lead, rules and reviews decide what they can and you decide the rest. A lead takes over part of your judgment and holds the plan while it works.</p>
       <LeadField key={`${plan.leadId}:${plan.integration}`} plan={plan} participants={participants} busy={busy} save={lead => act(() => api(`/v1/plans/${id}`, 'PATCH', {lead}))}/></details>}
@@ -511,7 +526,11 @@ function OutputLink({output: o}: {output: Output}) {
 export type CheckRow = {name: string; system?: string | null | undefined; status: WorkItem['externalChecks'][number]['status']; url?: string | null | undefined; revision?: string | null | undefined;
   observedAt: string; summary?: string | null | undefined; reportedBy?: 'maker' | 'reviewer'; current?: boolean; staleReason?: string | null;
   /** The commit is named only by a shortened id: the check cannot be matched to a commit. */
-  commitUnknown?: boolean};
+  commitUnknown?: boolean;
+  /** Q2: whether the owner requires it, whether it blocks completion and why, the report it replaced, and the owner's waiver. */
+  required?: boolean; blocking?: boolean; blockingReason?: string | null;
+  supersedes?: {status: CheckRow['status']; observedAt: string; reportedBy: 'maker' | 'reviewer'; round: number} | null;
+  waived?: {note: string; at: string; status: CheckRow['status']} | null};
 export const CHECK_STATUS: Record<CheckRow['status'], string> = {failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', passing: 'Passing'};
 const CHECK_ORDER = Object.keys(CHECK_STATUS) as CheckRow['status'][];
 /** A result's external checks, by output. */
@@ -550,6 +569,16 @@ export function checksRollup(checks: CheckRow[]): string {
   const unknown = checks.filter(c => c.commitUnknown).length, stale = checks.filter(c => c.current === false && !c.commitUnknown).length;
   return `${counts}${stale ? ` · ${stale} stale` : ''}${unknown ? ` · ${unknown} with unknown commit` : ''}`;
 }
+/** Where a report came from when it replaced an earlier one, for example a passing rerun after a failure (Q2). */
+export function supersedesText(s: NonNullable<CheckRow['supersedes']>): string {
+  return `Replaces the ${CHECK_STATUS[s.status].toLowerCase()} report read ${new Date(s.observedAt).toLocaleString()} by the ${s.reportedBy} in round ${s.round}.`;
+}
+/** The owner's acceptance gate lists blocking checks first, before criteria not met (Q2). */
+export function BlockingChecks({checks}: {checks: WorkItem['blockingChecks']}) {
+  if (!checks?.length) return null;
+  return <div className="work-unmet work-blocking"><strong>{checks.length === 1 ? 'A required check blocks completion' : `${checks.length} required checks block completion`}. If you accept now, you waive {checks.length === 1 ? 'it' : 'them'} with your note:</strong>
+    <ul>{checks.map((c, i) => { const url = safeCheckUrl(c.url); return <li key={i}><span className={`check-status ${c.status}`}>{c.current ? CHECK_STATUS[c.status] : 'Stale'}</span> {url ? <a href={url} target="_blank" rel="noopener noreferrer">{c.name}</a> : c.name} <small className="muted">on {outputText(c.output)}: {c.blockingReason}</small></li>; })}</ul></div>;
+}
 /** External checks of one output: status, name, link, commit, when it was read, and what failed (Q2). */
 export function ExternalChecks({checks}: {checks: CheckRow[]}) {
   return <div className="external-checks"><small className="muted">Checks: {checksRollup(checks)}</small><ul>
@@ -558,7 +587,11 @@ export function ExternalChecks({checks}: {checks: CheckRow[]}) {
       {c.system && <small className="muted"> · {c.system}</small>}{c.revision ? <> <code>{c.revision.slice(0, 12)}</code></> : c.commitUnknown ? <small className="muted"> · commit unknown</small> : null}
       <small className="muted"> · read {new Date(c.observedAt).toLocaleString()}{c.reportedBy ? ` by the ${c.reportedBy}` : ''}</small>
       {c.commitUnknown ? <> <span className="check-stale">Commit unknown</span></> : c.current === false && <> <span className="check-stale">Stale</span></>}
+      {c.required === false && <> <span className="check-stale">Not required</span></>}
+      {c.blocking && <> <span className="check-blocking">Blocks completion</span></>}
       {c.summary && <div className="muted pre">{c.summary}</div>}
+      {c.waived && <div className="muted">Waived by you {new Date(c.waived.at).toLocaleString()} while {c.waived.status}: {c.waived.note}</div>}
+      {c.supersedes && <div className="muted">{supersedesText(c.supersedes)}</div>}
       {c.commitUnknown && !c.staleReason ? <div className="muted">The commit is named by a shortened id, so this check cannot be matched to a commit.</div>
         : c.current === false && c.staleReason && <div className="muted">{c.staleReason}</div>}
     </li>; })}
@@ -579,7 +612,12 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const checks = itemChecks(item);
   const name = (pid: string | null) => pid ? participants.find(p => p.id === pid)?.displayName ?? 'Agent' : '';
   const open = !['accepted', 'stopped', 'failed'].includes(item.state);
-  const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop') => act(() => api(`/v1/work/${id}/decision`, 'POST', {decision, note}));
+  // Accepting while required checks block waives each of them, with the owner's note (Q2).
+  const blocking = item.blockingChecks ?? [];
+  const waives = (decision: string) => decision === 'accept' && blocking.length > 0 && !['approve_plan', 'approve_split', 'review_proposal'].includes(String(item.pending?.kind));
+  const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop') => waives(decision) && !note.trim()
+    ? setError('Add a note saying why you accept with the blocking checks: it is recorded with each waiver.')
+    : act(() => api(`/v1/work/${id}/decision`, 'POST', {decision, note, ...waives(decision) ? {waiveChecks: blocking.map(c => ({outputKey: c.outputKey, name: c.name}))} : {}}));
   // The owner's decision gate: a question, a limit, a review to accept. Extend opens in it, with the gate's note.
   const gate = item.pending != null || item.state === 'ready_for_you';
   const extendForm = extend && <form className={gate ? 'work-extend' : 'work-gate'} onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600), turnSeconds: Math.round((extend.turnHours ?? item.limits.turnSeconds / 3600) * 3600), ...note.trim() ? {note: note.trim()} : {}})).then(() => setExtend(null)); }}>
@@ -606,6 +644,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
       {pending && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
       {(pending?.kind === 'approve_split' || pending?.kind === 'review_proposal') && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
+      {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && <BlockingChecks checks={blocking}/>}
       {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && unmetCriteria(item).length > 0 && <div className="work-unmet">
         <strong>If you accept now, you mark these criteria as met yourself:</strong>
         <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
@@ -618,7 +657,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
           {pending?.kind === 'approve_plan' ? <><button className="primary" disabled={busy} onClick={() => void decide('accept')}>Approve plan</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>
             : pending?.kind === 'approve_split' ? <><button className="primary" disabled={busy} onClick={() => void decide('accept')}>Approve split</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>
             : pending?.kind === 'review_proposal' ? <><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Ask for a revision</button><button className="primary" disabled={busy} onClick={() => void decide('accept')}>End planning</button></>
-            : item.state === 'ready_for_you' ? <><button className="primary" disabled={busy} onClick={() => void decide('accept')}>Accept{item.finishInstruction ? ' and finish' : ''}</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>
+            : item.state === 'ready_for_you' ? <><button className="primary" disabled={busy || (blocking.length > 0 && !note.trim())} onClick={() => void decide('accept')}>{blocking.length ? `Waive ${blocking.length} check${blocking.length === 1 ? '' : 's'} and accept` : 'Accept'}{item.finishInstruction ? ' and finish' : ''}</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>
             : pending?.kind === 'limit' ? <><button className="primary" disabled={busy} onClick={() => setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)})}>Extend…</button><button disabled={busy} onClick={() => void decide('accept')}>Accept as is</button></>
             : <><button className="primary" disabled={busy} onClick={() => void decide('answer')}>{pending?.kind === 'turn_failed' ? 'Run the turn again' : 'Answer and continue'}</button><button disabled={busy} onClick={() => void decide('accept')}>Accept as is</button></>}
           <button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop</button>
@@ -645,6 +684,9 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {item.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{item.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
       {item.finishInstruction && <p><strong>Finish instruction:</strong> {item.finishInstruction}</p>}</details>
     {item.criteria.length > 0 && <div className="work-section"><strong>Acceptance criteria</strong><Criteria criteria={item.criteria}/></div>}
+    {open && item.playbook !== 'plan' && (item.externalChecks?.length ?? 0) > 0 && <details className="work-brief"><summary>Checks not required for this item{item.itemChecksNotRequired?.length ? ` (${item.itemChecksNotRequired.length})` : ''}</summary>
+      <NotRequiredField key={(item.itemChecksNotRequired ?? []).join('\n')} names={item.itemChecksNotRequired ?? []} busy={busy} scope="this item" save={notRequired => act(() => api(`/v1/work/${id}/checks-not-required`, 'PUT', {notRequired}))}/>
+      {(item.checksNotRequired?.length ?? 0) > (item.itemChecksNotRequired?.length ?? 0) && <p className="muted">The plan also does not require: {item.checksNotRequired.filter(n => !(item.itemChecksNotRequired ?? []).includes(n)).join(', ')}.</p>}</details>}
     {(item.outputs.length > 0 || !open) && item.playbook !== 'plan' && <div className="work-section"><strong>Outputs</strong>{item.outputs.length ? <Outputs outputs={item.outputs} checks={checks.byOutput}/> : <p className="muted">No output linked.</p>}
       {checks.earlier.outputs.length > 0 && <><small className="muted">Checks of outputs reported earlier:</small><Outputs outputs={checks.earlier.outputs} checks={checks.earlier.checks}/></>}
       {(item.externalChecksHidden ?? 0) > 0 && <p className="muted">{hiddenChecksText(item.externalChecksHidden, item.externalChecksHiddenCurrent ?? 0)}</p>}</div>}

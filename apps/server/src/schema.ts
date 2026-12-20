@@ -345,6 +345,8 @@ export const workItems = pgTable('work_items', {
   briefing: jsonb('briefing'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
   // P2: how the item stands for the owner, and each acceptance criterion's status from the last verdict or the owner's acceptance.
   outcome: text('outcome'), criteria: jsonb('criteria').default([]).notNull(),
+  // Q2: names of external checks the owner does not require for this item, and checks the owner waived when accepting.
+  checksNotRequired: jsonb('checks_not_required').default([]).notNull(), checkWaivers: jsonb('check_waivers').default([]).notNull(),
 }, t => [index('work_items_room').on(t.roomId), index('work_items_owner_state').on(t.ownerId, t.state),
   check('work_items_outcome', sql`${t.outcome} IS NULL OR ${t.outcome} IN ('completed','blocked','needs_you','ended_unmet')`),
   check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review','plan','lead')`),
@@ -378,6 +380,8 @@ export const workPlans = pgTable('work_plans', {
   pauses: integer('pauses').default(0).notNull(), pausedSeconds: doublePrecision('paused_seconds').default(0).notNull(),
   // P10: the lead that owns the plan's result, how it integrates accepted work, and its open question for the owner.
   leadId: uuid('lead_id').references(() => roomParticipants.id), integration: text('integration').default('').notNull(), leadAsk: jsonb('lead_ask'),
+  // Q2: names of external checks the owner does not require for the plan's items.
+  checksNotRequired: jsonb('checks_not_required').default([]).notNull(),
   // P5: the plan's allowance across its items (execution seconds, and an optional cost limit for metered agents).
   limits: jsonb('limits').default({}).notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),

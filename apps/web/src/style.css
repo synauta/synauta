@@ -254,3 +254,5 @@
 .external-checks{margin:2px 0 6px}.external-checks ul{list-style:none;padding-left:0;margin:2px 0}.external-checks li{margin:2px 0;font-size:13px}.external-checks li.stale{opacity:.75}
 .check-status{display:inline-block;font-size:11px;font-weight:600;padding:0 6px;border-radius:8px;border:1px solid currentColor}.check-status.passing{color:#2f7d4f}.check-status.failing{color:#8a3b3b}.check-status.pending{color:#a4610b}.check-status.cancelled,.check-status.unavailable{color:#666}
 .check-stale{font-size:11px;font-weight:600;color:#a4610b}
+.check-blocking{font-size:11px;font-weight:600;color:#b42318}
+.work-blocking{border-color:#b42318}

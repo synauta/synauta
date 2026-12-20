@@ -171,7 +171,69 @@ and the maker the reviewer's with the findings.
 
 External checks need 0.4.2 connectors and server (`external-checks` feature).
 Older connectors neither send nor receive them, and results without checks
-work as before. Checks do not change an item's outcome or acceptance yet.
+work as before.
+
+### When checks block completion
+
+Checks decide whether an item completes. Only a check's status counts: a
+result's prose (for example "the tests pass locally") never makes a check pass.
+
+**Required checks.** Every check reported on the item's outputs is required,
+unless the owner marked its name as not required: for all items of a plan (the
+plan's "External checks not required" setting, `PATCH /v1/plans/{id}` with
+`checksNotRequired`) or for one item (`PUT /v1/work/{id}/checks-not-required`).
+Names match as the room compares them: cleaned, on one line, in any case. A
+check that is not required is still shown, marked **Not required**.
+
+**Blocking.** A required check of an output the latest results list blocks
+normal completion unless its latest report is **passing** and current. These
+block:
+
+- failing, cancelled and pending checks;
+- unavailable checks: the agent could not read the check's system. Synauta
+  never contacts it, so an unavailable provider blocks like a pending check
+  until an agent reads it again or the owner waives it;
+- a stale report, even a passing one (see the rules above): a pass on an
+  earlier commit, or one the maker did not report again after handing the
+  output in again;
+- a report whose commit is unknown (a shortened id).
+
+Checks of outputs the latest results no longer list do not block.
+
+**Reruns.** The latest observation of a check for an output is its result. A
+passing rerun read after a failure replaces it; the item shows which report it
+replaced (its status, when it was read, by whom, in which round), and every
+result stays in the item's history. A report never replaces one that was read
+later, and a report whose commit is unknown never replaces one with a full id.
+
+**Reviewers.** A reviewer reports the checks it evaluated in its verdict's
+`externalChecks`; the reviewer's instructions list the required checks that
+block at that moment. An approval is refused, within the reviewer's turn, while
+a required check is known to fail: failing in the verdict, or reported failing
+before and not read again by the reviewer with an observation at least as
+recent. A required check that is pending, cancelled, unavailable or stale does
+not stop an approval, but the item then goes to the owner instead of being
+accepted on the review. So does an approval that reports no checks while the
+item has required checks: the owner is told the reviewer did not evaluate them.
+
+**Owner acceptance.** When the owner decides, the blocking checks are listed
+first, before acceptance criteria not met. Accepting while checks block waives
+each of them by the owner's judgement and needs a note; the server refuses an
+acceptance that does not name every blocking check (`work_checks_blocking`).
+Each waiver is kept on the item with the check's status at the time and the
+note, and shown with the check. Sending the work back starts another round, as
+before: the maker reruns or fixes the checks and reports them again.
+
+**Finish.** When the finish reports a required check that blocks, for example
+a remote check failing after the result was integrated, the item is not
+completed: it waits for the owner, who sends it back to carry out the finish
+again, waives the checks and accepts, or stops it.
+
+Plans that accept on approved reviews follow the same rules: an item is
+accepted on the review only when every criterion is met and no required check
+blocks. The gate needs a 0.4.2 server; connectors with the `check-gates`
+feature also tell reviewers within their turn. Older reviewers' approvals are
+still checked by the server.
 
 ## From the command line
 

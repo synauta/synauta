@@ -11,7 +11,9 @@ type Pending = z.infer<typeof WorkPending>;
 type Action = Card['options'][number]['action'];
 type Lang = 'en' | 'zh';
 
-export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean};
+export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean;
+  /** Required external checks that block completion (Q2): accepting waives them, and the card says so first. */
+  blocking?: number};
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
   /** The lead's question, when the lead paused the plan (P10). */
   ask?: {question: string; options: string[]; recommendation: string} | null;
@@ -23,6 +25,9 @@ const T = {
     stop: ['Stop', 'The work ends here; what was done is kept.'],
     accept: (finish: string | null, finishing: boolean) => ['Accept as it is', finishing ? 'The item is accepted as it is; the finish is not run again.' : finish ? `The maker carries out the finish: ${finish}` : 'The item is accepted and the plan goes on.'],
     sendBack: ['Send back with a note', 'Another round: the maker works on your note.'],
+    waive: (n: number, finish: string | null, finishing: boolean) => [`Waive ${n} blocking check${n === 1 ? '' : 's'} and accept`, `Accepted by your judgement with ${n === 1 ? 'a required check that does' : `${n} required checks that do`} not pass; each waiver is recorded with your note. ${finishing ? 'The finish is not run again.' : finish ? `The maker then carries out the finish: ${finish}` : 'The plan goes on.'}`],
+    blockingRec: (n: number) => `${n} required check${n === 1 ? ' blocks' : 's block'} completion: read ${n === 1 ? 'it' : 'them'} first. Send the work back to fix or rerun ${n === 1 ? 'it' : 'them'}, or waive ${n === 1 ? 'it' : 'them'} with a note.`,
+    checks_blocking: (t: string) => ({q: `Required checks block "${t}" from completing. Send it back to fix or rerun them, or waive them and accept?`, back: ['Send back with a note', 'The maker carries out the finish again with your note, and reports the checks again.']}),
     answer: ['Answer', 'The agent continues with your answer.'],
     approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve the plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
     ready: (t: string, unmet: number, reviews: boolean) => ({q: `Accept "${t}"?`, rec: reviews ? 'Read the reviews: accept if their findings need no more work, otherwise send it back with a note.' : unmet ? `${unmet} acceptance criteri${unmet === 1 ? 'on is' : 'a are'} not met or not checked: read ${unmet === 1 ? 'it' : 'them'} before accepting.` : 'Accept: the review found every acceptance criterion met.'}),
@@ -46,6 +51,9 @@ const T = {
     stop: ['停止', '工作到此结束，已完成的内容会保留。'],
     accept: (finish: string | null, finishing: boolean) => ['按现状验收', finishing ? '按现状验收这一项，不再执行收尾。' : finish ? `制作者执行收尾：${finish}` : '验收这一项，计划继续。'],
     sendBack: ['附说明退回', '再做一轮：制作者按你的说明修改。'],
+    waive: (n: number, finish: string | null, finishing: boolean) => [`豁免 ${n} 项阻塞检查并验收`, `按你的判断验收，其中有 ${n} 项必需检查未通过；每项豁免都会连同你的说明记录下来。${finishing ? '不再执行收尾。' : finish ? `之后制作者执行收尾：${finish}` : '计划继续。'}`],
+    blockingRec: (n: number) => `有 ${n} 项必需检查阻止完成，请先看这些检查。可以退回让制作者修复或重跑，或者附说明豁免。`,
+    checks_blocking: (t: string) => ({q: `必需检查阻止"${t}"完成。退回修复或重跑，还是豁免后验收？`, back: ['附说明退回', '制作者按你的说明重新执行收尾，并重新报告检查。']}),
     answer: ['回答', '代理根据你的回答继续。'],
     approve_plan: (t: string) => ({q: `批准制作者为"${t}"做的计划吗？`, accept: ['批准计划', '制作者按这个计划开始工作。'], back: ['附说明退回', '制作者修改计划。'], rec: '计划覆盖了任务说明和验收标准就批准。'}),
     ready: (t: string, unmet: number, reviews: boolean) => ({q: `验收"${t}"吗？`, rec: reviews ? '先看评审意见：如果发现的问题不需要再处理就验收，否则附说明退回。' : unmet ? `有 ${unmet} 条验收标准未达到或未检查，验收前请先看一下。` : '可以验收：评审认为每条验收标准都已达到。'}),
@@ -92,8 +100,17 @@ const opt = (action: Action, [label, leadsTo]: readonly [string, string] | reado
 /** The decision card for a work item that waits for the owner; null when it does not. */
 export function itemCard(f: ItemFacts, language: string): Card | null {
   if (!f.pending || !['waiting_for_you', 'ready_for_you'].includes(f.state)) return null;
-  const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang], stop = opt('stop', t.stop), accept = opt('accept', t.accept(f.finishInstruction, f.finishing));
+  const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang], stop = opt('stop', t.stop), blocking = f.blocking ?? 0;
+  // Accepting while required checks block waives them: the option says so, and the card recommends reading them first.
+  const accept = opt('accept', blocking ? t.waive(blocking, f.finishInstruction, f.finishing) : t.accept(f.finishInstruction, f.finishing));
+  const card = itemCardFor(f as ItemFacts & {pending: Pending}, t, accept, stop);
+  // Only where accepting accepts the work: approving a plan, a split or a proposal does not.
+  return card && blocking && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal'].includes(f.pending.kind) ? {...card, recommendation: t.blockingRec(blocking)} : card;
+}
+type Option = ReturnType<typeof opt>;
+function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accept: Option, stop: Option): Card | null {
   switch (f.pending.kind) {
+    case 'checks_blocking': { const c = t.checks_blocking(f.title); return {question: c.q, options: [opt('send_back', c.back), accept, stop], recommendation: null, byDefault: null}; }
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec, byDefault: null}; }
     case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }

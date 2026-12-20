@@ -15,8 +15,8 @@ const views = (turns: ReportedTurn[]) => externalCheckViews(turns).checks;
 const commitOut = (commit: string, branch?: string) => ({kind: 'commit', repository: 'example/fair', ...branch ? {branch} : {}, commit});
 
 it('has nothing to show for results without external checks', () => {
-  expect(externalCheckViews([])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: []});
-  expect(externalCheckViews([turn(1, 'make', 1, ready([pr])), turn(2, 'review', 1, verdict([pr]))])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: []});
+  expect(externalCheckViews([])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: [], blocking: [], required: 0});
+  expect(externalCheckViews([turn(1, 'make', 1, ready([pr])), turn(2, 'review', 1, verdict([pr]))])).toEqual({checks: [], hidden: 0, hiddenCurrent: 0, outputKeys: [], blocking: [], required: 0});
   expect(checkLines([pr], undefined)).toBe('');
 });
 

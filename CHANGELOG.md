@@ -27,6 +27,15 @@
   failure summary. The item shows the latest report of each check under its
   output and marks stale reports. Needs 0.4.2 connectors (`external-checks`);
   see [external checks](docs/work-items.md#external-checks).
+- Required external checks now decide completion. A required check that is
+  failing, pending, cancelled, unavailable, stale or on an unknown commit stops
+  an item from completing: it is not accepted on a review, and after its finish
+  it waits for you. A reviewer cannot approve while a required check is known
+  to fail. When you decide, blocking checks are listed before criteria not met;
+  accepting waives them with your note, recorded on the item. A passing rerun
+  replaces an earlier report and shows which one. Plans and items can name
+  checks that are not required. See
+  [when checks block completion](docs/work-items.md#when-checks-block-completion).
 
 ## 0.4.1 — 2026-12-19
 
