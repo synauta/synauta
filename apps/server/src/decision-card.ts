@@ -11,7 +11,9 @@ type Pending = z.infer<typeof WorkPending>;
 type Action = Card['options'][number]['action'];
 type Lang = 'en' | 'zh';
 
-export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean;
+export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean;
+  /** Q2: a finish with a target has not reported a valid integration yet, so accepting cannot complete the item. */
+  finishRequired?: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean;
   /** Required external checks that block completion (Q2): accepting waives them, and the card says so first. */
   blocking?: number};
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
@@ -105,7 +107,8 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang], stop = opt('stop', t.stop), blocking = f.blocking ?? 0;
   // Accepting while required checks block waives them: the option says so, and the card recommends reading them first.
   const accept = opt('accept', blocking ? t.waive(blocking, f.finishInstruction, f.finishing) : t.accept(f.finishInstruction, f.finishing));
-  const card = itemCardFor(f as ItemFacts & {pending: Pending}, t, accept, stop);
+  const full = itemCardFor(f as ItemFacts & {pending: Pending}, t, accept, stop);
+  const card = full && f.finishRequired ? {...full, options: full.options.filter(o => o.action !== 'accept'), byDefault: full.byDefault?.action === 'accept' ? null : full.byDefault} : full;
   // Only where accepting accepts the work: approving a plan, a split or a proposal does not.
   return card && blocking && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal'].includes(f.pending.kind) ? {...card, recommendation: t.blockingRec(blocking)} : card;
 }

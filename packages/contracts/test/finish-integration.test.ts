@@ -32,19 +32,36 @@ it('lets an item and a proposed item carry a target only with a finish instructi
   expect(proposalProblem([item({maker: null, finishTarget: TARGET, finishInstruction: 'Merge.'})], {participants})).toMatch(/takes no plan gate or finish instruction/);
 });
 
-it('checks a finish result against the target, the reviewed commit and the checks of the integrated commit', () => {
-  const checksOn = (revision: string) => [{revision}];
-  expect(finishResultProblem(TARGET, A, {integration: parsed({}), externalChecks: checksOn(C)})).toBeNull();
-  expect(finishResultProblem(TARGET, A, {})).toMatch(/^report what you integrated in "integration"/);
-  expect(finishResultProblem(TARGET, A, {integration: parsed({target: {...TARGET, repository: 'example/other'}}), externalChecks: checksOn(C)})).toMatch(/^the plan's target is example\/fair next/);
-  expect(finishResultProblem(TARGET, A, {integration: parsed({sourceRevision: B}), externalChecks: checksOn(C)})).toBe(`the accepted commit is ${A}; integrate that commit, not ${B}`);
-  expect(finishResultProblem(TARGET, A, {integration: parsed({}), externalChecks: checksOn(A)})).toMatch(/run the required checks on it/);
+it('checks a finish result against the target, the reviewed pairs, its outputs and the required checks of the integrated commit', () => {
+  const spec = {target: TARGET, sources: [{branch: 'work/fair', revision: A}], requiredChecks: ['CI / test', 'CI / lint']};
+  const out = {kind: 'commit' as const, repository: 'example/fair', branch: 'next', commit: C};
+  const checks = (...names: string[]) => names.map(name => ({output: 1, name, revision: C}));
+  const ok = {outputs: [out], integration: parsed(), externalChecks: checks('CI / test', 'CI / lint')};
+  expect(finishResultProblem(spec, ok)).toBeNull();
+  expect(finishResultProblem(spec, {...ok, integration: undefined})).toMatch(/^report what you integrated in "integration"/);
+  expect(finishResultProblem(spec, {...ok, integration: parsed({target: {...TARGET, repository: 'example/other'}})})).toMatch(/^the plan's target is example\/fair next/);
+  expect(finishResultProblem(spec, {...ok, integration: parsed({sourceRevision: B})})).toBe(`integrate the reviewed work: work/fair at ${A}, not work/fair at ${B}`);
+  expect(finishResultProblem(spec, {...ok, integration: parsed({sourceBranch: 'work/other'})})).toMatch(/not work\/other/);
+  expect(finishResultProblem({...spec, sources: []}, ok)).toMatch(/no reviewed branch and commit is known/);
+  // The integrated commit is an output on the target.
+  expect(finishResultProblem(spec, {...ok, outputs: []})).toMatch(/list the integrated commit in "outputs"/);
+  expect(finishResultProblem(spec, {...ok, outputs: [{...out, repository: 'example/other', branch: 'main'}]})).toMatch(/list the integrated commit/);
+  // Every required check, on that output.
+  expect(finishResultProblem(spec, {...ok, externalChecks: checks('CI / test', 'smoke')})).toMatch(/missing: "CI \/ lint"/);
+  expect(finishResultProblem(spec, {...ok, externalChecks: checks('CI / test', 'CI / lint').map(c => ({...c, revision: A}))})).toMatch(/run the required checks on it/);
+  expect(finishResultProblem(spec, {...ok, externalChecks: checks('CI / test', 'CI / lint').map(c => ({...c, output: 2}))})).toMatch(/run the required checks on it/);
   // The same tree, or a fast-forward to the reviewed commit, keeps the reviewed commit's checks.
-  expect(finishResultProblem(TARGET, A, {integration: parsed({sameTreeAsSource: true})})).toBeNull();
-  expect(finishResultProblem(TARGET, A, {integration: parsed({method: 'fast_forward', integratedRevision: A})})).toBeNull();
-  expect(finishResultProblem(TARGET, A, {integration: parsed({method: 'fast_forward'})})).toMatch(/a fast-forward integrates the source commit itself/);
-  // Without a pinned commit, any source commit is taken.
-  expect(finishResultProblem(TARGET, null, {integration: parsed({sourceRevision: B}), externalChecks: checksOn(C)})).toBeNull();
+  expect(finishResultProblem(spec, {...ok, integration: parsed({sameTreeAsSource: true}), externalChecks: []})).toBeNull();
+  expect(finishResultProblem(spec, {outputs: [{...out, commit: A}], integration: parsed({method: 'fast_forward', integratedRevision: A})})).toBeNull();
+  expect(finishResultProblem(spec, {...ok, integration: parsed({method: 'fast_forward'})})).toMatch(/a fast-forward integrates the source commit itself/);
+});
+
+it('refuses credentials in the repository and the pull request URL', () => {
+  for (const repository of ['https://user:secret@example.com/fair.git', 'https://example.com/fair.git?access_token=x', 'https://example.com/fair.git#token=x', 'example/fair?token=x'])
+    expect(FinishTarget.safeParse({...TARGET, repository}).success, repository).toBe(false);
+  for (const pullRequest of ['https://user:secret@example.com/fair/pull/7', 'https://example.com/fair/pull/7?token=x', 'https://example.com/fair/pull/7#access_token=x'])
+    expect(FinishIntegration.safeParse({...integration(), pullRequest}).success, pullRequest).toBe(false);
+  expect(FinishIntegration.safeParse({...integration(), pullRequest: 'https://example.com/fair/pull/7'}).success).toBe(true);
 });
 
 it('takes full commit ids only in an integration, and no integration into main', () => {

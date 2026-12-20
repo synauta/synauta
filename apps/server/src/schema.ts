@@ -349,6 +349,8 @@ export const workItems = pgTable('work_items', {
   checksNotRequired: jsonb('checks_not_required').default([]).notNull(), checkWaivers: jsonb('check_waivers').default([]).notNull(),
   // Q2: where the finish integrates the accepted result, and the reviewed branch and commit pinned when the item was accepted.
   finishTarget: jsonb('finish_target'), finishSourceBranch: text('finish_source_branch'), acceptedRevision: text('accepted_revision'),
+  // Q2: the reviewed branch-and-commit pairs the finish may integrate, and the checks required on a new integrated commit; null until accepted.
+  finishSources: jsonb('finish_sources'), finishRequiredChecks: jsonb('finish_required_checks'),
 }, t => [index('work_items_room').on(t.roomId), index('work_items_owner_state').on(t.ownerId, t.state),
   check('work_items_outcome', sql`${t.outcome} IS NULL OR ${t.outcome} IN ('completed','blocked','needs_you','ended_unmet')`),
   check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review','plan','lead')`),

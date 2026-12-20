@@ -66,7 +66,7 @@ export class RoomTools {
           // An integration reaches only a server that negotiated it (Q2).
           const result=active.work.features?.includes('finish-integration')?checked:withoutIntegration(checked);
           // A finish with a target reports what it integrated where; the server checks again (Q2).
-          const finish=result.type==='ready_for_review'&&turn.stage==='finish'&&turn.finish?finishResultProblem(turn.finish.target,turn.finish.acceptedRevision,result):null;
+          const finish=result.type==='ready_for_review'&&turn.stage==='finish'&&turn.finish?finishResultProblem(turn.finish,result):null;
           // A planner's proposal or a maker's split is checked here too, so the agent learns what to correct (P1).
           const proposal=(result.type==='proposal'||result.type==='split'||result.type==='lead')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.map(i=>i.id),room:turn.planning.room}):null;
           // A verdict gives every acceptance criterion a status and reason (P2).

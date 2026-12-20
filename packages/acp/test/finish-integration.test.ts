@@ -14,7 +14,7 @@ const FEATURES = ['dispatch', 'criteria-status', 'external-checks', 'check-gates
 const context = (finish = true): WorkTurnContextInput => ({
   itemId: randomUUID(), turnId: randomUUID(), title: 'Publish the fair page', playbook: 'make_and_review', stage: 'finish', role: 'maker', round: 1,
   allowedResults: ['ready_for_review', 'blocked', 'question'], brief: 'A page for the fair.', acceptance: ['The page builds'], finishInstruction: 'Merge into next.', notes: [], previous: [], carry: '',
-  ...finish ? {finish: {target: TARGET, sourceBranch: 'work/fair', acceptedRevision: A}} : {},
+  ...finish ? {finish: {target: TARGET, sourceBranch: 'work/fair', acceptedRevision: A, sources: [{branch: 'work/fair', revision: A}], requiredChecks: ['CI / test']}} : {},
 });
 function work(turn: WorkTurnContextInput, features: string[]): RemoteWork {
   return {lease: {runId: randomUUID(), fencingToken: 1, expiresAt: new Date(Date.now() + 45000).toISOString()}, instance: {id: randomUUID(), name: 'Fixture', kind: 'agent'}, capabilities: {} as RemoteWork['capabilities'],
@@ -37,6 +37,7 @@ it('tells the finishing agent where to integrate, which commit, never into main,
   expect(prompt).toContain('Integrate the accepted work into example/fair, branch next, with your own tools and credentials. Synauta does not run Git and never receives credentials');
   expect(prompt).toContain(`Integrate the accepted branch work/fair exactly at commit ${A}, the commit that was reviewed. Never push to or merge into main`);
   expect(prompt).toContain('"integration"');
+  expect(prompt).toContain('run every required check on it and report each in "externalChecks" for that output: CI / test');
   expect(workTurnPrompt(context(), FEATURES.filter(f => f !== 'finish-integration'))).not.toContain('Integrate the accepted work');
   expect(workTurnPrompt(context(false), FEATURES)).not.toContain('Integrate the accepted work');
 });
@@ -47,7 +48,7 @@ it('refuses within the turn an integration that does not fit, and passes a valid
     expect(response.status).toBe(409);
     expect(((await response.json()) as {error: string}).error).toMatch(/^finish_result_invalid: report what you integrated/);
     response = await send(merged({sourceRevision: 'b'.repeat(40)}));
-    expect(((await response.json()) as {error: string}).error).toContain(`the accepted commit is ${A}`);
+    expect(((await response.json()) as {error: string}).error).toContain(`integrate the reviewed work: work/fair at ${A}`);
     response = await send(merged({}, []));
     expect(((await response.json()) as {error: string}).error).toContain('run the required checks on it');
     expect(submitted).toEqual([]);

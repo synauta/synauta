@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
 import { useCallback, useEffect, useState } from 'react';
-import { FINISH_BRANCHES, checkCommit, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
+import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
@@ -522,7 +522,7 @@ export function IntegrationView({integration: i}: {integration: FinishIntegratio
     <dt>Target</dt><dd><FinishTargetText target={i.target}/></dd>
     <dt>From</dt><dd><code>{i.sourceBranch}</code> at <code>{i.sourceRevision.slice(0, 12)}</code></dd>
     <dt>Integrated commit</dt><dd><code>{i.integratedRevision}</code> ({METHODS[i.method]}{i.sameTreeAsSource ? ', same tree as the accepted commit' : ''})</dd>
-    {i.pullRequest && <><dt>Pull request</dt><dd><a href={i.pullRequest} target="_blank" rel="noreferrer">{i.pullRequest}</a></dd></>}
+    {i.pullRequest && !credentialInUrl(i.pullRequest) && <><dt>Pull request</dt><dd><a href={i.pullRequest} target="_blank" rel="noreferrer">{i.pullRequest}</a></dd></>}
   </dl>;
 }
 /** An output in words, for one that cannot be a link: a file path, a branch or a commit. */

@@ -44,7 +44,8 @@ const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  */
 export const FinishTarget = z.strictObject({
   kind: z.literal('repository'),
-  repository: z.string().trim().min(1).max(300).regex(/^[^\s@]+$/, 'A repository name or URL without credentials').refine(v => !/:\/\/[^/]*@/.test(v), 'A repository name or URL without credentials'),
+  // A name such as `example/app`, or a URL without a user, password, query or fragment: nothing that can carry a credential.
+  repository: z.string().trim().min(1).max(300).regex(/^[^\s@?#]+$/, 'A repository name or URL without credentials').refine(v => !credentialInUrl(v), 'A repository name or URL without credentials'),
   branch: z.string().trim().min(1).max(200),
 }).superRefine((v, ctx) => {
   if ((PROTECTED_FINISH_BRANCHES as readonly string[]).includes(v.branch)) ctx.addIssue({code: 'custom', path: ['branch'], message: `A finish never integrates directly into ${v.branch}: name the integration branch (${FINISH_BRANCHES.join(', ')})`});
@@ -68,23 +69,40 @@ export const FinishIntegration = z.strictObject({
   /** True when the integrated commit's tree is the source commit's tree, so checks read on the source still describe it. */
   sameTreeAsSource: z.boolean().default(false),
   /** The pull request that was merged, when there is one. */
-  pullRequest: z.url({protocol: /^https?$/}).max(2000).optional(),
+  pullRequest: z.url({protocol: /^https?$/}).max(2000).refine(v => !credentialInUrl(v), 'A pull request URL without credentials (a user name, password, or a parameter such as a token)').optional(),
 });
 export type FinishIntegrationInput = z.infer<typeof FinishIntegration>;
+/** A branch and commit of the reviewed work that a finish may integrate (Q2). */
+export const FinishSource = z.strictObject({branch: z.string().max(300), revision: z.string().regex(FULL_COMMIT)});
+/**
+ * What a finish must integrate and report (Q2): the target, the reviewed branch-and-commit pairs it may integrate
+ * (one, unless the reviewed work delivered several), and the names of the checks required on the integrated commit.
+ */
+export type FinishSpec = {target: FinishTargetInput; sources: z.infer<typeof FinishSource>[]; requiredChecks: string[]};
+type FinishResultParts = {outputs?: z.infer<typeof OutputReference>[] | undefined; integration?: FinishIntegrationInput | undefined; externalChecks?: {output: number; name: string; revision?: string | undefined}[] | undefined};
 /**
  * Why a finish result does not integrate the accepted work into the item's target, or null (Q2). Shared by the
  * connector, which tells the agent within its turn, and the server, which checks again before recording it.
  */
-export function finishResultProblem(target: FinishTargetInput, acceptedRevision: string | null, result: {integration?: FinishIntegrationInput | undefined; externalChecks?: {revision?: string | undefined}[] | undefined}): string | null {
-  const i = result.integration;
+export function finishResultProblem(spec: FinishSpec, result: FinishResultParts): string | null {
+  const {target, sources, requiredChecks} = spec, i = result.integration;
   if (!i) return `report what you integrated in "integration": the target ${target.repository} ${target.branch}, the source branch and commit, the integrated commit and the method`;
   if (i.target.repository !== target.repository || i.target.branch !== target.branch) return `the plan's target is ${target.repository} ${target.branch}; integrate there, not into ${i.target.repository} ${i.target.branch}`;
-  if (acceptedRevision && i.sourceRevision !== acceptedRevision.toLowerCase()) return `the accepted commit is ${acceptedRevision}; integrate that commit, not ${i.sourceRevision}`;
-  // Checks read on the source describe the integrated commit only when it is the same commit or holds the same tree.
-  const same = i.method === 'fast_forward' ? i.integratedRevision === i.sourceRevision : i.sameTreeAsSource;
+  // Only a branch and commit that were delivered and reviewed may be integrated.
+  if (!sources.length) return 'no reviewed branch and commit is known for this item, so nothing can be integrated: end with "blocked" and ask the owner';
+  if (!sources.some(x => x.branch === i.sourceBranch && x.revision === i.sourceRevision))
+    return `integrate the reviewed work: ${sources.map(x => `${x.branch} at ${x.revision}`).join(' or ')}, not ${i.sourceBranch} at ${i.sourceRevision}`;
   if (i.method === 'fast_forward' && i.integratedRevision !== i.sourceRevision) return 'a fast-forward integrates the source commit itself: report it as the integrated commit';
-  if (!same && !(result.externalChecks ?? []).some(c => c.revision?.toLowerCase() === i.integratedRevision))
-    return `the integrated commit ${i.integratedRevision} differs from the accepted one: run the required checks on it and report them in "externalChecks" with that revision`;
+  // The integrated commit is an output of the finish: a commit on the target branch of the target repository.
+  const at = (result.outputs ?? []).findIndex(o => o.kind === 'commit' && o.repository.toLowerCase() === target.repository.toLowerCase() && o.branch === target.branch && o.commit.toLowerCase() === i.integratedRevision);
+  if (at < 0) return `list the integrated commit in "outputs": {"kind": "commit", "repository": "${target.repository}", "branch": "${target.branch}", "commit": "${i.integratedRevision}"}`;
+  // Checks read on the source describe the integrated commit only when it is the same commit or holds the same tree.
+  const same = i.method === 'fast_forward' || i.sameTreeAsSource;
+  if (same) return null;
+  const onIt = (result.externalChecks ?? []).filter(c => c.output === at + 1 && (!c.revision || c.revision.toLowerCase() === i.integratedRevision));
+  if (!onIt.length) return `the integrated commit ${i.integratedRevision} differs from the reviewed one: run the required checks on it and report them in "externalChecks" for output ${at + 1}`;
+  const missing = requiredChecks.filter(name => !onIt.some(c => checkNameKey(c.name) === checkNameKey(name)));
+  if (missing.length) return `the integrated commit ${i.integratedRevision} differs from the reviewed one: report every required check on it in "externalChecks" for output ${at + 1}; missing: ${missing.map(n => `"${n}"`).join(', ')}`;
   return null;
 }
 
@@ -526,7 +544,9 @@ export const WorkTurnContext = z.strictObject({
    * For a finish turn with a target, through connectors that negotiated `finish-integration` (Q2): where to
    * integrate, and the accepted commit of the reviewed branch, when one is known.
    */
-  finish: z.strictObject({target: FinishTarget, sourceBranch: z.string().max(300).nullable(), acceptedRevision: z.string().max(64).nullable()}).optional(),
+  finish: z.strictObject({target: FinishTarget, sourceBranch: z.string().max(300).nullable(), acceptedRevision: z.string().max(64).nullable(),
+    /** The reviewed branch-and-commit pairs the finish may integrate, and the checks required on a new integrated commit. */
+    sources: z.array(FinishSource).max(8), requiredChecks: z.array(z.string().max(200)).max(80)}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;

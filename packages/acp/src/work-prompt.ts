@@ -33,13 +33,15 @@ export function checkGatePrompt(work: WorkTurnContextInput): string {
 
 /** How a finish with a target integrates and reports (Q2). Synauta runs no Git and holds no credentials: the agent's own tools do the work. */
 export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>) {
-  const {target, sourceBranch, acceptedRevision} = finish;
+  const {target, sources, requiredChecks} = finish;
+  const what = sources.length === 1 ? `the accepted branch ${sources[0]!.branch} exactly at commit ${sources[0]!.revision}, the commit that was reviewed`
+    : sources.length ? `one of the reviewed branches, exactly at its reviewed commit: ${sources.map(x => `${x.branch} at ${x.revision}`).join('; ')}` : 'nothing: no reviewed branch and commit is known, so end with "blocked"';
   return [
-    `Integrate the accepted work into ${target.repository}, branch ${target.branch}, with your own tools and credentials. Synauta does not run Git and never receives credentials: do not put any in the result.`,
-    `Integrate ${sourceBranch ? `the accepted branch ${sourceBranch}` : 'the accepted branch'}${acceptedRevision ? ` exactly at commit ${acceptedRevision}, the commit that was reviewed` : ''}. Never push to or merge into main or any branch other than ${target.branch}.`,
+    `Integrate the accepted work into ${target.repository}, branch ${target.branch}, with your own tools and credentials. Synauta does not run Git and never receives credentials: do not put any in the result, in URLs or elsewhere.`,
+    `Integrate ${what}. Never push to or merge into main or any branch other than ${target.branch}.`,
     'If the integration cannot be done as reviewed (a conflict, the target moved in a way that needs new work, a protected branch refuses it), do not change the work: end with "blocked" and say what happened.',
     `When it is done, end with "ready_for_review" and add "integration": {"target": ${JSON.stringify(target)}, "sourceBranch", "sourceRevision" (full id), "integratedRevision" (the full id of the commit on ${target.branch} that holds the result), "method" (merge, squash, rebase or fast_forward), "sameTreeAsSource" (true only when the integrated commit's tree is the source commit's tree), "pullRequest" (its URL, when one was merged)}.`,
-    `List the integrated commit in "outputs" as a commit on ${target.branch}. Unless it is the source commit or holds the same tree, run the required checks on it and report them in "externalChecks" with its revision. The item completes only when the integration is reported and no required check blocks.`,
+    `List the integrated commit in "outputs" as {"kind": "commit", "repository": "${target.repository}", "branch": "${target.branch}", "commit": its full id}. Unless it is the source commit or holds the same tree, run every required check on it and report each in "externalChecks" for that output${requiredChecks.length ? `: ${requiredChecks.join(', ')}` : ''}. The item completes only when the integration is reported and no required check blocks.`,
   ].join(' ');
 }
 

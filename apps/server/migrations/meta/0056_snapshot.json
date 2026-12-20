@@ -1,5 +1,5 @@
 {
-  "id": "c3bf1a5c-eff7-4549-8fd5-376bdaa1f4c4",
+  "id": "edabcc60-5e9c-4a78-88ef-b805c71acc97",
   "prevId": "e5e2f751-cf3f-4f10-a8ff-a90a67fa971c",
   "version": "7",
   "dialect": "postgresql",
@@ -6568,6 +6568,18 @@
         "accepted_revision": {
           "name": "accepted_revision",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "finish_sources": {
+          "name": "finish_sources",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "finish_required_checks": {
+          "name": "finish_required_checks",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         }
