@@ -109,12 +109,17 @@ export const FinishProblem = z.strictObject({
   failedChecks: z.array(z.string().trim().min(1).max(200)).min(1).max(20).optional(),
   /** For checks_failed: when the agent read the failure. A later reading counts only when observed after it. */
   observedAt: z.iso.datetime({offset: true}).optional(),
+  /**
+   * For checks_failed: how many more checks fail on the commit than "failedChecks" names, when they do not all fit.
+   * The finish then cannot complete under this pin: the owner sends the work back or stops it.
+   */
+  unlisted: z.number().int().min(1).max(100000).optional(),
   detail: z.string().trim().min(1).max(1000),
 }).refine(v => !v.integratedRevision || v.pushed !== undefined, {message: 'Say whether the integrated commit was pushed to the target ("pushed": true or false)', path: ['pushed']})
   // A pushed commit is identified, so every later attempt is bound to it; an agent that cannot tell does not claim a push.
   .refine(v => !v.pushed || Boolean(v.integratedRevision), {message: 'A pushed integration names its commit in "integratedRevision"', path: ['integratedRevision']})
   .refine(v => v.kind !== 'partial' || v.pushed !== undefined, {message: 'A partial integration says whether anything was pushed to the target ("pushed": true with "integratedRevision", or false)', path: ['pushed']})
-  .refine(v => v.kind === 'checks_failed' || (!v.failedChecks && !v.observedAt), {message: 'Failing checks are reported only with kind "checks_failed": report them in a separate stop of that kind', path: ['failedChecks']})
+  .refine(v => v.kind === 'checks_failed' || (!v.failedChecks && !v.observedAt && !v.unlisted), {message: 'Failing checks are reported only with kind "checks_failed": report them in a separate stop of that kind', path: ['failedChecks']})
   .refine(v => v.kind !== 'checks_failed' || (Boolean(v.failedChecks?.length) && Boolean(v.integratedRevision) && Boolean(v.observedAt)), {message: 'A checks_failed stop names the failing checks in "failedChecks", the commit they ran on in "integratedRevision" and when you read them in "observedAt"', path: ['failedChecks']});
 export type FinishProblemInput = z.infer<typeof FinishProblem>;
 /** An earlier finish attempt's recorded integration (`finish-recovery`): a retry reuses it and never merges the same source again. */
@@ -155,8 +160,11 @@ export type FinishSpec = {target: FinishTargetInput; sources: z.infer<typeof Fin
    * them, required or not before, is read again on the integrated commit after that time.
    */
   failedChecks?: z.infer<typeof FailedCheck>[] | undefined;
-  /** Checks the owner marked not required: their readings never block, so they are never followed as failures. */
-  notRequired?: string[] | undefined};
+  /**
+   * Why no finish can complete under the current pin, when one is known: failing checks a stop left unlisted, or more
+   * failures than one retry can read again. Only the owner clears it, by marking checks not required or sending the work back.
+   */
+  incomplete?: string | undefined};
 /**
  * A check reported failing on an integrated commit and not resolved since (`finish-recovery`), with the commit it
  * failed on. A failure on a commit an attempt pushed or recorded is resolved only by a reading of that commit.
@@ -173,14 +181,28 @@ export function failuresFor(spec: Pick<FinishSpec, 'integrated' | 'failedChecks'
   const failed = spec.failedChecks ?? [];
   return {here: failed.filter(f => f.revision === integratedRevision || !bound.has(f.revision)), elsewhere: failed.filter(f => f.revision !== integratedRevision && bound.has(f.revision))};
 }
-/** The names of checks not required, by key, for counting what a retry must follow. */
-const notRequiredKeys = (spec: Pick<FinishSpec, 'notRequired'>) => new Set((spec.notRequired ?? []).map(checkNameKey));
+/**
+ * How many readings beyond the required checks the best retry would need to resolve every failure (finish-recovery):
+ * one per failing check name on the commit it integrates (or on any commit nobody pushed), and one per commit and
+ * check on every other bound commit. More than FINISH_EXTRA_FAILURES_MAX cannot fit in one finish result.
+ */
+export function failureOverflow(spec: Pick<FinishSpec, 'requiredChecks' | 'integrated' | 'failedChecks'>): number {
+  const required = new Set(spec.requiredChecks.map(checkNameKey));
+  const pairs = new Map((spec.failedChecks ?? []).map(f => [`${f.revision} ${checkNameKey(f.name)}`, f]));
+  const bound = [...new Set((spec.integrated ?? []).map(x => x.integratedRevision))];
+  // Each bound commit, or a new commit no failure is on, as the one the retry integrates.
+  return Math.min(...[...bound, ''].map(x => {
+    const {here, elsewhere} = failuresFor({integrated: spec.integrated, failedChecks: [...pairs.values()]}, x);
+    return new Set(here.map(f => checkNameKey(f.name)).filter(k => !required.has(k))).size + elsewhere.length;
+  }));
+}
 /**
  * Why a finish result does not integrate the accepted work into the item's target, or null (Q2). Shared by the
  * connector, which tells the agent within its turn, and the server, which checks again before recording it.
  */
 export function finishResultProblem(spec: FinishSpec, result: FinishResultParts): string | null {
   const {target, sources} = spec, i = result.integration;
+  if (spec.incomplete) return `${spec.incomplete}. No finish can complete until the owner marks checks not required or sends the work back: end with "blocked" and say so; do not merge again`;
   if (!i) return `report what you integrated in "integration": the target ${target.repository} ${target.branch}, the source branch and commit, the integrated commit and the method`;
   if (i.target.repository !== target.repository || i.target.branch !== target.branch) return `the plan's target is ${target.repository} ${target.branch}; integrate there, not into ${i.target.repository} ${i.target.branch}`;
   // Only a branch and commit that were delivered and reviewed may be integrated.
@@ -220,11 +242,6 @@ export function finishResultProblem(spec: FinishSpec, result: FinishResultParts)
   // A reading taken before the failure was reported is no evidence it was fixed: each failed check is read again after it.
   const old = failed.filter(f => !onIt.some(c => checkNameKey(c.name) === checkNameKey(f.name) && c.observedAt !== undefined && Date.parse(c.observedAt) > Date.parse(f.at)));
   if (old.length) return `read these checks again on ${i.integratedRevision} after their failure was reported, and report the new readings for output ${at + 1}: ${old.map(f => `"${f.name}" (failure reported ${f.at})`).join(', ')}`;
-  // Every check that does not pass becomes a failure the next attempt reads again with the required checks, so the
-  // same limit applies as to a checks_failed stop: a retry can always report them all in one result.
-  const required = new Set(spec.requiredChecks.map(checkNameKey)), waived = notRequiredKeys(spec);
-  const extra = new Set((result.externalChecks ?? []).filter(c => c.status !== undefined && c.status !== 'passing').map(c => checkNameKey(c.name)).filter(k => !required.has(k) && !waived.has(k)));
-  if (extra.size > FINISH_EXTRA_FAILURES_MAX) return `${extra.size} checks that are not required do not pass; at most ${FINISH_EXTRA_FAILURES_MAX} can be followed to a retry. Do not leave readings out: end with "blocked" and a "finishProblem" of kind "checks_failed" on ${i.integratedRevision} (with "pushed" and the source), naming up to 20 of them and giving the total in "detail", so the owner marks checks not required or sends the work back`;
   return null;
 }
 /**
@@ -243,12 +260,6 @@ export function partialSource(spec: Pick<FinishSpec, 'sources'>, p: FinishProble
  */
 export function finishProblemIssue(spec: FinishSpec, p: FinishProblemInput, now = Date.now()): string | null {
   if (p.observedAt && Date.parse(p.observedAt) > now + EXTERNAL_CHECK_CLOCK_SKEW_MS) return '"observedAt" is in the future: give the time you read the failing checks';
-  if (p.kind === 'checks_failed') {
-    // Every failure must fit in one later finish result with the required checks: the limits never make a retry impossible.
-    const required = new Set(spec.requiredChecks.map(checkNameKey)), waived = notRequiredKeys(spec);
-    const extra = new Set([...(spec.failedChecks ?? []).map(f => f.name), ...p.failedChecks ?? []].map(checkNameKey).filter(k => !required.has(k) && !waived.has(k)));
-    if (extra.size > FINISH_EXTRA_FAILURES_MAX) return `at most ${FINISH_EXTRA_FAILURES_MAX} failing checks beyond the required ones can be followed (this would make ${extra.size}): end with "question" and ask the owner to mark checks not required or to send the work back`;
-  }
   if (!p.integratedRevision || !p.pushed) return null;
   if (p.kind === 'stale_target') return 'a stale target reports no new integrated commit: leave out "integratedRevision" and say in "detail" what the target holds';
   const source = partialSource(spec, p);
@@ -343,8 +354,9 @@ export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'can
 /** At most this many external checks in one result. */
 export const EXTERNAL_CHECKS_MAX = 40;
 /**
- * At most this many checks reported failing on an integrated commit beyond the required ones (finish-recovery). With
- * the required checks (at most 80) they always fit in one finish result (FINISH_EXTERNAL_CHECKS_MAX).
+ * At most this many readings beyond the required checks a retry can need to resolve every failure (finish-recovery).
+ * With the required checks (at most 80) they fit in one finish result (FINISH_EXTERNAL_CHECKS_MAX). Past it every
+ * failure is still recorded and followed, but the finish waits for the owner (FinishSpec.incomplete).
  */
 export const FINISH_EXTRA_FAILURES_MAX = 40;
 /** At most this many external checks in a finish result: every required check and every unresolved failure fit. */
@@ -742,8 +754,8 @@ export const WorkTurnContext = z.strictObject({
     integrated: z.array(FinishEarlier).max(8).optional(), attempts: z.array(FinishAttempt).max(10).optional(),
     /** With `finish-recovery`: checks reported failing on an integrated commit and not resolved, read again after `at`. */
     failedChecks: z.array(FailedCheck).max(FINISH_EXTERNAL_CHECKS_MAX).optional(),
-    /** With `finish-recovery`: checks the owner marked not required; their readings never block. */
-    notRequired: z.array(z.string().max(200)).max(CHECKS_NOT_REQUIRED_MAX * 2).optional()}).optional(),
+    /** With `finish-recovery`: why no finish can complete until the owner acts, when that is so. */
+    incomplete: z.string().max(1000).optional()}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;

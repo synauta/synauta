@@ -443,16 +443,21 @@ whatever stopped a later attempt. Marking such a check not required is the
 explicit way to waive it; sending the work back and accepting it again starts
 a new pin.
 
-All of it fits in one retry: a finish result may report up to 120 checks, room
-for every required check (at most 80) and up to 40 failing checks beyond them.
-A stop or a finish result whose checks would leave more than 40 such failures
-to follow is refused (checks you marked not required do not count). A refused
-result is reported instead as a `checks_failed` stop that keeps the pushed
-commit and names up to 20 of the failures; when even that does not fit, the
-agent asks you to mark checks not required or to send the work back. Every
-failure that is recorded is followed: none is dropped to fit a display. Results
-outside a finish still report at most 40 checks, and a connector without
-`finish-recovery` sees at most 40 of a finish's checks, failing ones first. Sending the work back and accepting it again starts a new pin, which
+Every failure is recorded and followed, whatever its number: none is dropped to
+fit a result, a task or a display. A finish result may report up to 120 checks,
+room for every required check (at most 80) and up to 40 more readings. A retry
+needs one reading per failing check on the commit it integrates (or on a commit
+nobody pushed) and one per check and commit on every other pushed commit. When
+even the best choice of commit needs more than 40 readings beyond the required
+checks, or a `checks_failed` stop says that more checks fail than it names
+(`unlisted`), the finish cannot complete as it stands: every finish result is
+refused, the item lists this first, and you either mark checks not required
+until the failures fit, or send the work back (a stop with unlisted checks is
+cleared only by sending the work back, since the unnamed checks cannot be
+waived), or stop. The task still reaches the agent, with the first 120
+failures. Results outside a finish still report at most 40 checks, and a
+connector without `finish-recovery` sees at most 40 of a finish's checks,
+failing ones first. Sending the work back and accepting it again starts a new pin, which
 can be integrated anew. A replayed result, decision or event is recorded once
 and starts no second finish turn.
 

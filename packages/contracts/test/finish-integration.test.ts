@@ -177,11 +177,26 @@ it('resolves a failure on a pushed commit only on that commit, and limits failin
   expect(onD('CI / test', 'CI / deploy')).toBeNull();
   // A failure on a commit nobody pushed is read again on whatever commit is integrated.
   expect(finishResultProblem({...spec, failedChecks: [{name: 'CI / deploy', at, revision: C}]}, {integration: parsed({sourceBranch: 'work/a', sourceRevision: A, integratedRevision: E}), outputs: outputs(E), externalChecks: read(E, 'CI / test')})).toContain('missing: "CI / deploy"');
-  // At most 40 failing readings beyond the required checks: more would not fit in the retry's one result.
-  const failing = (n: number) => [...read(D, 'CI / test', 'CI / deploy'), ...Array.from({length: n}, (_, i) => ({output: 1, name: `Extra ${i}`, status: 'failing', revision: D, observedAt: later}))];
-  const withExtra = (n: number, over: object = {}) => finishResultProblem({...spec, ...over}, {integration: parsed({sourceBranch: 'work/b', sourceRevision: B, integratedRevision: D, reconciled: true}), outputs: outputs(D), externalChecks: failing(n)});
-  expect(withExtra(40)).toBeNull();
-  expect(withExtra(41)).toContain('41 checks that are not required do not pass');
-  // Checks the owner marked not required never block, so they do not count.
-  expect(withExtra(41, {notRequired: ['Extra 0']})).toBeNull();
+  // Too many failures to read again in one result: the server marks the finish incomplete and every result is refused.
+  expect(finishResultProblem({...spec, incomplete: '41 check failures are not resolved'}, {integration: parsed({sourceBranch: 'work/b', sourceRevision: B, integratedRevision: D, reconciled: true}), outputs: outputs(D), externalChecks: read(D, 'CI / test', 'CI / deploy')}))
+    .toContain('No finish can complete until the owner marks checks not required or sends the work back');
+});
+
+it('counts the readings a retry needs by commit and check, at the best commit to integrate', async () => {
+  const {failureOverflow, FinishProblem} = await import('../src/index.js');
+  const D = 'd'.repeat(40), at = '2026-12-19T12:00:00Z';
+  const names = (n: number, prefix = 'Extra') => Array.from({length: n}, (_, i) => `${prefix} ${i}`);
+  const on = (revision: string, list: string[]) => list.map(name => ({name, at, revision}));
+  const integrated = [{sourceBranch: 'work/a', sourceRevision: A, integratedRevision: C}, {sourceBranch: 'work/b', sourceRevision: B, integratedRevision: D}];
+  // The same 40 names on two pushed commits: integrating either still needs the 40 on the other.
+  expect(failureOverflow({requiredChecks: ['CI / test'], integrated, failedChecks: [...on(C, names(40)), ...on(D, names(40))]})).toBe(80);
+  expect(failureOverflow({requiredChecks: ['CI / test'], integrated, failedChecks: [...on(C, names(20)), ...on(D, names(20))]})).toBe(40);
+  // A failing required check on the commit integrated is read with the required checks; on another bound commit it is one more.
+  expect(failureOverflow({requiredChecks: ['CI / test'], integrated, failedChecks: on(C, ['CI / test'])})).toBe(0);
+  expect(failureOverflow({requiredChecks: ['CI / test'], integrated, failedChecks: [...on(C, ['CI / test']), ...on(D, ['CI / test'])]})).toBe(1);
+  // Failures on commits nobody pushed are read once each, on whatever commit is integrated.
+  expect(failureOverflow({requiredChecks: [], integrated: [], failedChecks: [...on(C, names(30)), ...on(D, names(30))]})).toBe(30);
+  // A checks_failed stop can say how many more failing checks it could not name; no other stop can.
+  expect(FinishProblem.safeParse({kind: 'checks_failed', detail: 'x', failedChecks: ['a'], integratedRevision: C, pushed: true, observedAt: at, unlisted: 21}).success).toBe(true);
+  expect(FinishProblem.safeParse({kind: 'partial', detail: 'x', pushed: false, unlisted: 3}).success).toBe(false);
 });

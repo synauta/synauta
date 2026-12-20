@@ -432,24 +432,37 @@ it('refuses failing checks on a stop that is not a checks_failed stop', async ()
   expect((await pool.query("SELECT result FROM work_turns WHERE work_item_id=$1 AND stage='finish'", [id])).rows[0]!.result).toBeNull();
 });
 
-it('keeps every required check and failure reportable in one finish result', async () => {
+it('keeps every required check and failure reportable in one finish result, and holds the finish for the owner past that', async () => {
   const s = await setup(), id = await reviewed(s);
   await store.work.decide(id, 'accept', '');
   const names = (from: number) => Array.from({length: 20}, (_, i) => `Target ${from + i}`);
   await turn(await claim(s.a.executionTarget), failedStop(names(0), 15));
   await store.work.decide(id, 'answer', '');
+  await turn(await claim(s.a.executionTarget), failedStop(names(20), 16));
+  await store.work.decide(id, 'answer', '');
+  // One more failure than a retry can read again with the required check: recorded, and the finish waits for the owner.
+  await turn(await claim(s.a.executionTarget), failedStop(['Target 40'], 17));
+  let view = await item(id);
+  expect(view.pending?.detail).toMatch(/^41 check failures are not resolved; reading them again would take 41 readings/);
+  expect(view.finishStatus?.issues[0]?.text).toMatch(/^41 check failures are not resolved/);
+  expect(view.finishStatus?.next).toContain('A retry alone is refused');
+  await store.work.decide(id, 'answer', '');
   let attempt = await claim(s.a.executionTarget);
-  await turn(attempt, failedStop(names(20), 16));
+  expect(attempt.task?.work?.finish?.failedChecks).toHaveLength(41);
+  expect(attempt.task?.work?.finish?.incomplete).toMatch(/41 readings beyond the required checks/);
+  const all = [check('CI / test', 'passing', 30, C), ...[...names(0), ...names(20), 'Target 40'].map(n => check(n, 'passing', 30, C))];
+  await expect(submit(attempt, merged({reconciled: true}, all.slice(0, 120)))).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('No finish can complete')}});
+  await turn(attempt, {type: 'blocked', reason: 'Too many failures to read again.', needed: 'The owner decides.'});
+  // The owner marks one check not required: 40 remain, and one result reads them all with the required check.
+  await store.work.setChecksNotRequired(id, ['Target 40']);
   await store.work.decide(id, 'answer', '');
   attempt = await claim(s.a.executionTarget);
-  // One more failing check beyond the 40 that can be followed is refused, with what to do instead; a known one is not.
-  await expect(submit(attempt, failedStop(['Target 40'], 17))).rejects.toMatchObject({code: 'finish_problem_invalid', details: {problem: expect.stringContaining('ask the owner')}});
   expect(attempt.task?.work?.finish?.failedChecks).toHaveLength(40);
-  // 41 readings: the required CI / test and the 40 failures, all read again on C.
-  const all = [check('CI / test', 'passing', 30, C), ...[...names(0), ...names(20)].map(n => check(n, 'passing', 30, C))];
+  expect(attempt.task?.work?.finish).not.toHaveProperty('incomplete');
   await expect(submit(attempt, merged({reconciled: true}, all.slice(0, 40)))).rejects.toMatchObject({code: 'finish_result_invalid'});
-  await turn(attempt, merged({reconciled: true}, all));
-  expect(await item(id)).toMatchObject({state: 'accepted', outcome: 'completed'});
+  await turn(attempt, merged({reconciled: true}, all.slice(0, 41)));
+  view = await item(id);
+  expect(view).toMatchObject({state: 'accepted', outcome: 'completed'});
 });
 
 it('keeps results outside a finish at 40 checks', async () => {
@@ -510,28 +523,83 @@ it('keeps a failure recorded on one integration until that commit is read again,
   expect(end, JSON.stringify(end.pending)).toMatchObject({state: 'accepted', integration: {integratedRevision: D}});
 });
 
-it('limits failing readings of a finish result like a stop, keeps all it records, and lets the agent stop keeping the commit', async () => {
+it('records every failing reading of a finish result, and holds the finish when they cannot all be read again', async () => {
   const s = await setup(), id = await reviewed(s);
   await store.work.decide(id, 'accept', '');
   const extra = (n: number, status: string, minute: number) => Array.from({length: n}, (_, i) => check(`Extra ${i}`, status, minute, C));
-  // CI / test passed on A and carries over to the same tree; 41 other checks fail on C: more than a retry could follow.
-  const attempt = await claim(s.a.executionTarget);
-  await expect(submit(attempt, merged({sameTreeAsSource: true}, extra(41, 'failing', 10))))
-    .rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('41 checks that are not required do not pass')}});
-  // The agent stops instead, keeping the pushed commit and up to 20 of the failures.
-  await turn(attempt, {type: 'blocked', reason: 'Too many checks fail.', needed: 'A decision.', finishProblem: {kind: 'checks_failed', detail: '41 checks fail on the merge commit.',
-    integratedRevision: C, pushed: true, failedChecks: Array.from({length: 20}, (_, i) => `Extra ${i}`), observedAt: at(10)}});
-  await store.work.decide(id, 'answer', '');
-  let retry = await claim(s.a.executionTarget);
-  expect(retry.task?.work?.finish?.integrated).toEqual([{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]);
-  expect(retry.task?.work?.finish?.failedChecks).toHaveLength(20);
-  // 40 failing: accepted as blocking, and all 40 are followed (none dropped for display).
-  await turn(retry, merged({reconciled: true}, [check('CI / test', 'passing', 20, C), ...extra(40, 'failing', 20)]));
-  expect(await item(id)).toMatchObject({pending: {kind: 'checks_blocking'}});
+  // CI / test passed on A and carries over to the same tree; 41 other checks fail on C. The result is recorded in full.
+  await turn(await claim(s.a.executionTarget), merged({sameTreeAsSource: true}, extra(41, 'failing', 10)));
+  const view = await item(id);
+  expect(view).toMatchObject({pending: {kind: 'checks_blocking'}, finishStatus: {state: 'failed'}});
+  expect(view.finishStatus?.next).toContain('A retry alone is refused');
   await store.work.decide(id, 'send_back', 'Fix them.');
+  let retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish?.failedChecks).toHaveLength(41);
+  expect(retry.task?.work?.finish?.incomplete).toBeTruthy();
+  // Passing readings of the required check and only some of the failures never complete it.
+  await expect(submit(retry, merged({reconciled: true}, [check('CI / test', 'passing', 20, C), ...extra(20, 'passing', 20)]))).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('No finish can complete')}});
+  await turn(retry, {type: 'blocked', reason: 'Too many failures.', needed: 'The owner decides.'});
+  await store.work.setChecksNotRequired(id, ['Extra 40']);
+  await store.work.decide(id, 'answer', '');
   retry = await claim(s.a.executionTarget);
   expect(retry.task?.work?.finish?.failedChecks).toHaveLength(40);
-  // The required check and all 40 read again in one result: complete.
   await turn(retry, merged({reconciled: true}, [check('CI / test', 'passing', 30, C), ...extra(40, 'passing', 30)]));
   expect(await item(id)).toMatchObject({state: 'accepted', outcome: 'completed'});
+});
+
+it('never completes after a stop that left failing checks unlisted, until the work is sent back', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.decide(id, 'accept', '');
+  const named = Array.from({length: 20}, (_, i) => `Extra ${i}`);
+  await turn(await claim(s.a.executionTarget), {type: 'blocked', reason: '41 checks fail.', needed: 'A decision.', finishProblem: {kind: 'checks_failed', detail: '41 checks fail on the merge commit.',
+    integratedRevision: C, pushed: true, failedChecks: named, unlisted: 21, observedAt: at(10)}});
+  const view = await item(id);
+  expect(view.pending?.detail).toMatch(/^21 failing checks on cccccccccccc were reported without their names/);
+  expect(view.finishStatus?.issues[0]?.text).toMatch(/^21 failing checks/);
+  await store.work.decide(id, 'answer', '');
+  const retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish?.integrated).toEqual([{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]);
+  // The pinned check and all 20 named checks passing on C are not enough: 21 were never named.
+  await expect(submit(retry, merged({reconciled: true}, [check('CI / test', 'passing', 20, C), ...named.map(n => check(n, 'passing', 20, C))])))
+    .rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('reported without their names')}});
+  await turn(retry, {type: 'blocked', reason: 'Unlisted failures.', needed: 'The owner decides.', finishProblem: {kind: 'other', detail: '21 failing checks were never named.'}});
+  // Marking the named ones not required does not clear what was never named.
+  await store.work.setChecksNotRequired(id, named);
+  expect((await item(id)).finishStatus?.issues[0]?.text).toMatch(/^21 failing checks/);
+  // Sending the work back starts a new pin.
+  await store.work.decide(id, 'send_back', 'Fix the checks.');
+  await turn(await claim(s.a.executionTarget), ready);
+  await turn(await claim(s.b.executionTarget), approve);
+  await store.work.decide(id, 'accept', '');
+  const fresh = await claim(s.a.executionTarget);
+  expect(fresh.task?.work?.finish).not.toHaveProperty('incomplete');
+});
+
+it('budgets failures by commit and check, and still delivers the task when they exceed one result', async () => {
+  const s = await setup(), id = await reviewedTwo(s);
+  const names = (from: number, n = 20) => Array.from({length: n}, (_, i) => `Extra ${from + i}`);
+  const stopOn = (revision: string, source: string, sourceRevision: string, list: string[], minute: number) => ({type: 'blocked', reason: 'Checks fail.', needed: 'A decision.',
+    finishProblem: {kind: 'checks_failed', detail: 'Checks fail.', integratedRevision: revision, pushed: true, sourceBranch: source, sourceRevision, failedChecks: list, observedAt: at(minute)}});
+  // The same 20 names fail on C (from A) and on D (from B): integrating either needs 20 more readings on the other.
+  await turn(await claim(s.a.executionTarget), stopOn(C, 'work/fair', A, names(0), 10));
+  await store.work.decide(id, 'answer', '');
+  await turn(await claim(s.a.executionTarget), stopOn(D, 'work/b', B, names(0), 11));
+  await store.work.decide(id, 'answer', '');
+  let retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish?.failedChecks).toHaveLength(40);
+  expect(retry.task?.work?.finish).not.toHaveProperty('incomplete');
+  // One more name on each commit makes 42: the finish waits for the owner.
+  await turn(retry, stopOn(C, 'work/fair', A, names(20, 1), 12));
+  await store.work.decide(id, 'answer', '');
+  await turn(await claim(s.a.executionTarget), stopOn(D, 'work/b', B, names(20, 1), 13));
+  expect((await item(id)).pending?.detail).toMatch(/^42 check failures are not resolved; reading them again would take 42 readings/);
+  // Far more failures than one result carries: still recorded, and the task is still delivered.
+  for (let k = 0; k < 4; k++) {
+    await store.work.decide(id, 'answer', '');
+    await turn(await claim(s.a.executionTarget), stopOn(C, 'work/fair', A, names(100 + 20 * k), 20 + k));
+  }
+  await store.work.decide(id, 'answer', '');
+  retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish?.failedChecks).toHaveLength(120);
+  expect(retry.task?.work?.finish?.incomplete).toMatch(/^122 check failures are not resolved/);
 });
