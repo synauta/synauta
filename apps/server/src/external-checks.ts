@@ -124,11 +124,17 @@ function describe(o: Output): string {
 export function checkLines(outputs: Output[], checks: Check[] | undefined): string {
   if (!checks?.length) return '';
   return outputs.map((o, i) => {
-    const list = checks.filter(c => c.output === i + 1).sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status));
+    const list = checks.filter(c => c.output === i + 1).sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status))
+      .map(c => ({c, ...commitOf(o, c)}));
     if (!list.length) return '';
-    const counts = ORDER.map(s => [s, list.filter(c => c.status === s).length] as const).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(', ');
-    const notable = list.filter(c => c.status !== 'passing').map(c => { const {ran, unknown} = commitOf(o, c);
-      return `  - ${c.status}: ${c.name}${ran ? ` @ ${short(ran)}` : unknown ? ' @ commit unknown (shortened id)' : ''}${c.summary ? ` (${c.summary})` : ''}${c.url ? ` ${c.url}` : ''}`; });
+    // Counts by status, with checks whose commit is unknown counted apart: they do not apply to the output's commit.
+    const counts = ORDER.flatMap(s => {
+      const known = list.filter(x => x.c.status === s && !x.unknown).length, unknown = list.filter(x => x.c.status === s && x.unknown).length;
+      return [...known ? [`${known} ${s}`] : [], ...unknown ? [`${unknown} ${s} with unknown commit`] : []];
+    }).join(', ');
+    // Every check that needs attention, and every check whose commit is unknown, whatever its status.
+    const notable = list.filter(x => x.c.status !== 'passing' || x.unknown).map(({c, ran, unknown}) =>
+      `  - ${c.status}: ${c.name}${ran ? ` @ ${short(ran)}` : unknown ? ' @ commit unknown (shortened id)' : ''}${c.summary ? ` (${c.summary})` : ''}${c.url ? ` ${c.url}` : ''}`);
     return [`- ${describe(o)}: ${counts}`, ...notable].join('\n');
   }).filter(Boolean).join('\n');
 }

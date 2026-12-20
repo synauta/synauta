@@ -148,3 +148,17 @@ it('keeps a full-id failure when a later reading on the same output gives a shor
   const stored = await pool.query<{result: {externalChecks: {revision: string}[]}}>("SELECT result FROM work_turns WHERE work_item_id=$1 AND stage='review'", [created.id]);
   expect(stored.rows[0]!.result.externalChecks[0]!.revision).toBe('aaaaaaa');
 });
+
+it('tells the next agent in both handoffs which passes have an unknown commit', async () => {
+  const {a, b} = await setup();
+  const out = [{kind: 'commit', repository: 'example/fair', commit: A}];
+  // Maker to reviewer: a pass with a shortened revision, and an exact-id control.
+  await turn(await claim(a.executionTarget), ready([check('build', 'passing', {revision: 'aaaaaaa'}), check('lint', 'passing', {revision: A})], out));
+  const review = await claim(b.executionTarget);
+  expect(review.task?.work?.carry).toContain(`External checks:\n- example/fair @ ${A.slice(0, 12)}: 1 passing, 1 passing with unknown commit\n  - passing: build @ commit unknown (shortened id)`);
+  expect(review.task?.work?.carry).not.toContain('lint @');
+  // Reviewer to maker: the same in the other direction.
+  await turn(review, {...changes([check('build', 'passing', {revision: 'aaaaaaa'}), check('lint', 'passing', {revision: A})]), outputs: out});
+  const again = await claim(a.executionTarget);
+  expect(again.task?.work?.carry).toContain(`External checks:\n- example/fair @ ${A.slice(0, 12)}: 1 passing, 1 passing with unknown commit\n  - passing: build @ commit unknown (shortened id)`);
+});

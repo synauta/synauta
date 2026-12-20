@@ -130,6 +130,25 @@ it('never lets a shortened revision on a full output match or replace a full-id 
   expect(checkLines([commitOut(X) as never], [{output: 1, name: 'build', status: 'pending', revision: 'abcdef1', observedAt: 'x'}])).toContain('pending: build @ commit unknown (shortened id)');
 });
 
+it('tells the next agent which passes have an unknown commit, for every status and prefix', () => {
+  const out = [commitOut(X) as never];
+  const line = (revision?: string, status = 'passing') => checkLines(out, [{output: 1, name: 'build', status: status as 'passing', ...revision ? {revision} : {}, observedAt: 'x'}]);
+  // Control: a pass on the exact full id, or without a revision on a full-id output, is a plain pass.
+  expect(line(X)).toBe(`- example/fair @ ${X.slice(0, 12)}: 1 passing`);
+  expect(line(X.toUpperCase())).toBe(`- example/fair @ ${X.slice(0, 12)}: 1 passing`);
+  expect(line()).toBe(`- example/fair @ ${X.slice(0, 12)}: 1 passing`);
+  // Every shortened revision is a pass with unknown commit, listed with its qualifier, never a plain pass.
+  for (let n = 7; n < 40; n++) expect(line(X.slice(0, n))).toBe(`- example/fair @ ${X.slice(0, 12)}: 1 passing with unknown commit\n  - passing: build @ commit unknown (shortened id)`);
+  for (const status of ['failing', 'unavailable', 'pending', 'cancelled']) expect(line('abcdef1', status)).toContain(`1 ${status} with unknown commit`);
+  // A 64-character output and its 40-character prefix: unknown.
+  expect(checkLines([commitOut(X + '4'.repeat(24)) as never], [{output: 1, name: 'build', status: 'passing', revision: X, observedAt: 'x'}])).toContain('1 passing with unknown commit');
+  // Mixed known and unknown passes are counted apart.
+  expect(checkLines(out, [{output: 1, name: 'build', status: 'passing', revision: X, observedAt: 'x'}, {output: 1, name: 'lint', status: 'passing', revision: 'abcdef1', observedAt: 'x'}]))
+    .toBe(`- example/fair @ ${X.slice(0, 12)}: 1 passing, 1 passing with unknown commit\n  - passing: lint @ commit unknown (shortened id)`);
+  // A shortened commit output: every check on it is unknown.
+  expect(checkLines([commitOut('abcdef1') as never], [{output: 1, name: 'build', status: 'passing', revision: X, observedAt: 'x'}])).toContain('1 passing with unknown commit');
+});
+
 it('marks a branch check stale once a commit it did not run on is handed in on that branch', () => {
   const topic = {kind: 'branch' as const, repository: 'example/fair', branch: 'topic'};
   const reviewed = turn(1, 'review', 1, verdict([topic], [check('build', 'passing', {revision: X})]));
@@ -189,5 +208,5 @@ it('cleans what agents wrote, and summarizes checks for the next agent', () => {
   const lines = checkLines([pr, {kind: 'link', url: 'https://example.com/preview'}], [
     {output: 1, name: 'lint', status: 'passing', observedAt: 'x'}, {output: 1, name: 'test', status: 'failing', revision: A, summary: 'Two failures.', url: 'https://example.com/runs/1', observedAt: 'x'},
     {output: 1, name: 'e2e', status: 'pending', revision: 'abcdef1', observedAt: 'x'}]);
-  expect(lines).toBe(`- Fair PR (https://example.com/fair/pull/7): 1 failing, 1 pending, 1 passing\n  - failing: test @ ${A.slice(0, 12)} (Two failures.) https://example.com/runs/1\n  - pending: e2e @ commit unknown (shortened id)`);
+  expect(lines).toBe(`- Fair PR (https://example.com/fair/pull/7): 1 failing, 1 pending with unknown commit, 1 passing\n  - failing: test @ ${A.slice(0, 12)} (Two failures.) https://example.com/runs/1\n  - pending: e2e @ commit unknown (shortened id)`);
 });
