@@ -57,8 +57,9 @@ it('shows the time left and lets the owner extend a running turn; the new deadli
   expect(Date.parse(extended.turn!.deadlineAt) - Date.parse(work.deadlineAt)).toBe(30 * 60000);
   expect((await heartbeat(runner, work)).deadlines).toEqual([{runId: work.lease.runId, deadlineAt: extended.turn!.deadlineAt}]);
   // Within the item's execution time left (3 h from the start): asking for 4 more hours gives what is left.
+  // The server's clock and the database's time used are read separately, so allow a second either way.
   const most = await store.work.extendTurn(item.id, 240);
-  expect(Date.parse(most.turn!.deadlineAt) - Date.parse(work.deadlineAt)).toBeLessThanOrEqual(60 * 60000);
+  expect(Date.parse(most.turn!.deadlineAt) - Date.parse(work.deadlineAt)).toBeLessThanOrEqual(60 * 60000 + 1000);
   expect(Date.parse(most.turn!.deadlineAt) - Date.parse(work.deadlineAt)).toBeGreaterThan(59 * 60000);
   await expect(store.work.extendTurn(item.id, 30)).rejects.toMatchObject({code: 'work_allowance_used_up'});
   expect((await store.work.get(item.id)).events.filter(e => e.type === 'turn_extended')).toHaveLength(2);
