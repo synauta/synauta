@@ -9,6 +9,5 @@ it('shows the connector\'s report as text, with a fallback for connector ends wi
   expect(failureReportText({status: 'failed', errorCode: 'run_timeout', failureReport: null})).toBeNull();
   expect(failureReportText({status: 'succeeded', errorCode: null, failureReport: {code: 'other', reason: 'x'}})).toBeNull();
   expect(failureReportText({status: 'running', errorCode: null, failureReport: null})).toBeNull();
-  // Defense in depth: a reason is sanitized again before display.
-  expect(failureReportText({status: 'failed', errorCode: 'adapter_failed', failureReport: {code: 'other', reason: '<b>x</b> token=abc'}})).not.toMatch(/[<>]|abc/);
+  expect(failureReportText({status: 'failed', errorCode: 'adapter_failed', failureReport: {code: 'not_a_code', reason: 'Connector failure'}})).toBe('Other connector failure: Connector failure');
 });

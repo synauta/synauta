@@ -1,55 +1,56 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.2: the connector's last failure report of a run, as the server keeps and words it.
-// Reports are sanitized when they arrive and again when read; reasons are escaped wherever they
-// enter Markdown (room messages, briefings). Logs carry the code only, never the reason.
-import { CONNECTOR_END_CODES, FailureCode, FailureReportView, escapeMarkdown, failureLabel, sanitizeFailureReport, type FailureReportValue } from '@synauta/contracts';
+// The server stores only the code and its validated parameters, never text from the connector,
+// and words the reason itself when it shows the report. Logs and run events carry the code only.
+import { CONNECTOR_END_CODES, escapeMarkdown, failureLabel, failureReportView, parseFailureReport, type FailureReportInput, type FailureReportValue } from '@synauta/contracts';
 import type { PoolClient } from 'pg';
 
 type Row = Record<string, unknown>;
+/** What the sentences need: a code and the reason Synauta worded for it (FailureReportValue). */
+type Shown = {code: string; reason: string};
 
-/** The report kept on a run row, or null when there is none or it is not valid. */
+/** The report kept on a run row, worded for display, or null when there is none or it is not valid. */
 export function storedFailureReport(row: Row): FailureReportValue | null {
-  const value = row.failure_report as {code?: unknown; reason?: unknown} | null | undefined;
+  const report = parseFailureReport(row.failure_report);
   const at = row.failure_reported_at;
-  if (!value || typeof value.code !== 'string' || typeof value.reason !== 'string' || !at) return null;
-  const clean = sanitizeFailureReport({code: value.code, reason: value.reason});
-  if (!clean) return null;
-  const parsed = FailureReportView.safeParse({...clean, reportedAt: (at instanceof Date ? at : new Date(String(at))).toISOString()});
-  return parsed.success ? parsed.data : null;
+  if (!report || !at) return null;
+  return failureReportView(report, (at instanceof Date ? at : new Date(String(at))).toISOString());
 }
 
-/** Keeps a report as the run's latest. Callers hold the run's row lock and have checked its lease. */
-export async function keepFailureReport(client: PoolClient, runId: string, report: {code: string; reason: string}): Promise<boolean> {
-  const clean = sanitizeFailureReport(report);
-  if (!clean) return false;
-  await client.query('UPDATE runs SET failure_report=$2,failure_reported_at=clock_timestamp() WHERE id=$1', [runId, JSON.stringify(clean)]);
-  return true;
+/**
+ * Keeps a validated report as the run's latest: its code and parameters only. Callers hold the
+ * run's row lock and have checked its lease against the current time.
+ */
+export async function keepFailureReport(client: PoolClient, runId: string, value: unknown): Promise<FailureReportInput | null> {
+  const report = parseFailureReport(value);
+  if (!report) return null;
+  await client.query('UPDATE runs SET failure_report=$2,failure_reported_at=clock_timestamp() WHERE id=$1', [runId, JSON.stringify(report)]);
+  return report;
 }
 
-/** One sentence for a room message or briefing, Markdown-safe; with a fallback when nothing was reported. */
-export function failureSentence(report: {code: string; reason: string} | null, lang: 'en' | 'zh' = 'en'): string {
+/** One sentence for a room message, Markdown-escaped; with a fallback when nothing was reported. */
+export function failureSentence(report: Shown | null, lang: 'en' | 'zh' = 'en'): string {
   if (!report) return lang === 'zh' ? '连接器在停止前没有报告原因。' : 'The connector did not report a reason before it stopped.';
   const label = escapeMarkdown(failureLabel(report.code)), reason = escapeMarkdown(report.reason), code = escapeMarkdown(report.code);
   return lang === 'zh' ? `连接器最后报告：${label}（${code}）：${reason}` : `Last report from the connector: ${label} (${code}): ${reason}`;
 }
 
 /**
- * The same sentence for text shown both as plain text and as Markdown (briefings): Markdown
- * characters are removed rather than escaped, so it reads the same either way.
+ * The same sentence for briefings, which are shown both as plain text and as Markdown. The label,
+ * code and reason are all worded by Synauta and contain no Markdown, so nothing is escaped.
  */
-export function plainFailureSentence(report: {code: string; reason: string} | null, lang: 'en' | 'zh' = 'en'): string {
+export function plainFailureSentence(report: Shown | null, lang: 'en' | 'zh' = 'en'): string {
   if (!report) return failureSentence(null, lang);
-  const plain = (v: string) => v.replace(/[\\`*{}[\]()#|~<>!&]/g, ' ').replace(/(^|\s)[_+\-.:]+|[_]+(?=\s|$)/g, '$1').replace(/\s+/g, ' ').trim();
-  const code = FailureCode.safeParse(report.code).success ? report.code : 'other';
-  const label = failureLabel(code), reason = plain(report.reason) || label;
-  return lang === 'zh' ? `连接器最后报告：${label}（${code}）：${reason}` : `Last report from the connector: ${label} (${code}): ${reason}`;
+  const shown = parseFailureReport({code: report.code}) ? report : {code: 'other', reason: failureLabel('other')};
+  const label = failureLabel(shown.code);
+  return lang === 'zh' ? `连接器最后报告：${label}（${shown.code}）：${shown.reason}` : `Last report from the connector: ${label} (${shown.code}): ${shown.reason}`;
 }
 
 /**
  * The sentence for a run that ended with `code`: the report when there is one, the fallback when the
  * connector caused the end without one, else nothing (time limits and cancellations explain themselves).
  */
-export function endSentence(code: string | null | undefined, report: {code: string; reason: string} | null): string {
+export function endSentence(code: string | null | undefined, report: Shown | null): string {
   if (report) return ' ' + failureSentence(report);
   return (CONNECTOR_END_CODES as readonly string[]).includes(code ?? '') ? ' ' + failureSentence(null) : '';
 }

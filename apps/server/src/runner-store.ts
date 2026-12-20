@@ -235,6 +235,9 @@ export class RunnerStore {
         [runId, id, this.store.ownerId],
       )
     ).rows[0];
+    // now() is fixed when the transaction starts; a request that waited for the row lock must be
+    // judged by the time it got the lock, or a lease that ran out while it waited would still count.
+    if (row && lock) row.valid = (await client.query<{valid: boolean}>('SELECT lease_expires_at>clock_timestamp() AS valid FROM runs WHERE id=$1', [runId])).rows[0]?.valid === true;
     if (
       !row ||
       row.status !== 'running' ||

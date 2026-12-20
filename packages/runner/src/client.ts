@@ -25,7 +25,7 @@ import type { Config } from './config.js';
 import {computerName} from './computer-name.js';
 import {classifyFailure} from './failures.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput, type FailureReportInput} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput, type FailureReportInput, failureReason} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
@@ -559,12 +559,11 @@ export class RunnerClient {
         attachmentIds,
       });
     } catch (error) {
-      // The local log says why. The server gets a documented code and a templated reason (v0.4.2),
-      // never the error text, which can carry turn content, paths or credentials.
-      const detail = controller.signal.aborted ? '' : failureText(error);
-      if (detail) console.error(`Reply ${work.lease.runId.slice(0, 8)} failed: ${detail}`);
-      const classified = classifyFailure(error, controller.signal.aborted ? String(controller.signal.reason) : undefined), credential = secret();
-      const report = classified && credential ? {...classified, reason: classified.reason.replaceAll(credential, '[redacted]')} : classified;
+      // v0.4.2: the log and the server get the same thing: a documented code and the reason Synauta
+      // words from it. Error text can carry turn content, paths or credentials, so it is neither
+      // logged nor sent.
+      const report = classifyFailure(error, controller.signal.aborted ? String(controller.signal.reason) : undefined);
+      if (report && !controller.signal.aborted) console.error(`Reply ${work.lease.runId.slice(0, 8)} failed: ${report.code} (${failureReason(report)}).`);
       const reports = work.features?.includes('failure-reports') === true;
       // Sent as an event first, so the server keeps it even if this connector exits before completing.
       if (report && reports) await reportFailure(report);
@@ -572,7 +571,7 @@ export class RunnerClient {
         ...fences,
         status: controller.signal.aborted && ['runner_stopped','server_cancelled'].includes(String(controller.signal.reason)) ? 'cancelled' : 'failed',
         errorCode: controller.signal.aborted ? String(controller.signal.reason) : 'adapter_failed',
-        ...(report && reports ? {failure: report} : report && this.recoversClaims ? {errorDetail: report.reason} : {}),
+        ...(report && reports ? {failure: report} : report && this.recoversClaims ? {errorDetail: failureReason(report)} : {}),
       });
     } finally {
       clearInterval(heartbeat);

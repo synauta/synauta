@@ -641,7 +641,10 @@ export class RoomStore {
   async finish(claim: ClaimedRun, outcome: RunOutcome, remote?: {runnerId: string; completion: Completion; hash: string}): Promise<void> {
     await this.transaction(async client => {
       const room = await this.room(client, claim.run.roomId, true);
-      const current = (await client.query<Row>('SELECT *,lease_expires_at>now() AS lease_valid FROM runs WHERE id=$1 FOR UPDATE', [claim.run.id])).rows[0]!;
+      const current = (await client.query<Row>('SELECT * FROM runs WHERE id=$1 FOR UPDATE', [claim.run.id])).rows[0]!;
+      // Judged after the row lock, by the current time: a completion that waited for the lock while
+      // the lease ran out is late, as is any report it carries.
+      current.lease_valid = (await client.query<{valid: boolean}>('SELECT lease_expires_at>clock_timestamp() AS valid FROM runs WHERE id=$1', [claim.run.id])).rows[0]?.valid === true;
       if (current.status === 'running' && !current.cancel_requested && current.deadline_at && Date.now() >= (current.deadline_at as Date).getTime()) {
         outcome = {...outcome,status:'failed',errorCode:deadlineReason(current)};
       }

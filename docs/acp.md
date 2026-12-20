@@ -97,28 +97,32 @@ Codex and Claude Code have bounded real room evidence. The Hermes preset is cove
 
 Since 0.4.2 (connector feature `failure-reports`), a connector tells the server why a turn failed, so
 the room can say so even when the connector exits or loses its lease before it completes the turn.
-A report is a documented code and one short reason:
 
+- A report carries no text. It is a documented code and, for a few codes, one value from a fixed
+  pattern: `agent_exited` may carry the process's `exitCode` (an integer) or `signal` (such as
+  `SIGKILL`); `agent_start_failed` and `resource_exhausted` may carry an `errno` (such as `ENOENT`).
+  Any other field, value or combination is rejected. Synauta words the reason shown in the room
+  from these values, so the agent's output, the room's messages, error messages, file paths and
+  credentials cannot travel in a report.
+- The connector's own log records the same code and reason. Error messages and stderr are used on
+  the agent's computer only to choose the code; they are not logged or sent.
 - The connector sends the report as soon as it knows the cause, as a `failure_report` run event, and
   again with the failed completion. The server keeps the latest valid report of the run: it must come
-  with the run's current lease (runner, fencing token, lease not expired). Reports from an earlier
-  lease, after the run ended or after its lease expired are rejected (`stale_lease`) and change
-  nothing. A new claim of the run starts without a report. At most 20 reports per run are kept.
+  with the run's current lease (runner, fencing token, lease not expired at the moment the server
+  holds the run). Reports from an earlier lease, after the run ended or after its lease expired,
+  including one that waited while the lease ran out, are rejected (`stale_lease`) and change nothing.
+  A new claim of the run starts without a report. At most 20 reports per run are kept.
 - When the lease expires, the room message, the run details, the task attempt and the work item's
   briefing show the last report. When none was received they say that the connector did not report a
-  reason.
-- The reason is built from a fixed template per code. It never contains the agent's output, the room's
-  messages, error messages, stderr, file paths or credentials; those stay in the connector's local
-  log. The server accepts at most 160 characters of one-line plain text, sanitizes the reason again
-  (credential-like strings, URLs and local paths are masked) and escapes it wherever it is shown as
-  formatted text. Server logs and run events keep the code only.
+  reason. Server logs and run events keep the code only.
 - Since 0.4.2 the room no longer shows the free-text `errorDetail` of a completion, and a 0.4.2
-  connector no longer sends error text in it: against an older server, it sends the templated reason.
+  connector no longer sends error text in it: against an older server, it sends the reason worded
+  from the code.
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| `agent_exited` | The agent process exited during the turn; the reason gives its exit code or signal. | Check the agent on its computer, then run the turn again. |
-| `agent_start_failed` | The agent command could not be started. | Check the agent command in `acp.json` with `acp check`. |
+| `agent_exited` | The agent process exited during the turn, with its exit code or signal when known. | Check the agent on its computer, then run the turn again. |
+| `agent_start_failed` | The agent command could not be started, with the error code when known. | Check the agent command in `acp.json` with `acp check`. |
 | `agent_auth_required` | The agent reports that it needs a sign-in. | Sign the agent's tool in on its computer. |
 | `agent_rate_limited` | The agent's provider reported a rate or usage limit. | Wait for the limit to reset or use another agent. |
 | `agent_unavailable` | The agent or its model is unavailable. | Try again later or use another agent. |

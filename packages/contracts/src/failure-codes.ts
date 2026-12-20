@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// v0.4.2: failure report codes, labels and the reason sanitizer. Browser-safe: no schema imports.
-// The schemas are in failures.ts.
+// v0.4.2: failure report codes, their parameters and the reasons Synauta words from them.
+// Browser-safe: no schema imports; the schemas are in failures.ts.
+//
+// A report carries no free text. It is a documented code and, for a few codes, a number or a
+// name from a fixed pattern (an exit code, a signal name, an error code such as ENOENT). The
+// reason shown to the owner is always worded here, from those values, so nothing the agent wrote,
+// read or was asked can reach the room, the server's storage or its logs through a report.
 
 /** Documented failure codes. Unknown codes are rejected, not passed through. */
 export const FAILURE_CODES = [
@@ -13,13 +18,25 @@ export type FailureCodeValue = typeof FAILURE_CODES[number];
 /** Run end codes caused by the connector, where the room says that no report was received if there is none. */
 export const CONNECTOR_END_CODES = ['lease_expired', 'connection_lost', 'runner_stopped', 'runner_cancelled', 'runner_restarted', 'adapter_failed'] as const;
 
-export const FAILURE_REASON_MAX = 160;
 /** The most failure reports the server keeps per run; later ones still consume the event sequence. */
 export const FAILURE_REPORTS_PER_RUN = 20;
 
-// Control, format (including bidirectional overrides and zero-width), line and paragraph separators.
-export const UNSAFE_FAILURE_TEXT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-const UNSAFE_ALL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+/** Parameters a code may carry, each from a fixed pattern. */
+export const SIGNAL_PATTERN = /^SIG[A-Z0-9]{1,10}$/;
+export const ERRNO_PATTERN = /^E[A-Z0-9]{2,15}$/;
+export const EXIT_CODE_MIN = -2147483648;
+export const EXIT_CODE_MAX = 4294967295;
+/** Which parameters each code may carry; any other combination is rejected. */
+export const FAILURE_PARAMETERS: Record<FailureCodeValue, readonly ('exitCode' | 'signal' | 'errno')[]> = {
+  agent_exited: ['exitCode', 'signal'],
+  agent_start_failed: ['errno'],
+  resource_exhausted: ['errno'],
+  agent_auth_required: [], agent_rate_limited: [], agent_unavailable: [], agent_protocol_error: [], adapter_failed: [],
+  repository_unavailable: [], connector_stopping: [], connector_upgrading: [], server_unreachable: [], other: [],
+};
+
+/** A report as data: a code and its parameters, no text. */
+export interface FailureFacts { code: string; exitCode?: number | undefined; signal?: string | undefined; errno?: string | undefined }
 
 /** Short labels for the owner, by code. */
 export const FAILURE_LABELS: Record<FailureCodeValue, string> = {
@@ -38,30 +55,47 @@ export const FAILURE_LABELS: Record<FailureCodeValue, string> = {
   other: 'Other connector failure',
 };
 
+const REASONS: Record<FailureCodeValue, string> = {
+  agent_exited: 'Agent process exited during the turn',
+  agent_start_failed: 'Agent command could not be started',
+  agent_auth_required: 'Agent reports that it needs a sign-in on its computer',
+  agent_rate_limited: 'Agent provider reported a rate or usage limit',
+  agent_unavailable: 'Agent or its model is unavailable',
+  agent_protocol_error: 'Agent sent a message the connector could not use',
+  adapter_failed: 'Agent turn failed in the connector adapter',
+  repository_unavailable: 'Repository for this room is not available on the agent computer',
+  connector_stopping: 'Connector was stopped on the agent computer',
+  connector_upgrading: 'Connector stopped for an upgrade',
+  server_unreachable: 'Connector could not reach Synauta during the turn',
+  resource_exhausted: 'Agent computer ran out of memory or disk space',
+  other: 'Connector failure',
+};
+
+const isCode = (code: string): code is FailureCodeValue => (FAILURE_CODES as readonly string[]).includes(code);
+
+/** Whether a report's parameters are allowed for its code and match their patterns. */
+export function validFailureFacts(facts: FailureFacts): boolean {
+  if (!isCode(facts.code)) return false;
+  const allowed = FAILURE_PARAMETERS[facts.code];
+  if (facts.exitCode !== undefined && (!allowed.includes('exitCode') || !Number.isInteger(facts.exitCode) || facts.exitCode < EXIT_CODE_MIN || facts.exitCode > EXIT_CODE_MAX)) return false;
+  if (facts.signal !== undefined && (!allowed.includes('signal') || !SIGNAL_PATTERN.test(facts.signal))) return false;
+  if (facts.errno !== undefined && (!allowed.includes('errno') || !ERRNO_PATTERN.test(facts.errno))) return false;
+  return true;
+}
+
 /**
- * Makes untrusted text safe to keep as a failure reason: one line of plain text, at most
- * FAILURE_REASON_MAX characters, with credential-like strings and local paths masked. Defense in
- * depth, not a general secret detector; connectors send templated reasons. Returns null when nothing
- * is left.
+ * The reason shown to the owner, worded by Synauta from the code and its validated parameters.
+ * Invalid or unknown reports get the generic reason.
  */
-export function sanitizeFailureReason(value: string): string | null {
-  let text = value.normalize('NFKC').replace(UNSAFE_ALL, ' ');
-  text = text
-    .replace(/-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, '[redacted]')
-    .replace(/\b(Bearer|Basic|Token)\s+[^\s]+/gi, '$1 [redacted]')
-    .replace(/\b(?:sk-|sk_|rk_|gh[pousr]_|github_pat_|npm_|xox[abprs]-|glpat-|AKIA)[A-Za-z0-9_-]{6,}/g, '[redacted]')
-    .replace(/((?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd|auth|credential)s?\s*[:=]\s*)[^\s,;]+/gi, '$1[redacted]')
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]*/gi, url => {
-      try { const u = new URL(url); return `${u.protocol}//${u.host}${u.username || u.password ? ' [redacted]' : ''}`; } catch { return '[link]'; }
-    })
-    .replace(/(?:~\/|\/(?:Users|home|root|tmp|private|var|etc|opt|mnt|Volumes|workspace)\/|[A-Za-z]:\\|\\\\)[^\s]*/g, '[local path]')
-    .replace(/\b[A-Za-z0-9+/_-]{32,}={0,2}/g, '[redacted]')
-    .replace(/[<>]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!text) return null;
-  const chars = [...text];
-  return chars.length > FAILURE_REASON_MAX ? `${chars.slice(0, FAILURE_REASON_MAX - 1).join('').trimEnd()}…` : text;
+export function failureReason(facts: FailureFacts): string {
+  if (!validFailureFacts(facts)) return REASONS.other;
+  const code = facts.code as FailureCodeValue;
+  if (code === 'agent_exited') {
+    if (facts.signal) return `Agent process was ended by ${facts.signal} during the turn`;
+    if (facts.exitCode !== undefined) return `Agent process exited with code ${facts.exitCode} during the turn`;
+  }
+  if (facts.errno) return `${REASONS[code]} (${facts.errno})`;
+  return REASONS[code];
 }
 
 /** Escapes text so Markdown shows it literally: no links, images, emphasis, headings or HTML. */
@@ -71,5 +105,5 @@ export function escapeMarkdown(value: string): string {
 
 /** The owner-facing label of a code; unknown codes get a generic label. */
 export function failureLabel(code: string): string {
-  return (FAILURE_LABELS as Record<string, string>)[code] ?? FAILURE_LABELS.other;
+  return isCode(code) ? FAILURE_LABELS[code] : FAILURE_LABELS.other;
 }
