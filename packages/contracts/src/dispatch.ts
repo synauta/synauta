@@ -184,7 +184,8 @@ export function failuresFor(spec: Pick<FinishSpec, 'integrated' | 'failedChecks'
 /**
  * How many readings beyond the required checks the best retry would need to resolve every failure (finish-recovery):
  * one per failing check name on the commit it integrates (or on any commit nobody pushed), and one per commit and
- * check on every other bound commit. More than FINISH_EXTRA_FAILURES_MAX cannot fit in one finish result.
+ * check on every other bound commit. With the required checks, more than FINISH_EXTERNAL_CHECKS_MAX cannot fit in one
+ * finish result (retryReadings).
  */
 export function failureOverflow(spec: Pick<FinishSpec, 'requiredChecks' | 'integrated' | 'failedChecks'>): number {
   const required = new Set(spec.requiredChecks.map(checkNameKey));
@@ -200,9 +201,13 @@ export function failureOverflow(spec: Pick<FinishSpec, 'requiredChecks' | 'integ
  * Why a finish result does not integrate the accepted work into the item's target, or null (Q2). Shared by the
  * connector, which tells the agent within its turn, and the server, which checks again before recording it.
  */
+/** How many readings the best retry needs in one finish result: every required check, and every failure beyond them. */
+export function retryReadings(spec: Pick<FinishSpec, 'requiredChecks' | 'integrated' | 'failedChecks'>): number {
+  return new Set(spec.requiredChecks.map(checkNameKey)).size + failureOverflow(spec);
+}
 export function finishResultProblem(spec: FinishSpec, result: FinishResultParts): string | null {
   const {target, sources} = spec, i = result.integration;
-  if (spec.incomplete) return `${spec.incomplete}. No finish can complete until the owner marks checks not required or sends the work back: end with "blocked" and say so; do not merge again`;
+  if (spec.incomplete) return `${spec.incomplete}. No finish can complete as it stands: end with "blocked" and say so; do not merge again`;
   if (!i) return `report what you integrated in "integration": the target ${target.repository} ${target.branch}, the source branch and commit, the integrated commit and the method`;
   if (i.target.repository !== target.repository || i.target.branch !== target.branch) return `the plan's target is ${target.repository} ${target.branch}; integrate there, not into ${i.target.repository} ${i.target.branch}`;
   // Only a branch and commit that were delivered and reviewed may be integrated.
@@ -354,12 +359,10 @@ export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'can
 /** At most this many external checks in one result. */
 export const EXTERNAL_CHECKS_MAX = 40;
 /**
- * At most this many readings beyond the required checks a retry can need to resolve every failure (finish-recovery).
- * With the required checks (at most 80) they fit in one finish result (FINISH_EXTERNAL_CHECKS_MAX). Past it every
- * failure is still recorded and followed, but the finish waits for the owner (FinishSpec.incomplete).
+ * At most this many external checks in a finish result (finish-recovery). When the best retry needs more readings
+ * than this (retryReadings), every failure is still recorded and followed, but the finish waits for the owner
+ * (FinishSpec.incomplete).
  */
-export const FINISH_EXTRA_FAILURES_MAX = 40;
-/** At most this many external checks in a finish result: every required check and every unresolved failure fit. */
 export const FINISH_EXTERNAL_CHECKS_MAX = 120;
 /**
  * An external check of one output (Q2), for example a pull request's remote CI job, as an agent read it.

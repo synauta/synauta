@@ -179,11 +179,11 @@ it('resolves a failure on a pushed commit only on that commit, and limits failin
   expect(finishResultProblem({...spec, failedChecks: [{name: 'CI / deploy', at, revision: C}]}, {integration: parsed({sourceBranch: 'work/a', sourceRevision: A, integratedRevision: E}), outputs: outputs(E), externalChecks: read(E, 'CI / test')})).toContain('missing: "CI / deploy"');
   // Too many failures to read again in one result: the server marks the finish incomplete and every result is refused.
   expect(finishResultProblem({...spec, incomplete: '41 check failures are not resolved'}, {integration: parsed({sourceBranch: 'work/b', sourceRevision: B, integratedRevision: D, reconciled: true}), outputs: outputs(D), externalChecks: read(D, 'CI / test', 'CI / deploy')}))
-    .toContain('No finish can complete until the owner marks checks not required or sends the work back');
+    .toContain('41 check failures are not resolved. No finish can complete as it stands');
 });
 
 it('counts the readings a retry needs by commit and check, at the best commit to integrate', async () => {
-  const {failureOverflow, FinishProblem} = await import('../src/index.js');
+  const {failureOverflow, retryReadings, FinishProblem} = await import('../src/index.js');
   const D = 'd'.repeat(40), at = '2026-12-19T12:00:00Z';
   const names = (n: number, prefix = 'Extra') => Array.from({length: n}, (_, i) => `${prefix} ${i}`);
   const on = (revision: string, list: string[]) => list.map(name => ({name, at, revision}));
@@ -196,6 +196,8 @@ it('counts the readings a retry needs by commit and check, at the best commit to
   expect(failureOverflow({requiredChecks: ['CI / test'], integrated, failedChecks: [...on(C, ['CI / test']), ...on(D, ['CI / test'])]})).toBe(1);
   // Failures on commits nobody pushed are read once each, on whatever commit is integrated.
   expect(failureOverflow({requiredChecks: [], integrated: [], failedChecks: [...on(C, names(30)), ...on(D, names(30))]})).toBe(30);
+  // A retry reads every required check too: 2 required and 41 failures beyond them is 43 readings.
+  expect(retryReadings({requiredChecks: ['CI / test', 'ci / TEST', 'CI / build'], integrated, failedChecks: on(C, names(41))})).toBe(43);
   // A checks_failed stop can say how many more failing checks it could not name; no other stop can.
   expect(FinishProblem.safeParse({kind: 'checks_failed', detail: 'x', failedChecks: ['a'], integratedRevision: C, pushed: true, observedAt: at, unlisted: 21}).success).toBe(true);
   expect(FinishProblem.safeParse({kind: 'partial', detail: 'x', pushed: false, unlisted: 3}).success).toBe(false);

@@ -444,17 +444,20 @@ explicit way to waive it; sending the work back and accepting it again starts
 a new pin.
 
 Every failure is recorded and followed, whatever its number: none is dropped to
-fit a result, a task or a display. A finish result may report up to 120 checks,
-room for every required check (at most 80) and up to 40 more readings. A retry
-needs one reading per failing check on the commit it integrates (or on a commit
-nobody pushed) and one per check and commit on every other pushed commit. When
-even the best choice of commit needs more than 40 readings beyond the required
-checks, or a `checks_failed` stop says that more checks fail than it names
-(`unlisted`), the finish cannot complete as it stands: every finish result is
-refused, the item lists this first, and you either mark checks not required
-until the failures fit, or send the work back (a stop with unlisted checks is
-cleared only by sending the work back, since the unnamed checks cannot be
-waived), or stop. The task still reaches the agent, with the first 120
+fit a result, a task or a display. A finish result may report up to 120 checks.
+A retry reads every required check, plus one reading per failing check on the
+commit it integrates (or on a commit nobody pushed) and one per check and commit
+on every other pushed commit. When even the best choice of commit needs more
+than 120 readings in all, or a `checks_failed` stop says that more checks fail
+than it names (`unlisted`), the finish is held: every finish result is refused,
+and the item lists this first and says what clears it. Mark checks not required
+until the failures fit (not possible for unnamed checks), or send the work back
+for new work, or stop. While the finish is held, every later stop of the finish
+(a plain stop, a question, a lost turn or blocking checks) offers **Send back for
+new work** first: it clears the pin and starts a new round of making and review,
+even when the latest stop was not the one that held the finish. When every
+failure fits, sending back from blocking checks runs the finish again, and one
+result can read them all. The task still reaches the agent, with the first 120
 failures. Results outside a finish still report at most 40 checks, and a
 connector without `finish-recovery` sees at most 40 of a finish's checks,
 failing ones first. Sending the work back and accepting it again starts a new pin, which

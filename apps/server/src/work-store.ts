@@ -5,7 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, failureOverflow, FINISH_EXTRA_FAILURES_MAX, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -15,7 +15,7 @@ import { storedFailureReport } from './failure-reports.js';
 import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions, type ReportedTurn } from './external-checks.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
-import { itemCard, itemDefault, withDefault } from './decision-card.js';
+import { HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
@@ -166,10 +166,10 @@ export class WorkStore {
     const finish = row.finish_target ? await this.finishOutcome(db as PoolClient, row) : null;
     const integration = finish ? (row.state === 'accepted' ? finish.recorded : finish.problem ? null : finish.integration) : null;
     const status = row.finish_target ? await this.finishStatus(db as PoolClient, row, checks.blockingChecks, integration) : null;
-    const {unresolved = 0, ...finishStatus} = status ?? {};
+    const {unresolved = 0, held = false, ...finishStatus} = status ?? {};
     const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
@@ -240,7 +240,7 @@ export class WorkStore {
     issues.push(...checkIssues);
     // Failures that no retry can resolve within one result, or that a stop left unlisted, need the owner first.
     const incomplete = row.state === 'accepted' ? null : (await this.finishSpec(c, row)).incomplete ?? null;
-    if (incomplete) issues.push({kind: 'check', text: clip(`${incomplete}. Mark checks not required or send the work back.`, 300)});
+    if (incomplete) issues.push({kind: 'check', text: clip(`${incomplete}.`, 300)});
     // Check failures reported on an integrated commit stay listed, after the structured readings and before any other issue, until resolved.
     const unresolved = row.state === 'accepted' ? [] : (await this.unresolvedFailures(c, row)).filter(f => !blocking.some(v => checkNameKey(v.name) === checkNameKey(f.name)));
     issues.push(...unresolved.map(f => ({kind: 'check' as const, text: clip(`${f.name}: reported failing on ${f.revision.slice(0, 12)}, not resolved; read it again on that commit`, 300)})));
@@ -274,8 +274,8 @@ export class WorkStore {
       }
       default: state = 'blocked'; if (pending) issues.push({kind: 'other', text: clip(pending.detail, 300)}); next = pending ? 'Decide on the item\'s card.' : 'Waiting.';
     }
-    if (incomplete && !open) next = 'The finish cannot complete as it stands: mark checks not required until every failure fits in one retry, or send the work back for new work, or stop. A retry alone is refused.';
-    return {state, attempt: count, issues: issues.slice(0, 12), next, attempts, unresolved: checkIssues.length + unresolved.length + (incomplete ? 1 : 0)};
+    if (incomplete && !open) next = `The finish cannot complete as it stands, and a retry alone is refused: ${incomplete}. Send the work back to start a new round of making and review; or stop.`;
+    return {state, attempt: count, issues: issues.slice(0, 12), next, attempts, unresolved: checkIssues.length + unresolved.length + (incomplete ? 1 : 0), held: Boolean(incomplete)};
   }
   /**
    * What the work produced (P2): the outputs of the latest finish, ready_for_review and verdict results,
@@ -837,7 +837,7 @@ export class WorkStore {
       await this.event(c, item, 'finish_problem', {turnId: turn.id, ...result.finishProblem, ...source ? {sourceBranch: source.branch, sourceRevision: source.revision} : {}});
       // Whether, with this stop, the finish can no longer complete without the owner.
       const {incomplete} = await this.finishSpec(c, item);
-      const detail = [blocking.length ? `Required checks block completion:\n${blockingLines(blocking)}` : '', incomplete ? `${incomplete}. Mark checks not required or send the work back; a retry alone cannot complete.` : '', earlier.length ? `Checks reported failing and not resolved: ${earlier.map(f => `${f.name} (on ${f.revision.slice(0, 12)})`).join(', ')}` : '', problemLine(result.finishProblem), `${result.reason}\nNeeded: ${result.needed}`].filter(Boolean).join('\n\n');
+      const detail = [blocking.length ? `Required checks block completion:\n${blockingLines(blocking)}` : '', incomplete ? `${incomplete}. A retry alone cannot complete.` : '', earlier.length ? `Checks reported failing and not resolved: ${earlier.map(f => `${f.name} (on ${f.revision.slice(0, 12)})`).join(', ')}` : '', problemLine(result.finishProblem), `${result.reason}\nNeeded: ${result.needed}`].filter(Boolean).join('\n\n');
       await this.wait(c, item, {kind: 'finish_conflict', detail: detail.slice(0, 4000)}, {...again, carry: clip(`The previous finish attempt stopped: ${problemLine(result.finishProblem)}`, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
       return;
     }
@@ -996,11 +996,15 @@ export class WorkStore {
         if (decision === 'accept') throw new DomainError('work_finish_required', 409, {problem: 'the latest finish stopped without an integration'});
         if (decision === 'answer') { await this.start(c, room, item, {...next!, carry: [next!.carry, carry].filter(Boolean).join('\n\n')}); return; }
       }
-      if (pending.kind === 'finish_no_source' || pending.kind === 'finish_conflict') {
+      // A held finish (finish-recovery): no retry can complete it, so sending back starts new work and clears the pin,
+      // whatever stopped the latest attempt (a plain stop, a question, a lost turn or blocking checks alike).
+      const held = decision === 'send_back' && item.stage === 'finish' && item.finish_target && HELD_FINISH_STOPS.includes(pending.kind) ? (await this.finishSpec(c, item)).incomplete ?? null : null;
+      if (pending.kind === 'finish_no_source' || pending.kind === 'finish_conflict' || held) {
         if (decision !== 'send_back') throw new DomainError('work_decision_not_allowed', 409);
         await c.query('UPDATE work_items SET finish_sources=NULL,finish_required_checks=NULL,finish_source_branch=NULL,accepted_revision=NULL,updated_at=now() WHERE id=$1', [item.id]);
         Object.assign(item, {finish_sources: null, finish_required_checks: null, finish_source_branch: null, accepted_revision: null});
-        await this.start(c, room, item, {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: Number(item.round) + 1, carry: [pending.kind === 'finish_conflict' ? (next?.carry ?? '') + '\nUpdate the branch so it integrates cleanly into the target, and hand in its new full commit for review.' : '', carry || (pending.kind === 'finish_no_source' ? 'Hand in the branch of the target repository with its full commit, so the accepted work can be integrated.' : '')].filter(Boolean).join('\n\n').trim()});
+        await this.start(c, room, item, {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: Number(item.round) + 1, carry: [held ? `${next?.carry ?? ''}\nThe finish was held: ${held}. Fix the failing checks, and hand in a new full commit for review.`
+          : pending.kind === 'finish_conflict' ? (next?.carry ?? '') + '\nUpdate the branch so it integrates cleanly into the target, and hand in its new full commit for review.' : '', carry || (pending.kind === 'finish_no_source' ? 'Hand in the branch of the target repository with its full commit, so the accepted work can be integrated.' : '')].filter(Boolean).join('\n\n').trim()});
         return;
       }
       if (pending.kind === 'approve_split' && decision === 'accept') {
@@ -1122,9 +1126,10 @@ export class WorkStore {
     const unlisted = (await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND type='finish_problem' AND detail ? 'unlisted'
       AND created_at > coalesce((SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND type='finish_pinned'), '-infinity') ORDER BY created_at, id`, [item.id])).rows
       .map(r => r.detail as {turnId?: string; unlisted: number; integratedRevision?: string}).filter(d => d.turnId !== exceptTurn);
-    if (unlisted.length) { const d = unlisted.at(-1)!; return `${d.unlisted} failing checks on ${String(d.integratedRevision ?? '').slice(0, 12)} were reported without their names, so they cannot be read again`; }
-    const extra = failureOverflow(spec);
-    if (extra > FINISH_EXTRA_FAILURES_MAX) return `${spec.failedChecks?.length ?? 0} check failures are not resolved; reading them again would take ${extra} readings beyond the required checks, more than the ${FINISH_EXTRA_FAILURES_MAX} one finish result can carry`;
+    // Each message says what clears it: unnamed checks cannot be marked not required, so only new work does.
+    if (unlisted.length) { const d = unlisted.at(-1)!; return `${d.unlisted} failing checks on ${String(d.integratedRevision ?? '').slice(0, 12)} were reported without their names, so they cannot be read again or marked not required; only sending the work back for new work clears this`; }
+    const needed = retryReadings(spec);
+    if (needed > FINISH_EXTERNAL_CHECKS_MAX) return `${spec.failedChecks?.length ?? 0} check failures are not resolved; reading them again with the required checks would take ${needed} readings, more than the ${FINISH_EXTERNAL_CHECKS_MAX} one finish result can carry; mark checks not required until they fit, or send the work back for new work`;
     return null;
   }
   /**
@@ -1171,7 +1176,7 @@ export class WorkStore {
         for (const [key, f] of failed) if (checkNameKey(f.name) === checkNameKey(k.name) && (f.revision === ran || (!bound.has(f.revision) && ran === d.integratedRevision)) && Date.parse(k.observedAt) > Date.parse(f.at)) failed.delete(key);
       }
     }
-    // Not truncated: what is enforced is bounded when a failure is reported (FINISH_EXTRA_FAILURES_MAX beyond the required checks).
+    // Not truncated: every failure is enforced; when they cannot all be read in one result the finish is held (incomplete).
     const notRequired = new Set((await this.notRequired(c, item)).all.map(checkNameKey));
     return [...failed.values()].filter(f => !notRequired.has(checkNameKey(f.name)));
   }
