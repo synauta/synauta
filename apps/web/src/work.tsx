@@ -5,6 +5,7 @@ import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type Fin
 import { api, errorText } from './api.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
+import { SignInPanel } from './sign-in.js';
 import { costText } from './billing.js';
 import { timeLeft } from './work-status.js';
 import { planProgress, roomWork, roomWorkBar, type PlanGroup, type WorkTarget } from './room-work.js';
@@ -19,7 +20,7 @@ const STATE: Record<WorkItem['state'], string> = {
 const PENDING: Record<string, string> = {
   approve_plan: 'Approve plan', ready: 'Ready for you', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
-  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate', finish_conflict: 'Finish stopped',
+  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate', finish_conflict: 'Finish stopped', sign_in: 'Sign-in needed',
 };
 const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review', plan: 'Planning', lead: 'Lead'} as const;
 type Outcome = NonNullable<WorkItem['outcome']>;
@@ -653,6 +654,8 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
   const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop') => waives(decision) && !note.trim()
     ? setError('Add a note saying why you accept with the blocking checks: it is recorded with each waiver.')
     : act(() => api(`/v1/work/${id}/decision`, 'POST', {decision, note, ...waives(decision) ? {waiveChecks: blocking.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {}}));
+  // tool-sign-in: the owner answers the request they saw; a newer or ended request is refused by the server.
+  const answerSignIn = (outcome: 'completed' | 'declined' | 'renew') => item.signIn && act(() => api(`/v1/work/${id}/decision`, 'POST', {decision: 'answer', signIn: {requestId: item.signIn!.requestId, outcome}}));
   // The owner's decision gate: a question, a limit, a review to accept. Extend opens in it, with the gate's note.
   const gate = item.pending != null || item.state === 'ready_for_you';
   const extendForm = extend && <form className={gate ? 'work-extend' : 'work-gate'} onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600), turnSeconds: Math.round((extend.turnHours ?? item.limits.turnSeconds / 3600) * 3600), ...note.trim() ? {note: note.trim()} : {}})).then(() => setExtend(null)); }}>
@@ -684,9 +687,12 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
         <strong>If you accept now, you mark these criteria as met yourself:</strong>
         <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
       {pending?.kind === 'approval_pending' ? <p className="muted">Answer it in the Inbox; the turn continues afterwards.</p> : pending?.kind === 'with_lead' ? <p className="muted">The plan's lead is settling the finding. The maker continues with its guidance, or the item comes to you.</p> : <>
-        <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>
+        {item.signIn ? <SignInPanel signIn={item.signIn}/> : <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>}
         {extend ? extendForm : item.decision ? <DecisionCardView card={item.decision} busy={busy} note={note} choose={action => {
           if (action === 'extend') setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)});
+          else if (action === 'signed_in') void answerSignIn('completed');
+          else if (action === 'decline_sign_in') void answerSignIn('declined');
+          else if (action === 'renew_sign_in') void answerSignIn('renew');
           else if (action === 'accept' || action === 'send_back' || action === 'answer' || action === 'stop') void decide(action);
         }}/> : <div className="form-actions">
           {pending?.kind === 'approve_plan' ? <><button className="primary" disabled={busy} onClick={() => void decide('accept')}>Approve plan</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>

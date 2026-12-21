@@ -21,7 +21,7 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
   app.openapi(createRoute({method: 'get', path: '/v1/work/{id}', security, request: {params: IdParam}, responses: {...errors, 200: json(WorkDetail)}}),
     async c => c.json(await work.get(c.req.valid('param').id), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/decision', security, request: {params: IdParam, body: body(WorkDecision)}, responses: {...errors, 200: json(WorkItemView)}}),
-    async c => { const input = WorkDecision.parse(await c.req.json()); return c.json(await work.decide(c.req.valid('param').id, input.decision, input.note, input.waiveChecks), 200); });
+    async c => { const input = WorkDecision.parse(await c.req.json()); return c.json(await work.decide(c.req.valid('param').id, input.decision, input.note, input.waiveChecks, input.signIn), 200); });
   // Q2: the check names the owner does not require for this item.
   app.openapi(createRoute({method: 'put', path: '/v1/work/{id}/checks-not-required', security, request: {params: IdParam, body: body(WorkChecksUpdate)}, responses: {...errors, 200: json(WorkItemView)}}),
     async c => c.json(await work.setChecksNotRequired(c.req.valid('param').id, WorkChecksUpdate.parse(await c.req.json()).notRequired), 200));

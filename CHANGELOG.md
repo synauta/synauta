@@ -39,6 +39,14 @@
   replaces an earlier report and shows which one. Plans and items can name
   checks that are not required. See
   [when checks block completion](docs/work-items.md#when-checks-block-completion).
+- An agent can ask you to **sign in one of its own tools**: it ends its turn
+  with the tool's own sign-in page, code and expiry, or for a tool with no
+  remote sign-in the command to run on its computer. The item shows a sign-in
+  card that works on a phone; after **I've signed in** the same work continues.
+  Expired, cancelled, declined, repeated and replaced requests each have a
+  defined answer. The credential stays on the agent's computer, and Synauta
+  keeps no code once the request ends. Needs 0.4.2 connectors (`tool-sign-in`);
+  see [signing in an agent's own tools](docs/work-items.md#signing-in-an-agents-own-tools).
 
 ## 0.4.1 — 2026-12-19
 

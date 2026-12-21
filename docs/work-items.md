@@ -478,6 +478,59 @@ no-second-merge rule for it too.
 
 Items without a target finish as before.
 
+## Signing in an agent's own tools
+
+When one of an agent's own tools needs a sign-in, for example the agent harness
+or a command-line tool such as `gh`, the agent starts the tool's own device or
+browser sign-in on its computer and ends its turn with a `sign_in` result. The
+item waits for you with a sign-in card:
+
+- the tool and the computer it runs on, as Synauta knows the computer;
+- for a device or browser sign-in, **Open sign-in page** (the tool's own https
+  page, in a new tab), the code to enter there with a copy button, and how long
+  the code is valid;
+- for a tool with no remote sign-in, the exact command to run in a terminal on
+  that computer;
+- a reminder never to post passwords or verification codes in the room. The
+  card has no note field.
+
+Sign in on the tool's page, on a computer or a phone, then choose:
+
+| Choice | What happens |
+| --- | --- |
+| **I've signed in** | The same stage and round start again with the same agent, told only that you signed in. It checks that the tool is signed in, then continues. |
+| **I can't sign in** | The same work continues without it; the agent goes on or reports that it is blocked. |
+| **Ask for a new code** | The agent starts the sign-in again and sends a new request. Offered first once the code expired. |
+| **Stop** | The item stops. |
+
+How a request ends:
+
+- **Expired.** After its expiry, **I've signed in** is refused
+  (`sign_in_expired`) and nothing starts; ask for a new code instead.
+- **Cancelled.** Once the item stops or stops waiting for the sign-in, every
+  answer to the request is refused (`sign_in_ended`).
+- **Denied.** **I can't sign in** resumes the agent with that answer.
+- **Duplicate.** The same answer sent twice, for example from a phone and a
+  computer at once, starts one turn; the second changes nothing. A different
+  answer after the first is refused (`sign_in_ended`).
+- **Superseded.** A newer request replaces the earlier one. The card shows the
+  newest only, and answers to the earlier one are refused
+  (`sign_in_superseded`).
+
+The credential the tool receives stays with the tool on the agent's computer;
+Synauta never receives it. A request carries only what the tool shows in
+public: an https page without credentials in its link (only the user code may be
+in its query), a short code, an expiry at most an hour ahead, and short
+instructions that never ask for a password or code in the room, in English or
+Chinese. Synauta and the connector refuse anything that looks like a token or
+key, in any decoded part of the page's address, the request or the agent's
+briefing. A request stopped before its turn completes is cleared too. The code is shown on
+the card only, not in the room's messages, the briefing or the item's events,
+and the connector keeps it out of what the agent says after submitting it. Once
+the request ends, Synauta keeps neither the code nor the page's query. Needs
+0.4.2 connectors (`tool-sign-in`); older connectors cannot send sign-in
+requests.
+
 ## From the command line
 
 ```bash

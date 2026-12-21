@@ -27,7 +27,7 @@ type Session = {id: string; delivered: number; tools: RoomTools;
   start: SessionStart; turns: number; used: number;
   /** Where a work item's session is saved, so it can be reopened after a restart (P6). */
   saved?: string};
-type Turn = {ask?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>;identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>;
+type Turn = {ask?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>;identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>; redact?: (text: string, final: boolean) => string;
   /** Keeps agent-internal notices out of the reply (P3). */
   filter: NoticeFilter;
   /** Relays steps and tool use to the room, with `long-turns` (P6). */
@@ -78,7 +78,7 @@ export class AcpExecutor implements Executor {
     await active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'});
     return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
   }
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','check-gates','finish-integration','finish-recovery',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','check-gates','finish-integration','finish-recovery','tool-sign-in',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -305,7 +305,7 @@ export class AcpExecutor implements Executor {
     const session = await this.session(state, agent, work, signal);
     const item = work.task?.work && work.features?.includes('dispatch') ? work.task.work : undefined;
     const activity = channel ? new ActivityRelay(update => channel.activity(update), agent.cwd) : undefined;
-    const turn: Turn = {...work.features?.includes('artifacts')?{capture:[]}:{},...askOwner?{ask:askOwner}:{},...activity?{activity}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit, filter: new NoticeFilter()};
+    const turn: Turn = {...work.features?.includes('artifacts')?{capture:[]}:{},...askOwner?{ask:askOwner}:{},...activity?{activity}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit, filter: new NoticeFilter(), redact: (text, final) => session.tools.redactReply(text, final)};
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
     // Owner guidance reaches the agent with its next room tool response (P6).
     const takeGuidance = (take = true) => { const pending = channel?.guidance() ?? []; if (take && pending.length) void channel!.delivered(pending.map(g => g.id)); return pending.map(g => g.text); };
@@ -380,7 +380,7 @@ export class AcpExecutor implements Executor {
       let prompt = content, continuations = 0;
       for (;;) {
         const response = await state.connection.agent.request('session/prompt', {sessionId: session.id, prompt}, cancelOptions(signal));
-        relayText(turn, turn.filter.end(), () => state.connection.close());
+        relayText(turn, turn.filter.end(), () => state.connection.close(), true);
         await turn.queue;
         if (signal.aborted || turn.failed || response.stopReason !== 'end_turn') throw new Error('ACP turn incomplete');
         if (!item) break;
@@ -421,7 +421,9 @@ export class AcpExecutor implements Executor {
 }
 
 /** Adds reply text to the turn and streams it to the room, within the reply size limit. */
-function relayText(turn: Turn, text: string, close: () => void) {
+function relayText(turn: Turn, text: string, close: () => void, final = false) {
+  // A sign-in code the agent submitted stays out of what it says afterwards, also split across chunks (tool-sign-in).
+  if (turn.redact) text = turn.redact(text, final);
   if (!text) return;
   if (turn.text.length + text.length > 65536) {turn.failed = true; close(); return;}
   turn.text += text;

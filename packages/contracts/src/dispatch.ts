@@ -535,6 +535,125 @@ export const ProposedItem = z.strictObject({
 });
 /** How many new items a lead can add in one turn (P10). */
 export const LEAD_MAX_ITEMS = 10;
+/** How far ahead a sign-in request may expire (tool-sign-in): device and browser codes are short-lived. */
+export const SIGN_IN_MAX_SECONDS = 3600;
+/**
+ * A sign-in an agent's own tool needs from the owner (tool-sign-in). Only what the tool shows in public: its sign-in
+ * page, the one-time code to enter there, and when that code expires. For a tool with no remote flow, the command to
+ * run, and Synauta names the computer. The credential the tool receives stays with the tool on the agent's computer.
+ * The shape is checked here; `signInProblem` checks the content as an agent submits it.
+ */
+export const SignInRequest = z.strictObject({
+  /** The tool that needs the sign-in, for example "gh" or the agent harness. */
+  tool: text(100),
+  /** device: a page and a code to enter there; browser: a page to sign in on; command: no remote flow, a command to run. */
+  flow: z.enum(['device', 'browser', 'command']),
+  url: z.string().trim().max(2000).optional(),
+  code: z.string().trim().max(32).optional(),
+  expiresAt: z.iso.datetime({offset: true}).optional(),
+  /** For flow "command": the exact command to run on the computer. */
+  command: z.string().trim().max(300).optional(),
+  instructions: z.string().trim().max(1000).default(''),
+  /** The agent's computer, as Synauta knows it. Synauta fills it in; an agent's value is replaced. */
+  computer: z.string().max(200).optional(),
+});
+export type SignInRequestInput = z.infer<typeof SignInRequest>;
+/** Query parameters a sign-in page may carry: the code itself and harmless display hints. Anything else is refused. */
+const SIGN_IN_PARAMS = /^(?:user_code|usercode|code_hint|otp_hint|hl|lang|locale)$/i;
+/** A short code as a tool shows it. */
+const SIGN_IN_CODE = /^[A-Za-z0-9-]{4,32}$/;
+/** Text shaped like a credential: a private key, a bearer token, a known key prefix, a key=value secret, a JWT, or a long unbroken token. */
+function tokenText(value: string): boolean {
+  return /-----BEGIN [^-]*PRIVATE KEY-----/.test(value) || /Bearer\s+\S+/i.test(value) || /(?:^|[^A-Za-z0-9])(?:sk-|gh[pousr]_|github_pat_|npm_)[A-Za-z0-9_-]{8,}/.test(value)
+    || /(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S/i.test(value) || /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(value) || /[A-Za-z0-9+_=-]{40,}/.test(value);
+}
+/** Text that may be a credential or a local path: what the room's public text removes, or text shaped like a credential. */
+function credentialText(value: string): boolean {
+  if (!value) return false;
+  return tokenText(value) || publicText(value, 10000) !== [...value].map(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? ' ' : ch).join('').trim();
+}
+/** Why a sign-in page's address carries more than a public page and a short code, or null: every decoded part is checked. */
+function signInUrlProblem(raw: string): string | null {
+  let url: URL;
+  try { url = new URL(raw); } catch { return '"url" is not a URL'; }
+  if (url.protocol !== 'https:') return '"url" must be an https address';
+  if (url.username || url.password) return '"url" must not carry a user name or password';
+  if (url.hash) return '"url" must not carry a fragment';
+  if (credentialInUrl(raw) || [...url.searchParams.keys()].some(k => !SIGN_IN_PARAMS.test(k))) return '"url" may only carry the user code in its query (such as user_code): give the public sign-in page without other parameters';
+  const decode = (v: string) => { try { return decodeURIComponent(v); } catch { return v; } };
+  const parts = [url.hostname, ...url.pathname.split('/').map(decode)];
+  if (parts.some(p => tokenText(p))) return '"url" looks like it carries a credential in its path: give the public sign-in page';
+  for (const [k, v] of url.searchParams) if (!(/^(?:user_?code)$/i.test(k) ? SIGN_IN_CODE : /^[A-Za-z0-9_-]{1,32}$/).test(v) || tokenText(v)) return `"url" carries a value in "${k}" that is not a short code: give the public sign-in page with the user code only`;
+  return null;
+}
+/** Words that turn a sentence into a warning rather than a request ("never post the code in the room"). */
+const NEGATED = /\b(?:never|not|don't|dont|do not|no)\b|不要|切勿|请勿|别|不能|勿|禁止/i;
+const SECRET_EN = '(?:password|passcode|passphrase|pin|code|verification code|one[- ]time (?:code|password)|otp|2fa|two[- ]factor(?: code)?|mfa(?: code)?|token|secret|recovery code)s?';
+const SEND_EN = '(?:paste|post|send|share|type|put|write|enter|give|tell|provide|submit|drop|leave|add|include)';
+const PLACE_EN = '(?:room|chat|thread|conversation|message|comment|note|reply|answer|synauta)';
+const GAP = '[^,;:]{0,40}?';
+const ASKS_EN = [
+  new RegExp(`\\b${SEND_EN}\\b${GAP}\\b${SECRET_EN}\\b${GAP}\\b(?:in|into|to|on|as|via|through|with)\\b${GAP}\\b${PLACE_EN}\\b`, 'i'),
+  new RegExp(`\\b(?:in|into|to|on|via)\\b${GAP}\\b${PLACE_EN}\\b${GAP}\\b${SEND_EN}\\b${GAP}\\b${SECRET_EN}\\b`, 'i'),
+  new RegExp(`\\b(?:reply|respond|answer|message|comment)\\b${GAP}\\b(?:with|using)\\b${GAP}\\b${SECRET_EN}\\b`, 'i'),
+];
+const SECRET_ZH = '(?:验证码|密码|口令|代码|令牌|动态码|校验码|授权码|一次性码)';
+const PLACE_ZH = '(?:房间|聊天|对话|这里|此处|评论|消息|回复)';
+const SEND_ZH = '(?:发|贴|粘贴|输入|填|回复|提供|告诉|写|留|提交)';
+const GAP_ZH = '[^，；：,;:]{0,15}?';
+const ASKS_ZH = [new RegExp(`${PLACE_ZH}${GAP_ZH}${SEND_ZH}${GAP_ZH}${SECRET_ZH}`), new RegExp(`${SEND_ZH}${GAP_ZH}${SECRET_ZH}${GAP_ZH}${PLACE_ZH}`), new RegExp(`${SECRET_ZH}${GAP_ZH}${SEND_ZH}${GAP_ZH}${PLACE_ZH}`)];
+/** Whether text asks the owner to put a password, code or other secret in the room, in English or Chinese. Warnings do not count. */
+export function asksForSecret(text: string): boolean {
+  return text.split(/[.!?。！？\n]+/).some(sentence => !NEGATED.test(sentence) && [...ASKS_EN, ...ASKS_ZH].some(p => p.test(sentence)));
+}
+/**
+ * Why a sign-in request cannot be shown to the owner, or null (tool-sign-in). Shared by the connector, which tells the
+ * agent within its turn, and the server, which checks again before storing it.
+ */
+export function signInProblem(r: SignInRequestInput, now = Date.now()): string | null {
+  if (r.flow === 'command') {
+    if (!r.command) return 'a "command" sign-in gives the exact command to run in "command"';
+    if (/[\r\n]/.test(r.command)) return '"command" is one line';
+    if (r.url || r.code) return 'a "command" sign-in has no "url" or "code": use flow "device" or "browser" for a sign-in page';
+  } else {
+    if (!r.url) return `a "${r.flow}" sign-in gives the tool's sign-in page in "url"`;
+    const url = signInUrlProblem(r.url);
+    if (url) return url;
+    if (r.flow === 'device' && !r.code) return 'a "device" sign-in gives the code to enter in "code"';
+    if (r.code && !SIGN_IN_CODE.test(r.code)) return '"code" is the short code the tool shows: 4 to 32 letters, digits or dashes';
+    if (r.command) return '"command" is only for flow "command"';
+    if (!r.expiresAt) return `a "${r.flow}" sign-in says when its code or page expires in "expiresAt"`;
+    const at = Date.parse(r.expiresAt);
+    if (at <= now) return '"expiresAt" has passed: start the sign-in again and report the new code';
+    if (at > now + SIGN_IN_MAX_SECONDS * 1000) return `"expiresAt" is at most ${SIGN_IN_MAX_SECONDS / 60} minutes ahead`;
+  }
+  for (const [field, value] of [['tool', r.tool], ['code', r.code ?? ''], ['command', r.command ?? ''], ['instructions', r.instructions]] as const)
+    if (credentialText(value)) return `"${field}" looks like it carries a credential or a local path: report only what the tool shows in public`;
+  for (const [field, value] of [['tool', r.tool], ['command', r.command ?? ''], ['instructions', r.instructions]] as const)
+    if (asksForSecret(value)) return `"${field}" must not ask the owner to put a password, code or other secret in the room`;
+  return null;
+}
+/**
+ * Why a whole sign-in result cannot be stored or shown, or null (tool-sign-in): the request, and every part of the
+ * briefing, which the room posts as a message.
+ */
+export function signInResultProblem(result: {signIn: SignInRequestInput; briefing?: Partial<Record<string, string>> | undefined}, now = Date.now()): string | null {
+  const request = signInProblem(result.signIn, now);
+  if (request) return request;
+  for (const [part, value] of Object.entries(result.briefing ?? {})) {
+    if (!value) continue;
+    if (credentialText(value)) return `"briefing.${part}" looks like it carries a credential or a local path: describe the sign-in without it`;
+    if (asksForSecret(value)) return `"briefing.${part}" must not ask the owner to put a password, code or other secret in the room`;
+  }
+  return null;
+}
+/** A sign-in request after it ended (tool-sign-in): its code and the page's query are no longer kept. */
+export function endedSignIn(r: SignInRequestInput): SignInRequestInput {
+  const {code, ...ended} = r;
+  const rest = code ? {...ended, instructions: ended.instructions.split(code).join('[sign-in code]')} : ended;
+  if (!rest.url) return rest;
+  try { const url = new URL(rest.url); return {...rest, url: `${url.origin}${url.pathname}`}; } catch { const {url: _u, ...other} = rest; void _u; return other; }
+}
 export const TurnResult = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
   z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]),
@@ -555,6 +674,8 @@ export const TurnResult = z.discriminatedUnion('type', [
     /** In a finish with a target: what stopped the integration, from connectors with `finish-recovery`. */
     finishProblem: FinishProblem.optional(), briefing}),
   z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing}),
+  /** A sign-in an agent's own tool needs from the owner (tool-sign-in): the item waits; the owner's confirmation resumes the same work. */
+  z.strictObject({type: z.literal('sign_in'), signIn: SignInRequest, briefing}),
   /** A planner's proposed items for a work plan, in order, with a briefing for the owner (P1). */
   z.strictObject({type: z.literal('proposal'), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing}),
   /** A maker's proposal to replace its plan item with smaller items, for the owner to approve (P1). */
@@ -776,7 +897,7 @@ export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof Tur
  * A decision for the owner (P10): what to decide, the options with what each leads to, and a
  * recommendation. Item options name a work decision; plan options name a plan action.
  */
-export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend']);
+export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in']);
 export const DecisionCard = z.strictObject({
   question: z.string(),
   options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(4),
@@ -785,7 +906,7 @@ export const DecisionCard = z.strictObject({
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in']),
   detail: z.string().max(4000).default(''),
 });
 export const WorkTurnView = z.strictObject({
@@ -868,6 +989,13 @@ export const FinishStatusView = z.strictObject({
   attempt: z.number().int().min(0), issues: z.array(FinishIssue).max(12), next: z.string().max(500),
   attempts: z.array(FinishAttempt).max(10),
 }).openapi('FinishStatus');
+/**
+ * A sign-in request as the owner's card shows it (tool-sign-in): the request is the turn that asked for it. expired:
+ * its code or page has expired, so confirming is refused and the owner asks for a new code.
+ */
+export const SignInView = z.strictObject({requestId: EntityId, tool: z.string(), flow: SignInRequest.shape.flow,
+  url: z.string().nullable(), code: z.string().nullable(), expiresAt: z.iso.datetime({offset: true}).nullable(), command: z.string().nullable(),
+  instructions: z.string(), computer: z.string().nullable(), expired: z.boolean()}).openapi('SignIn');
 export const WorkItemView = z.strictObject({
   id: EntityId, roomId: EntityId, title: z.string(), brief: z.string(), acceptance: z.array(z.string()),
   playbook: WorkPlaybook, playbookVersion: z.number().int(), makerId: EntityId.nullable(), reviewerIds: z.array(EntityId),
@@ -907,6 +1035,8 @@ export const WorkItemView = z.strictObject({
   itemChecksNotRequired: z.array(z.string()).default([]),
   /** The turn running now, with its deadline (P3); null when none runs. */
   turn: RunningTurnView.nullable().default(null),
+  /** The sign-in the item waits for (tool-sign-in); null when it waits for none. */
+  signIn: SignInView.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');
 export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});
@@ -921,7 +1051,13 @@ export const WorkDecision = z.strictObject({
   /** Accepting while checks block (Q2): every blocking check, waived by the owner's judgement. Needs a note. */
   // As many as an item can block on: every check of every result, so waiving every listed check always fits.
   waiveChecks: z.array(CheckWaiver).max(2000).default([]),
+  /**
+   * The owner's answer to a sign-in request (tool-sign-in), with decision "answer": completed (signed in), declined
+   * (cannot or will not), or renew (ask the agent for a new code). requestId names the request the owner saw.
+   */
+  signIn: z.strictObject({requestId: EntityId, outcome: z.enum(['completed', 'declined', 'renew'])}).optional(),
 }).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note')
+  .refine(v => !v.signIn || v.decision === 'answer', 'A sign-in is answered with decision "answer"')
   .refine(v => !v.waiveChecks.length || v.decision === 'accept', 'Checks are waived only when accepting')
   .refine(v => !v.waiveChecks.length || v.note.length > 0, 'Waiving checks needs a note');
 /** The check names the owner does not require for one item (Q2). */
