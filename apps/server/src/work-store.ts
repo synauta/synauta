@@ -166,7 +166,7 @@ export class WorkStore {
     const open = (await db.query<Row>("SELECT participant_id FROM work_turns WHERE work_item_id=$1 AND state='open'", [row.id])).rows[0];
     const last = (await db.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL ORDER BY created_at DESC LIMIT 1", [row.id])).rows[0];
     const result = last?.result as TurnResultInput | undefined;
-    const plan = (await db.query<{id: string}>('SELECT plan_id AS id FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
+    const plan = (await db.query<{id: string; position: number | null}>('SELECT plan_id AS id, position FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id, NULL FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
     const criteria = (row.criteria as unknown[] | undefined)?.length ? row.criteria : uncheckedCriteria(row.acceptance as string[]);
     const byDefault = await this.defaultOf(db as PoolClient, row);
     const checks = await this.outputsAndChecks(db as PoolClient, row);
@@ -183,7 +183,7 @@ export class WorkStore {
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn,
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
@@ -387,7 +387,7 @@ export class WorkStore {
    * start throws instead of leaving the item waiting, so a work plan can roll it back and pause.
    */
   /** `planId`: the plan the item belongs to, so its first turn is held to the plan's allowance (P5). */
-  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null) {
+  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null, planPosition: number | null = null) {
     const roomId = String(room.id);
     await this.validate(c, room, input);
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
@@ -404,7 +404,7 @@ export class WorkStore {
       ? {stage: 'review', role: 'reviewer', participantId: input.reviewerIds[0]!, round: 1, carry: ''}
       : {stage: input.planFirst ? 'plan' : 'make', role: 'maker', participantId: input.makerId!, round: 1, carry: ''};
     // start updates the row it is given, and the caller returns this row.
-    row.plan_id = planId;
+    row.plan_id = planId; row.plan_position = planPosition;
     await this.start(c, room, row, first, strict);
     return row;
   }
@@ -572,7 +572,8 @@ export class WorkStore {
   }
   /** Posts the briefing to the room, first, with a pointer to the technical detail. */
   private async announce(c: PoolClient, item: Row, kind: 'item' | 'done', briefing: StoredBriefingValue) {
-    await this.store.append(c, String(item.room_id), 'system', 'Work item', briefingMessage(kind, String(item.title), briefing));
+    const position = (await c.query<{position: number}>('SELECT position FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0]?.position;
+    await this.store.append(c, String(item.room_id), 'system', 'Work item', briefingMessage(kind, `${position ? `#${position} ` : ''}${String(item.title)}`, briefing));
   }
   /**
    * P10: the default Synauta takes for an item waiting for the owner, and when; null when it waits for the owner.
@@ -646,7 +647,9 @@ export class WorkStore {
     const room = 'The full brief, notes and earlier results are in this room\'s conversation.';
     let instructions = `${header}\n\n${brief}`;
     if (instructions.length > 5900) instructions = `${header.slice(0, 4500)}\n\n${brief.slice(0, Math.max(0, 5800 - Math.min(header.length, 4500)))}…\n\n${room}`;
-    return {title: `${String(item.title).slice(0, 150)} · ${next.stage} ${next.round}`, instructions: instructions.slice(0, 6000), expectedResult: STAGE_RESULTS[next.stage].join(', '),
+    // The first turn of a plan item starts before the plan links the item, so its number comes with the row.
+    const position = item.plan_position as number | null ?? (await c.query<{position: number}>('SELECT position FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0]?.position;
+    return {title: `${position ? `#${position} · ` : ''}${next.stage} ${next.round} · ${String(item.title).slice(0, 150)}`, instructions: instructions.slice(0, 6000), expectedResult: STAGE_RESULTS[next.stage].join(', '),
       participantId: next.participantId, messageIds: [...new Set([refs.briefMessageId, ...refs.messageIds, ...notes.map(n => n.messageId)])].slice(0, 8), attachmentIds: refs.attachmentIds};
   }
 

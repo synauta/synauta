@@ -75,7 +75,7 @@ it('starts one finish turn on acceptance, pinned to the reviewed commit, and com
   const finish = await claim(s.a.executionTarget);
   // The agent is told where and what to integrate, and never into main.
   expect(finish.task?.work).toMatchObject({stage: 'finish', finish: {target: TARGET, sourceBranch: 'work/fair', acceptedRevision: A, sources: [{branch: 'work/fair', revision: A, passing: ['CI / test']}], requiredChecks: ['CI / test']}});
-  const request = (await pool.query<{body: string}>("SELECT body FROM messages WHERE room_id=$1 AND body LIKE 'Task: %· finish%' ORDER BY seq DESC LIMIT 1", [s.room.id])).rows[0]!.body;
+  const request = (await pool.query<{body: string}>("SELECT body FROM messages WHERE room_id=$1 AND body LIKE 'Task: %finish %' ORDER BY seq DESC LIMIT 1", [s.room.id])).rows[0]!.body;
   expect(request).toContain(`Finish target: ${REPO}, branch next.`);
   expect(request).toContain(`Integrate the accepted branch work/fair at commit ${A} into next`);
   expect(request).toContain('Never push to or merge into main.');

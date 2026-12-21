@@ -2,7 +2,7 @@
 // A room's Work as one list: waiting for you first, plans with their items under way, single items; and the bar above the conversation.
 import { expect, it } from 'vitest';
 import type { WorkItem, WorkPlan } from '@synauta/contracts';
-import { planProgress, roomWork, roomWorkBar } from '../src/room-work.js';
+import { itemStep, planProgress, roomWork, roomWorkBar } from '../src/room-work.js';
 import { planProgressText } from '../src/work.js';
 
 const spec = (title: string) => ({title, brief: title, acceptance: [], playbook: 'make_and_review', makerId: 'm', reviewerIds: ['r'], planFirst: false, finishInstruction: null, limits: {}, messageIds: [], attachmentIds: []});
@@ -36,7 +36,15 @@ it('puts a plan that waits for you first, before items that wait', () => {
 it('counts selected items, names the item under way and the next milestone not yet accepted', () => {
   const p = planProgress(plan());
   expect([p.accepted, p.total, p.current.map(i => i.id), p.nextMilestone?.id]).toEqual([1, 3, ['b'], 'c']);
-  expect(planProgressText(plan())).toBe('1 of 3 selected items accepted · now #2 Step 2 · next milestone #3');
+  expect(planProgressText(plan())).toBe('#2 · Step 2 · 1 of 3 accepted · next milestone #3');
+  // With the room's items, the step the item under way is at comes right after its number.
+  expect(planProgressText(plan(), [item('w2', {planId: 'p1', stage: 'review', round: 3})])).toBe('#2 · review 3 · Step 2 · 1 of 3 accepted · next milestone #3');
+});
+
+it('names a work item by its plan number and step', () => {
+  expect(itemStep({planPosition: 10, stage: 'make', round: 1})).toBe('#10 · make 1');
+  expect(itemStep({planPosition: null, stage: 'review', round: 2})).toBe('review 2');
+  expect(itemStep({planPosition: 4, stage: null, round: 0})).toBe('#4');
 });
 
 it('shows in the bar what waits for you, otherwise the running plans, and nothing in a quiet room', () => {
