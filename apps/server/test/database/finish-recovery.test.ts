@@ -681,7 +681,7 @@ it('treats an earlier integration a stale target replaced as history once new wo
   expect(await item(id)).toMatchObject({state: 'accepted', outcome: 'completed', integration: {sourceRevision: B, integratedRevision: E}, blockingChecks: []});
 });
 
-for (const [failing, passing] of [[1, 119], [119, 1]]) {
+for (const [failing, passing] of [[1, 119], [119, 1]] as const) {
   it(`keeps earlier passes on the same integrated commit when a retry reconciles it (${failing} failing, ${passing} passing)`, async () => {
     const s = await setup(), id = await reviewed(s);
     await store.work.decide(id, 'accept', '');
