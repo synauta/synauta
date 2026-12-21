@@ -721,3 +721,24 @@ it('keeps the failing readings of a result rejected at turn end, so a retry on a
   await turn(retry, merged({reconciled: true}, [check('CI / test', 'passing', 20, C), check('CI / deploy', 'passing', 20, C)]));
   expect(await item(id)).toMatchObject({state: 'accepted', integration: {integratedRevision: C}});
 });
+
+// Review round 9 regression.
+it('keeps a failing reading on the target branch at a full commit when the result is rejected at turn end', async () => {
+  const s = await setup(), id = await reviewed(s);
+  await store.work.setChecksNotRequired(id, ['CI / test']);
+  await store.work.decide(id, 'accept', '');
+  const finish = await claim(s.a.executionTarget);
+  const NEXT = {kind: 'branch', repository: REPO, branch: 'next'};
+  await submit(finish, {...merged({}, [check('CI / build', 'passing', 10, C), check('CI / deploy', 'failing', 10, C, 2)]), outputs: [...on(C), NEXT]});
+  await store.work.setChecksNotRequired(id, []);
+  await complete(finish);
+  expect(await item(id)).toMatchObject({pending: {kind: 'blocked'}});
+  await store.work.decide(id, 'answer', '');
+  const retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish?.failedChecks).toEqual([{name: 'CI / deploy', revision: C, at: at(10)}]);
+  // Only CI / test on reconciled C, or an older deploy pass, does not complete it.
+  await expect(submit(retry, merged({reconciled: true}, [check('CI / test', 'passing', 20, C)]))).rejects.toMatchObject({code: 'finish_result_invalid'});
+  await expect(submit(retry, merged({reconciled: true}, [check('CI / test', 'passing', 20, C), check('CI / deploy', 'passing', 5, C)]))).rejects.toMatchObject({code: 'finish_result_invalid'});
+  await turn(retry, merged({reconciled: true}, [check('CI / test', 'passing', 20, C), check('CI / deploy', 'passing', 20, C)]));
+  expect(await item(id)).toMatchObject({state: 'accepted', integration: {integratedRevision: C}});
+});
