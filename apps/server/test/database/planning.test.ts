@@ -153,6 +153,9 @@ it('lets a maker split its plan item, and the owner approves the split at the ga
   await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {dependsOn: [plan.items[0]!.id]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const w = (await claim(a.executionTarget))!;
+  // The owner follows a plan item by its number and step, in the turn's title and in the item.
+  expect(w.task?.title).toBe('#1 · make 1 · Organise the day');
+  expect((await store.work.get((await store.work.plans.get(plan.id)).items[0]!.workItemId!)).item.planPosition).toBe(1);
   // A maker of a plan item may split it.
   expect(w.task?.work?.allowedResults).toEqual(['ready_for_review', 'blocked', 'question', 'split']);
   const split: TurnResultInput = {type: 'split', reason: 'Too much for one person.', briefing: briefing('Split into the park and the volunteers.'),

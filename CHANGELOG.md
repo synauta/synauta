@@ -19,6 +19,10 @@
 
 ### Web app
 
+- Plan items are followed by number and step, such as **#10 · make 1** or
+  **#9 · review 3**: in the plan line above the conversation, in the **Work**
+  list and item, next to each agent in the room, and in the titles of turns and
+  of the messages that say an item needs you.
 - A work item whose agent gave a very long reason for stopping no longer
   breaks the **Work** list; the reason is cut to fit.
 - Number fields, such as the limits in **Extend**, can be cleared and retyped:

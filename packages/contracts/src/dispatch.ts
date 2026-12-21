@@ -1013,6 +1013,8 @@ export const WorkItemView = z.strictObject({
   briefing: StoredBriefing.nullable().default(null),
   /** The work plan the item belongs to, or plans for. */
   planId: EntityId.nullable().default(null),
+  /** The item's number in its plan, so the owner can follow it as "#10 · make 1"; null outside a plan. */
+  planPosition: z.number().int().min(1).nullable().default(null),
   /** How the item stands for the owner (P2). */
   outcome: WorkOutcome.nullable().default(null),
   /** Each acceptance criterion's status, in order (P2). */

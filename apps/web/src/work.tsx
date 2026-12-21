@@ -9,7 +9,7 @@ import { DecisionCardView } from './decision-card.js';
 import { SignInPanel } from './sign-in.js';
 import { costText } from './billing.js';
 import { timeLeft } from './work-status.js';
-import { planProgress, roomWork, roomWorkBar, type PlanGroup, type WorkTarget } from './room-work.js';
+import { itemStep, planProgress, roomWork, roomWorkBar, type PlanGroup, type WorkTarget } from './room-work.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; createdAt: string};
 type Detail = {item: WorkItem; turns: WorkTurn[]; events: WorkEvent[]};
@@ -45,6 +45,7 @@ function useWork(path: string, every = 5000) {
   const [items, setItems] = useState<WorkItem[] | null>(null);
   const load = useCallback(async () => { setItems(await api<WorkItem[]>(path)); }, [path]);
   useEffect(() => {
+    if (!path) { setItems(null); return; }
     let alive = true;
     const read = () => api<WorkItem[]>(path).then(value => { if (alive) setItems(value); }, () => {});
     void read(); const timer = setInterval(read, every);
@@ -56,7 +57,7 @@ function useWork(path: string, every = 5000) {
 function WorkRow({item, names, open}: {item: WorkItem; names: Map<string, string>; open: () => void}) {
   const holder = item.currentParticipantId ? names.get(item.currentParticipantId) : null;
   return <button className={`work-row ${waits(item) ? 'waiting' : ''}`} onClick={open}>
-    <span className="work-row-title"><strong>{item.title}</strong><small>{PLAYBOOK[item.playbook]}{item.stage ? ` · ${item.stage}` : ''} · round {item.round}{holder ? ` · ${holder}` : ''}</small></span>
+    <span className="work-row-title"><strong>{item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</strong><small>{[item.stage ? `${item.stage} ${item.round}` : `round ${item.round}`, holder, item.playbook === 'make_and_review' ? '' : PLAYBOOK[item.playbook]].filter(Boolean).join(' · ')}</small></span>
     <span className="work-row-meta"><span><OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{item.pending ? PENDING[item.pending.kind] : STATE[item.state]}{item.paused ? ' · paused' : ''}</span></span>
       <small>{item.lastResult ?? 'No result yet'} · {minutes(item.used.seconds)}{costText(item.used) ? ` · ${costText(item.used)}` : ''}</small></span>
   </button>;
@@ -77,20 +78,23 @@ function useRoomPlans(roomId: string, every = 5000) {
   return [plans, load] as const;
 }
 
-/** How far a plan is, in one line: items accepted, what is under way, the next milestone. */
-export function planProgressText(plan: WorkPlan) {
+/**
+ * How far a plan is, in one line: what is under way first, as "#10 · make 1 · title", then the items accepted and
+ * the next milestone. `items` are the room's work items, for the step each item under way is at.
+ */
+export function planProgressText(plan: WorkPlan, items: readonly WorkItem[] = []) {
   const p = planProgress(plan);
-  const now = p.current.map(i => `#${i.position} ${i.spec.title}`).join(', ');
-  return [`${p.accepted} of ${p.total} selected item${p.total === 1 ? '' : 's'} accepted`, now ? `now ${now}` : '', p.nextMilestone ? `next milestone #${p.nextMilestone.position}` : ''].filter(Boolean).join(' · ');
+  const now = p.current.map(i => { const w = items.find(x => x.id === i.workItemId); return [`#${i.position}`, w?.stage ? `${w.stage} ${w.round}` : '', i.spec.title].filter(Boolean).join(' · '); }).join('; ');
+  return [now, `${p.accepted} of ${p.total} accepted`, p.nextMilestone ? `next milestone #${p.nextMilestone.position}` : ''].filter(Boolean).join(' · ');
 }
-function PlanRow({plan, open}: {plan: WorkPlan; open: () => void}) {
+function PlanRow({plan, items, open}: {plan: WorkPlan; items: readonly WorkItem[]; open: () => void}) {
   return <button className={`work-row plan-row ${plan.state === 'paused' || plan.waitingFor ? 'waiting' : ''}`} onClick={open}>
-    <span className="work-row-title"><strong>{plan.title}</strong><small>Plan · {planProgressText(plan)}</small></span>
+    <span className="work-row-title"><strong>{plan.title}</strong><small>Plan · {planProgressText(plan, items)}</small></span>
     <span className="work-row-meta"><span><OutcomeBadge outcome={plan.outcome}/> <span className="work-state">{planNeeds(plan)}</span></span></span></button>;
 }
 
-function PlanGroupView({group: {plan, items: under}, names, setView}: {group: PlanGroup; names: Map<string, string>; setView: (v: RoomView) => void}) {
-  return <div className="work-plan-group"><PlanRow plan={plan} open={() => setView({kind: 'plan', id: plan.id})}/>
+function PlanGroupView({group: {plan, items: under}, all, names, setView}: {group: PlanGroup; all: readonly WorkItem[]; names: Map<string, string>; setView: (v: RoomView) => void}) {
+  return <div className="work-plan-group"><PlanRow plan={plan} items={all} open={() => setView({kind: 'plan', id: plan.id})}/>
     {under.length > 0 && <div className="work-list work-plan-items">{under.map(i => <WorkRow key={i.id} item={i} names={names} open={() => setView({kind: 'item', id: i.id, plan: plan.id})}/>)}</div>}</div>;
 }
 
@@ -116,10 +120,10 @@ export function RoomWork({room, participants, openRoomMessage, initial = null, o
     {!collaborative && <p className="notice">Work items need a collaborative room.</p>}
     {work === null ? <p className="muted">Loading…</p> : <>
       {work.waiting.length > 0 && <section className="work-section"><h3>Waiting for you</h3><div className="work-list">{work.waiting.map(w => w.kind === 'plan'
-        ? <PlanGroupView key={`p-${w.plan.id}`} group={w} names={names} setView={setView}/>
+        ? <PlanGroupView key={`p-${w.plan.id}`} group={w} all={items ?? []} names={names} setView={setView}/>
         : <WorkRow key={`i-${w.item.id}`} item={w.item} names={names} open={() => setView(w.item.planId ? {kind: 'item', id: w.item.id, plan: w.item.planId} : {kind: 'item', id: w.item.id})}/>)}</div></section>}
       <section className="work-section"><h3>Plans</h3>{work.plans.length === 0 ? <p className="muted">{work.waiting.some(w => w.kind === 'plan') ? 'No other plans.' : 'No plans yet. A plan turns a goal into work items, proposed by a planner or added by you.'}</p>
-        : <div className="work-list">{work.plans.map(g => <PlanGroupView key={g.plan.id} group={g} names={names} setView={setView}/>)}</div>}</section>
+        : <div className="work-list">{work.plans.map(g => <PlanGroupView key={g.plan.id} group={g} all={items ?? []} names={names} setView={setView}/>)}</div>}</section>
       <section className="work-section"><h3>Single work items</h3>{work.single.length === 0 ? <p className="muted">No single work items.</p>
         : <div className="work-list">{work.single.map(item => <WorkRow key={item.id} item={item} names={names} open={() => setView({kind: 'item', id: item.id})}/>)}</div>}</section>
     </>}
@@ -138,10 +142,18 @@ export function RoomWorkBar({room, open}: {room: Room; open: (target: WorkTarget
     <strong>Waiting for you</strong>
     <span className="work-bar-entries">{bar.waiting.slice(0, 3).map(w => w.kind === 'plan'
       ? <button key={w.plan.id} className="text-button" onClick={() => open({kind: 'plan', id: w.plan.id})}>Plan “{w.plan.title}”: {planNeeds(w.plan)}</button>
-      : <button key={w.item.id} className="text-button" onClick={() => open({kind: 'item', id: w.item.id})}>“{w.item.title}”: {w.item.pending ? PENDING[w.item.pending.kind] : STATE[w.item.state]}</button>)}
+      : <button key={w.item.id} className="text-button" onClick={() => open({kind: 'item', id: w.item.id})}>{w.item.planPosition ? `#${w.item.planPosition} ` : ''}“{w.item.title}”: {w.item.pending ? PENDING[w.item.pending.kind] : STATE[w.item.state]}</button>)}
       {bar.waiting.length > 3 && <span className="muted">and {bar.waiting.length - 3} more in Work</span>}</span></>
-    : <span className="work-bar-entries">{bar.running.slice(0, 2).map(plan => <button key={plan.id} className="text-button" onClick={() => open({kind: 'plan', id: plan.id})}>Plan “{plan.title}”: {planProgressText(plan)}</button>)}</span>}
+    : <span className="work-bar-entries">{bar.running.slice(0, 2).map(plan => <button key={plan.id} className="text-button" onClick={() => open({kind: 'plan', id: plan.id})}>Plan “{plan.title}”: {planProgressText(plan, items)}</button>)}</span>}
   </div>;
+}
+
+/** What each agent in the room works on, as "#10 · make 1", for the participants panel. */
+export function useRoomWorkSteps(roomId: string | null) {
+  const [items] = useWork(roomId ? `/v1/rooms/${roomId}/work` : '', 10000);
+  const steps = new Map<string, string>();
+  if (roomId) for (const i of items ?? []) if (i.currentParticipantId && i.state === 'working' && i.stage) steps.set(i.currentParticipantId, itemStep(i));
+  return steps;
 }
 
 /** The workspace Work page, waiting-for-you first. */
@@ -673,8 +685,8 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const free = participants.some(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id));
   return <div className="work-detail">
     <div className="work-detail-head"><button className="text-button" onClick={back}>{backLabel}</button>{openRoom && <button className="text-button" onClick={openRoom}>Open room</button>}</div>
-    <h2>{item.title}</h2>
-    <p className="muted"><OutcomeBadge outcome={item.outcome}/> {PLAYBOOK[item.playbook]} · {STATE[item.state]}{item.paused ? ' · paused' : ''}{item.stage ? ` · ${item.stage}, round ${item.round}` : ''}{item.currentParticipantId ? ` · ${name(item.currentParticipantId)}` : ''}</p>
+    <h2>{item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</h2>
+    <p className="muted"><OutcomeBadge outcome={item.outcome}/> {item.stage ? `${item.stage} ${item.round} · ` : ''}{STATE[item.state]}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId ? ` · ${name(item.currentParticipantId)}` : ''}</p>
     <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : `Maker ${name(item.makerId) || '—'} · Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>
     {item.turn && <p className="muted">Turn running · {timeLeft(Date.parse(item.turn.deadlineAt) - Date.now())} (until {new Date(item.turn.deadlineAt).toLocaleTimeString()}; up to {minutes(item.limits.turnSeconds)} per turn){item.turn.controls ? ' · Extend it or add guidance on the agent\'s card in the room.' : ''}</p>}
     {error && <p className="error" role="alert">{error}</p>}

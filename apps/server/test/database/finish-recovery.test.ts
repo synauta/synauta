@@ -150,7 +150,7 @@ it('retries after a lost connector by reconciling: the partial merge is reported
   expect(await finishTurns(id)).toEqual(['failed', 'open']);
   const retry = await claim(s.a.executionTarget);
   expect(retry.task?.work?.finish?.attempts).toEqual([expect.objectContaining({attempt: 1, outcome: 'failed', problem: 'connector'})]);
-  const request = (await pool.query<{body: string}>("SELECT body FROM messages WHERE room_id=$1 AND body LIKE 'Task: %· finish%' ORDER BY seq DESC LIMIT 1", [s.room.id])).rows[0]!.body;
+  const request = (await pool.query<{body: string}>("SELECT body FROM messages WHERE room_id=$1 AND body LIKE 'Task: %finish %' ORDER BY seq DESC LIMIT 1", [s.room.id])).rows[0]!.body;
   expect(request).toContain('This finish ran before (1 attempt)');
   expect(request).toContain('merge nothing: report that integration with "reconciled": true');
   await turn(retry, merged({reconciled: true}));
