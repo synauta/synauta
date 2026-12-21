@@ -137,7 +137,7 @@
 .sidebar{padding:1rem .75rem 0}.sidebar .brand{padding:0 .35rem 1rem}
 .sidebar-heading{margin:0 .2rem .45rem .35rem;font-size:.75rem;text-transform:uppercase;letter-spacing:.08em}
 .sidebar-actions{display:flex;gap:.15rem}
-.sidebar-heading .icon-button{color:#b6cbd4;font-size:1.05rem;line-height:1;width:26px;height:26px;padding:0;border-radius:6px}
+.sidebar-heading .icon-button{display:inline-flex;align-items:center;justify-content:center;text-align:center;color:#b6cbd4;font-size:1.05rem;line-height:1;width:26px;height:26px;padding:0;border-radius:6px}
 .sidebar-heading .icon-button:hover{background:#213541;color:#fff}
 .sidebar-heading .new-room{background:#25443f;color:#b6f2d9;font-size:1.2rem}
 .sidebar-heading .new-room:hover{background:#30554e}
@@ -266,3 +266,8 @@
 .check-stale{font-size:11px;font-weight:600;color:#a4610b}
 .check-blocking{font-size:11px;font-weight:600;color:#b42318}
 .work-blocking{border-color:#b42318}
+
+.sidebar-backdrop{display:none}
+@media(max-width:650px){.sidebar-backdrop{display:block;position:fixed;inset:0;z-index:19;background:#132b3c40}}
+/* Long run commands and step titles wrap inside the participants panel instead of widening it. */
+.participants-panel{overflow-x:hidden;overflow-wrap:anywhere}.participants-panel textarea{width:100%;max-width:100%}

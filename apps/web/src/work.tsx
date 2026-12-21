@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
+import { NumberInput } from './number-input.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
 import { SignInPanel } from './sign-in.js';
@@ -245,10 +246,10 @@ function ItemForm({participants, initial, cancel, submit, submitLabel, busyLabel
       <label>Finish target repository <small>(optional; the maker integrates the accepted branch into {FINISH_BRANCHES[0]}, never into main)</small><input value={repository} onChange={e => setRepository(e.target.value)} maxLength={300} disabled={!finish.trim()} placeholder="For example: example/app"/></label>
     </>}
     <fieldset className="work-limits"><legend>Limits</legend>
-      <label>Review rounds<input type="number" min={1} max={12} value={rounds} onChange={e => setRounds(Number(e.target.value))}/></label>
-      <label>Turns<input type="number" min={1} max={40} value={turns} onChange={e => setTurns(Number(e.target.value))}/></label>
-      <label>Execution hours<input type="number" min={0.1} max={24} step="any" value={hours} onChange={e => setHours(Number(e.target.value))}/></label>
-      <label>Hours per turn<input type="number" min={0.1} max={24} step="any" value={turnHours} onChange={e => setTurnHours(Number(e.target.value))}/></label>
+      <label>Review rounds<NumberInput min={1} max={12} value={rounds} onValue={value => setRounds(value)}/></label>
+      <label>Turns<NumberInput min={1} max={40} value={turns} onValue={value => setTurns(value)}/></label>
+      <label>Execution hours<NumberInput min={0.1} max={24} step="any" value={hours} onValue={value => setHours(value)}/></label>
+      <label>Hours per turn<NumberInput min={0.1} max={24} step="any" value={turnHours} onValue={value => setTurnHours(value)}/></label>
     </fieldset>
     <p className="muted">Each agent keeps its own tools and permissions. Agents need a connector from Synauta 0.4 or later.</p>
     {error && <p className="error" role="alert">{error}</p>}
@@ -383,7 +384,7 @@ function PlanDetail({id, participants, back, openItem}: {id: string; participant
       {plan.pending && (plan.briefing ? <TechnicalDetail open><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}</div>}
     {extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/extend`, 'POST', {seconds: Math.round(extend.hours * 3600), costUsd: extend.cost.trim() ? Number(extend.cost) : null})).then(() => setExtend(null)); }}>
       <strong>Plan allowance</strong>
-      <div className="work-limits"><label>Execution hours<input type="number" min={0.1} max={336} step="any" value={extend.hours} onChange={e => setExtend({...extend, hours: Number(e.target.value)})}/></label>
+      <div className="work-limits"><label>Execution hours<NumberInput min={0.1} max={336} step="any" value={extend.hours} onValue={value => setExtend({...extend, hours: value})}/></label>
         <label>Cost limit for metered agents (USD)<input type="number" min={0} max={100000} step="any" value={extend.cost} placeholder="No limit" onChange={e => setExtend({...extend, cost: e.target.value})}/></label></div>
       <p className="small-note">The allowance covers every item of the plan, its planning and its lead. Only metered agents count against a cost limit.</p>
       <div className="form-actions"><button className="primary" disabled={busy}>Save allowance</button><button type="button" disabled={busy} onClick={() => setExtend(null)}>Cancel</button></div>
@@ -660,10 +661,10 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
   const gate = item.pending != null || item.state === 'ready_for_you';
   const extendForm = extend && <form className={gate ? 'work-extend' : 'work-gate'} onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600), turnSeconds: Math.round((extend.turnHours ?? item.limits.turnSeconds / 3600) * 3600), ...note.trim() ? {note: note.trim()} : {}})).then(() => setExtend(null)); }}>
       <strong>Extend limits</strong>{gate && <small className="muted">{note.trim() ? 'Your note above is sent to the agents with the new limits.' : 'Add a note above to give the agents a direction.'}</small>}
-      <div className="work-limits"><label>Rounds<input type="number" min={1} max={12} value={extend.rounds} onChange={e => setExtend({...extend, rounds: Number(e.target.value)})}/></label>
-        <label>Turns<input type="number" min={1} max={40} value={extend.turns} onChange={e => setExtend({...extend, turns: Number(e.target.value)})}/></label>
-        <label>Hours<input type="number" min={0.1} max={24} step="any" value={extend.hours} onChange={e => setExtend({...extend, hours: Number(e.target.value)})}/></label>
-        <label>Hours per turn<input type="number" min={0.1} max={24} step="any" value={extend.turnHours ?? item.limits.turnSeconds / 3600} onChange={e => setExtend({...extend, turnHours: Number(e.target.value)})}/></label></div>
+      <div className="work-limits"><label title="Each added round adds two turns: a make and a review.">Rounds<NumberInput min={1} max={12} value={extend.rounds} onValue={value => setExtend({...extend, rounds: value, turns: Math.min(40, Math.max(extend.turns, item.limits.turns + 2 * (value - item.limits.rounds)))})}/></label>
+        <label>Turns<NumberInput min={1} max={40} value={extend.turns} onValue={value => setExtend({...extend, turns: value})}/></label>
+        <label>Hours<NumberInput min={0.1} max={24} step="any" value={extend.hours} onValue={value => setExtend({...extend, hours: value})}/></label>
+        <label>Hours per turn<NumberInput min={0.1} max={24} step="any" value={extend.turnHours ?? item.limits.turnSeconds / 3600} onValue={value => setExtend({...extend, turnHours: value})}/></label></div>
       <div className="form-actions"><button type="button" onClick={() => setExtend(null)}>Cancel</button><button className="primary" disabled={busy}>Extend</button></div>
     </form>;
   const pending = item.pending;
