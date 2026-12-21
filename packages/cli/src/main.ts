@@ -98,7 +98,7 @@ async function main() {
     const {serviceSupported,installService,retireReplacedServices,restartService} = await import('./upgrade.js');
     const unsupported = values.foreground ? null : serviceSupported();
     // Agents added to an existing connection start when its service restarts.
-    if (!values.foreground && !unsupported && await restartService(file)) { console.info('Done. The connection restarted in the background with the added agents.'); return; }
+    if (!values.foreground && !unsupported && await restartService(file)) { console.info('Done. The connection restarted in the background with its new agents or credential.'); return; }
     if (!values.foreground && !unsupported) {
       await installService(file, true, true);
       await retireReplacedServices(file);

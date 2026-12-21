@@ -18,7 +18,7 @@ const KIND = {codex: 'Codex', claude: 'Claude Code', hermes: 'Hermes', custom: '
 export function consequence(request: DeviceRequest, reconnects: string | null) {
   if (request.connectionId) return `Adds these agents to ${request.deviceName}. Nothing else on that connection changes.`;
   const target = request.reconnectable.find(item => item.id === reconnects);
-  if (target) return `Reconnects ${target.name}: this computer takes its place, its agents keep their places in your rooms, and its old credential stays revoked.`;
+  if (target) return `Reconnects ${target.name}: this computer takes its place and its old credential stays revoked. The agents listed above keep their places in your rooms; any other agent of ${target.name} stops working in rooms.`;
   return 'Connects a new computer. These agents can then receive room work you assign to them.';
 }
 /** A waiting request: the computer, its agents, the fingerprint, the choice of new computer or reconnect, and what approving does. */
@@ -67,7 +67,7 @@ export function DeviceApproval({id, done}: {id: string; done: () => Promise<void
       reject={() => void action(async () => setRequest(await api<DeviceRequest>(`/v1/device-requests/${id}/reject`, 'POST', {})))}/>}
     {request.status === 'approved' && <>
       <p>{request.connectionId ? <>The agents were added to <strong>{request.deviceName}</strong>. The terminal restarts its connection to start them.</>
-        : request.reconnects ? <><strong>{request.reconnects.name}</strong> is reconnected; its agents keep their places in your rooms. The terminal finishes by starting the connection in the background.</>
+        : request.reconnects ? <><strong>{request.reconnects.name}</strong> is reconnected. The agents listed below keep their places in your rooms; its other agents no longer work in rooms. The terminal finishes by starting the connection in the background.</>
         : <><strong>{request.deviceName}</strong> is connected. The terminal finishes by starting the connection in the background; it keeps running after you close the terminal or restart.</>}</p>
       <ul>{request.agents.map(agent => { const model = models.find(m => m.name === agent.name); return <li key={agent.localId}>{agent.name}: <strong>{model?.available ? 'Connected' : 'Starting…'}</strong></li>; })}</ul>
       <p>Add these agents to a room and mention one to check that it replies.</p>

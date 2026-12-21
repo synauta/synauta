@@ -12,7 +12,7 @@ export function ConnectComputer({replaces = null, connector: initial = 'synauta'
   const [connector, setConnector] = useState(initial);
   useEffect(() => { void api<{command: string}>('/v1/connector').then(value => setConnector(value.command), () => {}); }, []);
   return <div className="settings-form pairing-flow">
-    {replaces ? <p>Connect <strong>{replaces.name}</strong> again. Its agents keep their places in your rooms.</p>
+    {replaces ? <p>Connect <strong>{replaces.name}</strong> again. The agents you choose again keep their places in your rooms; the ones you leave out stop working in rooms.</p>
       : <p>Add the agents you already use on one computer: Claude Code, Codex, Hermes or another ACP program. Their accounts, tools, permissions and billing stay with them.</p>}
     <h3>1. On that computer, install or update the connector</h3>
     {connector === 'synauta' ? <ConnectorInstall/> : <p>This trial server uses the candidate connector <code>{connector}</code>. Install it as described for the trial.</p>}

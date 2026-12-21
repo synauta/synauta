@@ -70,10 +70,13 @@ Run the same command on that computer: `synauta connect https://your-synauta.exa
 The approval page lists your disconnected computers and asks whether this is a
 new computer or one of them. When this computer still has its earlier connection
 saved, that computer is already selected. Choose it, check the fingerprint, and
-select **Approve and reconnect**: the computer keeps its name, and its agents keep
-their places in your rooms. Agents not selected again are retired. The old
-credential stays revoked, and setup stops the old background service of the
-connection it replaces. A computer that is still connected cannot be taken over;
+select **Approve and reconnect**: the computer keeps its name, and the agents you
+select again keep their places in your rooms. The page says so before you approve:
+its agents not selected again stop working in rooms. The old
+credential stays revoked. When the computer still has the earlier connection
+saved, setup writes the new credential into that connection, so its saved
+commands and background service keep working; otherwise it stops the old
+background service of the connection it replaces. A computer that is still connected cannot be taken over;
 disconnect it first.
 
 If setup offers to add agents to the earlier connection and that connection was

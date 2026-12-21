@@ -189,3 +189,27 @@ it('a removed computer cannot be reconnected (4b)',async()=>{
   expect((await pairings.getDevice(again.created.id)).reconnectable).toEqual([]);
   await expect(pairings.approveDevice(again.created.id,again.created.fingerprint,runnerId)).rejects.toMatchObject({code:'connection_not_disconnected'});
 });
+it('keeps an agent added to the computer later when it reconnects, with its place in rooms (3a)',async()=>{
+  const p=await ask({deviceName:'Studio',agents:[{localId:randomUUID(),name:'studio-claude',kind:'claude'}]});
+  await pairings.approveDevice(p.created.id,p.created.fingerprint);
+  const {runnerId,registrations:[claude]}=await pollDeviceRequest(pool,p.created.id,p.token);
+  // The connected computer adds Codex; the owner approves it.
+  const added=await pairings.requestAgents(runnerId!,[{localId:randomUUID(),name:'studio-codex',kind:'codex'}]);
+  await pairings.approveDevice(added.id,added.fingerprint);
+  const codex=(await pairings.pollAgents(runnerId!,added.id)).registrations[0]!;
+  const room=await store.createRoom({title:'Studio room'});
+  await store.addParticipant(room.id,{modelId:codex.id,handle:'codex',displayName:'studio-codex',position:0});
+  await runners.revoke(runnerId!);
+  const again=await ask({deviceName:'Studio',previousAgent:claude!.id,agents:[{localId:randomUUID(),name:'studio-claude',kind:'claude'},{localId:randomUUID(),name:'studio-codex',kind:'codex'}]});
+  await pairings.approveDevice(again.created.id,again.created.fingerprint,runnerId);
+  const polled=await pollDeviceRequest(pool,again.created.id,again.token);
+  expect(polled.runnerId).toBe(runnerId);
+  expect(polled.registrations.map(r=>r.id)).toEqual([claude!.id,codex.id]);
+  const models=await store.listModels();
+  expect(models.filter(m=>m.executionTarget==='runner:'+runnerId).map(m=>[m.id,m.enabled]).sort()).toEqual([[claude!.id,true],[codex.id,true]].sort());
+  // The room's Codex receives work through the reconnected computer.
+  const id=await runners.authenticate(auth(again.token));
+  await runners.register(id,{protocol:'v1',features:['execution-timing'],instances:polled.registrations.map(r=>({id:r.id,capabilities:chatCapabilities})),repositoryBindings:[]});
+  await store.postMessage(room.id,'@codex Hello','reconnect-test');
+  expect((await runners.claim(id,randomUUID())).work?.instance.id).toBe(codex.id);
+});

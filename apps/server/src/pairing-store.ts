@@ -128,10 +128,12 @@ export class PairingStore {
     if (retired.length) await client.query('UPDATE participant_templates SET enabled=false WHERE id=ANY($1::uuid[])', [retired]);
     await client.query("UPDATE agent_pairings SET status='approved',runner_id=$2,registrations=$3 WHERE id=$1", [id, runner.id, JSON.stringify(registrations)]);
   }
-  // Agents of a connection with the kind each was paired as.
+  // Agents of a connection with the kind each was registered as: when it connected, or added later.
   private async previousAgents(client: PoolClient, runnerId: string) {
     const kinds = new Map<string, string>();
-    for (const {registrations} of (await client.query<{registrations: {id: string; kind: string}[]}>("SELECT registrations FROM agent_pairings WHERE runner_id=$1 AND owner_id=$2 AND status='approved' ORDER BY created_at", [runnerId, this.store.ownerId])).rows)
+    for (const {registrations} of (await client.query<{registrations: {id: string; kind: string}[]}>(
+      `SELECT registrations,created_at FROM agent_pairings WHERE runner_id=$1 AND owner_id=$2 AND status='approved'
+       UNION ALL SELECT registrations,created_at FROM device_requests WHERE runner_id=$1 AND owner_id=$2 AND status='approved' ORDER BY created_at`, [runnerId, this.store.ownerId])).rows)
       for (const registration of registrations) kinds.set(registration.id, registration.kind);
     const templates = (await client.query<{id: string; name: string}>("SELECT id,name FROM participant_templates WHERE owner_id=$1 AND execution_target=$2 AND adapter='external-agent' ORDER BY name,id", [this.store.ownerId, 'runner:' + runnerId])).rows;
     return templates.map(template => ({...template, kind: kinds.get(template.id) ?? 'custom', used: false}));

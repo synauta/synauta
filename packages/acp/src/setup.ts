@@ -3,7 +3,7 @@
 import { describeBrowser, detectBrowser, type FoundBrowser } from './browser.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
@@ -15,7 +15,9 @@ import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
 
 // A `synauta connect` request, approved in a signed-in browser. Only the credential's hash leaves this computer.
-const pendingSchema = z.strictObject({server: z.string(), claim: DeviceRequestCreate, agents: z.array(agentConfigSchema).min(1).max(16), approvals: ApprovalMode.optional(), pairingId: z.uuid().optional()});
+const pendingSchema = z.strictObject({server: z.string(), claim: DeviceRequestCreate, agents: z.array(agentConfigSchema).min(1).max(16), approvals: ApprovalMode.optional(), pairingId: z.uuid().optional(),
+  // The earlier connection on this computer that a reconnect writes its new credential into.
+  replaces: z.string().optional()});
 type Pending = z.infer<typeof pendingSchema>;
 export const quoteArgument = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 export function setupOrigin(value: string) {
@@ -138,16 +140,20 @@ export async function chooseAgents(ask: Ask, machine: string, cwd: string, detec
   return selected;
 }
 
-/** `previousAgent`: an agent of this computer's earlier connection to the server, so the owner can approve this as reconnecting it. */
-export async function startSetup(server: string, deviceName: string, agents: SelectedAgent[], root: string, approvals: 'synauta' | 'terminal' = 'synauta', previousAgent: string | null = null) {
+/**
+ * `previous`: this computer's earlier connection to the server. One of its agents
+ * is sent as a hint so the owner can approve this as reconnecting it; if the
+ * owner does, the new credential is written into that connection's directory.
+ */
+export async function startSetup(server: string, deviceName: string, agents: SelectedAgent[], root: string, approvals: 'synauta' | 'terminal' = 'synauta', previous: {agent: string; directory: string} | null = null) {
   const origin = setupOrigin(server);
   const token = randomBytes(32).toString('hex');
-  const claim = DeviceRequestCreate.parse({deviceName, credentialHash:createHash('sha256').update(token).digest('hex'), agents:agents.map(a => ({localId:a.config.instanceId,name:a.name,kind:a.kind})), previousAgent});
+  const claim = DeviceRequestCreate.parse({deviceName, credentialHash:createHash('sha256').update(token).digest('hex'), agents:agents.map(a => ({localId:a.config.instanceId,name:a.name,kind:a.kind})), previousAgent:previous?.agent ?? null});
   await privateDirectory(root);
   const directory = join(root, randomUUID()); await mkdir(directory, {mode:0o700});
   // Persist the locally generated credential before any network side effect.
   await writeFile(join(directory,'credential'), token+'\n', {flag:'wx',mode:0o600});
-  const pending = pendingSchema.parse({server:origin, claim, agents:agents.map(a => a.config), approvals});
+  const pending = pendingSchema.parse({server:origin, claim, agents:agents.map(a => a.config), approvals, ...previous ? {replaces:previous.directory} : {}});
   await savePrivate(join(directory,'setup.json'),JSON.stringify(pending,null,2)+'\n');
   return directory;
 }
@@ -191,9 +197,29 @@ export async function pollSetup(directory: string, fetcher: typeof fetch = fetch
   const agents = pending.agents.map(a => ({...a,instanceId:registrations.find(r => r.localId === a.instanceId)!.id}));
   const file = join(directory,'acp.json');
   // A setup saved before this choice existed keeps the earlier, terminal-only behaviour.
-  await savePrivate(file,JSON.stringify({connectionFile:'connection.json',...pending.approvals ? {approvals:pending.approvals} : {},agents},null,2)+'\n');
+  const acp = JSON.stringify({connectionFile:'connection.json',...pending.approvals ? {approvals:pending.approvals} : {},agents},null,2)+'\n';
+  await savePrivate(file,acp);
   if (loadAcpConfig(file).unavailable?.length) throw new Error('A selected working directory is missing. Choose an existing folder and resume setup.');
-  return {status:result.status,file};
+  const previous = await reconnected(directory,pending.replaces,registrations.map(r => r.id));
+  if (!previous) return {status:result.status,file};
+  // The owner approved this as reconnecting the earlier connection on this computer:
+  // it takes the new credential, so its saved commands and service keep working, and
+  // this setup is removed. Until then, resuming this setup repeats the move.
+  await savePrivate(join(previous,'credential'),token+'\n');
+  await savePrivate(join(previous,'connection.json'),await readPrivate(join(directory,'connection.json')));
+  await savePrivate(join(previous,'acp.json'),acp);
+  loadAcpConfig(join(previous,'acp.json'));
+  await rm(directory,{recursive:true,force:true});
+  return {status:result.status,file:join(previous,'acp.json')};
+}
+/** The earlier connection directory when the approval took over its agents, beside this setup and private. */
+async function reconnected(directory: string, replaces: string | undefined, ids: string[]) {
+  if (!replaces || resolve(dirname(replaces)) !== resolve(dirname(directory)) || resolve(replaces) === resolve(directory)) return null;
+  try {
+    const stat = await lstat(replaces); if (!stat.isDirectory() || stat.mode & 0o077) return null;
+    const connection = JSON.parse(await readPrivate(join(replaces,'connection.json'))) as {instances?: {id: string}[]};
+    return connection.instances?.some(i => ids.includes(i.id)) ? replaces : null;
+  } catch { return null; }
 }
 export async function checkSetup(file: string) {
   const config = loadAcpConfig(file); const executor = new AcpExecutor(config,terminalPermission);
@@ -281,7 +307,7 @@ export async function setupAcp(options: {server?: string; resume?: string; appro
       console.info('They run with their own tools, permissions, accounts and billing. Synauta stores only its own connection credential. Rename agents later in Synauta.');
       const approvals = options.approvals ?? 'synauta';
       console.info(approvals === 'synauta' ? 'Approvals: when an agent asks you to approve a step, answer in Synauta (room sidebar or Approval Inbox, also on your phone).' : 'Approvals: only in a terminal running this connection; in the background such steps are declined.');
-      directory = await startSetup(server,deviceName,agents,join(userPaths().data,'connections'),approvals,existing?.agent ?? null);
+      directory = await startSetup(server,deviceName,agents,join(userPaths().data,'connections'),approvals,existing?.agent ? {agent:existing.agent,directory:dirname(existing.file)} : null);
     }
     console.info(`If this stops, continue with: ${commandName()} acp setup --resume ${quoteArgument(directory)}`);
     const claim = await claimSetup(directory,fetcher);

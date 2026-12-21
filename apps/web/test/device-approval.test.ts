@@ -32,7 +32,7 @@ it('offers the disconnected computers, preselects the one the computer names, an
   expect(html).toContain('Is this a new computer, or one you disconnected?');
   expect(html).toMatch(/<input type="radio" name="device-reconnects" checked=""\/>Reconnects Studio Mac \(this computer says it was connected as this one\)/);
   expect(html).toMatch(/<input type="radio" name="device-reconnects"\/>A new computer/);
-  expect(html).toContain('Reconnects Studio Mac: this computer takes its place, its agents keep their places in your rooms, and its old credential stays revoked.');
+  expect(html).toContain('Reconnects Studio Mac: this computer takes its place and its old credential stays revoked. The agents listed above keep their places in your rooms; any other agent of Studio Mac stops working in rooms.');
   expect(html).toContain('Approve and reconnect');
   // Without a hint the owner chooses; the default is a new computer.
   expect(render({...request, reconnectable: [studio]})).toMatch(/<input type="radio" name="device-reconnects" checked=""\/>A new computer/);
@@ -50,7 +50,7 @@ it('lays the decision out in one column with large buttons on a phone (2c)', () 
 it('adds agents and reconnects with the same connect command, with no setup code (3d, 5b)', () => {
   expect(connectCommand('synauta', "https://example.com")).toBe("synauta connect 'https://example.com'");
   const html = renderToStaticMarkup(createElement(ConnectComputer, {replaces: studio, origin: 'https://example.com'}));
-  expect(html).toContain('Connect <strong>Studio Mac</strong> again.');
+  expect(html).toContain('Connect <strong>Studio Mac</strong> again. The agents you choose again keep their places in your rooms; the ones you leave out stop working in rooms.');
   expect(html).toContain("synauta connect &#x27;https://example.com&#x27;");
   expect(html).toContain('Choose <strong>Reconnects Studio Mac</strong> there.');
   expect(html).not.toMatch(/--code|setup command|pairing code/i);
