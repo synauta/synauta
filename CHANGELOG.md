@@ -19,6 +19,8 @@
 
 ### Web app
 
+- Starting a plan's proposed items ends its planning, so the proposal no
+  longer waits for you in the **Inbox**.
 - The **Inbox** names the room, the plan item and its step above each work
   item that waits for you, such as "Synauta 0.4.2 · #10 · make 2".
 - When an agent's question offers answers, the work item shows them as buttons:
