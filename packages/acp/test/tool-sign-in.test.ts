@@ -44,7 +44,32 @@ it('refuses within the turn a sign-in request that is not public, then takes the
     expect((await send(signIn())).status).toBe(200);
     expect(submitted).toHaveLength(1);
     expect(tools.redactSignIn('Enter WXYZ-1234 on the page.')).toBe('Enter [sign-in code] on the page.');
+    // Split across chunks: the first half is held until the second shows it is the code.
+    const emitted = [tools.redactReply('Enter WXYZ'), tools.redactReply('-1234 on the page.'), tools.redactReply('', true)];
+    expect(emitted.join('')).toBe('Enter [sign-in code] on the page.');
+    expect(emitted.join('')).not.toContain('WXYZ-1234');
+    // Text that only looked like the start of the code is released with the next chunk, or at the end.
+    expect(tools.redactReply('Next: WX') + tools.redactReply('Y and more', true)).toBe('Next: WXY and more');
+    expect(tools.redactReply('Ends with WXYZ') + tools.redactReply('', true)).toBe('Ends with WXYZ');
     await tools.reportProgress({state: 'working', summary: 'Waiting for WXYZ-1234 to be entered.'});
     expect(reports).toEqual(['Waiting for [sign-in code] to be entered.']);
+  } finally { await tools.close(); }
+});
+
+it('refuses within the turn a briefing that carries a credential or asks for a code in the room (1d, 5b)', async () => {
+  const tools = new RoomTools(); await tools.start();
+  const submitted: TurnResultInput[] = [];
+  const w = work({...context(), briefingLanguage: {tag: 'zh-CN', name: 'Chinese (China)'}}, [...FEATURES, 'owner-briefing']);
+  const send = (result: object) => fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'}, body: JSON.stringify({type: 'submit_turn_result', turnId: w.lease.runId, result})});
+  const briefing = (done: string) => ({done, problems: '无。', decision: '在卡片上确认。', next: '继续工作。'});
+  try {
+    tools.begin(w, async () => {}, async () => false, async result => { submitted.push(result); return null; });
+    for (const done of ['完成后请在房间里回复验证码。', 'Used ghp_abcdefghijklmnop1234 before.']) {
+      const r = await send({...signIn(), briefing: briefing(done)});
+      expect(r.status).toBe(409);
+      expect((await r.json() as {error: string}).error).toMatch(/^sign_in_invalid: "briefing.done"/);
+    }
+    expect(submitted).toHaveLength(0);
+    expect((await send({...signIn(), briefing: briefing('已在本机启动 gh 登录。')})).status).toBe(200);
   } finally { await tools.close(); }
 });

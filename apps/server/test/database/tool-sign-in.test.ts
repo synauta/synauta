@@ -91,7 +91,12 @@ it('refuses a request that is not public, and keeps nothing of it (1b, 4d, 5b)',
     device({expiresAt: inMinutes(180)}),
     device({instructions: 'Use token ghp_abcdefghijklmnop1234 to sign in.'}),
     device({instructions: 'Paste the verification code in the room when asked.'}),
-  ]) await expect(submit(w, bad)).rejects.toMatchObject({code: 'sign_in_invalid'});
+    device({url: 'https://github.com/ghp_abcdefghijklmnop1234/device'}),
+    device({url: 'https://github.com/login/device?user_code=ghp_abcdefghijklmnop1234'}),
+    device({expiresAt: new Date(Date.now() + 3600000 + 45000).toISOString()}),
+    {type: 'sign_in', signIn: {tool: 'cloud-cli', flow: 'command', command: 'cloud-cli auth login', instructions: '运行命令后，请把验证码发到房间里。'}},
+    {type: 'sign_in', signIn: {tool: 'cloud-cli', flow: 'command', command: 'cloud-cli auth login', instructions: 'Then paste the code in the room.'}},
+  ] as TurnResultInput[]) await expect(submit(w, bad)).rejects.toMatchObject({code: 'sign_in_invalid'});
   expect(await storedSignIns(item.id)).toEqual([]);
 });
 
@@ -190,4 +195,30 @@ it('keeps the code out of the briefing the room shows (4b)', async () => {
   expect(view.briefing?.done).toContain('[sign-in code]');
   const messages = await pool.query("SELECT body FROM messages WHERE room_id=$1", [item.roomId]);
   expect(JSON.stringify(messages.rows)).not.toContain('WXYZ-1234');
+});
+
+it('refuses a briefing that carries a credential or asks for a code in the room, and posts nothing (4b, 4d, 5b)', async () => {
+  const {a, item} = await setup([...FEATURES, 'owner-briefing']);
+  const w = (await claim(a.executionTarget))!;
+  const briefing = (done: string) => ({done, problems: 'None.', decision: 'Sign in on the card.', next: 'The work continues.'});
+  for (const done of ['Earlier I used ghp_abcdefghijklmnop1234.', 'When done, reply here with the code.', '完成后请在房间里回复验证码。'])
+    await expect(submit(w, {...device(), briefing: briefing(done)} as TurnResultInput)).rejects.toMatchObject({code: 'sign_in_invalid'});
+  expect(await storedSignIns(item.id)).toEqual([]);
+  const messages = await pool.query("SELECT body FROM messages WHERE room_id=$1", [item.roomId]);
+  expect(JSON.stringify(messages.rows)).not.toMatch(/ghp_abcdefghijklmnop1234|回复验证码|reply here with the code/);
+});
+
+it('ends and clears a request recorded by a turn that is stopped before it completes (3b, 4a)', async () => {
+  const {a, item} = await setup();
+  const w = (await claim(a.executionTarget))!;
+  await submit(w, device({url: 'https://example.com/activate?user_code=WXYZ-1234'}));
+  expect(JSON.stringify(await storedSignIns(item.id))).toContain('WXYZ-1234');
+  await store.work.decide(item.id, 'stop', '');
+  const stored = await storedSignIns(item.id);
+  expect(JSON.stringify(stored)).not.toContain('WXYZ-1234');
+  expect(stored[0]).toMatchObject({url: 'https://example.com/activate'});
+  const requestId = (await pool.query<{id: string}>("SELECT id FROM work_turns WHERE work_item_id=$1", [item.id])).rows[0]!.id;
+  const events = await pool.query("SELECT detail FROM work_events WHERE work_item_id=$1 AND type='sign_in_ended'", [item.id]);
+  expect(events.rows.map(r => r.detail)).toEqual([{requestId, tool: 'gh', outcome: 'cancelled'}]);
+  await expect(store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'completed'})).rejects.toMatchObject({code: 'sign_in_ended'});
 });

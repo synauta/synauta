@@ -5,7 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -699,7 +699,8 @@ export class WorkStore {
     const parsed = TurnResult.parse(result);
     if (parsed.type === 'sign_in') {
       // Only what the tool shows in public; nothing that looks like a credential is stored (tool-sign-in).
-      const problem = signInProblem(parsed.signIn);
+      // The whole result: the request and the briefing, which the room posts as a message.
+      const problem = signInResultProblem(parsed);
       if (problem) throw new DomainError('sign_in_invalid', 409, {problem});
       // The computer is the one Synauta knows the agent by, never the agent's own words.
       const computer = (await c.query<{name: string}>('SELECT name FROM runners WHERE id=$1', [run.runner_id])).rows[0]?.name;
@@ -1086,10 +1087,14 @@ export class WorkStore {
    * Once ended, nothing can act on it again. Does nothing when no request is open.
    */
   private async endSignIn(c: PoolClient, item: Row, outcome: 'completed' | 'declined' | 'renew' | 'cancelled') {
-    const latest = await this.latestSignIn(c, item.id);
-    if (!latest || await this.signInEnd(c, item, latest.id)) return;
-    await c.query(`UPDATE work_turns SET result=jsonb_set(result,'{signIn}',$2::jsonb) WHERE id=$1`, [latest.id, JSON.stringify(endedSignIn(latest.request))]);
-    await this.event(c, item, 'sign_in_ended', {requestId: latest.id, tool: latest.request.tool, outcome});
+    // Every request of the item not ended yet, including one recorded by a turn that has not completed.
+    const open = (await c.query<Row>(`SELECT w.id,w.result FROM work_turns w WHERE w.work_item_id=$1 AND w.result->>'type'='sign_in'
+      AND NOT EXISTS (SELECT 1 FROM work_events e WHERE e.work_item_id=w.work_item_id AND e.type='sign_in_ended' AND e.detail->>'requestId'=w.id::text)`, [item.id])).rows;
+    for (const row of open) {
+      const request = SignInRequest.parse((row.result as {signIn: unknown}).signIn);
+      await c.query(`UPDATE work_turns SET result=jsonb_set(result,'{signIn}',$2::jsonb) WHERE id=$1`, [row.id, JSON.stringify(endedSignIn(request))]);
+      await this.event(c, item, 'sign_in_ended', {requestId: String(row.id), tool: request.tool, outcome});
+    }
   }
   /**
    * The owner's answer to a sign-in request (tool-sign-in). The same request answered the same way again (a double tap, a
@@ -1333,6 +1338,8 @@ export class WorkStore {
       if (task?.active) await this.tasks.cancelTree(c, room, String(turn.task_id));
     }
     if (note) await this.postNote(c, item, note);
+    // A sign-in request ends with the item, also one its turn recorded before the turn completed (tool-sign-in).
+    await this.endSignIn(c, item, 'cancelled');
     await this.set(c, item, {state: 'stopped', pending: null, next_turn: null});
   }
   /** Every acceptance criterion is met by the latest verdicts (or the item has none). */

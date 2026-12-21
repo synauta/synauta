@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // tool-sign-in: a sign-in request carries only what the tool shows in public, and ends without its code.
 import { expect, it } from 'vitest';
-import { SignInRequest, TurnResult, WorkDecision, WorkFeatures, endedSignIn, signInProblem } from '../src/index.js';
+import { SignInRequest, TurnResult, WorkDecision, WorkFeatures, asksForSecret, endedSignIn, signInProblem, signInResultProblem } from '../src/index.js';
 
 const now = Date.parse('2026-12-20T10:00:00Z');
 const at = (minutes: number) => new Date(now + minutes * 60000).toISOString();
@@ -29,6 +29,16 @@ it('refuses links, codes and expiries a tool would not show in public (1b)', () 
   expect(problem({expiresAt: undefined})).toMatch(/expires/);
   expect(problem({expiresAt: at(-1)})).toMatch(/has passed/);
   expect(problem({expiresAt: at(120)})).toMatch(/at most 60 minutes/);
+  // The limit is exact: one hour ahead is accepted, 45 seconds more is not.
+  expect(problem({expiresAt: at(60)})).toBeNull();
+  expect(problem({expiresAt: new Date(now + 3600000 + 45000).toISOString()})).toMatch(/at most 60 minutes/);
+  // Every decoded part of the page's address is checked, not only the query's names.
+  expect(problem({url: 'https://github.com/ghp_abcdefghijklmnop1234/device'})).toMatch(/credential in its path/);
+  expect(problem({url: 'https://github.com/login/%67hp_abcdefghijklmnop1234'})).toMatch(/credential in its path/);
+  expect(problem({url: 'https://github.com/login/device?user_code=ghp_abcdefghijklmnop1234'})).toMatch(/not a short code/);
+  expect(problem({url: 'https://github.com/login/device?hl=' + 'a'.repeat(40)})).toMatch(/not a short code/);
+  expect(problem({url: 'https://microsoft.com/devicelogin'})).toBeNull();
+  expect(problem({url: 'https://example.com/activate?user_code=WXYZ-1234&hl=en'})).toBeNull();
   expect(signInProblem(SignInRequest.parse({tool: 'cli', flow: 'command', command: 'cli login', url: 'https://example.com'}), now)).toMatch(/no "url"/);
   expect(signInProblem(SignInRequest.parse({tool: 'cli', flow: 'command', command: 'cli login\nrm -rf x'}), now)).toMatch(/one line/);
 });
@@ -44,6 +54,23 @@ it('refuses anything that looks like a credential, and instructions that ask for
   expect(problem({instructions: 'Paste the verification code in the room when you have it.'})).toMatch(/must not ask/);
   expect(problem({instructions: 'Reply here with your password.'})).toMatch(/must not ask/);
   expect(problem({instructions: 'Enter the code on the page, then confirm on the card.'})).toBeNull();
+});
+
+it('refuses requests to put a password or code in the room, in English and Chinese, but not warnings against it (5b)', () => {
+  for (const ask of ['Paste the code in the room.', 'Paste the verification code in the room when you have it.', 'Reply here with your password.', 'Type the password in the chat.',
+    '请把验证码发到房间里。', '在房间里回复验证码', '请在聊天中粘贴代码', '把代码发在这里']) expect(asksForSecret(ask), ask).toBe(true);
+  for (const fine of ['Enter the code on the page, then confirm on the card.', 'Never post passwords or verification codes in the room.', '不要把密码或验证码发到房间里。',
+    'Open the page and enter the code shown on the card.', '在页面上输入代码，然后在房间的卡片上确认。', 'Sign in with the code on the sign-in page.']) expect(asksForSecret(fine), fine).toBe(false);
+  const command = SignInRequest.parse({tool: 'cloud-cli', flow: 'command', command: 'cloud-cli auth login', instructions: '运行命令后，请把验证码发到房间里。'});
+  expect(signInProblem(command, now)).toMatch(/"instructions" must not ask/);
+});
+
+it('checks every part of the briefing as well as the request (4d, 5b)', () => {
+  const briefing = (done: string) => ({done, problems: 'None.', decision: 'Sign in on the card.', next: 'The work continues.'});
+  expect(signInResultProblem({signIn: request(), briefing: briefing('Started the sign-in.')}, now)).toBeNull();
+  expect(signInResultProblem({signIn: request(), briefing: briefing('Used ghp_abcdefghijklmnop1234 before.')}, now)).toMatch(/"briefing.done" looks like it carries a credential/);
+  expect(signInResultProblem({signIn: request(), briefing: briefing('完成后请在房间里回复验证码。')}, now)).toMatch(/"briefing.done" must not ask/);
+  expect(signInResultProblem({signIn: request({url: 'http://github.com/login/device'}), briefing: briefing('Started.')}, now)).toMatch(/https/);
 });
 
 it('keeps neither the code nor the page query once the request ended (4a)', () => {

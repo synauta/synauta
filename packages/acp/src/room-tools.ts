@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, signInProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, signInResultProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
@@ -16,13 +16,26 @@ export class RoomTools {
   url = '';
   begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false,submit:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable',
     /** Owner guidance not yet given to the agent; it rides on the next room tool response (P6). `take` marks it delivered. */
-    guidance?:(take:boolean)=>string[]) { this.active = {...guidance?{guidance}:{},submitted:false,work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
+    guidance?:(take:boolean)=>string[]) { this.heldReply=''; this.active = {...guidance?{guidance}:{},submitted:false,work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
   /** Whether the current work turn's result was recorded (P6). */
   submitted() { return this.active?.submitted === true; }
   /** The codes of sign-in requests this connector submitted (tool-sign-in): kept out of later replies and status. */
   private signInCodes = new Set<string>();
   /** Text without the sign-in codes this connector submitted (tool-sign-in). */
   redactSignIn(text: string) { for (const code of this.signInCodes) text = text.split(code).join('[sign-in code]'); return text; }
+  /** Reply text not yet relayed because it may be the start of a submitted code (tool-sign-in). */
+  private heldReply = '';
+  /**
+   * Streamed reply text without the submitted sign-in codes, also when a code is split across chunks: the end of a chunk
+   * that could begin a code is held until the next chunk shows whether it does, or until `final` releases it.
+   */
+  redactReply(text: string, final = false) {
+    const all = this.redactSignIn(this.heldReply + text);
+    let keep = 0;
+    if (!final) for (const code of this.signInCodes) for (let n = Math.min(code.length - 1, all.length); n > keep; n--) if (all.endsWith(code.slice(0, n))) { keep = n; break; }
+    this.heldReply = all.slice(all.length - keep);
+    return all.slice(0, all.length - keep);
+  }
   finish() {const result={...(this.active?.approval?{approval:this.active.approval}:{}),decisions:this.active?.decisions ?? [],replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
   async reportProgress(report:WorkReportInput) {
     const active=this.active;if(!active||!active.work.features?.includes('work-status')||active.reportCount>=120)return false;
@@ -88,7 +101,7 @@ export class RoomTools {
           // An approval cannot stand while a required check is known to fail (Q2); the server checks again.
           const gate=result.type==='verdict'&&turn.checks?approvalChecksProblem(result,turn.checks.failing,turn.checks.notRequired):null;
           // A sign-in request carries only what the tool shows in public (tool-sign-in); the server checks again.
-          const signIn=result.type==='sign_in'?signInProblem(result.signIn):null;
+          const signIn=result.type==='sign_in'?signInResultProblem(result):null;
           const error=!turn.allowedResults.includes(result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`
             :briefings&&!result.briefing&&briefingRequired(turn.stage,result.type)?`briefing_required: add "briefing" with done, problems, decision and next, written for the owner in ${turn.briefingLanguage!.name}, then submit again`
             :proposal?`proposal_invalid: ${proposal}. Correct the items and submit again`

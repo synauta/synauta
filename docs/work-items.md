@@ -521,8 +521,10 @@ The credential the tool receives stays with the tool on the agent's computer;
 Synauta never receives it. A request carries only what the tool shows in
 public: an https page without credentials in its link (only the user code may be
 in its query), a short code, an expiry at most an hour ahead, and short
-instructions that never ask for a password or code in the room. Synauta and the
-connector refuse anything that looks like a token or key. The code is shown on
+instructions that never ask for a password or code in the room, in English or
+Chinese. Synauta and the connector refuse anything that looks like a token or
+key, in any decoded part of the page's address, the request or the agent's
+briefing. A request stopped before its turn completes is cleared too. The code is shown on
 the card only, not in the room's messages, the briefing or the item's events,
 and the connector keeps it out of what the agent says after submitting it. Once
 the request ends, Synauta keeps neither the code nor the page's query. Needs
