@@ -75,7 +75,7 @@ type Delivered = {commit: string | null; unknown: boolean; byMaker: boolean;
 export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], options: GateOptions = {}): {checks: CheckView[]; hidden: number; hiddenCurrent: number; outputKeys: string[]; blocking: CheckView[]; required: number; requiredChecks: RequiredCheck[]; deliveredRevisions: Record<string, string | null>} {
   const latest = new Map<string, Report>();
   /** The maker's latest hand-in of each output: the checks it reported, a commit it listed on the same branch, and its newest named commit. */
-  const handedIn = new Map<string, {at: number; round: number; names: Set<string>; commit: string | null; revision: Report | null}>();
+  const handedIn = new Map<string, {at: number; round: number; stage: string; names: Set<string>; commit: string | null; revision: Report | null}>();
   /** The full commits (or UNKNOWN) of the latest maker or finish result that handed in commits on each branch. */
   const slots = new Map<string, {at: number; commits: string[]}>();
   /** For outputs without a commit of their own: the newest check that names the full commit it ran on. */
@@ -94,7 +94,7 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
         // A branch handed in with a commit on it is delivered at that commit, whether or not checks name it.
         const onBranch = o.kind === 'branch' ? r.outputs.find(x => x.kind === 'commit' && x.branch === o.branch && x.repository.toLowerCase() === o.repository.toLowerCase()) : undefined;
         // A re-report whose commit is unknown does not keep a known report current.
-        handedIn.set(identity, {at, round: turn.round, names: new Set(checks.filter(c => c.output === i + 1 && !commitOf(o, c).unknown).map(c => checkNameKey(c.name))),
+        handedIn.set(identity, {at, round: turn.round, stage: turn.stage, names: new Set(checks.filter(c => c.output === i + 1 && !commitOf(o, c).unknown).map(c => checkNameKey(c.name))),
           commit: onBranch?.kind === 'commit' ? fullCommitId(onBranch.commit) ?? UNKNOWN : null, revision: null});
       }
       // Only a hand-in moves a branch: a verdict listing another commit on it does not.
@@ -149,7 +149,8 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
       : target.unknown ? 'The output was handed in at a commit named by a shortened id, so no check can be matched to it. Hand it in with the full commit id.'
       // A reading that does not say its commit counts only in the result that delivered the commit.
       : target.commit && ran !== target.commit && !(ran === null && target.at === at) ? `${ran ? `It ran on ${short(ran)}` : 'It does not say which commit it ran on'}; ${target.byMaker ? 'the maker handed this output in at' : 'the newest check of this output ran on'} ${short(target.commit)}.`
-      : again && again.at > at && !again.names.has(checkNameKey(check.name)) ? `The maker handed in this output again in round ${again.round}; nobody has reported this check since.` : null;
+      // A finish that reports the same full commit again (a reconciled retry) changes nothing on it: its earlier readings still hold.
+      : again && again.at > at && !again.names.has(checkNameKey(check.name)) && !(again.stage === 'finish' && output.kind === 'commit' && fullCommitId(output.commit)) ? `The maker handed in this output again in round ${again.round}; nobody has reported this check since.` : null;
     return {view: {output, name: check.name, system: check.system ?? null, status: check.status, url: check.url ?? null, revision: ran,
       observedAt: check.observedAt, summary: check.summary ?? null, reportedBy: turn.stage === 'review' ? 'reviewer' as const : 'maker' as const,
       participantId: turn.participantId, round: turn.round, turnId: turn.turnId, current: !staleReason, staleReason, commitUnknown: unknown, outputKey: identity,

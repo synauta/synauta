@@ -262,6 +262,8 @@ export class RunnerClient {
     .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('check-gates')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='check-gates')}]:[variant])
     // Q2: finish integrations, dropped first against a server that does not know them.
     .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('finish-integration')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='finish-integration')}]:[variant])
+    // Finish recovery (0.4.2), newer than finish integrations: dropped first, so a server that knows only finish-integration keeps it.
+    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('finish-recovery')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='finish-recovery')}]:[variant])
     .map(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?variant:{...variant,instances:variant.instances.map(instance=>{const {browser:_browser,...capabilities}=instance.capabilities;void _browser;return {...instance,capabilities};})});
     for(let i=0;i<variants.length;i++) {
       try {data=await this.retry('/v1/runners/register',variants[i]);break;}

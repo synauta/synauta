@@ -362,6 +362,120 @@ the integrated commit can be waived as for any item. The room shows the integrat
 item's history records the pin (`finish_pinned`) and the integration
 (`integrated`).
 
+### Following and recovering a finish
+
+The item's page shows where its finish stands (`finishStatus`, needs 0.4.2
+connectors with `finish-recovery` for the details below):
+
+- **Queued**: the finish waits to start, or for the maker's agent to connect.
+- **Running**: the agent is integrating.
+- **Blocked**: it needs your decision: the agent stopped on a conflict or a
+  changed branch, asked a question, or no agent or no reviewed branch is
+  available.
+- **Failed**: the attempt ended without a usable integration (its connector
+  stopped, it timed out, or its result did not meet the item's rules), or
+  required checks of the integrated commit block.
+- **Succeeded**: the item completed with its integration.
+
+Under the state, the page lists the issues, at most 12 of 300 characters each,
+with required checks that block always first, then what you or the agent do
+next, and how the last 10 attempts ended. Attempts are numbered from the first,
+so the count stays right when older ones are no longer described.
+
+**Conflicts and changed branches stop the finish.** The agent never resolves a
+conflict, resets, rebases or force-pushes by itself. It ends with `blocked` and
+a `finishProblem`: its kind (`conflict`, `stale_target` when the target was
+rewritten or lost an earlier integration, `stale_source` when the branch no
+longer holds the reviewed commit, `partial`, `checks_failed` or `other`), one
+short sentence, the target head it read, and for a conflict the paths, at most
+20. Names only, no file contents. The item waits for you (**Finish stopped**),
+and accepting is refused:
+
+- **Retry the finish** runs it again on the same reviewed commit, for example
+  after the target is repaired.
+- **Send back for new work** starts a new round of making and review; the next
+  acceptance pins the new commit, and the finish integrates that.
+- **Stop** ends the item.
+
+When required checks also block, the stop lists them first.
+
+**Retrying never merges twice.** Each retry is told how earlier attempts ended
+and which integration of the pinned work was already recorded. Before merging,
+the agent reads the target: if it already holds the reviewed commit, for
+example because the previous attempt pushed and then lost its connector or
+timed out, it merges nothing and reports that integration with
+`"reconciled": true`. Once an attempt has recorded an integration of a reviewed
+commit, any later attempt that reports another integrated commit for it is
+refused, by the connector within the turn and by the server; if the target no
+longer holds the recorded commit, the agent stops with `stale_target` and you
+decide. Earlier integrations are matched by the reviewed commit, so another
+reviewed branch at the same commit is the same work.
+
+A stop that names an integrated commit says whether it was pushed to the target
+(`"pushed": true`) or exists only on the agent's computer (`false`), and a stop
+that says it pushed names the commit; a `partial` stop always says which. A
+pushed commit binds later attempts exactly like a recorded integration: they
+reconcile with it and never merge the same reviewed commit again. When several
+commits were reviewed, the stop names the one it came from (`sourceBranch`,
+`sourceRevision`). A local-only commit binds nothing. A finish result whose
+integration was reported but then rejected as the turn ended, for example
+because the owner required another check meanwhile, binds later attempts too:
+they read the missing checks on that commit, or stop with `stale_target`.
+
+**Reported check failures need fresh readings.** An attempt reports checks
+failing on an integrated commit as readings that block, or as a stop of kind
+`checks_failed` that names the checks (`failedChecks`), the commit and when the
+agent read them (`observedAt`); only that kind of stop carries failing checks.
+A failure belongs to the commit it was read on. It stays unresolved until a
+later attempt whose integration is recorded reads the check passing on that
+same commit (an output of the result that is that commit on the target branch),
+observed after the latest reported failure of that check on that commit,
+whatever order the reports arrived in; until then it is required even if no
+earlier result reported it. A failure on a commit that an attempt pushed or
+recorded is never resolved by readings of another integration: a result that
+integrates another commit is refused unless it also lists the failed commit
+and reads the check on it again. A failure on a commit nobody pushed is read
+again on whatever commit is integrated. While any is unresolved, checks that passed on the source no
+longer carry over, a result without readings is refused, and a reading taken
+before the failure does not count. Unresolved failures are listed as check
+issues, before any other issue, in the item, the stop's detail and its card,
+whatever stopped a later attempt. Marking such a check not required is the
+explicit way to waive it; sending the work back and accepting it again starts
+a new pin.
+
+Every failure is recorded and followed, whatever its number: none is dropped to
+fit a result, a task or a display. A finish result may report up to 120 checks.
+A retry reads every required check, plus one reading per failing check on the
+commit it integrates (or on a commit nobody pushed) and one per check and commit
+on every other pushed commit. When even the best choice of commit needs more
+than 120 readings in all, or a `checks_failed` stop says that more checks fail
+than it names (`unlisted`), the finish is held: every finish result is refused,
+and the item lists this first and says what clears it. Mark checks not required
+until the failures fit (not possible for unnamed checks), or send the work back
+for new work, or stop. While the finish is held, every later stop of the finish
+(a plain stop, a question, a lost turn or blocking checks) offers **Send back for
+new work** first: it clears the pin and starts a new round of making and review,
+even when the latest stop was not the one that held the finish. When every
+failure fits, sending back from blocking checks runs the finish again, and one
+result can read them all. A finish result rejected as its turn ends (for
+example because the owner required a check again) still binds its commit, and
+its readings that did not pass stay followed like readings that blocked. A retry that reports the same integrated
+commit again keeps the earlier readings of that commit: a commit does not
+change, so only the required checks and the failures are read again. Once a
+finish result is the latest, it says what its target branch holds: a commit on
+the target that make or review results listed and the finish did not, such as
+an earlier integration a stale target replaced, is history and no longer
+decides completion. The task still reaches the agent, with the first 120
+failures. Results outside a finish still report at most 40 checks, and a
+connector without `finish-recovery` sees at most 40 of a finish's checks,
+failing ones first. Sending the work back and accepting it again starts a new pin, which
+can be integrated anew. A replayed result, decision or event is recorded once
+and starts no second finish turn.
+
+A connector without `finish-recovery` still finishes as above; its stops show
+as **Blocked** without the problem detail, and the server enforces the
+no-second-merge rule for it too.
+
 Items without a target finish as before.
 
 ## From the command line

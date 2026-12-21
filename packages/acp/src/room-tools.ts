@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutOutcomes, finishResultProblem, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
@@ -64,9 +64,13 @@ export class RoomTools {
           // External checks reach only a server that negotiated them (Q2).
           const checked=active.work.features?.includes('external-checks')?outcomes:withoutExternalChecks(outcomes);
           // An integration reaches only a server that negotiated it (Q2).
-          const result=active.work.features?.includes('finish-integration')?checked:withoutIntegration(checked);
+          const integrated=active.work.features?.includes('finish-integration')?checked:withoutIntegration(checked);
+          // A finish problem and a reconciled integration reach only a server that negotiated them (finish-recovery).
+          const result=active.work.features?.includes('finish-recovery')?integrated:withoutFinishRecovery(integrated);
           // A finish with a target reports what it integrated where; the server checks again (Q2).
-          const finish=result.type==='ready_for_review'&&turn.stage==='finish'&&turn.finish?finishResultProblem(turn.finish,result):null;
+          const finish=result.type==='ready_for_review'&&turn.stage==='finish'&&turn.finish?finishResultProblem(turn.finish,result)
+            // A stop that names a pushed commit is bound to the reviewed work (finish-recovery).
+            :result.type==='blocked'&&result.finishProblem&&turn.stage==='finish'&&turn.finish?finishProblemIssue(turn.finish,result.finishProblem):null;
           // Outputs carry no credentials (Q2); the server checks again.
           const secret=(result.type==='ready_for_review'||result.type==='verdict'||result.type==='lead')?outputsCredentialProblem(result.outputs):null;
           // A planner's proposal or a maker's split is checked here too, so the agent learns what to correct (P1).
@@ -74,7 +78,9 @@ export class RoomTools {
           // A verdict gives every acceptance criterion a status and reason (P2).
           const criteria=result.type==='verdict'&&active.work.features?.includes('criteria-status')?criteriaProblem(result.criteria??[],turn.acceptance.length,result.verdict):null;
           // Each external check is about one of the result's outputs, with a summary when it fails (Q2).
-          const checks=(result.type==='ready_for_review'||result.type==='verdict')&&result.externalChecks?externalChecksProblem(result.outputs,result.externalChecks):null;
+          const checks=(result.type==='ready_for_review'||result.type==='verdict')&&result.externalChecks?externalChecksProblem(result.outputs,result.externalChecks)
+            // Only a finish may report more than EXTERNAL_CHECKS_MAX checks: every required check and failure fits (finish-recovery).
+            ??(result.externalChecks.length>EXTERNAL_CHECKS_MAX&&!(turn.stage==='finish'&&turn.finish&&active.work.features?.includes('finish-recovery'))?`at most ${EXTERNAL_CHECKS_MAX} external checks in one result`:null):null;
           // An approval cannot stand while a required check is known to fail (Q2); the server checks again.
           const gate=result.type==='verdict'&&turn.checks?approvalChecksProblem(result,turn.checks.failing,turn.checks.notRequired):null;
           const error=!turn.allowedResults.includes(result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`
@@ -84,7 +90,7 @@ export class RoomTools {
             :checks?`external_checks_invalid: ${checks}. Correct "externalChecks", then submit again`
             :gate?`work_checks_failing: ${gate}`
             :secret?`outputs_invalid: ${secret}. Correct "outputs", then submit again`
-            :finish?`finish_result_invalid: ${finish}. Correct "integration" or "externalChecks", then submit again`
+            :finish?(result.type==='blocked'?`finish_problem_invalid: ${finish}. Correct "finishProblem", then submit again`:`finish_result_invalid: ${finish}. Correct "integration" or "externalChecks", then submit again`)
             // Guidance the agent has not seen yet comes first, with this response, so the result can take it into account.
             :active.guidance?.(false).length?'guidance_pending: the owner added guidance while you worked; it follows below. Take it into account, then submit the result again'
             :await active.submit(result);

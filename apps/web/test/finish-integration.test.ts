@@ -22,3 +22,18 @@ it('never links or shows a stored output URL that carries a credential', () => {
   expect(html).toContain('Pull request hidden: its URL carries a credential');
   expect(html).toContain('href="https://example.com/run"');
 });
+
+it('shows the finish state, required checks before other issues, what to do next and earlier attempts', async () => {
+  const {FinishStatusPanel} = await import('../src/work.js');
+  const html = renderToStaticMarkup(createElement(FinishStatusPanel, {status: {state: 'blocked', attempt: 2, next: 'Send it back so the maker updates the branch.',
+    issues: [{kind: 'check', text: 'CI / test: failing (Two tests failed.)'}, {kind: 'conflict', text: 'Merge conflict: it does not merge cleanly; conflicting paths: site/index.html'}],
+    attempts: [{attempt: 1, outcome: 'failed', problem: 'connector', detail: 'The turn ended without a result (adapter_failed).'}]}}));
+  expect(html).toContain('Finish: Blocked');
+  expect(html).toContain('attempt 2');
+  expect(html.indexOf('CI / test: failing')).toBeLessThan(html.indexOf('Merge conflict'));
+  expect(html).toContain('required check');
+  expect(html).toContain('<strong>Next:</strong> Send it back so the maker updates the branch.');
+  expect(html).toContain('Ended without a result: The turn ended without a result (adapter_failed).');
+  const ok = renderToStaticMarkup(createElement(IntegrationView, {integration: {target: TARGET, sourceBranch: 'work/fair', sourceRevision: 'a'.repeat(40), integratedRevision: 'c'.repeat(40), method: 'merge', sameTreeAsSource: false, reconciled: true}}));
+  expect(ok).toContain('found already on the target: not merged again');
+});

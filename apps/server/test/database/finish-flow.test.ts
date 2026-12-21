@@ -424,10 +424,10 @@ it('binds completion to the latest finish attempt: a rejected retry cannot compl
   await store.work.setChecksNotRequired(id, []);
   await store.work.setChecksNotRequired(id, ['CI / lint']);
   await store.work.decide(id, 'send_back', 'Fix the test.');
-  // The retry merges a different commit D with test passing; lint is required again before the turn ends.
-  const D = 'd'.repeat(40);
+  // The retry reruns the checks on C, already merged (finish-recovery: it never merges the same reviewed commit again); lint is required again before the turn ends.
+  const D = C;
   const retry = await claim(s.a.executionTarget);
-  await submit(retry, {...merged({integratedRevision: D}, [check('CI / test', 'passing', 30, D)]), outputs: [{kind: 'commit', repository: REPO, branch: 'next', commit: D}]});
+  await submit(retry, {...merged({integratedRevision: D, reconciled: true}, [check('CI / test', 'passing', 30, D)]), outputs: [{kind: 'commit', repository: REPO, branch: 'next', commit: D}]});
   await store.work.setChecksNotRequired(id, []);
   await complete(retry);
   let view = await item(id);

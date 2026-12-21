@@ -93,7 +93,8 @@ it('keeps results without external checks as they were, and strips checks for co
   const verdict = TurnResult.parse({type: 'verdict', verdict: 'approve', summary: 'Fine.', outputs: [{kind: 'file', path: '/workspace/a.md'}, pr], externalChecks: [check({output: 2})]});
   // Older output filtering renumbers outputs, so the checks go with it.
   expect(withoutOutcomes(verdict)).not.toHaveProperty('externalChecks');
-  expect(() => TurnResult.parse({type: 'ready_for_review', summary: 'Done.', externalChecks: Array.from({length: 41}, (_, i) => check({name: `c${i}`}))})).toThrow();
+  // A finish may report up to 120 checks (finish-recovery); the connector and server keep other results at 40.
+  expect(() => TurnResult.parse({type: 'ready_for_review', summary: 'Done.', externalChecks: Array.from({length: 121}, (_, i) => check({name: `c${i}`}))})).toThrow();
   expect(() => TurnResult.parse({type: 'blocked', reason: 'x', needed: 'y', externalChecks: []})).toThrow();
 });
 
