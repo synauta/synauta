@@ -19,6 +19,8 @@
 
 ### Web app
 
+- A work item whose agent gave a very long reason for stopping no longer
+  breaks the **Work** list; the reason is cut to fit.
 - Number fields, such as the limits in **Extend**, can be cleared and retyped:
   changing 4 to 10 no longer leaves 010.
 - Adding rounds in **Extend** adds two turns for each, so the turn limit does

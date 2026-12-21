@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { EventPost, RunnerControl, WorkItemCreate, type Feature, type RemoteWork } from '@synauta/contracts';
+import { EventPost, RunnerControl, WorkItemCreate, WorkItemView, type Feature, type RemoteWork } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -58,6 +58,14 @@ it('keeps a running work turn when the owner saves the room settings, even with 
   expect(await status()).toBe('running');
   const control = await heartbeat(runner, work);
   expect(control.cancellations).toEqual([]);
+});
+
+it('lists an item whose agent gave a reason longer than the view allows, with the reason cut', async () => {
+  const {room, item} = await setup();
+  await pool.query("UPDATE work_items SET state='waiting_for_you', pending=$2 WHERE id=$1", [item.id, JSON.stringify({kind: 'blocked', detail: 'x'.repeat(4200)})]);
+  const listed = (await store.work.list(room.id)).map(v => WorkItemView.parse(v));
+  expect(listed[0]!.pending!.detail).toHaveLength(4000);
+  expect(listed[0]!.pending!.detail.endsWith('…')).toBe(true);
 });
 
 it('shows the time left and lets the owner extend a running turn; the new deadline reaches the connector', async () => {
