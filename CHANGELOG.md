@@ -8,6 +8,9 @@
   sends the note written there with the new limits, so the next turn carries
   it. Before, the form opened below the card, out of view, and left the note
   behind.
+- Saving a room's settings no longer stops a running work item turn. Work
+  turns run within their item's limits; the room's limits apply to
+  conversation replies and one-off tasks, and only when you change them.
 - A room's **Work** is one list instead of tabs: what waits for you first, then
   each plan with its items under way, then single work items. A plan's planning
   and lead turns open from the plan instead of being listed as work items.
