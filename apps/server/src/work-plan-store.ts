@@ -454,7 +454,7 @@ export class WorkPlanStore {
    * plan keeps its pause: the items are selected and start when the owner resumes.
    */
   async start(id: string, itemIds: string[]) {
-    return this.locked(id, async (c, room, plan) => {
+    const result = await this.locked(id, async (c, room, plan) => {
       this.open(plan);
       for (const itemId of itemIds) {
         const item = await this.item(c, plan, itemId);
@@ -469,6 +469,11 @@ export class WorkPlanStore {
       await this.set(c, plan, 'running');
       await this.advance(c, room, plan);
     });
+    // Starting the proposed items is the owner's answer to the proposal: planning ends, so it no longer waits in the Inbox.
+    const planning = (await this.store.pool.query<{id: string}>(`SELECT w.id FROM work_plans p JOIN work_items w ON w.id=p.planning_item_id
+      WHERE p.id=$1 AND p.state='running' AND w.state='waiting_for_you' AND w.pending->>'kind'='review_proposal'`, [id])).rows[0];
+    if (planning) await this.work.decide(planning.id, 'accept', '');
+    return result;
   }
   /**
    * Whether a milestone pause is due for its default, checked again under the lock: still the same kind of pause,

@@ -639,3 +639,14 @@ it('places a revised item that waits for one part of a split after the whole spl
   const view = await store.work.plans.get(plan.id);
   await expect(store.work.plans.start(plan.id, [view.items[3]!.id])).resolves.toBeTruthy();
 });
+
+it('ends planning when the owner starts proposed items, so the proposal no longer waits in the Inbox', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, PROPOSAL);
+  const view = await store.work.plans.get(plan.id);
+  await store.work.plans.start(plan.id, [view.items[2]!.id]);
+  expect((await store.work.get(view.planningItemId!)).item.state).not.toBe('waiting_for_you');
+  expect((await store.work.plans.waiting()).map(p => p.id)).toEqual([]);
+  expect((await store.work.plans.get(plan.id)).state).toBe('running');
+});
