@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Connecting computers
+
+- A computer connects, and reconnects, only with `synauta connect URL` and your
+  approval in a browser signed in to Synauta, on a computer or a phone. Setup
+  codes are gone: the web app no longer creates setup commands, and
+  `synauta acp setup --code` stops with a pointer to `synauta connect URL`.
+  Running connections are unaffected; see [Upgrading](docs/upgrading.md).
+- The approval page shows the computer, its agents, the fingerprint and what
+  approving does. It lists your disconnected computers, preselects the one the
+  computer says it was, and **Approve and reconnect** keeps that computer's
+  identity and its agents' places in your rooms. **Reconnect** on a disconnected
+  computer shows the connect command.
+- A connector whose request lost its reply gets the same request back when it
+  resumes, instead of being refused.
+
 ### Work in a room
 
 - **Extend** on a work item that waits for you opens in its decision card, and

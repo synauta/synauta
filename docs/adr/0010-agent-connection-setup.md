@@ -2,6 +2,13 @@
 
 Status: Accepted by the owner on 2026-12-01 through approval of the proposed Room-first connection flow.
 
+Amended in 0.4.2: the pairing code is removed. A computer asks to connect with
+`synauta connect URL`, which sends only the hash of the credential it generated;
+the signed-in owner approves the request in the browser after comparing the
+fingerprint. Reconnecting a disconnected computer uses the same request: the
+owner chooses the computer it reconnects on the approval page. The rest of this
+decision stands; read "pairing request" below as that request.
+
 ## Decision
 
 Users start from **Add agent** in a Room or the account's agent library. Already connected agents can be added directly. **Connect an existing agent** creates a short-lived, owner-scoped pairing request. A terminal setup wizard runs on the machine where the user operates their agents, asks which installed ACP entry points and working directories to use, and guides pairing in the authenticated browser. It saves the Synauta connection files privately; users need not handle instance IDs or long-lived tokens.

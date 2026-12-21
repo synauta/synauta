@@ -25,7 +25,7 @@ import {About, VersionNotices, useVersions} from './version.js';
 import { NetworkStatus } from './network.js';
 import { retireBrowserFeatures } from './retire-browser-features.js';
 import { AttachmentList, saveBlob } from './attachments.js';
-import { AgentPairingFlow, pendingPairing, rememberPairing } from './pairing.js';
+import { ConnectComputer } from './connect.js';
 import { DeviceApproval, pendingDevice, rememberDevice } from './device.js';
 import { AccessSettings, LoginApproval, pendingLogin, rememberLogin } from './access.js';
 import {RunHolds,RepositorySettings} from './concurrency.js';
@@ -85,16 +85,13 @@ function App() {
   const jumpToMessage = useRef<number | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [connection, setConnection] = useState<'connecting' | 'live' | 'reconnecting'>('connecting');
-  const [pairingId, setPairingId] = useState<string | null>(pendingPairing);
-  const [pairingRoom, setPairingRoom] = useState<string | null>(null);
   const [deviceId, setDeviceId] = useState<string | null>(pendingDevice);
   const [loginId, setLoginId] = useState<string | null>(pendingLogin);
-  const [panel, setPanel] = useState<Panel>(() => pendingLogin() ? 'login' : pendingDevice() ? 'device' : pendingPairing() ? 'pairing' : null);
+  const [panel, setPanel] = useState<Panel>(() => pendingLogin() ? 'login' : pendingDevice() ? 'device' : null);
   function closeLogin() { rememberLogin(null); setLoginId(null); setPanel(null); if(window.location.hash.startsWith('#login=')) history.replaceState(null,'',window.location.pathname); }
   function closeDevice() { rememberDevice(null); setDeviceId(null); setPanel(null); if(window.location.hash.startsWith('#device=')) history.replaceState(null,'',window.location.pathname); }
   const [pairingReplaces, setPairingReplaces] = useState<{id: string; name: string} | null>(null);
-  function connectAgent(roomId: string | null = null, replaces: {id: string; name: string} | null = null) { rememberPairing(null); setPairingId(null); setPairingRoom(roomId); setPairingReplaces(replaces); setPanel('pairing'); }
-  function closePairing() { rememberPairing(null); setPairingId(null); setPanel(null); if(window.location.hash.startsWith('#pairing=')) history.replaceState(null,'',window.location.pathname); }
+  function connectAgent(replaces: {id: string; name: string} | null = null) { setPairingReplaces(replaces); setPanel('pairing'); }
   const [taskId,setTaskId] = useState<string|null>(null);
   // What the Work panel opens on: a plan or a work item from the bar above the conversation or the Inbox.
   const [workTarget,setWorkTarget] = useState<WorkTarget|null>(null);
@@ -128,7 +125,7 @@ function App() {
     window.addEventListener('hashchange',openApproval);return()=>window.removeEventListener('hashchange',openApproval);
   },[]);
   useEffect(() => {
-    const open = () => { if(window.location.hash.startsWith('#login=')) { const pending=pendingLogin(); if(pending) {setLoginId(pending);setPanel('login');} } if(window.location.hash.startsWith('#device=')) { const pending=pendingDevice(); if(pending) {setDeviceId(pending);setPanel('device');} } if(window.location.hash.startsWith('#pairing=')) { const pending=pendingPairing(); if(pending) {setPairingId(pending);setPairingRoom(null);setPanel('pairing');} } const id = notificationRoom(window.location.hash); if (id) { setSelected(id); setMobileRooms(false); } };
+    const open = () => { if(window.location.hash.startsWith('#login=')) { const pending=pendingLogin(); if(pending) {setLoginId(pending);setPanel('login');} } if(window.location.hash.startsWith('#device=')) { const pending=pendingDevice(); if(pending) {setDeviceId(pending);setPanel('device');} } const id = notificationRoom(window.location.hash); if (id) { setSelected(id); setMobileRooms(false); } };
     window.addEventListener('hashchange', open);
     return () => window.removeEventListener('hashchange', open);
   }, []);
@@ -329,12 +326,12 @@ function App() {
     {panel === 'tasks' && room && <Modal title="One-off tasks and schedules" wide close={()=>closeTasks()}><RoomTasks back={()=>openWork()} key={room.id} initialTaskId={taskId} showMessage={closeTasks} room={room} participants={seats} messages={messages}/></Modal>}
     {panel === 'work' && room && <Modal title="Work" wide close={()=>{setWorkTarget(null);setPanel(null);}}><RoomWork key={`${room.id}:${workTarget?.kind ?? ''}:${workTarget?.id ?? ''}`} room={room} participants={seats} initial={workTarget} openTasks={()=>{setTaskId(null);setPanel('tasks');}}/></Modal>}
     {panel === 'settings' && room && <Modal title="Room settings" close={() => setPanel(null)}><RoomForm room={room} save={async value => { await api(`/v1/rooms/${room.id}`, 'PATCH', value); await refresh(); setPanel(null); }}/><RepositorySettings key={room.id} room={room} changed={refresh}/><ContitextRoomSettings key={'ct-'+room.id} room={room} changed={refresh}/></Modal>}
-    {panel === 'models' && <Modal title="Agents & connections" close={() => setPanel(null)}><AgentDirectory changed={refresh} connect={replaces => connectAgent(null, replaces ?? null)} openRun={id=>void action(async()=>{setRunDetails(await api<RunDetail>(`/v1/runs/${id}`));setPanel(null);})}/></Modal>}
-    {panel === 'participant' && selected && <Modal title="Add an agent" close={() => setPanel(null)}><ParticipantForm handles={state?.participants.map(p => p.handle) ?? []} models={models.filter(item => item.enabled && !item.retired && connections.some(c => c.status === 'active' && item.executionTarget === 'runner:'+c.id))} nextPosition={(state?.participants.at(-1)?.position ?? -10) + 10} save={async value => { await api(`/v1/rooms/${selected}/participants`, 'POST', value); setPanel(null); }} openModels={() => connectAgent(selected)}/></Modal>}
+    {panel === 'models' && <Modal title="Agents & connections" close={() => setPanel(null)}><AgentDirectory changed={refresh} connect={replaces => connectAgent(replaces ?? null)} openRun={id=>void action(async()=>{setRunDetails(await api<RunDetail>(`/v1/runs/${id}`));setPanel(null);})}/></Modal>}
+    {panel === 'participant' && selected && <Modal title="Add an agent" close={() => setPanel(null)}><ParticipantForm handles={state?.participants.map(p => p.handle) ?? []} models={models.filter(item => item.enabled && !item.retired && connections.some(c => c.status === 'active' && item.executionTarget === 'runner:'+c.id))} nextPosition={(state?.participants.at(-1)?.position ?? -10) + 10} save={async value => { await api(`/v1/rooms/${selected}/participants`, 'POST', value); setPanel(null); }} openModels={() => connectAgent()}/></Modal>}
     {panel === 'login' && loginId && <Modal title="Sign in a command line" close={closeLogin}><LoginApproval id={loginId} done={closeLogin}/></Modal>}
     {panel === 'access' && <Modal title="Access" close={()=>setPanel(null)}><AccessSettings/></Modal>}
     {panel === 'device' && deviceId && <Modal title="Connect a computer" close={closeDevice}><DeviceApproval id={deviceId} done={async () => {await refresh();closeDevice();setPanel('models');}}/></Modal>}
-    {panel === 'pairing' && <Modal title={pairingReplaces ? 'Reconnect '+pairingReplaces.name : 'Add agents'} close={closePairing}><AgentPairingFlow id={pairingId} roomId={pairingRoom} replaces={pairingReplaces} identify={id => {setPairingId(id);rememberPairing(id);}} done={async returnRoom => {await refresh();rememberPairing(null);if(window.location.hash.startsWith('#pairing=')) history.replaceState(null,'',window.location.pathname);setPanel(returnRoom ? 'participant' : 'models');if(returnRoom)setSelected(returnRoom);}}/></Modal>}
+    {panel === 'pairing' && <Modal title={pairingReplaces ? 'Reconnect '+pairingReplaces.name : 'Add agents'} close={() => setPanel(null)}><ConnectComputer replaces={pairingReplaces}/></Modal>}
     {runDetails && <Modal title="Run details" close={() => setRunDetails(null)}><RunHolds key={runDetails.id} runId={runDetails.id} changed={refresh}/><dl className="run-details"><div><dt>Status</dt><dd>{label(runDetails.status)}</dd></div><div><dt>Started</dt><dd>{runDetails.startedAt ? new Date(runDetails.startedAt).toLocaleString() : 'Waiting'}</dd></div><div><dt>Waiting time</dt><dd>{runDetails.waitingSeconds != null ? `${runDetails.waitingSeconds.toFixed(1)}s` : '—'}</dd></div><div><dt>Execution time</dt><dd>{runDetails.executionSeconds != null ? `${runDetails.executionSeconds.toFixed(1)}s` : '—'}</dd></div>{runDetails.status==='running' && <div><dt>Execution time remaining</dt><dd>{runDetails.executionRemainingSeconds != null ? `${runDetails.executionRemainingSeconds.toFixed(1)}s` : '—'}</dd></div>}<div><dt>Input / output tokens</dt><dd>{runDetails.usage?.inputTokens ?? 'unknown'} / {runDetails.usage?.outputTokens ?? 'unknown'}</dd></div><div><dt>Reported cost</dt><dd>{runDetails.usage?.costUsd != null ? `$${runDetails.usage.costUsd.toFixed(6)}` : 'Unmetered'}</dd></div><div><dt>Reserved estimate</dt><dd>{runDetails.reservedCostUsd != null ? `$${runDetails.reservedCostUsd}` : 'Not configured'}</dd></div><div><dt>Context through message</dt><dd>{runDetails.contextUptoSeq ?? 'Not dispatched'}</dd></div><div><dt>Run ID</dt><dd className="mono">{runDetails.id}</dd></div>{runDetails.errorCode && <div><dt>Result</dt><dd>{label(runDetails.errorCode)}</dd></div>}{failureReportText(runDetails) && <div><dt>Connector report</dt><dd className="failure-report">{failureReportText(runDetails)}</dd></div>}</dl>{runDetails.activity && <div className="run-activity"><TurnSteps activity={runDetails.activity} open/></div>}{['failed','cancelled','interrupted'].includes(runDetails.status) && <div className="modal-actions"><p className="small-note">Retry requests another reply from the connected agent. Its own runtime and billing policies apply.</p><button className="primary" disabled={busy} onClick={() => void action(async () => { await api(`/v1/runs/${runDetails.id}/retry`, 'POST', undefined, crypto.randomUUID()); setRunDetails(null); })}>Retry this participant</button></div>}</Modal>}
   </div>;
 }

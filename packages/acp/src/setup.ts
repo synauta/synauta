@@ -8,14 +8,14 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
-import { PairingClaim, PairingClaimed, PairingCode, PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput } from '@synauta/contracts';
+import { PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput } from '@synauta/contracts';
 import { userPaths, computerName, commandName, failureText } from '@synauta/runner';
 import { ApprovalMode, agentConfigSchema, loadAcpConfig, type AcpConfig, type AgentConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
 
-// A claim without a code is a `synauta connect` request, approved in a signed-in browser.
-const pendingSchema = z.strictObject({server: z.string(), claim: PairingClaim.extend({code: PairingCode.optional()}), agents: z.array(agentConfigSchema).min(1).max(16), approvals: ApprovalMode.optional(), pairingId: z.uuid().optional()});
+// A `synauta connect` request, approved in a signed-in browser. Only the credential's hash leaves this computer.
+const pendingSchema = z.strictObject({server: z.string(), claim: DeviceRequestCreate, agents: z.array(agentConfigSchema).min(1).max(16), approvals: ApprovalMode.optional(), pairingId: z.uuid().optional()});
 type Pending = z.infer<typeof pendingSchema>;
 export const quoteArgument = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 export function setupOrigin(value: string) {
@@ -138,11 +138,11 @@ export async function chooseAgents(ask: Ask, machine: string, cwd: string, detec
   return selected;
 }
 
-export async function startSetup(server: string, code: string | null, deviceName: string, agents: SelectedAgent[], root: string, approvals: 'synauta' | 'terminal' = 'synauta') {
+/** `previousAgent`: an agent of this computer's earlier connection to the server, so the owner can approve this as reconnecting it. */
+export async function startSetup(server: string, deviceName: string, agents: SelectedAgent[], root: string, approvals: 'synauta' | 'terminal' = 'synauta', previousAgent: string | null = null) {
   const origin = setupOrigin(server);
   const token = randomBytes(32).toString('hex');
-  const request = {deviceName, credentialHash:createHash('sha256').update(token).digest('hex'), agents:agents.map(a => ({localId:a.config.instanceId,name:a.name,kind:a.kind}))};
-  const claim = code ? PairingClaim.parse({code, ...request}) : DeviceRequestCreate.parse(request);
+  const claim = DeviceRequestCreate.parse({deviceName, credentialHash:createHash('sha256').update(token).digest('hex'), agents:agents.map(a => ({localId:a.config.instanceId,name:a.name,kind:a.kind})), previousAgent});
   await privateDirectory(root);
   const directory = join(root, randomUUID()); await mkdir(directory, {mode:0o700});
   // Persist the locally generated credential before any network side effect.
@@ -170,23 +170,20 @@ export async function loadSetup(directory: string): Promise<{pending: Pending; t
   return {pending,token};
 }
 export async function claimSetup(directory: string, fetcher: typeof fetch = fetch) {
-  const {pending,token} = await loadSetup(directory);
+  const {pending} = await loadSetup(directory);
   const fingerprint = pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
-  const device = !pending.claim.code;
   if (!pending.pairingId) {
-    const result = device
-      ? DeviceRequestCreated.parse(await request(pending.server,'/v1/device-requests',pending.claim,undefined,fetcher))
-      : PairingClaimed.parse(await request(pending.server,'/v1/agent-pairings/claim',pending.claim,token,fetcher));
+    const result = DeviceRequestCreated.parse(await request(pending.server,'/v1/device-requests',pending.claim,undefined,fetcher));
     if (result.fingerprint !== fingerprint) throw new Error('Pairing fingerprint mismatch.');
     pending.pairingId = result.id;
     await savePrivate(join(directory,'setup.json'),JSON.stringify(pending,null,2)+'\n');
   }
-  return {id:pending.pairingId, fingerprint, device, url:pending.server+(device ? '/#device=' : '/#pairing=')+pending.pairingId};
+  return {id:pending.pairingId, fingerprint, url:pending.server+'/#device='+pending.pairingId};
 }
 export async function pollSetup(directory: string, fetcher: typeof fetch = fetch) {
   const {pending, token} = await loadSetup(directory);
   if (!pending.pairingId) throw new Error('Claim this setup first.');
-  const result = PairingPolled.parse(await request(pending.server,pending.claim.code ? '/v1/agent-pairings/poll' : '/v1/device-requests/poll',{id:pending.pairingId},token,fetcher));
+  const result = PairingPolled.parse(await request(pending.server,'/v1/device-requests/poll',{id:pending.pairingId},token,fetcher));
   if (result.status !== 'approved') return {status:result.status, file:null};
   const registrations = result.registrations;
   if (registrations.length !== pending.agents.length || new Set(registrations.map(r => r.id)).size !== registrations.length || new Set(registrations.map(r => r.localId)).size !== registrations.length || pending.claim.agents.some(a => !registrations.some(r => r.localId === a.localId && r.name === a.name && r.kind === a.kind))) throw new Error('Unexpected pairing registration.');
@@ -240,8 +237,8 @@ export function agentFix(kind: 'claude' | 'codex' | undefined, executable: strin
   if (/timed out/.test(text)) return "the agent did not answer within two minutes: start it in a terminal and check it works on its own.";
   return null;
 }
-/** `device`: no code; the computer asks to connect and the owner approves it in a signed-in browser. */
-export async function setupAcp(options: {server?: string; code?: string; resume?: string; approvals?: 'synauta' | 'terminal'; device?: boolean}) {
+/** The computer asks to connect, first time or again, and the owner approves it in a signed-in browser. */
+export async function setupAcp(options: {server?: string; resume?: string; approvals?: 'synauta' | 'terminal'}) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run setup in an interactive terminal on the agent computer.');
   if (process.platform === 'win32') throw new Error('This setup wizard currently supports macOS and Linux. Use manual ACP configuration for other platforms.');
   const terminal = createInterface({input:process.stdin,output:process.stdout});
@@ -255,7 +252,6 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
   try {
     if (!directory) {
       const server = setupOrigin(options.server ?? await ask('Synauta server URL'));
-      const code = options.device ? null : PairingCode.parse((options.code ?? await ask('Pairing code from Add agent in Synauta')).toUpperCase());
       const deviceName = computerName();
       console.info(`This computer: ${deviceName} (rename it later in Synauta)`);
       const existing = (await existingConnections(join(userPaths().data,'connections'),server))[0];
@@ -266,23 +262,30 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
       const agents = await chooseAgents(ask,deviceName,folder,await detectAgents(folder));
       if (existing && extend) {
         for (const agent of agents) console.info(`  ${agent.name}  ${LABEL[agent.kind]} · ${agent.config.command} · working in ${agent.config.cwd}`);
-        const file = await extendConnection(existing.file,agents,claim => console.info(`Open this link in a browser where you are signed in to Synauta, and approve adding these agents:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. The link works for ten minutes.`),cancelled.signal,fetcher);
-        prompting=false;terminal.close();
-        await checkSetup(file);
-        return file;
+        let file: string | null = null;
+        try {
+          file = await extendConnection(existing.file,agents,claim => console.info(`Open this link in a browser where you are signed in to Synauta, and approve adding these agents:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. The link works for ten minutes.`),cancelled.signal,fetcher);
+        } catch (error) {
+          // A disconnected connection cannot ask with its old credential: ask to reconnect it instead.
+          if (!(error instanceof Error && /^Pairing unauthorized /.test(error.message))) throw error;
+          console.info('That connection was disconnected in Synauta. This computer asks to connect again; approve it in the browser as reconnecting that computer, and its agents keep their places in your rooms.');
+        }
+        if (file) {
+          prompting=false;terminal.close();
+          await checkSetup(file);
+          return file;
+        }
       }
       console.info('Connecting:');
       for (const agent of agents) console.info(`  ${agent.name}  ${LABEL[agent.kind]} · ${agent.config.command} · working in ${agent.config.cwd}`);
       console.info('They run with their own tools, permissions, accounts and billing. Synauta stores only its own connection credential. Rename agents later in Synauta.');
       const approvals = options.approvals ?? 'synauta';
       console.info(approvals === 'synauta' ? 'Approvals: when an agent asks you to approve a step, answer in Synauta (room sidebar or Approval Inbox, also on your phone).' : 'Approvals: only in a terminal running this connection; in the background such steps are declined.');
-      directory = await startSetup(server,code,deviceName,agents,join(userPaths().data,'connections'),approvals);
+      directory = await startSetup(server,deviceName,agents,join(userPaths().data,'connections'),approvals,existing?.agent ?? null);
     }
     console.info(`If this stops, continue with: ${commandName()} acp setup --resume ${quoteArgument(directory)}`);
     const claim = await claimSetup(directory,fetcher);
-    console.info(claim.device
-      ? `Open this link in a browser where you are signed in to Synauta, and approve this computer:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. The link works for ten minutes.`
-      : `Approve in your browser: ${claim.url}\nCheck that it shows fingerprint ${claim.fingerprint}.`);
+    console.info(`Open this link in a browser where you are signed in to Synauta, and approve this computer:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. The link works for ten minutes.`);
     // The normal browser may be on another computer; no browser or shell is launched here.
     let file: string | null = null;
     const deadline = Date.now()+10*60*1000;
@@ -290,10 +293,10 @@ export async function setupAcp(options: {server?: string; code?: string; resume?
       if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved resume command when ready.');
       const result = await pollSetup(directory,fetcher);
       if (result.file) { file=result.file; break; }
-      if (!['waiting','review'].includes(result.status)) throw new Error(claim.device ? `Connection request ${result.status}. Run ${commandName()} connect again.` : `Pairing ${result.status}. Start a new pairing from Synauta.`);
+      if (result.status !== 'waiting') throw new Error(`Connection request ${result.status}. Run ${commandName()} connect again.`);
       await new Promise(resolve => setTimeout(resolve,2000));
     }
-    if (!file) throw new Error('Approval wait expired. Resume to recover a completed approval, or create a new pairing.');
+    if (!file) throw new Error(`Approval wait expired. Resume to recover a completed approval, or run ${commandName()} connect again.`);
     prompting=false;terminal.close();
     await checkSetup(file);
     if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved reconnect command when ready.');
@@ -312,12 +315,12 @@ export async function otherInstallation(origin: string, env: NodeJS.ProcessEnv =
   return found.length ? {command: 'synauta', agents: found.reduce((sum, c) => sum + c.agents, 0)} : null;
 }
 export async function existingConnections(root: string, origin: string) {
-  const found: {file: string; agents: number; modified: number}[] = [];
+  const found: {file: string; agents: number; agent: string | null; modified: number}[] = [];
   for (const name of await readdir(root).catch(() => [] as string[])) {
     const file = join(root, name, 'acp.json');
     try {
       const config = loadAcpConfig(file);
-      if (config.connection.server === origin) found.push({file, agents: config.agents.length + (config.unavailable?.length ?? 0), modified: (await lstat(file)).mtimeMs});
+      if (config.connection.server === origin) found.push({file, agents: config.agents.length + (config.unavailable?.length ?? 0), agent: config.connection.instances[0]?.id ?? config.agents[0]?.instanceId ?? null, modified: (await lstat(file)).mtimeMs});
     } catch { /* Not a complete connection of this server. */ }
   }
   return found.sort((a, b) => b.modified - a.modified);

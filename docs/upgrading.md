@@ -79,7 +79,7 @@ with the development toolchain documented in CONTRIBUTING.md.
 
 **Foreground connection:** stop the old connector with Ctrl+C when it is idle,
 then run the saved `synauta acp connect --config /absolute/path/acp.json` command.
-No new pairing code is needed. Agent executables and profiles are unchanged.
+No new approval is needed. Agent executables and profiles are unchanged.
 
 **Optional Synauta-managed service:** foreground operation remains the default.
 After stopping the foreground connector, operators who already use agents with
@@ -132,6 +132,24 @@ Afterward, confirm `synauta --version`, then verify that the connection is
 **Online** with the new running version and **current** in the web app. If it
 still shows the old version, the old process is still running or has not sent a
 new heartbeat. Do not create a duplicate connection to fix a version display.
+
+### Setup codes removed (0.4.2)
+
+From 0.4.2 a computer connects, and reconnects, only by running
+`synauta connect URL` on it and approving it in a browser signed in to Synauta.
+The web app no longer creates setup commands, and `synauta acp setup --server URL
+--code CODE` stops with a message pointing to `synauta connect URL`.
+
+- Connections that are already running need nothing: they keep their credential
+  and agents.
+- To reconnect a disconnected computer, update the connector on it first, then
+  run `synauta connect URL` and choose **Reconnects …** on the approval page.
+  An older connector cannot reconnect through a 0.4.2 server: its setup-code
+  calls are no longer served.
+- A setup command copied before the upgrade, and a setup left half-done with an
+  older connector, no longer work. Run `synauta connect URL` instead.
+- The server migration removes pairings that were created with a code and never
+  approved.
 
 ## Web and hosted Synauta
 

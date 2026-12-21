@@ -81,7 +81,7 @@ it('restricts pairing origins and quotes local paths without shell interpolation
 });
 it('keeps the local credential and harness configuration out of the claim',async()=>{
   await chmod(root,0o755);
-  const directory=await startSetup('https://example.invalid','ABCD-1234-EF56','My computer',agents(),root);
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root);
   expect((await stat(directory)).mode & 0o077).toBe(0);
   const {pending,token}=await loadSetup(directory);expect(JSON.stringify(pending.claim)).not.toContain(token);expect(JSON.stringify(pending.claim)).not.toContain(root);expect(JSON.stringify(pending.claim)).not.toContain(process.execPath);
   expect(pending.agents[0]!.harness?.executable).toBe(process.execPath);
@@ -89,13 +89,13 @@ it('keeps the local credential and harness configuration out of the claim',async
 });
 it('refuses symlinked private roots and recovery files',async()=>{
   const link=join(root,'link');await symlink(root,link);
-  await expect(startSetup('https://example.invalid','ABCD-1234-EF56','My computer',agents(),link)).rejects.toThrow('symbolic');
-  const directory=await startSetup('https://example.invalid','ABCD-1234-EF56','My computer',agents(),root);
+  await expect(startSetup('https://example.invalid','My computer',agents(),link)).rejects.toThrow('symbolic');
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root);
   await rm(join(directory,'setup.json'));await symlink(join(directory,'credential'),join(directory,'setup.json'));
   await expect(loadSetup(directory)).rejects.toThrow('regular');
 });
 it('rejects server-supplied command fields and mismatched registrations before writing executable config',async()=>{
-  const directory=await startSetup('https://example.invalid','ABCD-1234-EF56','My computer',agents(),root);
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root);
   const {pending}=await loadSetup(directory);const id=randomUUID();
   await claimSetup(directory,async()=>Response.json({id,expiresAt:new Date().toISOString(),fingerprint:pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-')}));
   const malicious:typeof fetch=async()=>Response.json({status:'approved',runnerId:randomUUID(),registrations:[{...pending.claim.agents[0],id:randomUUID(),command:'untrusted'}]});
@@ -105,9 +105,9 @@ it('rejects server-supplied command fields and mismatched registrations before w
   await expect(pollSetup(directory,mismatch)).rejects.toThrow('Unexpected');
 });
 
-it('asks to connect without a code, sends no credential, and polls the request',async()=>{
-  const directory=await startSetup('https://example.invalid',null,'My computer',agents(),root);
-  const {pending,token}=await loadSetup(directory);expect(pending.claim.code).toBeUndefined();
+it('asks to connect, sends no credential, and polls the request (1a, 6a)',async()=>{
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root);
+  const {pending,token}=await loadSetup(directory);expect(pending.claim).not.toHaveProperty('code');expect(pending.claim.previousAgent).toBeNull();
   const id=randomUUID(),calls:{url:string;auth:string|null;body:string}[]=[];
   const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
   const server:typeof fetch=async(input,init)=>{
@@ -115,10 +115,33 @@ it('asks to connect without a code, sends no credential, and polls the request',
     return String(input).endsWith('/v1/device-requests')?Response.json({id,expiresAt:new Date().toISOString(),fingerprint}):Response.json({status:'waiting',runnerId:null,registrations:[]});
   };
   const claim=await claimSetup(directory,server);
-  expect(claim).toMatchObject({device:true,url:`https://example.invalid/#device=${id}`,fingerprint});
+  expect(claim).toMatchObject({url:`https://example.invalid/#device=${id}`,fingerprint});
   expect(calls[0]).toMatchObject({url:'https://example.invalid/v1/device-requests',auth:null});expect(calls[0]!.body).not.toContain(token);expect(JSON.parse(calls[0]!.body)).not.toHaveProperty('code');
   expect(await pollSetup(directory,server)).toEqual({status:'waiting',file:null});
   expect(calls[1]).toMatchObject({url:'https://example.invalid/v1/device-requests/poll',auth:'Bearer '+token});
+});
+it('sends only an agent id of the earlier connection as a reconnect hint, never its credential (3b, 6a)',async()=>{
+  const previous=randomUUID();
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root,'synauta',previous);
+  const {pending,token}=await loadSetup(directory);const bodies:string[]=[];
+  const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+  await claimSetup(directory,async(_input,init)=>{bodies.push(String(init?.body));return Response.json({id:randomUUID(),expiresAt:new Date().toISOString(),fingerprint});});
+  expect(JSON.parse(bodies[0]!)).toEqual({credentialHash:pending.claim.credentialHash,deviceName:'My computer',agents:pending.claim.agents,previousAgent:previous});
+  expect(bodies[0]).not.toContain(token);
+});
+it('reports a denied, expired or disconnected request and writes no connection (2b, 4d)',async()=>{
+  for(const status of ['rejected','expired','disconnected'] as const){
+    const directory=await startSetup('https://example.invalid','My computer',agents(),root);
+    const {pending}=await loadSetup(directory);
+    const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+    await claimSetup(directory,async()=>Response.json({id:randomUUID(),expiresAt:new Date().toISOString(),fingerprint}));
+    expect(await pollSetup(directory,async()=>Response.json({status,runnerId:null,registrations:[]}))).toEqual({status,file:null});
+    await expect(readFile(join(directory,'acp.json'))).rejects.toMatchObject({code:'ENOENT'});
+  }
+});
+it('refuses a request whose fingerprint does not match the local credential (4b)',async()=>{
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root);
+  await expect(claimSetup(directory,async()=>Response.json({id:randomUUID(),expiresAt:new Date().toISOString(),fingerprint:'0000-0000-0000-0000'}))).rejects.toThrow('fingerprint mismatch');
 });
 
 it('adds agents to an existing connection after approval and keeps its other agents',async()=>{
@@ -127,6 +150,8 @@ it('adds agents to an existing connection after approval and keeps its other age
   await writeFile(join(dir,'connection.json'),JSON.stringify({server:'https://example.invalid',credentialFile:'credential',stateDirectory:'state',instances:[{id:old}]}),{mode:0o600});
   await writeFile(join(dir,'acp.json'),JSON.stringify({connectionFile:'connection.json',approvals:'synauta',agents:[{instanceId:old,command:process.execPath,args:[],cwd:root}]}),{mode:0o600});
   expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
+  // Its agent id is the reconnect hint a new request sends.
+  expect((await existingConnections(root,'https://example.invalid'))[0]!.agent).toBe(old);
   expect(await existingConnections(root,'https://other.invalid')).toEqual([]);
   // A candidate with its own home is told about the standard installation's connection.
   expect(await otherInstallation('https://example.invalid',{SYNAUTA_HOME:'/opt/candidate'},root)).toEqual({command:'synauta',agents:1});
@@ -172,11 +197,11 @@ it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on
   }finally{child.kill('SIGKILL');}
 });
 it.each(['interrupt','end input'] as const)('cancels an in-flight approval poll on terminal %s',async action=>{
-  const directory=await startSetup('https://example.invalid','ABCD-1234-EF56','Synthetic polling test',agents(),root);
+  const directory=await startSetup('https://example.invalid','Synthetic polling test',agents(),root);
   const {pending}=await loadSetup(directory);
   const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
   const moduleUrl=new URL('../dist/setup.js',import.meta.url).href;
-  const script=`import {setupAcp} from ${JSON.stringify(moduleUrl)};process.stdin.isTTY=true;process.stdout.isTTY=true;globalThis.fetch=async(input,init)=>{if(String(input).endsWith('/claim'))return Response.json({id:${JSON.stringify(randomUUID())},expiresAt:new Date().toISOString(),fingerprint:${JSON.stringify(fingerprint)}});console.log('Synthetic poll pending');return new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(new Error('cancelled')),{once:true}));};try{await setupAcp({resume:${JSON.stringify(directory)}});}catch{console.log('Synthetic wizard cancelled');process.exitCode=1;}`;
+  const script=`import {setupAcp} from ${JSON.stringify(moduleUrl)};process.stdin.isTTY=true;process.stdout.isTTY=true;globalThis.fetch=async(input,init)=>{if(String(input).endsWith('/v1/device-requests'))return Response.json({id:${JSON.stringify(randomUUID())},expiresAt:new Date().toISOString(),fingerprint:${JSON.stringify(fingerprint)}});console.log('Synthetic poll pending');return new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(new Error('cancelled')),{once:true}));};try{await setupAcp({resume:${JSON.stringify(directory)}});}catch{console.log('Synthetic wizard cancelled');process.exitCode=1;}`;
   const child=spawn(process.execPath,['--input-type=module','-e',script],{stdio:['pipe','pipe','pipe']});
   let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
   try{

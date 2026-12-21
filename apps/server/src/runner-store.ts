@@ -122,7 +122,6 @@ export class RunnerStore {
       if(row.status!=='revoked') throw new DomainError('connection_not_disconnected',409);
       await c.query("UPDATE runners SET status='removed' WHERE id=$1",[id]);
       await c.query("UPDATE participant_templates SET enabled=false WHERE owner_id=$1 AND execution_target=$2",[this.store.ownerId,'runner:'+id]);
-      await c.query("UPDATE agent_pairings SET status='rejected' WHERE replaces_runner_id=$1 AND status IN ('waiting','review')",[id]);
       return {ok:true as const};
     });
   }

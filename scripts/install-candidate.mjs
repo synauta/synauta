@@ -67,7 +67,7 @@ exec "${join(prefix, 'bin', 'synauta')}" "$@"
 Command: ${wrapper}
 Home:    ${home}
 The normal synauta command and its connections were not changed.
-Pair it with a trial server: ${name} acp setup --server URL --code CODE`);
+Connect it to a trial server: ${name} connect URL, then approve it in the browser`);
 } finally {
   await rm(work, { recursive: true, force: true });
 }

@@ -23,10 +23,9 @@ const help = `Synauta room and runner commands
   work stop --item ID
   work extend-turn --item ID --minutes N   give the running turn more time, without stopping it
   work guide --item ID --text TEXT   add guidance to the running turn; the agent receives it while it works
-  connect [URL] [--approvals synauta|terminal] [--foreground]
+  connect URL [--approvals synauta|terminal] [--foreground]   connect or reconnect this computer; approve it in your browser
   acp connect --config FILE
   acp check --config FILE [--reply]   --reply also asks each agent for a one-word reply
-  acp setup --server URL --code CODE [--approvals synauta|terminal] [--foreground]
   acp setup --resume DIRECTORY [--foreground]
   acp approvals synauta|terminal --config FILE
   acp start
@@ -80,6 +79,8 @@ async function main() {
   if(['upgrade','runner upgrade'].includes(positionals.join(' '))){if(Object.keys(values).some(key=>key!=='yes'))throw new Error('Use synauta upgrade [--yes]');const {upgradeRunner}=await import('./upgrade.js');await upgradeRunner(Boolean(values.yes));return;}
   if(positionals.join(' ')==='runner service install'){if(Object.keys(values).some(key=>!['yes','config'].includes(key)))throw new Error('Use runner service install --config FILE [--yes]');const {installService}=await import('./upgrade.js');await installService(required('config'),Boolean(values.yes));return;}
   if(values.yes)throw new Error('--yes is only accepted for an explicit upgrade or service installation');
+  // Setup codes were removed: a computer connects, or reconnects, only by browser approval.
+  if (values.code !== undefined) throw new Error(`Setup codes were removed. On this computer run: ${(await import('@synauta/runner')).commandName()} connect URL, and approve it in your browser.`);
   // `connect URL`: this computer asks to connect, and you approve it in your signed-in browser.
   const device = positionals[0] === 'connect' && positionals.length <= 2;
   if (device) {
@@ -87,11 +88,11 @@ async function main() {
     if (positionals[1]) values.server = positionals[1];
   }
   if (device || positionals.join(' ') === 'acp setup') {
-    if (!device && (Object.keys(values).some(key => !['server','code','resume','foreground','approvals'].includes(key)) || values.resume && (values.server || values.code || values.approvals))) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
+    if (!device && (Object.keys(values).some(key => !['resume','foreground'].includes(key)) || !values.resume)) throw new Error('Use connect URL, or acp setup --resume DIRECTORY');
     if (values.approvals !== undefined && !['synauta','terminal'].includes(values.approvals)) throw new Error('--approvals must be synauta or terminal');
     const {setupAcp, runAcp} = await import('@synauta/acp');
     const {commandName} = await import('@synauta/runner');
-    const file = await setupAcp({...device ? {device:true} : {},...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
+    const file = await setupAcp({...values.server ? {server:values.server} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
     // A background service survives closing the terminal and restarting the
     // computer. Steps an agent asks to approve in a terminal need the foreground.
     const {serviceSupported,installService,retireReplacedServices,restartService} = await import('./upgrade.js');
@@ -135,7 +136,7 @@ async function main() {
     return;
   }
   if(positionals.join(' ')==='runner') throw new Error('Synauta does not start agents. Connect your existing agent using the external-agent protocol.');
-  if(values.check || values.server || values.config || values.code || values.resume || values.foreground || values.approvals)throw new Error('Use acp setup or acp connect to configure an existing-agent connection');
+  if(values.check || values.server || values.config || values.resume || values.foreground || values.approvals)throw new Error('Use acp setup or acp connect to configure an existing-agent connection');
   // A browser-approved sign-in (synauta login) unless the owner key is configured explicitly.
   const {savedLogin} = await import('./login.js');
   const saved = process.env.SYNAUTA_URL || process.env.SYNAUTA_OWNER_TOKEN_FILE ? null : await savedLogin();

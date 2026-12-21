@@ -266,3 +266,5 @@
 .check-stale{font-size:11px;font-weight:600;color:#a4610b}
 .check-blocking{font-size:11px;font-weight:600;color:#b42318}
 .work-blocking{border-color:#b42318}
+.device-choice{border:1px solid var(--line);border-radius:10px;padding:.75rem 1rem;display:grid;gap:.6rem;min-width:0;margin:0}.device-choice legend{font-weight:600;padding:0 .25rem}.device-choice label{overflow-wrap:anywhere}.device-choice input{width:auto;margin-top:.2rem}.device-consequence{overflow-wrap:anywhere}
+@media (max-width: 560px){.pairing-flow .modal-actions{flex-direction:column;align-items:stretch}.pairing-flow .modal-actions button{width:100%;min-height:44px}}
