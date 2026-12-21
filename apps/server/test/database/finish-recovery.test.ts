@@ -697,3 +697,27 @@ for (const [failing, passing] of [[1, 119], [119, 1]] as const) {
     expect(await item(id)).toMatchObject({state: 'accepted', outcome: 'completed', blockingChecks: []});
   });
 }
+
+// Review round 8 regression.
+it('keeps the failing readings of a result rejected at turn end, so a retry on another commit cannot skip them', async () => {
+  const s = await setup(), id = await reviewedTwo(s);
+  await store.work.setChecksNotRequired(id, ['CI / test']);
+  const finish = await claim(s.a.executionTarget);
+  await submit(finish, merged({}, [check('CI / deploy', 'failing', 10, C)]));
+  // CI / test is required again before the turn ends: the result is rejected, C stays bound, and so does its failure.
+  await store.work.setChecksNotRequired(id, []);
+  await complete(finish);
+  expect(await item(id)).toMatchObject({pending: {kind: 'blocked'}, finishStatus: {attempts: [{outcome: 'rejected', integratedRevision: C}]}});
+  expect((await status(id))?.issues.some(i => i.kind === 'check' && i.text.startsWith('CI / deploy'))).toBe(true);
+  await store.work.decide(id, 'answer', '');
+  const retry = await claim(s.a.executionTarget);
+  expect(retry.task?.work?.finish).toMatchObject({integrated: [{sourceRevision: A, integratedRevision: C}], failedChecks: [{name: 'CI / deploy', revision: C, at: at(10)}]});
+  // B integrated as D with every check passing on D does not complete: the failure on C is unread.
+  const onD = {...merged({sourceBranch: 'work/b', sourceRevision: B, integratedRevision: D}, [check('CI / test', 'passing', 20, D), check('CI / deploy', 'passing', 20, D)]), outputs: on(D)};
+  await expect(submit(retry, onD)).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining('"CI / deploy" on')}});
+  // Nor does D without CI / deploy at all.
+  await expect(submit(retry, {...onD, externalChecks: [check('CI / test', 'passing', 20, D)]})).rejects.toMatchObject({code: 'finish_result_invalid'});
+  // C reconciled with both checks read again after the failure completes.
+  await turn(retry, merged({reconciled: true}, [check('CI / test', 'passing', 20, C), check('CI / deploy', 'passing', 20, C)]));
+  expect(await item(id)).toMatchObject({state: 'accepted', integration: {integratedRevision: C}});
+});

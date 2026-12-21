@@ -457,7 +457,9 @@ for new work, or stop. While the finish is held, every later stop of the finish
 new work** first: it clears the pin and starts a new round of making and review,
 even when the latest stop was not the one that held the finish. When every
 failure fits, sending back from blocking checks runs the finish again, and one
-result can read them all. A retry that reports the same integrated
+result can read them all. A finish result rejected as its turn ends (for
+example because the owner required a check again) still binds its commit, and
+its readings that did not pass stay followed like readings that blocked. A retry that reports the same integrated
 commit again keeps the earlier readings of that commit: a commit does not
 change, so only the required checks and the failures are read again. Once a
 finish result is the latest, it says what its target branch holds: a commit on

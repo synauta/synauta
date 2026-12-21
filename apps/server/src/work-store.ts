@@ -859,7 +859,11 @@ export class WorkStore {
         const problem = finishResultProblem(await this.finishSpec(c, item), result);
         if (problem) {
           // What it reported still binds later attempts: the reported commit is reconciled, never merged again.
-          if (result.integration) await this.event(c, item, 'integration_reported', {turnId: turn.id, sourceBranch: result.integration.sourceBranch, sourceRevision: result.integration.sourceRevision, integratedRevision: result.integration.integratedRevision});
+          // Its readings that did not pass stay followed too, on the commit each ran on, as for readings that blocked:
+          // a later attempt, on this commit or another, must read them again or the owner waives them.
+          const target = FinishTarget.parse(item.finish_target);
+          const checks = (result.externalChecks ?? []).flatMap(k => { const on = k.status === 'passing' ? null : readingCommit(result, target, k); return on ? [{name: k.name, observedAt: k.observedAt, revision: on}] : []; });
+          if (result.integration) await this.event(c, item, 'integration_reported', {turnId: turn.id, sourceBranch: result.integration.sourceBranch, sourceRevision: result.integration.sourceRevision, integratedRevision: result.integration.integratedRevision, ...checks.length ? {checks} : {}});
           await this.wait(c, item, {kind: 'blocked', detail: `The finish result no longer meets the item's rules: ${problem}.\nAnswer to run the finish again, or stop.`.slice(0, 4000)},
             {...again, carry: `The previous finish result was not accepted: ${problem}`.slice(0, 3000)}, await this.system(c, item, {reason: 'cannot_start', code: 'finish_result_invalid', role: 'maker'}));
           return;
@@ -1151,7 +1155,7 @@ export class WorkStore {
    * resolved only by a reading of that very commit; one on a commit nobody pushed, by a reading of any later integration.
    */
   private async unresolvedFailures(c: PoolClient, item: Row, exceptTurn?: string): Promise<{name: string; at: string; revision: string}[]> {
-    const rows = (await c.query<Row>(`SELECT type,detail,created_at FROM work_events WHERE work_item_id=$1 AND type IN ('finish_checks_blocking','finish_problem','integrated')
+    const rows = (await c.query<Row>(`SELECT type,detail,created_at FROM work_events WHERE work_item_id=$1 AND type IN ('finish_checks_blocking','finish_problem','integrated','integration_reported')
       AND created_at > coalesce((SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND type='finish_pinned'), '-infinity') ORDER BY created_at, id`, [item.id])).rows;
     const failed = new Map<string, {name: string; at: string; revision: string}>();
     const integratedIn = new Map(rows.filter(x => x.type === 'integrated').map(x => [String((x.detail as {turnId: string}).turnId), String((x.detail as {integratedRevision: string}).integratedRevision)]));
@@ -1162,7 +1166,7 @@ export class WorkStore {
       const revision = d.integratedRevision ?? integratedIn.get(String(d.turnId));
       if (!revision) continue;
       // Dated by when the agent read the failure, on the same clock as the readings that resolve it.
-      const reported: {name: string; observedAt: string; revision?: string}[] = r.type === 'finish_checks_blocking' ? d.checks ?? [] : (d.failedChecks ?? []).map(name => ({name, observedAt: d.observedAt ?? new Date(r.created_at as Date).toISOString()}));
+      const reported: {name: string; observedAt: string; revision?: string}[] = r.type !== 'finish_problem' ? d.checks ?? [] : (d.failedChecks ?? []).map(name => ({name, observedAt: d.observedAt ?? new Date(r.created_at as Date).toISOString()}));
       // The latest observed failure of each check on each commit counts, whatever order the reports arrived in.
       for (const {name, observedAt, revision: ran} of reported) {
         const on = ran ?? revision, key = `${on} ${checkNameKey(name)}`, at = new Date(observedAt).toISOString(), known = failed.get(key);
