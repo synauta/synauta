@@ -36,9 +36,9 @@ it('puts a plan that waits for you first, before items that wait', () => {
 it('counts selected items, names the item under way and the next milestone not yet accepted', () => {
   const p = planProgress(plan());
   expect([p.accepted, p.total, p.current.map(i => i.id), p.nextMilestone?.id]).toEqual([1, 3, ['b'], 'c']);
-  expect(planProgressText(plan())).toBe('#2 · Step 2 · 1 of 3 accepted · next milestone #3');
-  // With the room's items, the step the item under way is at comes right after its number.
-  expect(planProgressText(plan(), [item('w2', {planId: 'p1', stage: 'review', round: 3})])).toBe('#2 · review 3 · Step 2 · 1 of 3 accepted · next milestone #3');
+  expect(planProgressText(plan())).toBe('1 of 3 selected items accepted · now #2 Step 2 · next milestone #3');
+  // With the room's items, the step the item under way is at follows its number.
+  expect(planProgressText(plan(), [item('w2', {planId: 'p1', stage: 'review', round: 3})])).toBe('1 of 3 selected items accepted · now #2 (review 3) Step 2 · next milestone #3');
 });
 
 it('names a work item by its plan number and step', () => {
