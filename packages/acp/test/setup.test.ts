@@ -7,7 +7,8 @@ import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {startSetup,loadSetup,claimSetup,pollSetup,chooseWorkingFolder,existingConnections,otherInstallation,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
+import {startSetup,loadSetup,claimSetup,pollSetup,retireSetups,chooseWorkingFolder,existingConnections,otherInstallation,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
+import {loadAcpConfig} from '../dist/config.js';
 let root:string;
 beforeEach(async()=>{root=await mkdtemp(join(tmpdir(),'synauta-setup-'));});
 afterEach(async()=>{await rm(root,{recursive:true,force:true});});
@@ -81,7 +82,7 @@ it('restricts pairing origins and quotes local paths without shell interpolation
 });
 it('keeps the local credential and harness configuration out of the claim',async()=>{
   await chmod(root,0o755);
-  const directory=await startSetup('https://example.invalid','ABCD-1234-EF56','My computer',agents(),root);
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root);
   expect((await stat(directory)).mode & 0o077).toBe(0);
   const {pending,token}=await loadSetup(directory);expect(JSON.stringify(pending.claim)).not.toContain(token);expect(JSON.stringify(pending.claim)).not.toContain(root);expect(JSON.stringify(pending.claim)).not.toContain(process.execPath);
   expect(pending.agents[0]!.harness?.executable).toBe(process.execPath);
@@ -89,13 +90,13 @@ it('keeps the local credential and harness configuration out of the claim',async
 });
 it('refuses symlinked private roots and recovery files',async()=>{
   const link=join(root,'link');await symlink(root,link);
-  await expect(startSetup('https://example.invalid','ABCD-1234-EF56','My computer',agents(),link)).rejects.toThrow('symbolic');
-  const directory=await startSetup('https://example.invalid','ABCD-1234-EF56','My computer',agents(),root);
+  await expect(startSetup('https://example.invalid','My computer',agents(),link)).rejects.toThrow('symbolic');
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root);
   await rm(join(directory,'setup.json'));await symlink(join(directory,'credential'),join(directory,'setup.json'));
   await expect(loadSetup(directory)).rejects.toThrow('regular');
 });
 it('rejects server-supplied command fields and mismatched registrations before writing executable config',async()=>{
-  const directory=await startSetup('https://example.invalid','ABCD-1234-EF56','My computer',agents(),root);
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root);
   const {pending}=await loadSetup(directory);const id=randomUUID();
   await claimSetup(directory,async()=>Response.json({id,expiresAt:new Date().toISOString(),fingerprint:pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-')}));
   const malicious:typeof fetch=async()=>Response.json({status:'approved',runnerId:randomUUID(),registrations:[{...pending.claim.agents[0],id:randomUUID(),command:'untrusted'}]});
@@ -105,9 +106,9 @@ it('rejects server-supplied command fields and mismatched registrations before w
   await expect(pollSetup(directory,mismatch)).rejects.toThrow('Unexpected');
 });
 
-it('asks to connect without a code, sends no credential, and polls the request',async()=>{
-  const directory=await startSetup('https://example.invalid',null,'My computer',agents(),root);
-  const {pending,token}=await loadSetup(directory);expect(pending.claim.code).toBeUndefined();
+it('asks to connect, sends no credential, and polls the request (1a, 6a)',async()=>{
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root);
+  const {pending,token}=await loadSetup(directory);expect(pending.claim).not.toHaveProperty('code');expect(pending.claim.previousAgent).toBeNull();
   const id=randomUUID(),calls:{url:string;auth:string|null;body:string}[]=[];
   const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
   const server:typeof fetch=async(input,init)=>{
@@ -115,10 +116,98 @@ it('asks to connect without a code, sends no credential, and polls the request',
     return String(input).endsWith('/v1/device-requests')?Response.json({id,expiresAt:new Date().toISOString(),fingerprint}):Response.json({status:'waiting',runnerId:null,registrations:[]});
   };
   const claim=await claimSetup(directory,server);
-  expect(claim).toMatchObject({device:true,url:`https://example.invalid/#device=${id}`,fingerprint});
+  expect(claim).toMatchObject({url:`https://example.invalid/#device=${id}`,fingerprint});
   expect(calls[0]).toMatchObject({url:'https://example.invalid/v1/device-requests',auth:null});expect(calls[0]!.body).not.toContain(token);expect(JSON.parse(calls[0]!.body)).not.toHaveProperty('code');
   expect(await pollSetup(directory,server)).toEqual({status:'waiting',file:null});
   expect(calls[1]).toMatchObject({url:'https://example.invalid/v1/device-requests/poll',auth:'Bearer '+token});
+});
+it('sends only an agent id of the earlier connection as a reconnect hint, never its credential (3b, 6a)',async()=>{
+  const previous=randomUUID();
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root,'synauta',{agent:previous,directory:join(root,'earlier')});
+  const {pending,token}=await loadSetup(directory);const bodies:string[]=[];
+  const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+  await claimSetup(directory,async(_input,init)=>{bodies.push(String(init?.body));return Response.json({id:randomUUID(),expiresAt:new Date().toISOString(),fingerprint});});
+  expect(JSON.parse(bodies[0]!)).toEqual({credentialHash:pending.claim.credentialHash,deviceName:'My computer',agents:pending.claim.agents,previousAgent:previous});
+  expect(bodies[0]).not.toContain(token);
+});
+// An earlier connection of this computer whose credential was revoked in Synauta.
+async function earlier(instance:string){
+  const dir=join(root,'earlier');await mkdir(dir,{mode:0o700});
+  await writeFile(join(dir,'credential'),'e'.repeat(64)+'\n',{mode:0o600});
+  await writeFile(join(dir,'connection.json'),JSON.stringify({server:'https://example.invalid',credentialFile:'credential',stateDirectory:'state',instances:[{id:instance}]}),{mode:0o600});
+  await writeFile(join(dir,'acp.json'),JSON.stringify({connectionFile:'connection.json',approvals:'synauta',agents:[{instanceId:instance,command:process.execPath,args:[],cwd:root}]}),{mode:0o600});
+  return dir;
+}
+async function approvedAs(directory:string,ids:(localId:string)=>string){
+  const {pending}=await loadSetup(directory);
+  const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+  await claimSetup(directory,async()=>Response.json({id:randomUUID(),expiresAt:new Date().toISOString(),fingerprint}));
+  return async()=>Response.json({status:'approved',runnerId:randomUUID(),registrations:pending.claim.agents.map(a=>({...a,id:ids(a.localId)}))});
+}
+it('writes a reconnect into the earlier connection, leaving one working connection at its original path (3c, 4e)',async()=>{
+  const old=randomUUID(),dir=await earlier(old);
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root,'synauta',{agent:old,directory:dir});
+  const {token}=await loadSetup(directory);
+  const server=await approvedAs(directory,()=>old);
+  const result=await pollSetup(directory,server);
+  expect(result).toEqual({status:'approved',file:join(dir,'acp.json')});
+  expect((await readFile(join(dir,'credential'),'utf8')).trim()).toBe(token);
+  expect((await stat(join(dir,'credential'))).mode & 0o077).toBe(0);
+  const config=loadAcpConfig(join(dir,'acp.json'));expect(config.agents.map(a=>a.instanceId)).toEqual([old]);expect(config.connection.instances).toEqual([{id:old}]);
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
+  // Interrupted before the connection started (for example during the agent check):
+  // the printed resume directory and the original one both recover without a new approval.
+  expect(await pollSetup(directory,server)).toEqual({status:'approved',file:join(dir,'acp.json')});
+  expect((await loadSetup(dir)).token).toBe(token);
+  expect(await pollSetup(dir,server)).toEqual({status:'approved',file:join(dir,'acp.json')});
+  expect((await readFile(join(dir,'credential'),'utf8')).trim()).toBe(token);
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
+  // Once the connection has started, the temporary setup is removed; the original stays.
+  await retireSetups(join(dir,'acp.json'));
+  await expect(stat(directory)).rejects.toMatchObject({code:'ENOENT'});
+  expect(loadAcpConfig(join(dir,'acp.json')).agents.map(a=>a.instanceId)).toEqual([old]);
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
+});
+it('keeps a separate connection when the owner approves the computer as new, and leaves the earlier one untouched (3b)',async()=>{
+  const old=randomUUID(),dir=await earlier(old);
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root,'synauta',{agent:old,directory:dir});
+  const result=await pollSetup(directory,await approvedAs(directory,()=>randomUUID()));
+  expect(result.file).toBe(join(directory,'acp.json'));
+  expect((await readFile(join(dir,'credential'),'utf8')).trim()).toBe('e'.repeat(64));
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file).sort()).toEqual([join(dir,'acp.json'),join(directory,'acp.json')].sort());
+  // Starting either connection removes neither.
+  await retireSetups(join(directory,'acp.json'));await retireSetups(join(dir,'acp.json'));
+  expect((await existingConnections(root,'https://example.invalid')).length).toBe(2);
+});
+it('after a reconnect starts, removes only its own setup, never another approved one still waiting to be collected (4e)',async()=>{
+  const old=randomUUID(),dir=await earlier(old);
+  // A: approved as a new computer, interrupted before it collected the approval.
+  const a=await startSetup('https://example.invalid','My computer',agents(),root,'synauta',{agent:old,directory:dir});
+  const aServer=await approvedAs(a,()=>randomUUID());
+  const {token:aToken}=await loadSetup(a);
+  // B: approved as reconnecting the earlier connection, collected and started.
+  const b=await startSetup('https://example.invalid','My computer',agents(),root,'synauta',{agent:old,directory:dir});
+  expect((await pollSetup(b,await approvedAs(b,()=>old))).file).toBe(join(dir,'acp.json'));
+  await retireSetups(join(dir,'acp.json'));
+  await expect(stat(b)).rejects.toMatchObject({code:'ENOENT'});
+  // A keeps its only credential and still collects its own approval.
+  expect((await loadSetup(a)).token).toBe(aToken);
+  expect((await pollSetup(a,aServer)).file).toBe(join(a,'acp.json'));
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file).sort()).toEqual([join(dir,'acp.json'),join(a,'acp.json')].sort());
+});
+it('reports a denied, expired or disconnected request and writes no connection (2b, 4d)',async()=>{
+  for(const status of ['rejected','expired','disconnected'] as const){
+    const directory=await startSetup('https://example.invalid','My computer',agents(),root);
+    const {pending}=await loadSetup(directory);
+    const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+    await claimSetup(directory,async()=>Response.json({id:randomUUID(),expiresAt:new Date().toISOString(),fingerprint}));
+    expect(await pollSetup(directory,async()=>Response.json({status,runnerId:null,registrations:[]}))).toEqual({status,file:null});
+    await expect(readFile(join(directory,'acp.json'))).rejects.toMatchObject({code:'ENOENT'});
+  }
+});
+it('refuses a request whose fingerprint does not match the local credential (4b)',async()=>{
+  const directory=await startSetup('https://example.invalid','My computer',agents(),root);
+  await expect(claimSetup(directory,async()=>Response.json({id:randomUUID(),expiresAt:new Date().toISOString(),fingerprint:'0000-0000-0000-0000'}))).rejects.toThrow('fingerprint mismatch');
 });
 
 it('adds agents to an existing connection after approval and keeps its other agents',async()=>{
@@ -127,6 +216,8 @@ it('adds agents to an existing connection after approval and keeps its other age
   await writeFile(join(dir,'connection.json'),JSON.stringify({server:'https://example.invalid',credentialFile:'credential',stateDirectory:'state',instances:[{id:old}]}),{mode:0o600});
   await writeFile(join(dir,'acp.json'),JSON.stringify({connectionFile:'connection.json',approvals:'synauta',agents:[{instanceId:old,command:process.execPath,args:[],cwd:root}]}),{mode:0o600});
   expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
+  // Its agent id is the reconnect hint a new request sends.
+  expect((await existingConnections(root,'https://example.invalid'))[0]!.agent).toBe(old);
   expect(await existingConnections(root,'https://other.invalid')).toEqual([]);
   // A candidate with its own home is told about the standard installation's connection.
   expect(await otherInstallation('https://example.invalid',{SYNAUTA_HOME:'/opt/candidate'},root)).toEqual({command:'synauta',agents:1});
@@ -171,12 +262,37 @@ it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on
     expect(child.exitCode).toBe(1);
   }finally{child.kill('SIGKILL');}
 });
+it('resumes a reconnect interrupted during the agent check, from the printed directory, without a new approval (4e)',async()=>{
+  const old=randomUUID(),dir=await earlier(old);
+  const directory=await startSetup('https://example.invalid','Synthetic reconnect',agents(),root,'synauta',{agent:old,directory:dir});
+  const {pending,token}=await loadSetup(directory);
+  const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+  const registrations=pending.claim.agents.map(a=>({...a,id:old}));
+  const moduleUrl=new URL('../dist/setup.js',import.meta.url).href;
+  // The agent never answers, so the post-approval check is still starting it when the terminal is interrupted.
+  const script=`import {setupAcp} from ${JSON.stringify(moduleUrl)};process.stdin.isTTY=true;process.stdout.isTTY=true;globalThis.fetch=async(input)=>String(input).endsWith('/v1/device-requests')?Response.json({id:${JSON.stringify(randomUUID())},expiresAt:new Date().toISOString(),fingerprint:${JSON.stringify(fingerprint)}}):Response.json({status:'approved',runnerId:${JSON.stringify(randomUUID())},registrations:${JSON.stringify(registrations)}});try{await setupAcp({resume:${JSON.stringify(directory)}});console.log('Synthetic setup finished');}catch{console.log('Synthetic setup interrupted');process.exitCode=1;}`;
+  const child=spawn(process.execPath,['--input-type=module','-e',script],{stdio:['pipe','pipe','pipe']});
+  let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
+  try{
+    await expect.poll(async()=>(await readFile(join(dir,'credential'),'utf8')).trim()===token,{timeout:5000}).toBe(true);
+    const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));
+    child.kill('SIGINT');
+    await expect.poll(()=>output.includes('Synthetic setup interrupted'),{timeout:5000}).toBe(true);
+    child.stdin.end();await exited;
+  }finally{child.kill('SIGKILL');}
+  expect(output).toContain(`--resume '${directory}'`);
+  // The printed command still works and needs no new approval; it keeps the original path and one connection.
+  const approved:typeof fetch=async()=>Response.json({status:'approved',runnerId:randomUUID(),registrations});
+  expect(await pollSetup(directory,approved)).toEqual({status:'approved',file:join(dir,'acp.json')});
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
+  expect(loadAcpConfig(join(dir,'acp.json')).connection.instances).toEqual([{id:old}]);
+});
 it.each(['interrupt','end input'] as const)('cancels an in-flight approval poll on terminal %s',async action=>{
-  const directory=await startSetup('https://example.invalid','ABCD-1234-EF56','Synthetic polling test',agents(),root);
+  const directory=await startSetup('https://example.invalid','Synthetic polling test',agents(),root);
   const {pending}=await loadSetup(directory);
   const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
   const moduleUrl=new URL('../dist/setup.js',import.meta.url).href;
-  const script=`import {setupAcp} from ${JSON.stringify(moduleUrl)};process.stdin.isTTY=true;process.stdout.isTTY=true;globalThis.fetch=async(input,init)=>{if(String(input).endsWith('/claim'))return Response.json({id:${JSON.stringify(randomUUID())},expiresAt:new Date().toISOString(),fingerprint:${JSON.stringify(fingerprint)}});console.log('Synthetic poll pending');return new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(new Error('cancelled')),{once:true}));};try{await setupAcp({resume:${JSON.stringify(directory)}});}catch{console.log('Synthetic wizard cancelled');process.exitCode=1;}`;
+  const script=`import {setupAcp} from ${JSON.stringify(moduleUrl)};process.stdin.isTTY=true;process.stdout.isTTY=true;globalThis.fetch=async(input,init)=>{if(String(input).endsWith('/v1/device-requests'))return Response.json({id:${JSON.stringify(randomUUID())},expiresAt:new Date().toISOString(),fingerprint:${JSON.stringify(fingerprint)}});console.log('Synthetic poll pending');return new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(new Error('cancelled')),{once:true}));};try{await setupAcp({resume:${JSON.stringify(directory)}});}catch{console.log('Synthetic wizard cancelled');process.exitCode=1;}`;
   const child=spawn(process.execPath,['--input-type=module','-e',script],{stdio:['pipe','pipe','pipe']});
   let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
   try{

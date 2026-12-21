@@ -10,8 +10,9 @@ import { RoomStore } from '../../src/store.js';
 import { RunnerStore } from '../../src/runner-store.js';
 import { PairingStore } from '../../src/pairing-store.js';
 import { applyMigrations } from '../../src/database.js';
-import { createApp } from '../../src/app.js';
-import { startSetup, claimSetup, pollSetup } from '../../../../packages/acp/dist/setup.js';
+import { createDeviceRequest, pollDeviceRequest, DEVICE_REQUEST_LIMIT } from '../../src/device-requests.js';
+import { DeviceRequestCreate } from '@synauta/contracts';
+import { startSetup, claimSetup, pollSetup, loadSetup } from '../../../../packages/acp/dist/setup.js';
 import { loadAcpConfig } from '../../../../packages/acp/dist/config.js';
 import { chatCapabilities } from './fixtures.js';
 
@@ -19,100 +20,120 @@ const url=process.env.TEST_DATABASE_URL;
 if(!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname))throw new Error('Dedicated TEST_DATABASE_URL required');
 const pool=new pg.Pool({connectionString:url,max:12});
 let store:RoomStore, runners:RunnerStore, pairings:PairingStore;
-const ownerToken='b'.repeat(64), origin='http://localhost';
+const origin='http://localhost';
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
 const auth=(token:string)=>new Request(origin,{headers:{authorization:'Bearer '+token}});
 beforeAll(async()=>{await applyMigrations(pool);});
 beforeEach(async()=>{const row=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Pairing test',$1) RETURNING id",[randomUUID()])).rows[0]!;store=new RoomStore(pool,row.id);runners=new RunnerStore(store);pairings=new PairingStore(runners);});
 afterAll(async()=>{await pool.end();});
-async function proposal() {
-  const created=await pairings.create(null), token=randomBytes(32).toString('hex');
-  const input={code:created.code,credentialHash:digest(token),deviceName:'Test computer',agents:[{localId:randomUUID(),name:'Existing agent',kind:'custom' as const}]};
+// A computer runs `synauta connect URL`: it asks with the hash of the credential it generated.
+async function ask(extra:{deviceName?:string;agents?:{localId:string;name:string;kind:'custom'|'claude'|'codex'|'hermes'}[];previousAgent?:string|null}={}) {
+  const token=randomBytes(32).toString('hex');
+  const input=DeviceRequestCreate.parse({credentialHash:digest(token),deviceName:'Test computer',agents:[{localId:randomUUID(),name:'Existing agent',kind:'custom'}],...extra});
+  const created=await createDeviceRequest(pool,input);
   return {created,token,input};
 }
-it('claims immutably and registers exactly once under concurrent approvals and retries',async()=>{
-  const {created,token,input}=await proposal();
-  const claims=await Promise.all([pairings.claim(input),pairings.claim(input)]);expect(claims[0]).toEqual(claims[1]);
-  await expect(pairings.claim({...input,deviceName:'Changed'})).rejects.toMatchObject({code:'pairing_already_claimed'});
-  await expect(pairings.approve(created.id,'0000-0000-0000-0000')).rejects.toMatchObject({code:'fingerprint_mismatch'});
-  const values=await Promise.all(Array.from({length:4},()=>pairings.approve(created.id,claims[0]!.fingerprint)));
-  expect(new Set(values.map(v=>v.runnerId)).size).toBe(1);expect(await runners.list()).toHaveLength(1);expect(await store.listModels()).toHaveLength(1);
-  const polled=await pairings.poll(created.id,auth(token));expect(polled.status).toBe('approved');expect(polled.registrations[0]?.localId).toBe(input.agents[0]!.localId);
-  expect(await runners.authenticate(auth(token))).toBe(values[0]!.runnerId);
-  await expect(pairings.poll(created.id,auth('c'.repeat(64)))).rejects.toMatchObject({code:'unauthorized'});
-  expect(JSON.stringify(await pairings.get(created.id))).not.toContain(token);
-  const second=await pairings.create(null);await expect(pairings.claim({...input,code:second.code})).rejects.toMatchObject({code:'credential_already_used'});
+it('creates an expiring request bound to the computer credential, without the credential (1a, 6a, 6b)',async()=>{
+  const {created,token,input}=await ask();
+  expect(Date.parse(created.expiresAt)-Date.now()).toBeGreaterThan(9*60000);expect(Date.parse(created.expiresAt)-Date.now()).toBeLessThanOrEqual(10*60000);
+  expect(created.fingerprint).toBe(input.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-'));
+  expect(JSON.stringify((await pool.query('SELECT * FROM device_requests WHERE id=$1',[created.id])).rows)).not.toContain(token);
+  expect(JSON.stringify(await pairings.getDevice(created.id))).not.toContain(token);
+  expect(await pollDeviceRequest(pool,created.id,token)).toEqual({status:'waiting',runnerId:null,registrations:[]});
+  // Another computer, or the hash instead of the credential, gets nothing.
+  await expect(pollDeviceRequest(pool,created.id,'c'.repeat(64))).rejects.toMatchObject({code:'unauthorized'});
+  await expect(pollDeviceRequest(pool,created.id,input.credentialHash)).rejects.toMatchObject({code:'unauthorized'});
+  // The same computer asking again (a lost reply) gets the same request; the same credential cannot ask for anything else.
+  expect((await createDeviceRequest(pool,input)).id).toBe(created.id);
+  await expect(createDeviceRequest(pool,{...input,deviceName:'Another computer'})).rejects.toMatchObject({code:'credential_already_used'});
+  await expect(createDeviceRequest(pool,{...input,previousAgent:randomUUID()})).rejects.toMatchObject({code:'credential_already_used'});
+  const approved=await pairings.approveDevice(created.id,created.fingerprint);
+  const polled=await pollDeviceRequest(pool,created.id,token);
+  expect(polled).toMatchObject({status:'approved',runnerId:approved.pairingId?expect.any(String):null});
+  expect(JSON.stringify(polled)).not.toContain(token);
+  expect(JSON.stringify((await pool.query('SELECT * FROM agent_pairings WHERE id=$1',[created.id])).rows)).not.toContain(token);
+  expect(await runners.authenticate(auth(token))).toBe(polled.runnerId);
+  expect(JSON.stringify(await runners.list())).not.toContain(token);
+  // A connected credential cannot start another request.
+  await expect(createDeviceRequest(pool,{...input,deviceName:'Copy'})).rejects.toMatchObject({code:'credential_already_used'});
 });
-it('fences concurrent claimants, rejects expiry and rejection, and serializes reject/approve',async()=>{
-  const {created,input}=await proposal();
-  const race=await Promise.allSettled([pairings.claim(input),pairings.claim({...input,credentialHash:digest('different')})]);
-  expect(race.filter(r=>r.status==='fulfilled')).toHaveLength(1);
-  const pending=await pairings.get(created.id);
-  await pairings.reject(created.id);await pairings.reject(created.id);
-  await expect(pairings.approve(created.id,pending.fingerprint!)).rejects.toMatchObject({code:'pairing_not_pending'});
-  const exp=await proposal();const claimed=await pairings.claim(exp.input);
-  await pool.query("UPDATE agent_pairings SET expires_at=now()-interval '1 second' WHERE id=$1",[exp.created.id]);
-  expect((await pairings.poll(exp.created.id,auth(exp.token))).status).toBe('expired');
-  await expect(pairings.approve(exp.created.id,claimed.fingerprint)).rejects.toMatchObject({code:'pairing_not_pending'});
-  await expect(pairings.claim(exp.input)).rejects.toMatchObject({code:'pairing_expired'});
-  const last=await proposal();const c=await pairings.claim(last.input);
-  await Promise.allSettled([pairings.approve(last.created.id,c.fingerprint),pairings.reject(last.created.id)]);
-  const state=await pairings.get(last.created.id);expect(['approved','rejected']).toContain(state.status);
+it('limits waiting requests across the server (1b)',async()=>{
+  const waiting=Number((await pool.query("SELECT count(*) FROM device_requests WHERE status='waiting' AND expires_at>now()")).rows[0].count);
+  await pool.query("INSERT INTO device_requests(credential_hash,device_name,agents,expires_at) SELECT md5(random()::text)||md5(random()::text),'Flood','[{\"localId\":\"00000000-0000-4000-8000-000000000000\",\"name\":\"x\",\"kind\":\"custom\"}]',now()+interval '10 minutes' FROM generate_series(1,$1)",[Math.max(0,DEVICE_REQUEST_LIMIT-waiting)]);
+  await expect(ask()).rejects.toMatchObject({code:'rate_limited',status:429});
+  await pool.query("DELETE FROM device_requests WHERE device_name='Flood'");
+  await expect(ask()).resolves.toBeTruthy();
+});
+it('registers exactly once under concurrent and repeated approvals, bound to the fingerprint (4a, 4c)',async()=>{
+  const {created,token,input}=await ask();
+  await expect(pairings.approveDevice(created.id,'0000-0000-0000-0000')).rejects.toMatchObject({code:'fingerprint_mismatch'});
+  const values=await Promise.all(Array.from({length:4},()=>pairings.approveDevice(created.id,created.fingerprint)));
+  expect(values.every(v=>v.status==='approved')).toBe(true);
+  expect(await runners.list()).toHaveLength(1);expect(await store.listModels()).toHaveLength(1);
+  const first=await pollDeviceRequest(pool,created.id,token),again=await pollDeviceRequest(pool,created.id,token);
+  expect(again).toEqual(first);expect(first.registrations[0]?.localId).toBe(input.agents[0]!.localId);
+  await expect(pairings.rejectDevice(created.id)).rejects.toMatchObject({code:'pairing_already_approved'});
+});
+it('rejects expired and denied requests and serializes deny against approve (1c, 2b, 4d)',async()=>{
+  const expired=await ask();
+  await pool.query("UPDATE device_requests SET expires_at=now()-interval '1 second' WHERE id=$1",[expired.created.id]);
+  expect((await pollDeviceRequest(pool,expired.created.id,expired.token)).status).toBe('expired');
+  expect((await pairings.getDevice(expired.created.id)).status).toBe('expired');
+  await expect(pairings.approveDevice(expired.created.id,expired.created.fingerprint)).rejects.toMatchObject({code:'device_request_not_pending'});
+  const denied=await ask();
+  expect((await pairings.rejectDevice(denied.created.id)).status).toBe('rejected');
+  expect((await pollDeviceRequest(pool,denied.created.id,denied.token)).status).toBe('rejected');
+  await expect(pairings.approveDevice(denied.created.id,denied.created.fingerprint)).rejects.toMatchObject({code:'device_request_not_pending'});
+  const raced=await ask();
+  await Promise.allSettled([pairings.approveDevice(raced.created.id,raced.created.fingerprint),pairings.rejectDevice(raced.created.id)]);
+  const state=await pairings.getDevice(raced.created.id);expect(['approved','rejected']).toContain(state.status);
   expect((await runners.list()).length).toBe(state.status==='approved'?1:0);
 });
-it('retains approval recovery for 24 hours and refuses revoked or rotated connections',async()=>{
-  const p=await proposal();const c=await pairings.claim(p.input);const approved=await pairings.approve(p.created.id,c.fingerprint);
-  await pool.query("UPDATE agent_pairings SET expires_at=now()-interval '1 hour' WHERE id=$1",[p.created.id]);
-  expect((await pairings.poll(p.created.id,auth(p.token))).status).toBe('approved');
-  await runners.rotate(approved.runnerId!);expect((await pairings.poll(p.created.id,auth(p.token))).status).toBe('disconnected');
-  await runners.revoke(approved.runnerId!);expect((await pairings.get(p.created.id)).status).toBe('disconnected');
-  await pool.query("UPDATE agent_pairings SET expires_at=now()-interval '25 hours' WHERE id=$1",[p.created.id]);
-  await expect(pairings.poll(p.created.id,auth(p.token))).rejects.toMatchObject({code:'unauthorized'});
+it('recovers an approval for 24 hours and never reactivates a disconnected or rotated connection (4d, 4e)',async()=>{
+  const p=await ask();await pairings.approveDevice(p.created.id,p.created.fingerprint);
+  await pool.query("UPDATE device_requests SET expires_at=now()-interval '1 hour' WHERE id=$1",[p.created.id]);
+  const polled=await pollDeviceRequest(pool,p.created.id,p.token);expect(polled.status).toBe('approved');
+  await runners.rotate(polled.runnerId!);expect((await pollDeviceRequest(pool,p.created.id,p.token)).status).toBe('disconnected');
+  await runners.revoke(polled.runnerId!);expect((await pollDeviceRequest(pool,p.created.id,p.token))).toEqual({status:'disconnected',runnerId:null,registrations:[]});
+  expect((await runners.list())[0]!.status).toBe('revoked');
+  await pool.query("UPDATE device_requests SET expires_at=now()-interval '25 hours' WHERE id=$1",[p.created.id]);
+  await expect(pollDeviceRequest(pool,p.created.id,p.token)).rejects.toMatchObject({code:'unauthorized'});
 });
-it('isolates owner pairings and limits pending allocations',async()=>{
-  const p=await proposal();const other=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Other pairing test',$1) RETURNING id",[randomUUID()])).rows[0]!;
+it('isolates an approved request to its owner (4b)',async()=>{
+  const p=await ask();
+  const other=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Other pairing test',$1) RETURNING id",[randomUUID()])).rows[0]!;
   const isolated=new PairingStore(new RunnerStore(new RoomStore(pool,other.id)));
-  await expect(isolated.get(p.created.id)).rejects.toMatchObject({code:'pairing_not_found'});
-  await expect(isolated.claim(p.input)).rejects.toMatchObject({code:'pairing_not_found'});
-  const room=await store.createRoom({title:'Owned'});await expect(isolated.create(room.id)).rejects.toMatchObject({code:'room_not_found'});
-  const allocations=await Promise.allSettled(Array.from({length:22},()=>pairings.create(null)));
-  expect(allocations.filter(r=>r.status==='fulfilled')).toHaveLength(19);
+  await pairings.approveDevice(p.created.id,p.created.fingerprint);
+  await expect(isolated.getDevice(p.created.id)).rejects.toMatchObject({code:'device_request_not_found'});
+  await expect(isolated.approveDevice(p.created.id,p.created.fingerprint)).rejects.toMatchObject({code:'device_request_not_found'});
+  await expect(isolated.rejectDevice(p.created.id)).rejects.toMatchObject({code:'device_request_not_found'});
 });
-it('requires owner auth and CSRF for approval; machine exceptions are exact and rate limited',async()=>{
-  const app=createApp({ownerToken,ready:async()=>{},store,publicOrigin:origin});
-  const p=await proposal();const c=await pairings.claim(p.input);
-  const post=(path:string,body:object,headers:Record<string,string>={})=>app.request(path,{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify(body)});
-  expect((await post('/v1/agent-pairings',{},{})).status).toBe(401);
-  expect((await post(`/v1/agent-pairings/${p.created.id}/approve`,{fingerprint:c.fingerprint},{authorization:'Bearer '+p.token})).status).toBe(401);
-  const login=await post('/auth/login',{token:ownerToken},{origin});const csrf=(await login.json()).csrf as string;const cookie=login.headers.get('set-cookie')!.split(';')[0]!;
-  expect((await post(`/v1/agent-pairings/${p.created.id}/approve`,{fingerprint:c.fingerprint},{origin,cookie})).status).toBe(403);
-  expect((await post(`/v1/agent-pairings/${p.created.id}/approve`,{fingerprint:c.fingerprint},{origin,cookie,'x-synauta-csrf':csrf})).status).toBe(200);
-  expect((await app.request('/v1/agent-pairings/claim')).status).toBe(401);
-  expect((await post('/v1/agent-pairings/claim/extra',p.input)).status).toBe(401);
-  expect((await post('/v1/agent-pairings/claim',p.input,{origin:'https://other.example'})).status).toBe(403);
-  expect((await post('/v1/agent-pairings/claim',{...p.input,command:'untrusted'})).status).toBe(400);
-  const responses=[];for(let n=0;n<31;n++)responses.push((await post('/v1/agent-pairings/claim',p.input)).status);
-  expect(responses.at(-1)).toBe(429);
-});
-it.each(['custom','hermes'] as const)('recovers lost responses and connects a paired %s agent with private local settings',async kind=>{
+it.each(['custom','hermes'] as const)('recovers lost responses and connects a %s agent with private local settings (4e, 6c)',async kind=>{
   const root=await mkdtemp(join(tmpdir(),'synauta-pairing-'));
   try {
-    const app=createApp({ownerToken,ready:async()=>{},store,publicOrigin:origin});
-    let loseClaim=true;
-    const fetcher:typeof fetch=async(input,init)=>{const result=await app.request(String(input),init);if(String(input).endsWith('/claim')&&loseClaim){loseClaim=false;throw new Error('Synthetic lost response');}return result;};
-    const p=await pairings.create(null), localId=randomUUID();
-    const directory=await startSetup(origin,p.code,'Existing computer',[{name:'Existing agent',kind,config:{instanceId:localId,command:process.execPath,args:[],cwd:root}}],root);
+    // The connector's two calls, answered as the server answers them before any workspace owns the request.
+    let loseCreate=true;
+    const fetcher:typeof fetch=async(input,init)=>{
+      const body=JSON.parse(String(init?.body));
+      if(String(input).endsWith('/v1/device-requests')){const result=await createDeviceRequest(pool,DeviceRequestCreate.parse(body));if(loseCreate){loseCreate=false;throw new Error('Synthetic lost response');}return Response.json(result);}
+      const token=new Headers(init?.headers).get('authorization')!.slice(7);
+      return Response.json(await pollDeviceRequest(pool,body.id,token));
+    };
+    const localId=randomUUID();
+    const directory=await startSetup(origin,'Existing computer',[{name:'Existing agent',kind,config:{instanceId:localId,command:process.execPath,args:[],cwd:root}}],root);
     await expect(claimSetup(directory,fetcher)).rejects.toThrow('Resume');
-    // The browser can approve even when the terminal lost the initial response.
-    const waiting=await pairings.get(p.id);await pairings.approve(p.id,waiting.fingerprint!);
-    await pool.query("UPDATE agent_pairings SET expires_at=now()-interval '1 hour' WHERE id=$1",[p.id]);
-    const claim=await claimSetup(directory,fetcher);expect(claim.id).toBe(p.id);
-    const approved=await pairings.approve(p.id,claim.fingerprint);
-    expect(approved.registrations[0]!.kind).toBe(kind);
+    // Resuming asks again with the same credential and gets the same request back.
+    const claim=await claimSetup(directory,fetcher);
+    const {pending}=await loadSetup(directory);
+    expect((await pool.query('SELECT count(*)::int AS n FROM device_requests WHERE credential_hash=$1',[pending.claim.credentialHash])).rows[0].n).toBe(1);
+    expect((await pollSetup(directory,fetcher)).status).toBe('waiting');
+    await pairings.approveDevice(claim.id,claim.fingerprint);
+    // The terminal stopped while waiting; it resumes after the request's deadline and still finds the approval.
+    await pool.query("UPDATE device_requests SET expires_at=now()-interval '1 hour' WHERE id=$1",[claim.id]);
     const first=await pollSetup(directory,fetcher);const again=await pollSetup(directory,fetcher);expect(first.file).toBe(again.file);
     expect((await stat(join(directory,'credential'))).mode & 0o077).toBe(0);
     expect((await stat(first.file!)).mode & 0o077).toBe(0);
-    const config=loadAcpConfig(first.file!);expect(config.agents[0]).toMatchObject({command:process.execPath,args:[],cwd:root,instanceId:approved.registrations[0]!.id});
+    const config=loadAcpConfig(first.file!);expect(config.agents[0]).toMatchObject({command:process.execPath,args:[],cwd:root});
     const token=(await readFile(config.connection.credentialFile,'utf8')).trim();const id=await runners.authenticate(auth(token));
     await runners.register(id,{protocol:'v1',features:['execution-timing'],instances:[{id:config.agents[0]!.instanceId,capabilities:chatCapabilities}],repositoryBindings:[]});
     expect((await store.listModels())[0]!.available).toBe(true);
@@ -120,37 +141,75 @@ it.each(['custom','hermes'] as const)('recovers lost responses and connects a pa
     await store.postMessage(room.id,'@agent Hello','setup-test');const work=await runners.claim(id,randomUUID());expect(work.work?.instance.id).toBe(config.agents[0]!.instanceId);
   } finally {await rm(root,{recursive:true,force:true});}
 });
-it('reconnects a disconnected connection, keeping its identity and the agents rooms use',async()=>{
-  const created=await pairings.create(null),token=randomBytes(32).toString('hex');
+it('reconnects a disconnected computer, keeping its identity and the agents rooms use (3a, 3b, 4b)',async()=>{
   const agents=[{localId:randomUUID(),name:'m-claude',kind:'claude' as const},{localId:randomUUID(),name:'m-hermes',kind:'hermes' as const}];
-  const first=await pairings.claim({code:created.code,credentialHash:digest(token),deviceName:'Studio',agents});
-  const approved=await pairings.approve(created.id,first.fingerprint);
+  const p=await ask({deviceName:'Studio',agents});
+  expect((await pairings.getDevice(p.created.id)).reconnectable).toEqual([]);
+  await pairings.approveDevice(p.created.id,p.created.fingerprint);
+  const approved=await pollDeviceRequest(pool,p.created.id,p.token);
   const runnerId=approved.runnerId!;const [claude,hermes]=approved.registrations;
   await store.updateModel(claude!.id,{name:'Reviewer'});await runners.rename(runnerId,'Studio Mac');
-  await expect(pairings.create(null,runnerId)).rejects.toMatchObject({code:'connection_not_disconnected'});
+  // An active computer cannot be taken over.
+  const early=await ask({deviceName:'Studio',previousAgent:claude!.id});
+  expect(await pairings.getDevice(early.created.id)).toMatchObject({reconnects:null,reconnectable:[]});
+  await expect(pairings.approveDevice(early.created.id,early.created.fingerprint,runnerId)).rejects.toMatchObject({code:'connection_not_disconnected'});
   await runners.revoke(runnerId);
-  const again=await pairings.create(null,runnerId),next=randomBytes(32).toString('hex');
-  const claimed=await pairings.claim({code:again.code,credentialHash:digest(next),deviceName:'Studio',agents:[{localId:randomUUID(),name:'m-claude',kind:'claude'},{localId:randomUUID(),name:'m-codex',kind:'codex'}]});
-  expect((await pairings.get(again.id)).replaces).toEqual({id:runnerId,name:'Studio Mac'});
-  const result=await pairings.approve(again.id,claimed.fingerprint);
-  expect(result.runnerId).toBe(runnerId);expect(result.registrations[0]!.id).toBe(claude!.id);expect(result.registrations[1]!.id).not.toBe(hermes!.id);
-  expect(await runners.authenticate(auth(next))).toBe(runnerId);
-  await expect(runners.authenticate(auth(token))).rejects.toMatchObject({code:'unauthorized'});
+  // The computer's hint is resolved in the owner's workspace and preselected; the owner may still choose a new computer.
+  const again=await ask({deviceName:'Studio',previousAgent:claude!.id,agents:[{localId:randomUUID(),name:'m-claude',kind:'claude'},{localId:randomUUID(),name:'m-codex',kind:'codex'}]});
+  const seen=await pairings.getDevice(again.created.id);
+  expect(seen).toMatchObject({reconnects:{id:runnerId,name:'Studio Mac'},reconnectable:[{id:runnerId,name:'Studio Mac'}]});
+  const unhinted=await ask({deviceName:'Elsewhere'});
+  expect(await pairings.getDevice(unhinted.created.id)).toMatchObject({reconnects:null,reconnectable:[{id:runnerId,name:'Studio Mac'}]});
+  // A wrong fingerprint or another owner's computer is refused.
+  await expect(pairings.approveDevice(again.created.id,'0000-0000-0000-0000',runnerId)).rejects.toMatchObject({code:'fingerprint_mismatch'});
+  const other=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Other reconnect test',$1) RETURNING id",[randomUUID()])).rows[0]!;
+  const foreign=new PairingStore(new RunnerStore(new RoomStore(pool,other.id)));
+  await expect(foreign.approveDevice(again.created.id,again.created.fingerprint,runnerId)).rejects.toMatchObject({code:'connection_not_disconnected'});
+  const result=await pairings.approveDevice(again.created.id,again.created.fingerprint,runnerId);
+  expect(result).toMatchObject({status:'approved',reconnects:{id:runnerId,name:'Studio Mac'}});
+  // Approving again (a replay) changes nothing.
+  expect(await pairings.approveDevice(again.created.id,again.created.fingerprint,null)).toMatchObject({status:'approved',reconnects:{id:runnerId}});
+  const polled=await pollDeviceRequest(pool,again.created.id,again.token);
+  expect(polled.runnerId).toBe(runnerId);expect(polled.registrations[0]!.id).toBe(claude!.id);expect(polled.registrations[1]!.id).not.toBe(hermes!.id);
+  expect(await runners.authenticate(auth(again.token))).toBe(runnerId);
+  await expect(runners.authenticate(auth(p.token))).rejects.toMatchObject({code:'unauthorized'});
+  expect((await pollDeviceRequest(pool,p.created.id,p.token)).status).toBe('disconnected');
   const listed=await runners.list();expect(listed).toHaveLength(1);expect(listed[0]).toMatchObject({name:'Studio Mac',status:'active'});
   const models=await store.listModels();
   expect(models.find(m=>m.id===claude!.id)).toMatchObject({name:'Reviewer',enabled:true});
   expect(models.find(m=>m.id===hermes!.id)?.enabled).toBe(false);
+  // A second request for the same computer, now active again, cannot take it over twice.
+  await expect(pairings.approveDevice(early.created.id,early.created.fingerprint,runnerId)).rejects.toMatchObject({code:'connection_not_disconnected'});
 });
-it('renames agents in rooms that use the library name and removes only disconnected connections',async()=>{
-  const {created,input}=await proposal();const c=await pairings.claim(input);const approved=await pairings.approve(created.id,c.fingerprint);
-  const agent=approved.registrations[0]!;const room=await store.createRoom({title:'Room'});
-  await store.addParticipant(room.id,{modelId:agent.id,handle:'agent',displayName:'Existing agent',position:0});
-  await store.updateModel(agent.id,{name:'Builder'});
-  expect((await pool.query('SELECT display_name FROM room_participants WHERE room_id=$1',[room.id])).rows[0]?.display_name).toBe('Builder');
-  await expect(runners.remove(approved.runnerId!)).rejects.toMatchObject({code:'connection_not_disconnected'});
-  await runners.revoke(approved.runnerId!);await runners.remove(approved.runnerId!);
-  expect(await runners.list()).toHaveLength(0);
-  expect((await store.listModels()).find(m=>m.id===agent.id)?.enabled).toBe(false);
-  await expect(runners.rename(approved.runnerId!,'x')).rejects.toMatchObject({code:'runner_not_found'});
-  await expect(pairings.create(null,approved.runnerId!)).rejects.toMatchObject({code:'connection_not_disconnected'});
+it('a removed computer cannot be reconnected (4b)',async()=>{
+  const p=await ask();await pairings.approveDevice(p.created.id,p.created.fingerprint);
+  const {runnerId}=await pollDeviceRequest(pool,p.created.id,p.token);
+  await runners.revoke(runnerId!);await runners.remove(runnerId!);
+  const again=await ask();
+  expect((await pairings.getDevice(again.created.id)).reconnectable).toEqual([]);
+  await expect(pairings.approveDevice(again.created.id,again.created.fingerprint,runnerId)).rejects.toMatchObject({code:'connection_not_disconnected'});
+});
+it('keeps an agent added to the computer later when it reconnects, with its place in rooms (3a)',async()=>{
+  const p=await ask({deviceName:'Studio',agents:[{localId:randomUUID(),name:'studio-claude',kind:'claude'}]});
+  await pairings.approveDevice(p.created.id,p.created.fingerprint);
+  const {runnerId,registrations:[claude]}=await pollDeviceRequest(pool,p.created.id,p.token);
+  // The connected computer adds Codex; the owner approves it.
+  const added=await pairings.requestAgents(runnerId!,[{localId:randomUUID(),name:'studio-codex',kind:'codex'}]);
+  await pairings.approveDevice(added.id,added.fingerprint);
+  const codex=(await pairings.pollAgents(runnerId!,added.id)).registrations[0]!;
+  const room=await store.createRoom({title:'Studio room'});
+  await store.addParticipant(room.id,{modelId:codex.id,handle:'codex',displayName:'studio-codex',position:0});
+  await runners.revoke(runnerId!);
+  const again=await ask({deviceName:'Studio',previousAgent:claude!.id,agents:[{localId:randomUUID(),name:'studio-claude',kind:'claude'},{localId:randomUUID(),name:'studio-codex',kind:'codex'}]});
+  await pairings.approveDevice(again.created.id,again.created.fingerprint,runnerId);
+  const polled=await pollDeviceRequest(pool,again.created.id,again.token);
+  expect(polled.runnerId).toBe(runnerId);
+  expect(polled.registrations.map(r=>r.id)).toEqual([claude!.id,codex.id]);
+  const models=await store.listModels();
+  expect(models.filter(m=>m.executionTarget==='runner:'+runnerId).map(m=>[m.id,m.enabled]).sort()).toEqual([[claude!.id,true],[codex.id,true]].sort());
+  // The room's Codex receives work through the reconnected computer.
+  const id=await runners.authenticate(auth(again.token));
+  await runners.register(id,{protocol:'v1',features:['execution-timing'],instances:polled.registrations.map(r=>({id:r.id,capabilities:chatCapabilities})),repositoryBindings:[]});
+  await store.postMessage(room.id,'@codex Hello','reconnect-test');
+  expect((await runners.claim(id,randomUUID())).work?.instance.id).toBe(codex.id);
 });

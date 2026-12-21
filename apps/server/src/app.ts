@@ -8,7 +8,7 @@ import {VersionInfo} from '@synauta/contracts';
 import { StepApprovals, registerStepApprovals } from './step-approvals.js';
 import { RunnerStore } from './runner-store.js';
 import { PairingStore } from './pairing-store.js';
-import { isPairingMachineRoute, registerPairings } from './pairing-routes.js';
+import { registerPairings } from './pairing-routes.js';
 import { isRunnerRoute, registerRunners } from './runner-routes.js';
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import { API_VERSION, ROOMS_VERSION, StatusResponse, HealthResponse, ErrorResponse } from '@synauta/contracts';
@@ -43,8 +43,6 @@ export function createApp({contitext, notificationFactory, ownerToken, ready, st
   const machineEvents = new RateLimit(1800);
   const machineControl = new RateLimit(600);
   const unauthorizedLimit = new RateLimit(60);
-  const pairingClaims = new RateLimit(30);
-  const pairingPolls = new RateLimit(600);
   app.use('*', async (c, next) => {
     c.header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
@@ -53,11 +51,6 @@ export function createApp({contitext, notificationFactory, ownerToken, ready, st
   });
   app.onError((error, c) => error instanceof DomainError ? c.json({error: error.code, ...error.details}, error.status) : error instanceof SyntaxError || error instanceof HTTPException && error.status === 400 ? c.json({error: 'invalid_request'}, 400) : c.json({error: 'internal_error'}, 500));
   app.use('/v1/*', async (c, next) => {
-    if (runners && isPairingMachineRoute(c.req.method, c.req.path)) {
-      if (c.req.header('origin') && c.req.header('origin') !== publicOrigin) return c.json({error: 'forbidden'}, 403);
-      if (!(c.req.path.endsWith('/claim') ? pairingClaims : pairingPolls).allow()) return c.json({error: 'rate_limited'}, 429);
-      return next();
-    }
     if (runners && isRunnerRoute(c.req.method,c.req.path)) {
       try { await runners.authenticate(c.req.raw); } catch { if (!unauthorizedLimit.allow()) return c.json({error:'rate_limited'},429); return c.json({error:'unauthorized'},401); }
       if (!(c.req.path.endsWith('/events') ? machineEvents : machineControl).allow()) return c.json({error:'rate_limited'},429);

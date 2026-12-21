@@ -208,24 +208,24 @@ export const nativeSessions = pgTable('native_sessions', {
 
 export const agentPairings = pgTable('agent_pairings', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
-  roomId: uuid('room_id').references(() => rooms.id), codeHash: text('code_hash').notNull().unique(),
   credentialHash: text('credential_hash').unique(), deviceName: text('device_name'), agents: jsonb('agents').default([]).notNull(),
   status: text('status').default('waiting').notNull(), runnerId: uuid('runner_id').references(() => runners.id), replacesRunnerId: uuid('replaces_runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
   expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [index('agent_pairings_owner').on(t.ownerId),
   check('agent_pairings_status', sql`${t.status} IN ('waiting','review','approved','rejected')`),
-  check('agent_pairings_code_hash', sql`${t.codeHash} ~ '^[a-f0-9]{64}$'`),
   check('agent_pairings_credential_hash', sql`${t.credentialHash} IS NULL OR ${t.credentialHash} ~ '^[a-f0-9]{64}$'`),
   check('agent_pairings_agents', sql`jsonb_typeof(${t.agents}) = 'array' AND jsonb_array_length(${t.agents}) <= 16`)
 ]);
 
 // A computer's request to connect, before any workspace owns it. Approval in a
 // signed-in browser turns it into an approved pairing with the same id.
+// previous_agent: the computer's hint at an agent of its earlier connection, resolved only within the approving owner's workspace.
 export const deviceRequests = pgTable('device_requests', {
   id: uuid('id').defaultRandom().primaryKey(), credentialHash: text('credential_hash').notNull().unique(), deviceName: text('device_name').notNull(),
   agents: jsonb('agents').notNull(), status: text('status').default('waiting').notNull(), ownerId: uuid('owner_id').references(() => owners.id),
   // Set when an existing connection asks to add agents; approval registers them on it.
   runnerId: uuid('runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
+  previousAgent: uuid('previous_agent'),
   expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [index('device_requests_expiry').on(t.expiresAt),
   check('device_requests_status', sql`${t.status} IN ('waiting','approved','rejected')`),

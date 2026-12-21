@@ -73,34 +73,59 @@ it('isolates rooms, messages, SSE, tasks, models and attachment bytes between br
   expect(await (await app.request('/v1/models', {headers: b})).json()).toEqual([]);
 });
 
-it('routes pairing and runner credentials to their owner without granting browser access', async () => {
-  const a = headers(first), b = headers(second), app = workspaces.app;
-  const pairing = await (await app.request('/v1/agent-pairings', post({}, b))).json() as {id: string; code: string};
+it('has no setup-code routes left (5a)', async () => {
+  const b = headers(second), app = workspaces.app, json = {'content-type': 'application/json'};
   const token = randomBytes(32).toString('hex');
-  const claim = await app.request('/v1/agent-pairings/claim', post({code: pairing.code, credentialHash: createHash('sha256').update(token).digest('hex'), deviceName: 'Friend computer', agents: [{localId: randomUUID(), name: 'Friend agent', kind: 'custom'}]}, {'content-type': 'application/json'}));
-  expect(claim.status).toBe(200);
-  const claimed = await claim.json() as {fingerprint: string};
-  expect((await app.request(`/v1/agent-pairings/${pairing.id}`, {headers: a})).status).toBe(404);
-  expect((await app.request(`/v1/agent-pairings/${pairing.id}/approve`, post({fingerprint: claimed.fingerprint}, a))).status).toBe(404);
-  expect((await app.request(`/v1/agent-pairings/${pairing.id}/approve`, post({fingerprint: claimed.fingerprint}, b))).status).toBe(200);
-  const machine = {authorization: 'Bearer ' + token, 'content-type': 'application/json'};
-  const poll = await app.request('/v1/agent-pairings/poll', post({id: pairing.id}, machine));
-  expect(poll.status).toBe(200); const registered = await poll.json() as {status: string; runnerId: string}; expect(registered.status).toBe('approved');
-  expect((await app.request('/v1/agent-pairings/poll', post({id: pairing.id}, {...machine, authorization: 'Bearer ' + 'b'.repeat(64)}))).status).toBe(401);
-  expect((await app.request('/v1/rooms', {headers: machine})).status).toBe(401);
-  expect(await (await app.request('/v1/runners', {headers: a})).json()).toEqual([]);
-  expect(await (await app.request('/v1/models', {headers: b})).json()).toHaveLength(1);
-  expect((await app.request('/v1/runs/claim', post({runnerId: registered.runnerId, requestId: randomUUID()}, machine))).status).toBe(200);
+  for (const path of ['/v1/agent-pairings', '/v1/agent-pairings/claim', '/v1/agent-pairings/poll']) {
+    expect((await app.request(path, post({code: 'ABCD-1234-EF56', credentialHash: createHash('sha256').update(token).digest('hex'), deviceName: 'Old connector', agents: [{localId: randomUUID(), name: 'old', kind: 'custom'}]}, json))).status).not.toBe(200);
+    expect((await app.request(path, post({}, b))).status).toBe(404);
+  }
+  expect((await app.request(`/v1/agent-pairings/${randomUUID()}`, {headers: b})).status).toBe(404);
 });
 
-it('connects a computer that asks without a code once a signed-in owner approves it', async () => {
+it('reconnects a disconnected computer through a connect request, only for its owner (3a, 4b)', async () => {
+  const a = headers(first), b = headers(second), app = workspaces.app, json = {'content-type': 'application/json'};
+  const connect = async (previousAgent: string | null = null) => {
+    const token = randomBytes(32).toString('hex');
+    const created = await (await app.request('/v1/device-requests', post({credentialHash: createHash('sha256').update(token).digest('hex'), deviceName: 'Studio', agents: [{localId: randomUUID(), name: 'studio-claude', kind: 'claude'}], previousAgent}, json))).json() as {id: string; fingerprint: string};
+    return {...created, machine: {authorization: 'Bearer ' + token, ...json}};
+  };
+  const original = await connect();
+  expect((await app.request(`/v1/device-requests/${original.id}/approve`, post({fingerprint: original.fingerprint}, b))).status).toBe(200);
+  const polled = await (await app.request('/v1/device-requests/poll', post({id: original.id}, original.machine))).json() as {runnerId: string; registrations: {id: string}[]};
+  const agent = polled.registrations[0]!.id;
+  // Still connected: it cannot be taken over.
+  const early = await connect(agent);
+  expect(await (await app.request(`/v1/device-requests/${early.id}`, {headers: b})).json()).toMatchObject({reconnects: null, reconnectable: []});
+  expect(await (await app.request(`/v1/device-requests/${early.id}/approve`, post({fingerprint: early.fingerprint, reconnects: polled.runnerId}, b))).json()).toMatchObject({error: 'connection_not_disconnected'});
+  expect((await app.request(`/v1/runners/${polled.runnerId}/revoke`, post({}, b))).status).toBe(200);
+  expect(await (await app.request('/v1/device-requests/poll', post({id: original.id}, original.machine))).json()).toMatchObject({status: 'disconnected', runnerId: null});
+  const again = await connect(agent);
+  // Another owner sees no hint and cannot name this computer.
+  expect(await (await app.request(`/v1/device-requests/${again.id}`, {headers: a})).json()).toMatchObject({reconnects: null, reconnectable: []});
+  expect(await (await app.request(`/v1/device-requests/${again.id}/approve`, post({fingerprint: again.fingerprint, reconnects: polled.runnerId}, a))).json()).toMatchObject({error: 'connection_not_disconnected'});
+  expect(await (await app.request(`/v1/device-requests/${again.id}`, {headers: b})).json()).toMatchObject({status: 'waiting', reconnects: {id: polled.runnerId, name: 'Studio'}, reconnectable: [{id: polled.runnerId, name: 'Studio'}]});
+  const approved = await (await app.request(`/v1/device-requests/${again.id}/approve`, post({fingerprint: again.fingerprint, reconnects: polled.runnerId}, b))).json();
+  expect(approved).toMatchObject({status: 'approved', reconnects: {id: polled.runnerId, name: 'Studio'}});
+  const back = await (await app.request('/v1/device-requests/poll', post({id: again.id}, again.machine))).json() as {status: string; runnerId: string; registrations: {id: string}[]};
+  expect(back).toMatchObject({status: 'approved', runnerId: polled.runnerId}); expect(back.registrations[0]!.id).toBe(agent);
+  expect((await (await app.request('/v1/runners', {headers: b})).json() as {id: string; status: string}[]).map(r => [r.id, r.status])).toEqual([[polled.runnerId, 'active']]);
+  // The old credential stays revoked and the old request never reactivates.
+  expect((await app.request('/v1/runs/claim', post({runnerId: polled.runnerId, requestId: randomUUID()}, original.machine))).status).toBe(401);
+  expect(await (await app.request('/v1/device-requests/poll', post({id: original.id}, original.machine))).json()).toMatchObject({status: 'disconnected'});
+  expect((await app.request('/v1/runs/claim', post({runnerId: polled.runnerId, requestId: randomUUID()}, again.machine))).status).toBe(200);
+});
+
+it('connects a computer that asks once a signed-in owner approves it (1a, 2b, 4a, 4b)', async () => {
   const a = headers(first), b = headers(second), app = workspaces.app, json = {'content-type': 'application/json'};
   const token = randomBytes(32).toString('hex'), credentialHash = createHash('sha256').update(token).digest('hex');
   const ask = {credentialHash, deviceName: 'New computer', agents: [{localId: randomUUID(), name: 'new-computer-hermes', kind: 'hermes'}]};
   const created = await app.request('/v1/device-requests', post(ask, json));
   expect(created.status).toBe(200);
   const request = await created.json() as {id: string; fingerprint: string};
-  expect((await app.request('/v1/device-requests', post(ask, json))).status).toBe(409);
+  // Asking again after a lost reply returns the same request; the credential cannot be reused for another one.
+  expect(await (await app.request('/v1/device-requests', post(ask, json))).json()).toMatchObject({id: request.id});
+  expect((await app.request('/v1/device-requests', post({...ask, deviceName: 'Other computer'}, json))).status).toBe(409);
   const machine = {authorization: 'Bearer ' + token, ...json};
   expect(await (await app.request('/v1/device-requests/poll', post({id: request.id}, machine))).json()).toEqual({status: 'waiting', runnerId: null, registrations: []});
   expect((await app.request('/v1/device-requests/poll', post({id: request.id}, {...machine, authorization: 'Bearer ' + 'c'.repeat(64)}))).status).toBe(401);
@@ -109,7 +134,9 @@ it('connects a computer that asks without a code once a signed-in owner approves
   expect((await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: '0000-0000-0000-0000'}, b))).status).toBe(409);
   expect((await app.request(`/v1/device-requests/${request.id}/approve`, {method: 'POST', headers: {cookie: b.cookie, origin, 'content-type': 'application/json'}, body: JSON.stringify({fingerprint: request.fingerprint})})).status).toBe(403);
   const approved = await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: request.fingerprint}, b));
-  expect(approved.status).toBe(200); expect(await approved.json()).toMatchObject({status: 'approved', pairingId: request.id});
+  expect(approved.status).toBe(200); expect(await approved.json()).toMatchObject({status: 'approved', pairingId: request.id, reconnects: null});
+  // Approving again is idempotent and creates no second connection.
+  expect((await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: request.fingerprint}, b))).status).toBe(200);
   expect((await app.request(`/v1/device-requests/${request.id}`, {headers: a})).status).toBe(404);
   expect((await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: request.fingerprint}, a))).status).toBe(404);
   const polled = await (await app.request('/v1/device-requests/poll', post({id: request.id}, machine))).json() as {status: string; runnerId: string; registrations: {name: string}[]};
