@@ -863,9 +863,10 @@ export class WorkStore {
           // a later attempt, on this commit or another, must read them again or the owner waives them.
           const target = FinishTarget.parse(item.finish_target);
           const direct = (result.externalChecks ?? []).flatMap(k => { const on = k.status === 'passing' ? null : readingCommit(result, target, k); return on ? [{name: k.name, observedAt: k.observedAt, revision: on}] : []; });
-          // And every reading the gate holds blocking on a known full commit, whatever output names it (such as the target branch at that commit).
-          const gated = (await this.checkGate(c, item)).blocking.flatMap(v => v.revision && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(v.revision) ? [{name: v.name, observedAt: v.observedAt, revision: v.revision.toLowerCase()}] : []);
-          const checks = [...new Map([...direct, ...gated].map(k => [`${k.revision} ${checkNameKey(k.name)} ${k.observedAt}`, k])).values()];
+          // And every reading the gate holds blocking, mapped as for finish_checks_blocking: on its own full commit when it names one,
+          // otherwise (no revision, or a shortened one) on this result's integrated commit.
+          const gated: {name: string; observedAt: string; revision?: string}[] = (await this.checkGate(c, item)).blocking.map(v => ({name: v.name, observedAt: v.observedAt, ...v.revision && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(v.revision) ? {revision: v.revision.toLowerCase()} : {}}));
+          const checks = [...new Map([...direct, ...gated].map(k => [`${k.revision ?? result.integration?.integratedRevision} ${checkNameKey(k.name)} ${k.observedAt}`, k])).values()];
           if (result.integration) await this.event(c, item, 'integration_reported', {turnId: turn.id, sourceBranch: result.integration.sourceBranch, sourceRevision: result.integration.sourceRevision, integratedRevision: result.integration.integratedRevision, ...checks.length ? {checks} : {}});
           await this.wait(c, item, {kind: 'blocked', detail: `The finish result no longer meets the item's rules: ${problem}.\nAnswer to run the finish again, or stop.`.slice(0, 4000)},
             {...again, carry: `The previous finish result was not accepted: ${problem}`.slice(0, 3000)}, await this.system(c, item, {reason: 'cannot_start', code: 'finish_result_invalid', role: 'maker'}));

@@ -723,13 +723,13 @@ it('keeps the failing readings of a result rejected at turn end, so a retry on a
 });
 
 // Review round 9 regression.
-it('keeps a failing reading on the target branch at a full commit when the result is rejected at turn end', async () => {
+it.each([['a full commit', C], ['no revision', undefined], ['a shortened commit', C.slice(0, 10)]] as const)('keeps a failing reading on the target branch at %s when the result is rejected at turn end', async (_label, revision) => {
   const s = await setup(), id = await reviewed(s);
   await store.work.setChecksNotRequired(id, ['CI / test']);
   await store.work.decide(id, 'accept', '');
   const finish = await claim(s.a.executionTarget);
   const NEXT = {kind: 'branch', repository: REPO, branch: 'next'};
-  await submit(finish, {...merged({}, [check('CI / build', 'passing', 10, C), check('CI / deploy', 'failing', 10, C, 2)]), outputs: [...on(C), NEXT]});
+  await submit(finish, {...merged({}, [check('CI / build', 'passing', 10, C), (({revision: _r, ...k}) => revision ? {...k, revision} : k)(check('CI / deploy', 'failing', 10, C, 2))]), outputs: [...on(C), NEXT]});
   await store.work.setChecksNotRequired(id, []);
   await complete(finish);
   expect(await item(id)).toMatchObject({pending: {kind: 'blocked'}});
