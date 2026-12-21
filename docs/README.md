@@ -37,6 +37,7 @@ Read each ADR's status and superseding references when consulting older decision
 - [Historical 0.2.1 publication](verification/v0.2.1-release.md)
 - [Accepted 0.2 scope and limitations](verification/v0.2-acceptance.md)
 - [OIDC and workspace isolation evidence](verification/oidc-workspaces.md)
+- [Integrating accepted work from the room (0.4.2 dogfood)](verification/v0.4.2-room-integration.md)
 - [Changelog](../CHANGELOG.md)
 
 ## Historical release records
