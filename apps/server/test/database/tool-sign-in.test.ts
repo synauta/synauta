@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// tool-sign-in: an agent ends its turn with a sign-in request for one of its own tools; the owner completes it on the
+// tool's own page and confirms on the item's card; the same work resumes. Synauta keeps no code once the request ends.
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import pg from 'pg';
+import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { applyMigrations } from '../../src/database.js';
+import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { RunnerStore } from '../../src/runner-store.js';
+
+const url = process.env.TEST_DATABASE_URL;
+if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
+const pool = new pg.Pool({connectionString: url, max: 8}); let store: ProtocolRoomStore; let runners: RunnerStore;
+beforeAll(() => applyMigrations(pool)); afterAll(() => pool.end());
+beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Sign-in test',$1) RETURNING id", [randomUUID()]); store = new ProtocolRoomStore(pool, o.rows[0]!.id); runners = new RunnerStore(store); });
+
+const FEATURES = ['task-handoff', 'execution-timing', 'dispatch', 'tool-sign-in'] as const;
+async function setup(features: readonly string[] = FEATURES) {
+  const room = await store.createRoom({title: 'Sign-in room', mode: 'collaborative', limits: {}});
+  const a = await store.createModel({name: 'Maker', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reviewer', providerRef: 'mock', model: 'b'});
+  const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
+  const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
+  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: [...features] as never, instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Publish the notes', brief: 'Publish the meeting notes with the gh tool.', acceptance: ['Notes are published'], makerId: maker.id, reviewerIds: [reviewer.id]}));
+  return {room, a, b, maker, reviewer, item};
+}
+const claim = async (target: string) => (await runners.claim(target.slice(7), randomUUID())).work;
+async function submit(w: RemoteWork, result: TurnResultInput) {
+  await runners.event(w.instance.executionTarget.slice(7), EventPost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result}}));
+}
+async function turn(w: RemoteWork, result: TurnResultInput) {
+  await submit(w, result);
+  await runners.complete(w.instance.executionTarget.slice(7), CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'succeeded', text: 'Synthetic turn reply'}));
+}
+const inMinutes = (m: number) => new Date(Date.now() + m * 60000).toISOString();
+const device = (extra: object = {}): TurnResultInput => ({type: 'sign_in', signIn: {tool: 'gh', flow: 'device', url: 'https://github.com/login/device', code: 'WXYZ-1234', expiresAt: inMinutes(15), instructions: 'Approve the GitHub CLI.', ...extra}});
+const command: TurnResultInput = {type: 'sign_in', signIn: {tool: 'cloud-cli', flow: 'command', command: 'cloud-cli auth login', instructions: 'Choose the work account.'}};
+const storedSignIns = async (itemId: string) => (await pool.query<{result: {signIn: Record<string, unknown>}}>("SELECT result FROM work_turns WHERE work_item_id=$1 AND result->>'type'='sign_in' ORDER BY created_at", [itemId])).rows.map(r => r.result.signIn);
+
+it('waits with a sign-in card naming the tool and the computer, and resumes the same stage after the owner signs in (1a, 2a, 2b)', async () => {
+  const {a, item} = await setup();
+  const w1 = (await claim(a.executionTarget))!;
+  expect(w1.task?.work?.allowedResults).toContain('sign_in');
+  await turn(w1, device({computer: 'not what the agent says'}));
+  const waiting = (await store.work.get(item.id)).item;
+  expect(waiting).toMatchObject({state: 'waiting_for_you', pending: {kind: 'sign_in'}, stage: 'make', round: 1, outcome: 'needs_you'});
+  expect(waiting.signIn).toMatchObject({tool: 'gh', flow: 'device', url: 'https://github.com/login/device', code: 'WXYZ-1234', computer: 'Synthetic external connection', expired: false});
+  expect(waiting.decision?.options.map(o => o.action)).toEqual(['signed_in', 'decline_sign_in', 'renew_sign_in', 'stop']);
+  expect(waiting.decision?.recommendation).toContain('Never post passwords or verification codes in the room.');
+  // The code reaches the card only: not the pending detail, the room's messages or the item's events.
+  expect(waiting.pending?.detail).not.toContain('WXYZ-1234');
+  const messages = await pool.query("SELECT body FROM messages WHERE room_id=$1", [item.roomId]);
+  expect(JSON.stringify(messages.rows)).not.toContain('WXYZ-1234');
+  expect(await claim(a.executionTarget)).toBeNull();
+
+  const after = await store.work.decide(item.id, 'answer', 'my password is hunter2', [], {requestId: waiting.signIn!.requestId, outcome: 'completed'});
+  expect(after).toMatchObject({stage: 'make', round: 1, signIn: null});
+  const w2 = (await claim(a.executionTarget))!;
+  expect(w2.task?.work).toMatchObject({stage: 'make', round: 1, role: 'maker'});
+  expect(w2.task?.work?.carry).toContain('The owner completed the sign-in for gh on Synthetic external connection');
+  // Nothing the owner typed reaches the agent with a sign-in answer.
+  expect(JSON.stringify(w2.task)).not.toContain('hunter2');
+  // The agent sees its earlier request without the code.
+  expect(JSON.stringify(w2.task?.work?.previous)).not.toContain('WXYZ-1234');
+});
+
+it('ends the request without its code or page query, and logs neither (4a, 4b)', async () => {
+  const {a, item} = await setup();
+  const logs = [vi.spyOn(console, 'log'), vi.spyOn(console, 'info'), vi.spyOn(console, 'error'), vi.spyOn(console, 'warn')];
+  try {
+    await turn((await claim(a.executionTarget))!, device({url: 'https://example.com/activate?user_code=WXYZ-1234'}));
+    expect(JSON.stringify(await storedSignIns(item.id))).toContain('WXYZ-1234');
+    const requestId = (await store.work.get(item.id)).item.signIn!.requestId;
+    await store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'completed'});
+    const [ended] = await storedSignIns(item.id);
+    expect(ended).toEqual({tool: 'gh', flow: 'device', url: 'https://example.com/activate', expiresAt: expect.any(String), instructions: 'Approve the GitHub CLI.', computer: 'Synthetic external connection'});
+    for (const log of logs) expect(JSON.stringify(log.mock.calls)).not.toMatch(/WXYZ-1234|example\.com\/activate/);
+  } finally { for (const log of logs) log.mockRestore(); }
+});
+
+it('refuses a request that is not public, and keeps nothing of it (1b, 4d, 5b)', async () => {
+  const {a, item} = await setup();
+  const w = (await claim(a.executionTarget))!;
+  for (const bad of [
+    device({url: 'http://github.com/login/device'}),
+    device({url: 'https://github.com/login/device?access_token=abc'}),
+    device({url: 'https://user:pass@github.com/login/device'}),
+    device({code: 'has spaces in it'}),
+    device({expiresAt: undefined}),
+    device({expiresAt: inMinutes(180)}),
+    device({instructions: 'Use token ghp_abcdefghijklmnop1234 to sign in.'}),
+    device({instructions: 'Paste the verification code in the room when asked.'}),
+  ]) await expect(submit(w, bad)).rejects.toMatchObject({code: 'sign_in_invalid'});
+  expect(await storedSignIns(item.id)).toEqual([]);
+});
+
+it('refuses sign-in requests from connectors that do not know them, and keeps them from their earlier results (1c)', async () => {
+  const {a, item} = await setup(['task-handoff', 'execution-timing', 'dispatch']);
+  const w = (await claim(a.executionTarget))!;
+  expect(w.task?.work?.allowedResults).not.toContain('sign_in');
+  await expect(submit(w, device())).rejects.toMatchObject({code: 'result_not_allowed_for_stage'});
+  expect((await store.work.get(item.id)).item.state).toBe('working');
+});
+
+it('shows a command fallback with the computer Synauta knows, and the warning (5a, 5c)', async () => {
+  const {a, item} = await setup();
+  await turn((await claim(a.executionTarget))!, command);
+  const view = (await store.work.get(item.id)).item;
+  expect(view.signIn).toMatchObject({flow: 'command', command: 'cloud-cli auth login', computer: 'Synthetic external connection', url: null, code: null, expiresAt: null, expired: false});
+  expect(view.decision?.question).toContain('on Synthetic external connection: run the command below there');
+  expect(view.decision?.recommendation).toContain('Never post passwords or verification codes in the room.');
+});
+
+it('refuses confirming an expired request, and asking for a new code runs the turn again (3a)', async () => {
+  const {a, item} = await setup();
+  const w = (await claim(a.executionTarget))!;
+  await turn(w, device({expiresAt: inMinutes(1)}));
+  const requestId = (await store.work.get(item.id)).item.signIn!.requestId;
+  vi.useFakeTimers({toFake: ['Date'], now: Date.now() + 2 * 60000});
+  try {
+    const view = (await store.work.get(item.id)).item;
+    expect(view.signIn?.expired).toBe(true);
+    expect(view.decision?.options.map(o => o.action)).toEqual(['renew_sign_in', 'decline_sign_in', 'stop']);
+    await expect(store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'completed'})).rejects.toMatchObject({code: 'sign_in_expired'});
+    expect((await store.work.get(item.id)).item.pending?.kind).toBe('sign_in');
+    await store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'renew'});
+  } finally { vi.useRealTimers(); }
+  const again = (await claim(a.executionTarget))!;
+  expect(again.task?.work?.carry).toContain('The owner asked for a new sign-in for gh');
+  expect(again.task?.work?.carry).toContain('the earlier code expired');
+});
+
+it('resumes with the decline when the owner cannot sign in (3c)', async () => {
+  const {a, item} = await setup();
+  await turn((await claim(a.executionTarget))!, device());
+  const requestId = (await store.work.get(item.id)).item.signIn!.requestId;
+  await store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'declined'});
+  const w = (await claim(a.executionTarget))!;
+  expect(w.task?.work).toMatchObject({stage: 'make', round: 1});
+  expect(w.task?.work?.carry).toContain('The owner could not complete the sign-in for gh');
+  const events = await pool.query("SELECT detail FROM work_events WHERE work_item_id=$1 AND type='sign_in_ended'", [item.id]);
+  expect(events.rows.map(r => r.detail)).toEqual([{requestId, tool: 'gh', outcome: 'declined'}]);
+});
+
+it('refuses answers after the item was stopped (3b)', async () => {
+  const {a, item} = await setup();
+  await turn((await claim(a.executionTarget))!, device());
+  const requestId = (await store.work.get(item.id)).item.signIn!.requestId;
+  await store.work.decide(item.id, 'stop', '');
+  await expect(store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'completed'})).rejects.toMatchObject({code: 'sign_in_ended'});
+  expect(JSON.stringify(await storedSignIns(item.id))).not.toContain('WXYZ-1234');
+  expect(await claim(a.executionTarget)).toBeNull();
+});
+
+it('starts one turn when the same answer arrives twice, from two devices at once (3d)', async () => {
+  const {a, item} = await setup();
+  await turn((await claim(a.executionTarget))!, device());
+  const requestId = (await store.work.get(item.id)).item.signIn!.requestId;
+  const answers = await Promise.allSettled([1, 2].map(() => store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'completed'})));
+  expect(answers.map(a => a.status)).toEqual(['fulfilled', 'fulfilled']);
+  const turns = (await store.work.get(item.id)).turns;
+  expect(turns.map(t => [t.stage, t.round, t.state])).toEqual([['make', 1, 'done'], ['make', 1, 'open']]);
+  // A different answer to the same request after it ended is refused.
+  await expect(store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'declined'})).rejects.toMatchObject({code: 'sign_in_ended', details: {problem: 'the request already ended: completed'}});
+});
+
+it('refuses answers to a request a newer one replaced, and shows only the newest (3e)', async () => {
+  const {a, item} = await setup();
+  await turn((await claim(a.executionTarget))!, device());
+  const first = (await store.work.get(item.id)).item.signIn!.requestId;
+  await store.work.decide(item.id, 'answer', '', [], {requestId: first, outcome: 'completed'});
+  await turn((await claim(a.executionTarget))!, device({code: 'NEWC-5678'}));
+  const view = (await store.work.get(item.id)).item;
+  expect(view.signIn).toMatchObject({code: 'NEWC-5678'});
+  expect(view.signIn?.requestId).not.toBe(first);
+  await expect(store.work.decide(item.id, 'answer', '', [], {requestId: first, outcome: 'completed'})).rejects.toMatchObject({code: 'sign_in_superseded'});
+  await expect(store.work.decide(item.id, 'answer', '', [], {requestId: randomUUID(), outcome: 'completed'})).rejects.toMatchObject({code: 'sign_in_not_found'});
+  await expect(store.work.decide(item.id, 'accept', '')).rejects.toMatchObject({code: 'sign_in_answer_required'});
+  expect((await store.work.get(item.id)).item.pending?.kind).toBe('sign_in');
+});
+
+it('keeps the code out of the briefing the room shows (4b)', async () => {
+  const {a, item} = await setup([...FEATURES, 'owner-briefing']);
+  const briefing = {done: 'Started the gh sign-in; the code is WXYZ-1234.', problems: 'None.', decision: 'Sign in with code WXYZ-1234.', next: 'The work continues.'};
+  await turn((await claim(a.executionTarget))!, {...device(), briefing} as TurnResultInput);
+  const view = (await store.work.get(item.id)).item;
+  expect(view.signIn?.code).toBe('WXYZ-1234');
+  expect(JSON.stringify(view.briefing)).not.toContain('WXYZ-1234');
+  expect(view.briefing?.done).toContain('[sign-in code]');
+  const messages = await pool.query("SELECT body FROM messages WHERE room_id=$1", [item.roomId]);
+  expect(JSON.stringify(messages.rows)).not.toContain('WXYZ-1234');
+});

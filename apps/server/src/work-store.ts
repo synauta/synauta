@@ -5,7 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -62,6 +62,8 @@ type Approval = {verdict?: string; outputs?: z.infer<typeof OutputReference>[] |
 type Stage = 'plan' | 'make' | 'review' | 'finish' | 'planning' | 'lead';
 type Role = 'maker' | 'reviewer' | 'planner' | 'lead';
 type Pending = z.infer<typeof WorkPending>;
+/** The owner's answer to a sign-in request (tool-sign-in). */
+type SignInAnswer = {requestId: string; outcome: 'completed' | 'declined' | 'renew'};
 /** The next turn to start. `carry` is what the previous turn or the owner hands over. */
 type NextTurn = {stage: Stage; role: Role; participantId: string; round: number; carry: string};
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
@@ -133,6 +135,8 @@ export class WorkStore {
     if (input.state || input.pending !== undefined) fields = {...fields, outcome: itemOutcome(String(input.state ?? item.state), (input.pending !== undefined ? input.pending : item.pending) as Pending | null)};
     const entries = Object.entries(fields);
     if (!entries.length) return;
+    // A sign-in request ends when the item stops waiting for it, however that happens (tool-sign-in).
+    if ((item.pending as Pending | null)?.kind === 'sign_in' && input.pending !== undefined && (input.pending?.kind !== 'sign_in')) await this.endSignIn(c, item, 'cancelled');
     const json = new Set(['pending', 'next_turn', 'limits', 'briefing', 'criteria']);
     await c.query(`UPDATE work_items SET ${entries.map(([k], i) => `${k}=$${i + 2}`).join(',')},updated_at=now() WHERE id=$1`, [item.id, ...entries.map(([k, v]) => json.has(k) && v !== null ? JSON.stringify(v) : v)]);
     Object.assign(item, fields);
@@ -167,15 +171,16 @@ export class WorkStore {
     const integration = finish ? (row.state === 'accepted' ? finish.recorded : finish.problem ? null : finish.integration) : null;
     const status = row.finish_target ? await this.finishStatus(db as PoolClient, row, checks.blockingChecks, integration) : null;
     const {unresolved = 0, held = false, ...finishStatus} = status ?? {};
+    const signIn = await this.signInView(db as PoolClient, row);
     const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
       round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
-      turn: runningTurnView(await runningTurn(db as PoolClient, row.id)),
+      turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn,
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
 
@@ -218,6 +223,7 @@ export class WorkStore {
       } else if (result.type === 'blocked') attempts.push({attempt, outcome: 'blocked', ...result.finishProblem ? {problem: result.finishProblem.kind} : {}, detail: clip(result.finishProblem ? problemLine(result.finishProblem) : result.reason, 300),
         ...result.finishProblem?.integratedRevision ? {integratedRevision: result.finishProblem.integratedRevision} : {}});
       else if (result.type === 'question') attempts.push({attempt, outcome: 'question', detail: clip(result.question, 300)});
+      else if (result.type === 'sign_in') attempts.push({attempt, outcome: 'question', detail: clip(`Asked the owner to sign in ${result.signIn.tool}.`, 300)});
       else if (result.type === 'ready_for_review' && recorded.has(String(t.id))) attempts.push({attempt, outcome: blocked.has(String(t.id)) ? 'checks_blocking' : 'integrated', detail: clip(`Integrated ${result.integration?.sourceBranch ?? ''} as ${recorded.get(String(t.id))}${result.integration?.reconciled ? ', found already on the target' : ''}.`, 300), integratedRevision: recorded.get(String(t.id))!});
       else attempts.push({attempt, outcome: 'rejected', detail: clip(result.type === 'ready_for_review' && result.integration ? `Reported ${result.integration.integratedRevision}, which did not meet the item's rules: it does not complete the item, and later attempts reconcile with it instead of merging again.` : 'The result did not report an integration that could be recorded.', 300),
         ...result.type === 'ready_for_review' && result.integration ? {integratedRevision: result.integration.integratedRevision} : {}});
@@ -267,6 +273,7 @@ export class WorkStore {
       case 'finish_unassigned': state = 'blocked'; issues.push({kind: 'no_agent', text: clip(pending.detail, 300)}); next = 'Reconnect or update the maker\'s agent, or reassign the maker, then answer to start the finish.'; break;
       case 'finish_no_source': state = 'blocked'; issues.push({kind: 'no_source', text: clip(pending.detail, 300)}); next = 'Send it back so the maker hands in the branch with its full commit.'; break;
       case 'question': state = 'blocked'; issues.push({kind: 'question', text: latest?.detail ?? clip(pending.detail, 300)}); next = 'Answer the agent\'s question; the finish continues with your answer.'; break;
+      case 'sign_in': state = 'blocked'; issues.push({kind: 'question', text: clip(pending.detail, 300)}); next = 'Complete the sign-in on the item\'s card; the finish continues after you confirm.'; break;
       case 'blocked': {
         state = latest?.outcome === 'rejected' ? 'failed' : 'blocked';
         issues.push({kind: latest?.outcome === 'rejected' ? 'rejected' : 'other', text: clip(pending.detail.split('\n')[0] ?? '', 300)});
@@ -650,6 +657,9 @@ export class WorkStore {
     const previous = (await db.query<Row>("SELECT stage,role,round,result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL AND id<>$2 ORDER BY created_at DESC LIMIT 24", [turn.work_item_id, turn.id])).rows.reverse()
       // An older connector's strict schema does not know proposals and splits.
       .filter(r => planning || !(PLANNING_RESULTS as readonly string[]).includes((r.result as TurnResultInput).type))
+      // Sign-in requests reach only connectors that know them (tool-sign-in), and only after they ended: without the code.
+      .filter(r => features.includes('tool-sign-in') || (r.result as TurnResultInput).type !== 'sign_in')
+      .map(r => (r.result as TurnResultInput).type === 'sign_in' ? {...r, result: {...r.result as Extract<TurnResultInput, {type: 'sign_in'}>, signIn: endedSignIn((r.result as Extract<TurnResultInput, {type: 'sign_in'}>).signIn)}} : r)
       // Briefings are for the owner, in the owner's language; agents receive results without them.
       // This also keeps the context valid for older connectors, whose result schema has no briefing.
       // An older connector knows neither criteria nor the newer output kinds (P2).
@@ -668,7 +678,7 @@ export class WorkStore {
     const gate = features.includes('check-gates') ? await this.checkGate(db as unknown as PoolClient, await this.item(db as unknown as PoolClient, String(turn.work_item_id), false)) : null;
     const checks = gate ? {notRequired: gate.checksNotRequired.slice(0, 80), failing: knownFailing(gate.blocking, gate.deliveredRevisions).slice(0, 80)} : undefined;
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
-      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
+      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
       ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {}), ...(checks ? {checks} : {}),
       ...(turn.stage === 'finish' && turn.finish_target && features.includes('finish-integration') ? {finish: {sourceBranch: turn.finish_source_branch ?? null, acceptedRevision: turn.accepted_revision ?? null,
@@ -683,8 +693,22 @@ export class WorkStore {
     const features = (run.runner_features as string[] | null) ?? [];
     // A split replaces a plan item, so only a maker of a plan item may propose one, through a connector that knows splits.
     const split = result.type === 'split' && turn.stage === 'make' && features.includes('work-planning') && Boolean(await this.plans.planOf(c, turn.work_item_id));
-    if (!STAGE_RESULTS[turn.stage as Stage].includes(result.type) && !split) throw new DomainError('result_not_allowed_for_stage', 409, {allowed: STAGE_RESULTS[turn.stage as Stage]});
+    // A sign-in request may end a turn of any stage, from a connector that knows it (tool-sign-in).
+    const signIn = result.type === 'sign_in' && features.includes('tool-sign-in');
+    if (!STAGE_RESULTS[turn.stage as Stage].includes(result.type) && !split && !signIn) throw new DomainError('result_not_allowed_for_stage', 409, {allowed: STAGE_RESULTS[turn.stage as Stage]});
     const parsed = TurnResult.parse(result);
+    if (parsed.type === 'sign_in') {
+      // Only what the tool shows in public; nothing that looks like a credential is stored (tool-sign-in).
+      const problem = signInProblem(parsed.signIn);
+      if (problem) throw new DomainError('sign_in_invalid', 409, {problem});
+      // The computer is the one Synauta knows the agent by, never the agent's own words.
+      const computer = (await c.query<{name: string}>('SELECT name FROM runners WHERE id=$1', [run.runner_id])).rows[0]?.name;
+      parsed.signIn = {...parsed.signIn, ...computer ? {computer: computer.slice(0, 200)} : {}};
+      if (!computer) delete parsed.signIn.computer;
+      // The briefing goes to the room's messages: the code stays on the card only.
+      const code = parsed.signIn.code;
+      if (code && parsed.briefing) parsed.briefing = Object.fromEntries(Object.entries(parsed.briefing).map(([k, v]) => [k, v.split(code).join('[sign-in code]')])) as typeof parsed.briefing;
+    }
     if (parsed.type === 'proposal' || parsed.type === 'split') {
       if (!parsed.briefing || !features.includes('work-planning')) throw new DomainError(parsed.briefing ? 'result_not_allowed_for_stage' : 'briefing_required', 409);
       await this.plans.checkProposal(c, String(turn.work_item_id), parsed);
@@ -836,6 +860,12 @@ export class WorkStore {
   }
   private async afterResult(c: PoolClient, room: Row, item: Row, turn: Row, result: TurnResultInput, again: NextTurn) {
     const round = Number(turn.round);
+    if (result.type === 'sign_in') {
+      // The item waits for the owner to sign the tool in; the code stays out of the room's messages and events (tool-sign-in).
+      const r = result.signIn;
+      await this.wait(c, item, {kind: 'sign_in', detail: clip(`${r.tool} needs a sign-in${r.computer ? ` on ${r.computer}` : ''}${r.flow === 'command' ? ': run the command on the card there' : ': open the page on the card and complete it'}.`, 4000)}, again, await this.resultBriefing(c, item, turn, result, 'question'));
+      return;
+    }
     if (result.type === 'question') { await this.wait(c, item, {kind: 'question', detail: [result.question, ...result.options.map((o, i) => `${i + 1}. ${o}`)].join('\n')}, again, await this.resultBriefing(c, item, turn, result, 'question')); return; }
     if (result.type === 'blocked' && turn.stage === 'finish' && item.finish_target && result.finishProblem) {
       // A conflict or a changed target stops the finish for the owner; nothing is resolved automatically (finish-recovery).
@@ -980,13 +1010,14 @@ export class WorkStore {
   }
 
   /** Owner decisions at a gate or while the item waits for them. */
-  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = []) {
-    return this.locked(id, (c, room, item) => this.decideIn(c, room, item, decision, note, waivers));
+  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
+    return this.locked(id, (c, room, item) => this.decideIn(c, room, item, decision, note, waivers, signIn));
   }
   /** An owner decision. Caller holds the room lock and the item row. */
-  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = []) {
+  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
     {
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
+      if (signIn || (item.pending as Pending | null)?.kind === 'sign_in') { await this.answerSignIn(c, room, item, decision, signIn); return; }
       const pending = item.pending as Pending | null;
       if (note) await this.postNote(c, item, note);
       const carry = note ? `The owner says:\n${note}` : '';
@@ -1039,6 +1070,61 @@ export class WorkStore {
       if (!next) throw new DomainError('work_decision_not_allowed', 409);
       await this.start(c, room, item, {...next, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
     }
+  }
+  /** The item's latest sign-in request (tool-sign-in): the newest turn that ended with one, or null. */
+  private async latestSignIn(c: PoolClient, itemId: unknown): Promise<{id: string; request: SignInRequestInput} | null> {
+    const row = (await c.query<Row>("SELECT id,result FROM work_turns WHERE work_item_id=$1 AND result->>'type'='sign_in' ORDER BY created_at DESC, id DESC LIMIT 1", [itemId])).rows[0];
+    return row ? {id: String(row.id), request: SignInRequest.parse((row.result as {signIn: unknown}).signIn)} : null;
+  }
+  /** How a sign-in request ended, or null while it is open (tool-sign-in). */
+  private async signInEnd(c: PoolClient, item: Row, requestId: string): Promise<string | null> {
+    const row = (await c.query<Row>("SELECT detail->>'outcome' AS outcome FROM work_events WHERE work_item_id=$1 AND type='sign_in_ended' AND detail->>'requestId'=$2 LIMIT 1", [item.id, requestId])).rows[0];
+    return row ? String(row.outcome) : null;
+  }
+  /**
+   * Ends the item's open sign-in request (tool-sign-in): records how, and keeps neither its code nor its page's query.
+   * Once ended, nothing can act on it again. Does nothing when no request is open.
+   */
+  private async endSignIn(c: PoolClient, item: Row, outcome: 'completed' | 'declined' | 'renew' | 'cancelled') {
+    const latest = await this.latestSignIn(c, item.id);
+    if (!latest || await this.signInEnd(c, item, latest.id)) return;
+    await c.query(`UPDATE work_turns SET result=jsonb_set(result,'{signIn}',$2::jsonb) WHERE id=$1`, [latest.id, JSON.stringify(endedSignIn(latest.request))]);
+    await this.event(c, item, 'sign_in_ended', {requestId: latest.id, tool: latest.request.tool, outcome});
+  }
+  /**
+   * The owner's answer to a sign-in request (tool-sign-in). The same request answered the same way again (a double tap, a
+   * second device) changes nothing. A request a newer one replaced, one that ended, or one that expired is refused.
+   */
+  private async answerSignIn(c: PoolClient, room: Row, item: Row, decision: string, answer: SignInAnswer | undefined) {
+    if (decision !== 'answer' || !answer) throw new DomainError('sign_in_answer_required', 409, {problem: 'answer the sign-in on its card: signed in, cannot sign in, or ask for a new code'});
+    const latest = await this.latestSignIn(c, item.id);
+    if (!latest) throw new DomainError('sign_in_not_found', 404);
+    if (latest.id !== answer.requestId) {
+      const known = (await c.query("SELECT 1 FROM work_turns WHERE id=$1 AND work_item_id=$2 AND result->>'type'='sign_in'", [answer.requestId, item.id])).rowCount;
+      throw known ? new DomainError('sign_in_superseded', 409) : new DomainError('sign_in_not_found', 404);
+    }
+    const ended = await this.signInEnd(c, item, latest.id);
+    if (ended === answer.outcome) return;
+    if (ended || item.state !== 'waiting_for_you' || (item.pending as Pending | null)?.kind !== 'sign_in') throw new DomainError('sign_in_ended', 409, {problem: ended ? `the request already ended: ${ended}` : 'the item no longer waits for this sign-in'});
+    const r = latest.request, expired = Boolean(r.expiresAt && Date.parse(r.expiresAt) <= Date.now());
+    if (answer.outcome === 'completed' && expired) throw new DomainError('sign_in_expired', 409);
+    const next = item.next_turn as NextTurn | null;
+    if (!next) throw new DomainError('work_decision_not_allowed', 409);
+    await this.endSignIn(c, item, answer.outcome);
+    const where = r.computer ? ` on ${r.computer}` : '';
+    const carry = answer.outcome === 'completed' ? `The owner completed the sign-in for ${r.tool}${where}. Check that ${r.tool} is signed in, then continue the work. If it is not, end the turn with a new sign_in request.`
+      : answer.outcome === 'declined' ? `The owner could not complete the sign-in for ${r.tool}${where}. Continue without it if you can; otherwise end the turn with "blocked" saying what the sign-in is needed for.`
+      : `The owner asked for a new sign-in for ${r.tool}${where}${expired ? ': the earlier code expired' : ''}. Start the tool's sign-in again and end the turn with a new sign_in request, or continue if ${r.tool} is already signed in.`;
+    await this.start(c, room, item, {...next, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
+  }
+  /** The sign-in the item waits for, as the owner's card shows it (tool-sign-in); null when it waits for none. */
+  private async signInView(c: PoolClient, row: Row) {
+    if (row.state !== 'waiting_for_you' || (row.pending as Pending | null)?.kind !== 'sign_in') return null;
+    const latest = await this.latestSignIn(c, row.id);
+    if (!latest || await this.signInEnd(c, row, latest.id)) return null;
+    const r = latest.request;
+    return {requestId: latest.id, tool: r.tool, flow: r.flow, url: r.url ?? null, code: r.code ?? null, expiresAt: r.expiresAt ?? null, command: r.command ?? null,
+      instructions: r.instructions, computer: r.computer ?? null, expired: Boolean(r.expiresAt && Date.parse(r.expiresAt) <= Date.now())};
   }
   /**
    * The owner accepts while required checks block (Q2): only by waiving each blocking check, with a note. Each

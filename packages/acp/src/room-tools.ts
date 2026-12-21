@@ -4,7 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, signInProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
@@ -19,11 +19,15 @@ export class RoomTools {
     guidance?:(take:boolean)=>string[]) { this.active = {...guidance?{guidance}:{},submitted:false,work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
   /** Whether the current work turn's result was recorded (P6). */
   submitted() { return this.active?.submitted === true; }
+  /** The codes of sign-in requests this connector submitted (tool-sign-in): kept out of later replies and status. */
+  private signInCodes = new Set<string>();
+  /** Text without the sign-in codes this connector submitted (tool-sign-in). */
+  redactSignIn(text: string) { for (const code of this.signInCodes) text = text.split(code).join('[sign-in code]'); return text; }
   finish() {const result={...(this.active?.approval?{approval:this.active.approval}:{}),decisions:this.active?.decisions ?? [],replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
   async reportProgress(report:WorkReportInput) {
     const active=this.active;if(!active||!active.work.features?.includes('work-status')||active.reportCount>=120)return false;
     active.reportCount++;
-    try {await active.report({state:report.state,summary:publicWorkSummary(report.summary.replaceAll(this.token,'[redacted]'))});return true;}catch{return false;}
+    try {await active.report({state:report.state,summary:publicWorkSummary(this.redactSignIn(report.summary.replaceAll(this.token,'[redacted]')))});return true;}catch{return false;}
   }
   end() {return this.finish().replyRequests;}
   async start() {
@@ -83,6 +87,8 @@ export class RoomTools {
             ??(result.externalChecks.length>EXTERNAL_CHECKS_MAX&&!(turn.stage==='finish'&&turn.finish&&active.work.features?.includes('finish-recovery'))?`at most ${EXTERNAL_CHECKS_MAX} external checks in one result`:null):null;
           // An approval cannot stand while a required check is known to fail (Q2); the server checks again.
           const gate=result.type==='verdict'&&turn.checks?approvalChecksProblem(result,turn.checks.failing,turn.checks.notRequired):null;
+          // A sign-in request carries only what the tool shows in public (tool-sign-in); the server checks again.
+          const signIn=result.type==='sign_in'?signInProblem(result.signIn):null;
           const error=!turn.allowedResults.includes(result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`
             :briefings&&!result.briefing&&briefingRequired(turn.stage,result.type)?`briefing_required: add "briefing" with done, problems, decision and next, written for the owner in ${turn.briefingLanguage!.name}, then submit again`
             :proposal?`proposal_invalid: ${proposal}. Correct the items and submit again`
@@ -90,11 +96,13 @@ export class RoomTools {
             :checks?`external_checks_invalid: ${checks}. Correct "externalChecks", then submit again`
             :gate?`work_checks_failing: ${gate}`
             :secret?`outputs_invalid: ${secret}. Correct "outputs", then submit again`
+            :signIn?`sign_in_invalid: ${signIn}. Correct "signIn", then submit again`
             :finish?(result.type==='blocked'?`finish_problem_invalid: ${finish}. Correct "finishProblem", then submit again`:`finish_result_invalid: ${finish}. Correct "integration" or "externalChecks", then submit again`)
             // Guidance the agent has not seen yet comes first, with this response, so the result can take it into account.
             :active.guidance?.(false).length?'guidance_pending: the owner added guidance while you worked; it follows below. Take it into account, then submit the result again'
             :await active.submit(result);
           if(!error)active.submitted=true;
+          if(!error&&result.type==='sign_in'&&result.signIn.code)this.signInCodes.add(result.signIn.code);
           res.writeHead(error?409:200,{'content-type':'application/json'}).end(JSON.stringify(error?{error}:{recorded:true}));return;
         }
         if(value.type==='read_council_agenda') {

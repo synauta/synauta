@@ -19,7 +19,11 @@ export type ItemFacts = {title: string; state: string; playbook: string; finishi
   /** finish-recovery: required checks that block plus check failures reported on an integrated commit and not resolved. */
   unresolved?: number;
   /** finish-recovery: no finish can complete under the current pin until the owner acts; sending back starts new work. */
-  held?: boolean};
+  held?: boolean;
+  /** tool-sign-in: the sign-in the item waits for. */
+  signIn?: {tool: string; computer: string | null; flow: string; expired: boolean} | null};
+/** Shown on every sign-in card (tool-sign-in): the room never takes passwords or codes. */
+export const SIGN_IN_WARNING = {en: 'Never post passwords or verification codes in the room.', zh: '不要把密码或验证码发到房间里。'} as const;
 /** The stops of a finish whose card offers new work while the finish is held (finish-recovery). */
 export const HELD_FINISH_STOPS = ['blocked', 'question', 'turn_failed', 'checks_blocking', 'finish_conflict'];
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
@@ -51,6 +55,12 @@ const T = {
     review_proposal: (t: string) => ({q: `The planner proposed the items of "${t}". Are they right?`, accept: ['Accept the proposal', 'Planning ends; select and start the items in the plan.'], back: ['Ask for a revision with a note', 'The planner proposes again.'], rec: 'Accept if the items reach the goal; select the ones to run.'}),
     approve_split: (t: string) => ({q: `The maker proposes to split "${t}" into smaller items.`, accept: ['Split it', 'The parts replace this item in the plan.'], back: ['Keep it whole', 'The maker continues the item as it is.'], rec: 'Split it if the parts are each small enough to review on their own.'}),
     approval_pending: () => ({q: 'An agent asks for your approval before an action.', rec: 'Approve or reject it in the Inbox.'}),
+    sign_in: (tool: string, computer: string | null, command: boolean, expired: boolean) => ({
+      q: expired ? `The sign-in for ${tool}${computer ? ` on ${computer}` : ''} expired.` : command ? `${tool} needs you to sign in on ${computer ?? 'the agent\'s computer'}: run the command below there.` : `${tool}${computer ? ` on ${computer}` : ''} needs you to sign in: open the page below and enter the code if there is one.`,
+      done: ['I\'ve signed in', 'The agent checks that the tool is signed in and continues the same work.'],
+      decline: ['I can\'t sign in', 'The agent continues without it, or says it is blocked.'],
+      renew: ['Ask for a new code', 'The agent starts the sign-in again and sends a new request.'],
+      rec: expired ? 'Ask for a new code, then sign in before it expires.' : `Sign in yourself on the tool's own page. ${SIGN_IN_WARNING.en}`}),
     plan: {
       milestone: (m: string) => ({q: `Milestone reached. Try this: ${m}`, resume: ['Continue the plan', 'The next items start.'], revise: ['Ask for changes', 'The planner revises the plan with your note.'], rec: 'Try it first; continue if it works as you expect.'}),
       paused: {q: 'The plan is paused. Why, and what to decide, is in the briefing below.', resume: ['Resume the plan', 'The next selected items start when their turn comes.']},
@@ -81,6 +91,12 @@ const T = {
     review_proposal: (t: string) => ({q: `规划者为"${t}"提出了工作项，对吗？`, accept: ['接受提议', '规划结束；在计划里选择并开始工作项。'], back: ['附说明要求修改', '规划者重新提出。'], rec: '这些工作项能达成目标就接受，再选择要运行的项目。'}),
     approve_split: (t: string) => ({q: `制作者提议把"${t}"拆成几个更小的项目。`, accept: ['拆分', '拆出的部分替换计划中的这一项。'], back: ['不拆分', '制作者按原样继续这一项。'], rec: '如果每个部分都小到可以单独评审，就拆分。'}),
     approval_pending: () => ({q: '一个代理在执行操作前请求你的批准。', rec: '请在收件箱中批准或拒绝。'}),
+    sign_in: (tool: string, computer: string | null, command: boolean, expired: boolean) => ({
+      q: expired ? `${tool}${computer ? `（${computer}）` : ''}的登录已过期。` : command ? `${tool} 需要你在 ${computer ?? '代理的电脑'} 上登录：在那台电脑上运行下面的命令。` : `${tool}${computer ? `（${computer}）` : ''}需要你登录：打开下面的页面，如有代码请输入。`,
+      done: ['我已登录', '代理确认工具已登录，然后继续同一项工作。'],
+      decline: ['我无法登录', '代理在没有登录的情况下继续，或者报告受阻。'],
+      renew: ['重新获取代码', '代理重新发起登录，并发送新的请求。'],
+      rec: expired ? '先重新获取代码，在过期前完成登录。' : `请在工具自己的页面上登录。${SIGN_IN_WARNING.zh}`}),
     plan: {
       milestone: (m: string) => ({q: `到达里程碑。请试用：${m}`, resume: ['继续计划', '接下来的项目开始。'], revise: ['要求修改', '规划者按你的说明修改计划。'], rec: '先试用；符合预期就继续。'}),
       paused: {q: '计划已暂停。原因和需要你决定的事见下面的简报。', resume: ['恢复计划', '轮到时，已选的项目会开始。']},
@@ -125,7 +141,7 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   const held = Boolean(required && f.held && f.finishing && HELD_FINISH_STOPS.includes(f.pending.kind));
   const card = required && held ? {...required, options: [opt('send_back', t.held.back), ...required.options.filter(o => o.action !== 'send_back')], recommendation: t.held.rec} : required;
   // Only where accepting accepts the work: approving a plan, a split or a proposal does not.
-  return card && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict'].includes(f.pending.kind) ? {...card, recommendation: t.blockingRec(blocking)} : card;
+  return card && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict', 'sign_in'].includes(f.pending.kind) ? {...card, recommendation: t.blockingRec(blocking)} : card;
 }
 type Option = ReturnType<typeof opt>;
 function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accept: Option, stop: Option): Card | null {
@@ -144,6 +160,11 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'review_proposal': { const c = t.review_proposal(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'approve_split': { const c = t.approve_split(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'approval_pending': { const c = t.approval_pending(); return {question: c.q, options: [], recommendation: c.rec, byDefault: null}; }
+    case 'sign_in': {
+      if (!f.signIn) return null;
+      const c = t.sign_in(f.signIn.tool, f.signIn.computer, f.signIn.flow === 'command', f.signIn.expired);
+      return {question: c.q, options: [f.signIn.expired ? opt('renew_sign_in', c.renew) : opt('signed_in', c.done), opt('decline_sign_in', c.decline), ...f.signIn.expired ? [] : [opt('renew_sign_in', c.renew)], stop], recommendation: c.rec, byDefault: null};
+    }
   }
   return null;
 }
