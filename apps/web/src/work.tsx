@@ -79,13 +79,13 @@ function useRoomPlans(roomId: string, every = 5000) {
 }
 
 /**
- * How far a plan is, in one line: what is under way first, as "#10 · make 1 · title", then the items accepted and
- * the next milestone. `items` are the room's work items, for the step each item under way is at.
+ * How far a plan is, in one line: items accepted, what is under way with its step, the next milestone.
+ * `items` are the room's work items, for the step each item under way is at.
  */
 export function planProgressText(plan: WorkPlan, items: readonly WorkItem[] = []) {
   const p = planProgress(plan);
-  const now = p.current.map(i => { const w = items.find(x => x.id === i.workItemId); return [`#${i.position}`, w?.stage ? `${w.stage} ${w.round}` : '', i.spec.title].filter(Boolean).join(' · '); }).join('; ');
-  return [now, `${p.accepted} of ${p.total} accepted`, p.nextMilestone ? `next milestone #${p.nextMilestone.position}` : ''].filter(Boolean).join(' · ');
+  const now = p.current.map(i => { const w = items.find(x => x.id === i.workItemId); return `#${i.position}${w?.stage ? ` (${w.stage} ${w.round})` : ''} ${i.spec.title}`; }).join(', ');
+  return [`${p.accepted} of ${p.total} selected item${p.total === 1 ? '' : 's'} accepted`, now ? `now ${now}` : '', p.nextMilestone ? `next milestone #${p.nextMilestone.position}` : ''].filter(Boolean).join(' · ');
 }
 function PlanRow({plan, items, open}: {plan: WorkPlan; items: readonly WorkItem[]; open: () => void}) {
   return <button className={`work-row plan-row ${plan.state === 'paused' || plan.waitingFor ? 'waiting' : ''}`} onClick={open}>
