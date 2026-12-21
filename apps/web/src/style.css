@@ -280,3 +280,7 @@
 .device-choice label.pairing-confirm{flex-direction:row;font-weight:500}
 .answer-options{display:grid;gap:.4rem;margin-bottom:.5rem}.answer-options button{text-align:left;font-weight:500}.answer-options button.selected{background:var(--teal-soft);border-color:var(--teal);color:var(--teal)}
 .connection-agent-list li>.agent-billing{flex:1 0 100%}
+
+/* Inbox cards act in place: where and what first, then the decision itself. */
+.inbox-item.inbox-act{display:block}.inbox-act-head{margin-bottom:.5rem}.inbox-act-head .text-button{margin-left:.25rem}
+.inbox-gate .work-gate{margin:0}.inbox-proposed{margin:.25rem 0 .5rem;padding-left:1.5rem}
