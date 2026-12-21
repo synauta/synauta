@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {startSetup,loadSetup,claimSetup,pollSetup,chooseWorkingFolder,existingConnections,otherInstallation,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
+import {startSetup,loadSetup,claimSetup,pollSetup,retireSetups,chooseWorkingFolder,existingConnections,otherInstallation,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
 import {loadAcpConfig} from '../dist/config.js';
 let root:string;
 beforeEach(async()=>{root=await mkdtemp(join(tmpdir(),'synauta-setup-'));});
@@ -154,7 +154,18 @@ it('writes a reconnect into the earlier connection, leaving one working connecti
   expect((await readFile(join(dir,'credential'),'utf8')).trim()).toBe(token);
   expect((await stat(join(dir,'credential'))).mode & 0o077).toBe(0);
   const config=loadAcpConfig(join(dir,'acp.json'));expect(config.agents.map(a=>a.instanceId)).toEqual([old]);expect(config.connection.instances).toEqual([{id:old}]);
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
+  // Interrupted before the connection started (for example during the agent check):
+  // the printed resume directory and the original one both recover without a new approval.
+  expect(await pollSetup(directory,server)).toEqual({status:'approved',file:join(dir,'acp.json')});
+  expect((await loadSetup(dir)).token).toBe(token);
+  expect(await pollSetup(dir,server)).toEqual({status:'approved',file:join(dir,'acp.json')});
+  expect((await readFile(join(dir,'credential'),'utf8')).trim()).toBe(token);
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
+  // Once the connection has started, the temporary setup is removed; the original stays.
+  await retireSetups(join(dir,'acp.json'));
   await expect(stat(directory)).rejects.toMatchObject({code:'ENOENT'});
+  expect(loadAcpConfig(join(dir,'acp.json')).agents.map(a=>a.instanceId)).toEqual([old]);
   expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
 });
 it('keeps a separate connection when the owner approves the computer as new, and leaves the earlier one untouched (3b)',async()=>{
@@ -164,6 +175,9 @@ it('keeps a separate connection when the owner approves the computer as new, and
   expect(result.file).toBe(join(directory,'acp.json'));
   expect((await readFile(join(dir,'credential'),'utf8')).trim()).toBe('e'.repeat(64));
   expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file).sort()).toEqual([join(dir,'acp.json'),join(directory,'acp.json')].sort());
+  // Starting either connection removes neither.
+  await retireSetups(join(directory,'acp.json'));await retireSetups(join(dir,'acp.json'));
+  expect((await existingConnections(root,'https://example.invalid')).length).toBe(2);
 });
 it('reports a denied, expired or disconnected request and writes no connection (2b, 4d)',async()=>{
   for(const status of ['rejected','expired','disconnected'] as const){
@@ -231,6 +245,31 @@ it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on
     const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));child.kill(signal);await exited;
     expect(child.exitCode).toBe(1);
   }finally{child.kill('SIGKILL');}
+});
+it('resumes a reconnect interrupted during the agent check, from the printed directory, without a new approval (4e)',async()=>{
+  const old=randomUUID(),dir=await earlier(old);
+  const directory=await startSetup('https://example.invalid','Synthetic reconnect',agents(),root,'synauta',{agent:old,directory:dir});
+  const {pending,token}=await loadSetup(directory);
+  const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+  const registrations=pending.claim.agents.map(a=>({...a,id:old}));
+  const moduleUrl=new URL('../dist/setup.js',import.meta.url).href;
+  // The agent never answers, so the post-approval check is still starting it when the terminal is interrupted.
+  const script=`import {setupAcp} from ${JSON.stringify(moduleUrl)};process.stdin.isTTY=true;process.stdout.isTTY=true;globalThis.fetch=async(input)=>String(input).endsWith('/v1/device-requests')?Response.json({id:${JSON.stringify(randomUUID())},expiresAt:new Date().toISOString(),fingerprint:${JSON.stringify(fingerprint)}}):Response.json({status:'approved',runnerId:${JSON.stringify(randomUUID())},registrations:${JSON.stringify(registrations)}});try{await setupAcp({resume:${JSON.stringify(directory)}});console.log('Synthetic setup finished');}catch{console.log('Synthetic setup interrupted');process.exitCode=1;}`;
+  const child=spawn(process.execPath,['--input-type=module','-e',script],{stdio:['pipe','pipe','pipe']});
+  let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
+  try{
+    await expect.poll(async()=>(await readFile(join(dir,'credential'),'utf8')).trim()===token,{timeout:5000}).toBe(true);
+    const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));
+    child.kill('SIGINT');
+    await expect.poll(()=>output.includes('Synthetic setup interrupted'),{timeout:5000}).toBe(true);
+    child.stdin.end();await exited;
+  }finally{child.kill('SIGKILL');}
+  expect(output).toContain(`--resume '${directory}'`);
+  // The printed command still works and needs no new approval; it keeps the original path and one connection.
+  const approved:typeof fetch=async()=>Response.json({status:'approved',runnerId:randomUUID(),registrations});
+  expect(await pollSetup(directory,approved)).toEqual({status:'approved',file:join(dir,'acp.json')});
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file)).toEqual([join(dir,'acp.json')]);
+  expect(loadAcpConfig(join(dir,'acp.json')).connection.instances).toEqual([{id:old}]);
 });
 it.each(['interrupt','end input'] as const)('cancels an in-flight approval poll on terminal %s',async action=>{
   const directory=await startSetup('https://example.invalid','Synthetic polling test',agents(),root);

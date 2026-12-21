@@ -203,14 +203,34 @@ export async function pollSetup(directory: string, fetcher: typeof fetch = fetch
   const previous = await reconnected(directory,pending.replaces,registrations.map(r => r.id));
   if (!previous) return {status:result.status,file};
   // The owner approved this as reconnecting the earlier connection on this computer:
-  // it takes the new credential, so its saved commands and service keep working, and
-  // this setup is removed. Until then, resuming this setup repeats the move.
+  // it takes the new credential and this setup's recovery record, so its saved
+  // commands and service keep working and `--resume` works on either directory.
+  // This setup keeps only its recovery record, so it is not listed as a second
+  // connection; `retireSetups` removes it once the connection has started.
   await savePrivate(join(previous,'credential'),token+'\n');
   await savePrivate(join(previous,'connection.json'),await readPrivate(join(directory,'connection.json')));
   await savePrivate(join(previous,'acp.json'),acp);
+  await savePrivate(join(previous,'setup.json'),JSON.stringify({...pending,replaces:undefined},null,2)+'\n');
   loadAcpConfig(join(previous,'acp.json'));
-  await rm(directory,{recursive:true,force:true});
+  await rm(file,{force:true}); await rm(join(directory,'connection.json'),{force:true});
   return {status:result.status,file:join(previous,'acp.json')};
+}
+/**
+ * Removes the setups that reconnected this connection into its own directory.
+ * Call it once the connection has started; until then they stay resumable.
+ */
+export async function retireSetups(file: string) {
+  const target = resolve(dirname(file)), root = dirname(target);
+  for (const name of await readdir(root).catch(() => [] as string[])) {
+    const directory = join(root, name);
+    if (directory === target) continue;
+    try {
+      const pending = pendingSchema.parse(JSON.parse(await readPrivate(join(directory,'setup.json'))));
+      if (!pending.replaces || resolve(pending.replaces) !== target) continue;
+      if (await lstat(join(directory,'acp.json')).then(() => true, () => false)) continue;
+      await rm(directory,{recursive:true,force:true});
+    } catch { /* Not a setup of this connection. */ }
+  }
 }
 /** The earlier connection directory when the approval took over its agents, beside this setup and private. */
 async function reconnected(directory: string, replaces: string | undefined, ids: string[]) {

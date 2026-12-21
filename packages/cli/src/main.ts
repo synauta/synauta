@@ -90,7 +90,7 @@ async function main() {
   if (device || positionals.join(' ') === 'acp setup') {
     if (!device && (Object.keys(values).some(key => !['resume','foreground'].includes(key)) || !values.resume)) throw new Error('Use connect URL, or acp setup --resume DIRECTORY');
     if (values.approvals !== undefined && !['synauta','terminal'].includes(values.approvals)) throw new Error('--approvals must be synauta or terminal');
-    const {setupAcp, runAcp} = await import('@synauta/acp');
+    const {setupAcp, runAcp, retireSetups} = await import('@synauta/acp');
     const {commandName} = await import('@synauta/runner');
     const file = await setupAcp({...values.server ? {server:values.server} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
     // A background service survives closing the terminal and restarting the
@@ -98,10 +98,11 @@ async function main() {
     const {serviceSupported,installService,retireReplacedServices,restartService} = await import('./upgrade.js');
     const unsupported = values.foreground ? null : serviceSupported();
     // Agents added to an existing connection start when its service restarts.
-    if (!values.foreground && !unsupported && await restartService(file)) { console.info('Done. The connection restarted in the background with its new agents or credential.'); return; }
+    if (!values.foreground && !unsupported && await restartService(file)) { await retireSetups(file); console.info('Done. The connection restarted in the background with its new agents or credential.'); return; }
     if (!values.foreground && !unsupported) {
       await installService(file, true, true);
       await retireReplacedServices(file);
+      await retireSetups(file);
       const {loadAcpConfig} = await import('@synauta/acp');
       console.info(loadAcpConfig(file).approvals === 'synauta'
         ? 'Done. The connection runs in the background and starts again after a restart. You can close this terminal.\nWhen an agent asks you to approve a step, answer it in Synauta.'
@@ -109,6 +110,7 @@ async function main() {
       return;
     }
     if (unsupported) console.info(`${unsupported} Running in this terminal instead.`);
+    await retireSetups(file);
     await runAcp(file); return;
   }
   if (positionals[0] === 'acp' && positionals[1] === 'approvals') {
