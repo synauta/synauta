@@ -908,6 +908,8 @@ export const DecisionCard = z.strictObject({
 export const WorkPending = z.strictObject({
   kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in']),
   detail: z.string().max(4000).default(''),
+  /** The answers an agent's question offers, so the owner can pick one; the detail lists them too. */
+  options: z.array(z.string().max(500)).max(8).optional(),
 });
 export const WorkTurnView = z.strictObject({
   id: EntityId, round: z.number().int(), stage: WorkStage, role: WorkRole, participantId: EntityId, taskId: EntityId,

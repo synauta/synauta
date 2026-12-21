@@ -874,7 +874,7 @@ export class WorkStore {
       await this.wait(c, item, {kind: 'sign_in', detail: clip(`${r.tool} needs a sign-in${r.computer ? ` on ${r.computer}` : ''}${r.flow === 'command' ? ': run the command on the card there' : ': open the page on the card and complete it'}.`, 4000)}, again, await this.resultBriefing(c, item, turn, result, 'question'));
       return;
     }
-    if (result.type === 'question') { await this.wait(c, item, {kind: 'question', detail: [result.question, ...result.options.map((o, i) => `${i + 1}. ${o}`)].join('\n')}, again, await this.resultBriefing(c, item, turn, result, 'question')); return; }
+    if (result.type === 'question') { await this.wait(c, item, {kind: 'question', detail: [result.question, ...result.options.map((o, i) => `${i + 1}. ${o}`)].join('\n'), ...result.options.length ? {options: result.options} : {}}, again, await this.resultBriefing(c, item, turn, result, 'question')); return; }
     if (result.type === 'blocked' && turn.stage === 'finish' && item.finish_target && result.finishProblem) {
       // A conflict or a changed target stops the finish for the owner; nothing is resolved automatically (finish-recovery).
       // Required checks that block are listed before the problem.
