@@ -17,6 +17,18 @@
 - A connector whose request lost its reply gets the same request back when it
   resumes, instead of being refused.
 
+### Web app
+
+- Number fields, such as the limits in **Extend**, can be cleared and retyped:
+  changing 4 to 10 no longer leaves 010.
+- Adding rounds in **Extend** adds two turns for each, so the turn limit does
+  not stop the item again at once.
+- On a phone, the rooms drawer closes when you tap outside it or open Inbox,
+  Work, Goals, a new room or an account item.
+- The composer's hint names @someone and @all in one line.
+- The new-room **+** is centred in its button, and long run details wrap in the
+  participants panel instead of running off its edge.
+
 ### Work in a room
 
 - **Extend** on a work item that waits for you opens in its decision card, and
