@@ -700,6 +700,9 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
         <strong>If you accept now, you mark these criteria as met yourself:</strong>
         <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
       {pending?.kind === 'approval_pending' ? <p className="muted">Answer it in the Inbox; the turn continues afterwards.</p> : pending?.kind === 'with_lead' ? <p className="muted">The plan's lead is settling the finding. The maker continues with its guidance, or the item comes to you.</p> : <>
+        {pending?.kind === 'question' && pending.options?.length && !item.signIn ? <div className="answer-options" role="group" aria-label="Answers the agent offers">
+          <small className="muted">Pick an answer, add to it if you like, then send it with Answer:</small>
+          {pending.options.map((o, i) => <button key={i} type="button" aria-pressed={note === o} className={note === o ? 'selected' : ''} onClick={() => setNote(o)}>{i + 1}. {o}</button>)}</div> : null}
         {item.signIn ? <SignInPanel signIn={item.signIn}/> : <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>}
         {extend ? extendForm : item.decision ? <DecisionCardView card={item.decision} busy={busy} note={note} choose={action => {
           if (action === 'extend') setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)});

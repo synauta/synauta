@@ -19,6 +19,11 @@
 
 ### Web app
 
+- When an agent's question offers answers, the work item shows them as buttons:
+  pick one, add to it if you like, and send it with **Answer**.
+- **Agents & connections**: each agent's name has its own line, and the
+  offline note reads as one sentence. When approving a computer, each choice
+  sits next to its button.
 - Plan items are followed by number and step, such as **#10 · make 1** or
   **#9 · review 3**: in the plan line above the conversation ("now #10 (make
   1) …"), in the **Work** list and item, next to each agent in the room, and in the titles of turns and

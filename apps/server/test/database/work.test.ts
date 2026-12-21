@@ -145,7 +145,7 @@ it('parks on a question and resumes the same role with the answer', async () => 
   const {room, a, maker, reviewer} = await setup();
   const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
   await turn((await claim(a.executionTarget))!, {type: 'question', question: 'Budget or luxury?', options: ['Budget', 'Luxury']});
-  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'question'}, currentParticipantId: null});
+  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'question', options: ['Budget', 'Luxury']}, currentParticipantId: null});
   await store.work.decide(item.id, 'answer', 'Budget.');
   const resumed = (await claim(a.executionTarget))!;
   expect(resumed.task?.title).toContain('make 1'); expect(JSON.stringify(resumed.context)).toContain('Budget.');
