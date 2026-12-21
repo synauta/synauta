@@ -216,20 +216,25 @@ export async function pollSetup(directory: string, fetcher: typeof fetch = fetch
   return {status:result.status,file:join(previous,'acp.json')};
 }
 /**
- * Removes the setups that reconnected this connection into its own directory.
- * Call it once the connection has started; until then they stay resumable.
+ * Removes the temporary setup whose approval was written into this connection:
+ * the one with the same request and credential as the connection's recovery
+ * record. Call it once the connection has started; until then it stays
+ * resumable. Any other setup, waiting or approved, is left untouched.
  */
 export async function retireSetups(file: string) {
   const target = resolve(dirname(file)), root = dirname(target);
+  let record: Pending;
+  try { record = pendingSchema.parse(JSON.parse(await readPrivate(join(target,'setup.json')))); } catch { return; }
+  if (!record.pairingId) return;
   for (const name of await readdir(root).catch(() => [] as string[])) {
     const directory = join(root, name);
     if (directory === target) continue;
     try {
       const pending = pendingSchema.parse(JSON.parse(await readPrivate(join(directory,'setup.json'))));
-      if (!pending.replaces || resolve(pending.replaces) !== target) continue;
+      if (!pending.replaces || resolve(pending.replaces) !== target || pending.pairingId !== record.pairingId || pending.claim.credentialHash !== record.claim.credentialHash) continue;
       if (await lstat(join(directory,'acp.json')).then(() => true, () => false)) continue;
       await rm(directory,{recursive:true,force:true});
-    } catch { /* Not a setup of this connection. */ }
+    } catch { /* Not the setup of this connection's approval. */ }
   }
 }
 /** The earlier connection directory when the approval took over its agents, beside this setup and private. */

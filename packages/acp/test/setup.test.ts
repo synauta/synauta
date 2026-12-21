@@ -179,6 +179,22 @@ it('keeps a separate connection when the owner approves the computer as new, and
   await retireSetups(join(directory,'acp.json'));await retireSetups(join(dir,'acp.json'));
   expect((await existingConnections(root,'https://example.invalid')).length).toBe(2);
 });
+it('after a reconnect starts, removes only its own setup, never another approved one still waiting to be collected (4e)',async()=>{
+  const old=randomUUID(),dir=await earlier(old);
+  // A: approved as a new computer, interrupted before it collected the approval.
+  const a=await startSetup('https://example.invalid','My computer',agents(),root,'synauta',{agent:old,directory:dir});
+  const aServer=await approvedAs(a,()=>randomUUID());
+  const {token:aToken}=await loadSetup(a);
+  // B: approved as reconnecting the earlier connection, collected and started.
+  const b=await startSetup('https://example.invalid','My computer',agents(),root,'synauta',{agent:old,directory:dir});
+  expect((await pollSetup(b,await approvedAs(b,()=>old))).file).toBe(join(dir,'acp.json'));
+  await retireSetups(join(dir,'acp.json'));
+  await expect(stat(b)).rejects.toMatchObject({code:'ENOENT'});
+  // A keeps its only credential and still collects its own approval.
+  expect((await loadSetup(a)).token).toBe(aToken);
+  expect((await pollSetup(a,aServer)).file).toBe(join(a,'acp.json'));
+  expect((await existingConnections(root,'https://example.invalid')).map(c=>c.file).sort()).toEqual([join(dir,'acp.json'),join(a,'acp.json')].sort());
+});
 it('reports a denied, expired or disconnected request and writes no connection (2b, 4d)',async()=>{
   for(const status of ['rejected','expired','disconnected'] as const){
     const directory=await startSetup('https://example.invalid','My computer',agents(),root);
