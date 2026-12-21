@@ -176,9 +176,11 @@ export function WorkPage({rooms, close, openRoom, initialId = null}: {rooms: Roo
 }
 
 /** One work item waiting for the owner in the Inbox: its briefing first, the technical detail below. */
-export function WorkInboxItem({item, openWork}: {item: WorkItem; openWork: (id: string) => void}) {
+export function WorkInboxItem({item, room, openWork}: {item: WorkItem; room?: string; openWork: (id: string) => void}) {
   const status = item.pending ? PENDING[item.pending.kind] : STATE[item.state];
-  return <div className="inbox-item"><div><strong>{item.title}</strong> <OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{status}</span>
+  // Where the item is, so the owner knows which room and plan item asks: "Synauta 0.4.2 · #10 · make 2".
+  const where = [room, itemStep(item)].filter(Boolean).join(' · ');
+  return <div className="inbox-item"><div>{where && <div className="work-room">{where}</div>}<strong>{item.title}</strong> <OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{status}</span>
     {item.briefing && <BriefingCard briefing={item.briefing}/>}
     {item.briefing ? item.pending?.detail && <TechnicalDetail><p className="pre">{item.pending.detail}</p></TechnicalDetail> : <p>{item.pending ? item.pending.detail : status}</p>}
     <small className="muted">Waiting since {ago(item.updatedAt)}</small></div><button onClick={() => openWork(item.id)}>Open</button></div>;
@@ -187,6 +189,8 @@ export function WorkInboxItem({item, openWork}: {item: WorkItem; openWork: (id: 
 export function WorkInbox({openWork, openRoom, openPlan}: {openWork: (id: string) => void; openRoom?: (id: string) => void; openPlan?: (roomId: string, planId: string) => void}) {
   const [items] = useWork('/v1/work', 15000);
   const [plans, setPlans] = useState<WorkPlan[]>([]);
+  const [rooms, setRooms] = useState<Map<string, string>>(new Map());
+  useEffect(() => { void api<Room[]>('/v1/rooms').then(list => setRooms(new Map(list.map(room => [room.id, room.title]))), () => {}); }, []);
   useEffect(() => {
     let alive = true;
     const read = () => api<WorkPlan[]>('/v1/plans/waiting').then(value => { if (alive) setPlans(value); }, () => {});
@@ -197,7 +201,7 @@ export function WorkInbox({openWork, openRoom, openPlan}: {openWork: (id: string
   const waiting = (items ?? []).filter(i => waits(i) && i.playbook !== 'plan' && i.playbook !== 'lead');
   if (!waiting.length && !plans.length) return null;
   return <>
-    {waiting.length > 0 && <section className="inbox-section"><h2>Work items</h2>{waiting.map(item => <WorkInboxItem key={item.id} item={item} openWork={openWork}/>)}</section>}
+    {waiting.length > 0 && <section className="inbox-section"><h2>Work items</h2>{waiting.map(item => <WorkInboxItem key={item.id} item={item} {...rooms.has(item.roomId) ? {room: rooms.get(item.roomId)!} : {}} openWork={openWork}/>)}</section>}
     {plans.length > 0 && <section className="inbox-section"><h2>Work plans</h2>{plans.map(plan => <PlanInboxItem key={plan.id} plan={plan} {...openRoom ? {openRoom} : {}} {...openPlan ? {openPlan} : {}}/>)}</section>}
   </>;
 }

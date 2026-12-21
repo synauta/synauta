@@ -19,6 +19,8 @@
 
 ### Web app
 
+- The **Inbox** names the room, the plan item and its step above each work
+  item that waits for you, such as "Synauta 0.4.2 · #10 · make 2".
 - When an agent's question offers answers, the work item shows them as buttons:
   pick one, add to it if you like, and send it with **Answer**.
 - **Agents & connections**: each agent's name has its own line, and the
