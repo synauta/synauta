@@ -19,6 +19,11 @@
 
 ### Web app
 
+- Everything in the **Inbox** can be decided where it is shown. A work item
+  shows its decision (answer, accept, run again, extend, stop) on its card, and
+  a plan's proposal can be started in full, sent back for a revision, or opened
+  to choose items. Each card names its room; **Full details** still opens the
+  item or plan.
 - Starting a plan's proposed items ends its planning, so the proposal no
   longer waits for you in the **Inbox**.
 - The **Inbox** names the room, the plan item and its step above each work

@@ -8,11 +8,11 @@ import { PlanInboxItem, ProposedList, dependencies, planNeeds, planTotals } from
 
 const now = new Date().toISOString();
 const spec = (title: string) => ({title, brief: `${title} for the clean-up day.`, acceptance: [], playbook: 'make_and_review', makerId: 'm', reviewerIds: ['r'], planFirst: false, finishInstruction: null, limits: {}, messageIds: [], attachmentIds: []});
-const entry = (id: string, position: number, extra: object = {}) => ({id, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, blockedBy: null, ...extra});
+const entry = (id: string, position: number, extra: object = {}) => ({id, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, blockedBy: null, replacedBy: [], ...extra});
 const plan = {id: 'p1', roomId: 'r1', title: 'Clean-up day', goal: 'A clean park.', state: 'running', pending: null, plannerId: 'm', planningItemId: 'w0',
   briefing: {done: 'Accepted: "Step 1".', problems: 'Blocked: "Step 3".', decision: 'Decide.', next: 'Next: "Step 2".', source: 'system', participantId: null, language: 'en', fallback: false, reason: 'plan_status', createdAt: now},
   items: [entry('a', 1, {status: 'stopped', workItemId: 'w1'}), entry('b', 2, {dependsOn: ['c'], independent: true}), entry('c', 3, {status: 'blocked', dependsOn: ['a'], blockedBy: '"Step 1" ended as stopped'})],
-  totals: {turns: 7, seconds: 5400, costUsd: 1.25, estimatedUsd: 0.25, meteredUsd: 0.25, unpricedRuns: 2}, limits: {seconds: 86400, costUsd: null}, waitingFor: 'blocked', createdAt: now, updatedAt: now} as unknown as WorkPlan;
+  totals: {turns: 7, seconds: 5400, costUsd: 1.25, estimatedUsd: 0.25, meteredUsd: 0.25, unpricedRuns: 2}, limits: {seconds: 86400, costUsd: null}, waitingFor: 'blocked', createdAt: now, updatedAt: now, leadItems: [], checksNotRequired: [], decision: null} as unknown as WorkPlan;
 
 it('shows dependencies by position, totals, and why a plan needs the owner', () => {
   expect(dependencies(plan, plan.items[1]!)).toBe(' · depends on 3');
@@ -42,4 +42,13 @@ it('shows each proposed item in full before the owner approves a split, with dep
   expect(html).toContain('&quot;Step 3&quot;');
   expect(html).toContain('&quot;Book the park&quot;');
   expect(html).toContain('can run independently');
+});
+
+it('answers a proposal in the Inbox: start all proposed items, ask for a revision, or choose in the plan', () => {
+  const proposal = {...plan, waitingFor: 'proposal', items: [entry('a', 1, {selected: false, status: 'proposed'}), entry('b', 2, {selected: false, status: 'proposed'})]} as unknown as WorkPlan;
+  const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: proposal, openPlan: () => {}}));
+  expect(html).toContain('Start all 2 items');
+  expect(html).toContain('Ask for a revision');
+  expect(html).toContain('Choose items in the plan');
+  expect(html.indexOf('Step 1')).toBeGreaterThan(0);
 });
