@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type * as Fs from 'node:fs';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
-import {claimGuest, localPolicy, operatorDiscard, optedIn} from '../broker/src/policy.js';
+import {identityStore, claimGuest, localPolicy, operatorDiscard, optedIn} from '../broker/src/policy.js';
 
 const instance = '10000000-0000-4000-8000-000000000001';
 const connection = '10000000-0000-4000-8000-000000000002';
@@ -15,6 +15,8 @@ const record = {
   noDisplayAccess: true, ephemeralCleanStart: true
 };
 let claimed: boolean;
+let keyMode = 0o400, storeMode = 0o700;
+const accessed = vi.hoisted(() => ({open: vi.fn(), write: vi.fn()}));
 let acp: string, mode: number, directory: number, evidence: string;
 vi.mock('node:fs', async importOriginal => ({
   ...await importOriginal<typeof Fs>(),
@@ -22,13 +24,20 @@ vi.mock('node:fs', async importOriginal => ({
     if (claimed) throw Error('exists');
     claimed = true;
   },
-  lstatSync: (path: string) => path.endsWith('/state') ? {uid: 1234, mode: 0o700, isDirectory: () => true} : ({uid: 0, mode: directory, isDirectory: () => true}),
-  openSync: (path: string) => path.endsWith('acp.json') ? 10 : 11,
+  lstatSync: (path: string) => path.endsWith('/synauta-broker') && path.startsWith('/var/') ?
+    {uid: 1234, mode: storeMode, isDirectory: () => true} : path.endsWith('/state') ? {uid: 1234, mode: 0o700, isDirectory: () => true} : ({uid: 0, mode: directory, isDirectory: () => true}),
+  openSync: (path: string, flags: number, mode?: number) => {
+    if (path.endsWith('/identity')) { accessed.open(flags, mode); return 12; }
+    return path.endsWith('acp.json') ? 10 : 11;
+  },
+  writeFileSync: accessed.write,
+  fsyncSync: () => {},
   closeSync: () => {},
-  fstatSync: (fd: number) => ({
+  fstatSync: (fd: number) => fd === 12 ? {uid: 1234, mode: keyMode, nlink: 1, size: 4, isFile: () => true} : ({
     uid: fd === 10 ? 1234 : 0, mode: fd === 10 ? mode : 0o444, isFile: () => true, nlink: 1, size: 500
   }),
   readFileSync: (fd: number | string) => {
+    if (fd === 12) return Buffer.from('test');
     if (fd === '/proc/uptime') return '60.00 0.00';
     if (fd === 10 && acp === 'unreadable') throw Error();
     return fd === 10 ? Buffer.from(acp) : fd === 11 ? Buffer.from(evidence) : record.boot;
@@ -92,4 +101,24 @@ it('requires an exact protected operator discard decision', () => {
   expect(operatorDiscard(instance)).toBe(true);
   directory = 0o777;
   expect(operatorDiscard(instance)).toBe(false);
+});
+
+it('stores a broker identity only under current isolation, without overwrite or link following', async () => {
+  const {constants} = await import('node:fs');
+  const store = identityStore();
+  const key = Buffer.from('test');
+  store.persist(key);
+  expect(accessed.open).toHaveBeenCalledWith(constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o400);
+  expect(accessed.write).toHaveBeenCalledWith(12, key);
+  expect(store.load()).toEqual(key);
+  keyMode = 0o440;
+  expect(store.load).toThrow();
+  keyMode = 0o400;
+  storeMode = 0o755;
+  expect(store.load).toThrow();
+  storeMode = 0o700;
+  issue({protectedEnrollment: false});
+  expect(store.load).toThrow();
+  expect(() => store.persist(key)).toThrow();
+  expect(accessed.write).toHaveBeenCalledOnce();
 });
