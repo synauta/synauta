@@ -264,7 +264,10 @@ it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on
 });
 it('resumes a reconnect interrupted during the agent check, from the printed directory, without a new approval (4e)',async()=>{
   const old=randomUUID(),dir=await earlier(old);
-  const directory=await startSetup('https://example.invalid','Synthetic reconnect',agents(),root,'synauta',{agent:old,directory:dir});
+  const events=join(root,'events.jsonl');
+  const checking=agents().map(agent=>({...agent,config:{...agent.config,
+    args:[fileURLToPath(new URL('./fixture.mjs',import.meta.url)),events,'--delay-initialize']}}));
+  const directory=await startSetup('https://example.invalid','Synthetic reconnect',checking,root,'synauta',{agent:old,directory:dir});
   const {pending,token}=await loadSetup(directory);
   const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
   const registrations=pending.claim.agents.map(a=>({...a,id:old}));
@@ -274,7 +277,10 @@ it('resumes a reconnect interrupted during the agent check, from the printed dir
   const child=spawn(process.execPath,['--input-type=module','-e',script],{stdio:['pipe','pipe','pipe']});
   let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
   try{
-    await expect.poll(async()=>(await readFile(join(dir,'credential'),'utf8')).trim()===token,{timeout:5000}).toBe(true);
+    // The credential is saved before checkSetup installs its signal handlers.
+    // Interrupt only once the agent has actually received initialize.
+    await expect.poll(()=>readFile(events,'utf8').catch(()=>''),{timeout:5000}).toContain('"type":"initialize"');
+    expect((await readFile(join(dir,'credential'),'utf8')).trim()).toBe(token);
     const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));
     child.kill('SIGINT');
     await expect.poll(()=>output.includes('Synthetic setup interrupted'),{timeout:5000}).toBe(true);
