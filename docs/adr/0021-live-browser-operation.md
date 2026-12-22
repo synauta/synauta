@@ -6,9 +6,9 @@ This document defines requirements for future work. It enables no browser.
 ## Decision and scope
 
 An owner can take exclusive control of one tab in an agent's existing browser
-from a room question or the agent card. The connector must have local permission
+from a room question or the agent card. The isolated local browser broker needs permission
 and a supported browser adapter. Encrypt **both owner input and frames end to
-end** between the viewing tab and connector, through a Synauta relay. A password
+end** between the viewing tab and broker through a Synauta relay. A password
 can also appear in pixels. Transport encryption ending at the relay would expose
 both to a proxy, diagnostic capture or relay operator. Accept the additional
 handshake and client library cost. Never fall back to plaintext at the relay.
@@ -20,13 +20,42 @@ window, MCP configuration, paused turn or screenshot folder proves neither
 ownership nor exclusion. Unsupported setups keep the existing local handoff.
 Tool sign-in links and connector enrollment remain separate.
 
+## Broker identity and isolation
+
+Assume a malicious agent controls the connector and its connection credential.
+They may run as the same OS user. File mode `0600` alone cannot separate them.
+The connector can disrupt availability, but its credential authorizes only
+transport for this feature. It cannot nominate an endpoint, attest to a target,
+acknowledge exclusion, enable input or authorize handback.
+
+Run the broker under a separate protected OS identity or equivalent isolation.
+Refuse live mode if either the agent or connector can read broker private keys,
+memory or enrollment material, control its process, replace its software or
+change its policy, trust store or browser adapter. Keep enrollment secrets
+outside connection files, inherited environments, agent workspaces and IPC.
+Require the same protection for the owner's viewer and approval session against
+the agent. Check isolation before enrollment, acquisition and renewal. If it
+fails or cannot be verified, stop and quarantine. A shared unrestricted account
+does not qualify.
+
+The operator enrolls the broker directly with the control service through a
+protected administrative session. The broker generates its own persistent
+identity key locally and proves possession over a separate authenticated TLS
+channel. Require fresh owner approval matching the connection and fingerprint
+shown by the protected broker console through a trusted path independent of
+the connector. Pin the verified public identity per owner and connection at
+the service. No automatic first-use enrollment or replacement. Rotation and
+recovery require the same ceremony. Revoke affected grants and leases on pin
+change, removal or connection replacement. Reconnect cannot change a pin.
+
 ## Who can take control
 
 1. Only the computer operator may set `agents[].liveBrowser` to the JSON boolean
    `true` for that instance in the connection's private `acp.json`. Extend the
    [strict schema](../../packages/acp/src/config.ts) before advertising a distinct
    live capability. Absent, false, malformed, unreadable or unsupported means
-   off. Protect the file and its directory against agent writes. Revalidate on
+   off. The broker reads the operator-controlled file directly. Protect it and
+   its directory against writes by agent and connector. Revalidate on
    acquisition and each lease renewal. Local Stop or detected loss of permission
    revokes immediately. No room setting, project file or agent request can enable it.
 2. A question is an invitation only. Require a deliberate Open after showing
@@ -38,11 +67,14 @@ Tool sign-in links and connector enrollment remain separate.
    connection, active agent seat, instance binding, connection generation,
    capability and any referenced question. Reject by default, including other
    owners, agents, copied links and stale requests. Return no target details on denial.
-3. Authenticate the outbound connector independently with its current connection
-   credential. Over authenticated control channels bind a random single-use
+3. Authenticate the connector for forwarding only. Require a separate direct
+   mutually authenticated broker control channel matching the current pin.
+   Accept the fresh broker TLS fingerprint, target mapping and fence status
+   only from that channel for this Open. Bind a random single-use
    grant (30 seconds) to owner, browser session, per-tab public key, room,
    connection generation, instance, opaque browser/profile and tab handles,
-   connector public key, protocol version and fresh lease ID. The broker
+   pinned broker identity, fresh broker public key, protocol version and fresh
+   lease ID. The broker
    must map those handles to the exact browser already assigned to that room
    and instance. Refuse ambiguous, shared or reassigned targets. No grant in a URL.
    Check exact viewer Origin on WebSocket upgrade, validate session and consume the
@@ -59,7 +91,7 @@ Tool sign-in links and connector enrollment remain separate.
 The server reserves one viewer per browser profile across rooms and replicas.
 The final authority is an exclusive local broker for the entire browser and
 profile, across all instances and connections. Require a private authenticated
-adapter channel, isolated from the agent account, with sole access to automation,
+adapter channel, isolated from agent and connector, with sole access to automation,
 display and profile. No exposed debug port or alternative shell, desktop,
 extension, file or screenshot access by the agent. If the harness can bypass
 the broker, refuse live mode. Ordinary unrestricted local MCP tools alone do
@@ -69,7 +101,7 @@ not qualify.
 | --- | --- |
 | Available → acquiring | Reserve atomically. Broker fences every agent read and action, cancels queued commands, waits for in-flight work to finish and invalidates prior handles. Reject competing opens. On uncertainty quarantine the browser. |
 | Acquiring → live | Require broker acknowledgement, current grant, mutual authentication and matching target. Only then start capture. Require explicit confirmation of the browser-reported HTTPS origin before enabling input. No agent calls, including queued retries, during the lease. |
-| Live → stopped | Stop capture and injection first, invalidate epoch, close sockets, blank viewer, discard buffers and keys. Reject late messages. Never replay uncertain input. A delivered action cannot be undone. |
+| Live → stopped | Stop capture and injection first, invalidate epoch, close sockets, blank viewer, discard buffers and session keys. Reject late messages. Never replay uncertain input. A delivered action cannot be undone. |
 | Stopped → available | Only explicit authenticated owner handback after safe cleanup releases the fence. Return a clean page with the intended site session only. Recheck the target and operator permission. Resume a waiting question separately when the owner answers. |
 
 Use a dedicated context without preinstalled agent scripts, interceptors,
@@ -80,7 +112,9 @@ If isolation of intended site state is impossible, discard the context and
 require a fresh start. Explain that a successful handback grants the agent use
 of the signed-in account. The owner may instead end and discard the session.
 
-Recheck active session, connection, room and seat on each server renewal.
+Recheck active session, connection, broker pin, room and seat on each server
+renewal. Use the direct broker channel for authorization, revocation and
+owner handback bound to the exact lease. Ignore connector assertions.
 Require fresh challenge responses from the foreground viewer over the inner
 channel and authorization from the control service every second. At the broker
 expire both after three seconds from challenge issuance by monotonic clock.
@@ -110,11 +144,12 @@ for origin, authorization and resource checks. Disable WebSocket compression.
 Inside that stream use a maintained, reviewed
 [TLS 1.3](https://datatracker.ietf.org/doc/html/rfc8446) implementation with
 mutual certificate authentication, ephemeral key exchange, no early data,
-tickets or resumption. The viewing tab is the inner client, the connector the
-inner server. This needs a browser-compatible library with memory I/O. Verify
+tickets or resumption. The viewing tab is the inner client, the isolated broker the
+inner server. Only the broker holds the inner server private key. The
+connector forwards the opaque TLS stream between relay and broker. This needs a browser-compatible library with memory I/O. Verify
 compatibility and size on phones before enabling the feature.
 
-Each endpoint generates a fresh in-memory key pair per attempt. The trusted
+Each inner endpoint generates a fresh in-memory session key pair per attempt. The trusted
 control service exchanges public certificate fingerprints over the respective
 authenticated channels and fixes both in the grant. Each endpoint pins the
 exact peer and checks role and proof of possession. Exchange and compare the
@@ -125,14 +160,14 @@ protocol. No live mode without a verified implementation.
 
 | Phase and hop | What is exposed |
 | --- | --- |
-| Both outer connections | TLS terminators see peer network addresses, HTTP paths, headers including Origin, user agent and control session cookie or connector authorization on control requests and socket tickets on relay requests, upgrade details, direction, size, timing and duration. Network observers outside TLS see network endpoints, traffic patterns and potentially hostnames. |
-| Open and renew | Control service sees authentication and CSRF material, account and display identity, room, agent, question if used, all grant fields, public fingerprints, capabilities, challenges, deadlines, decisions and liveness. Private profile paths and site credentials are excluded. |
+| Outer control and relay connections | TLS terminators see peer network addresses, HTTP paths, headers including Origin, user agent and control session cookie, broker public certificate or connector authorization on control requests and socket tickets on relay requests, upgrade details, direction, size, timing and duration. Network observers outside TLS see network endpoints, traffic patterns and potentially hostnames. |
+| Enrollment, open and renew | Control service sees authentication and CSRF material, account and display identity, room, agent, question if used, all grant fields, public fingerprints, capabilities, challenges, deadlines, decisions and liveness. Private profile paths and site credentials are excluded. |
 | Live relay in either direction | Relay sees socket mapping, lease ID, outer framing, inner TLS public handshake fields including randoms, suites and key shares, then encrypted records with lengths, times and direction. It can infer activity, approximate typing cadence and outages. No plaintext pixels, origin, URLs, key values, coordinates or inner acknowledgements from these records. |
-| Local delivery | Viewer and connector can read live payloads. Browser adapter injects input into the chosen tab and returns pixels and target metadata. The site receives input and may keep it. Room history and agent prompts receive no stream. |
+| Local delivery | Viewer and isolated broker read live payloads. Only the broker captures frames, reports browser origins and injects input through its private adapter. The connector sees relay metadata and ciphertext only for live content. The site receives input and may keep it. Room history and agent prompts receive no stream. |
 | Close | Control service sees final lease state, time and fixed reason code or timeout. Card loses viewer identity. Existing room questions remain ordinary room data. |
 
-A compromised relay can stall or drop traffic. Substituting keys on the relay
-alone fails pinning. **Trust the authorization service and delivered viewer
+A compromised connector or relay can stall or drop traffic. Substituting keys on either
+forwarding hop fails pinning. **Trust the authorization service and delivered viewer
 code.** An active server controlling either can substitute both bindings or
 serve a viewer that copies input before encryption and read or change the
 session. There is no independent device pairing guarantee. Isolate the viewer
@@ -224,8 +259,8 @@ use. Use synthetic data only.
 
 | Case | Required observation |
 | --- | --- |
-| Boundary abuse | Malicious room markup cannot open a stream. A fake page cannot replace the trusted origin label. An independent agent access path prevents acquisition. Document the remaining endpoint and site risks. |
-| Relay | Inspect both TLS termination points with a test relay. Only the declared metadata and encrypted stream appear. Substitute a peer, tamper, replay, downgrade and swap rooms. Each fails closed. Record the separate trusted service exception. |
+| Boundary abuse | Malicious room markup cannot open a stream. A fake page cannot replace the trusted origin label. Treat the connector as agent-controlled. Attempt enrollment and pin replacement with a stolen connection credential. Both must fail. Agent access to broker keys, memory, enrollment material or the browser prevents acquisition. Document the remaining endpoint and site risks. |
+| Relay | Inspect the connector and test relay. With a stolen connector credential, offer a substitute session key, fake fence acknowledgement and forged origin and frames. No attacker key enters the grant, no forged display appears and no owner input reaches the impostor. Only the declared metadata and encrypted stream appear. Substitute a peer, tamper, replay, downgrade and swap rooms. Each fails closed. Record the separate trusted service exception. |
 | Control | Exercise missing, invalid and disabled settings, wrong owner, expired grant, competing devices and concurrent agent work. Only one authorized owner gets frames after exclusion. Stop, revoke, partition and restart during input. No stale action, automatic resumption or premature agent access. Verify explicit clean handback. |
 | Leakage | Type a unique canary and display a distinctive image. Exercise success, rejection, retry, crash and slow consumers. Inspect viewer storage, proxy and application logs, traces, crash output, databases, queues, backups, room export, adapter output and agent history. Check decoded images and recording sinks as well as text. Require zero content, bounded buffers, expected audit events and expiry. |
 | Devices | Run the echo scenario on desktop and phone with keyboard, touch, composition, zoom, rotation, assistive controls and backgrounding. Measure latency and bandwidth under both network profiles. Verify visible suspension, accessible Stop and no duplicate input after loss. |
