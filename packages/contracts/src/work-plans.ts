@@ -69,6 +69,11 @@ export const WorkPlanStart = z.strictObject({
   itemIds: z.array(EntityId).min(1).max(WORK_PLAN_MAX_ITEMS).refine(v => new Set(v).size === v.length, 'Duplicate item'),
 });
 /** Changes an item that has not started. */
+/** Runs a stopped or failed item again, with other agents if the owner picks them. */
+export const WorkPlanItemRerun = z.strictObject({
+  makerId: EntityId.optional(),
+  reviewerIds: z.array(EntityId).min(1).max(2).refine(v => new Set(v).size === v.length, 'Duplicate reviewer').optional(),
+});
 export const WorkPlanItemUpdate = z.strictObject({
   spec: WorkItemCreate.optional(), selected: z.boolean().optional(),
   /** Items of the same plan that must be accepted before this one starts. */

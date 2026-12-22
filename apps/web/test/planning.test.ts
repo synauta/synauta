@@ -52,3 +52,11 @@ it('answers a proposal in the Inbox: start all proposed items, ask for a revisio
   expect(html).toContain('Choose items in the plan');
   expect(html.indexOf('Step 1')).toBeGreaterThan(0);
 });
+
+it('offers to run an ended item again right in the Inbox, as a button', () => {
+  const paused = {...plan, state: 'paused', waitingFor: 'blocked', pending: '"Step 1" ended as stopped.', items: [entry('a', 1, {status: 'stopped', workItemId: 'w1'}), entry('b', 2, {status: 'selected'})]} as unknown as WorkPlan;
+  const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: paused, openPlan: () => {}}));
+  expect(html).toMatch(/<button class="primary"[^>]*>Run #1 again…<\/button>/);
+  expect(html).not.toContain('Run #2 again');
+  expect(html).toMatch(/<button class="small-button"[^>]*>Full plan<\/button>/);
+});

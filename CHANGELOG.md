@@ -19,6 +19,15 @@
 
 ### Web app
 
+- Every decision card offers all of its ways out as buttons, in the Inbox as on the page: a work item's card can
+  reassign its maker or reviewer, an agent step waiting for approval is answered on the item itself, and an item
+  waiting for the plan's lead can be reassigned or stopped. Actions that looked like links (Full details, Full plan,
+  Open room, Open planning, Run details, View task, Stop replies, Stop chain, Move earlier, Review, +30 min, +1 h,
+  Send guidance, View in room) are buttons.
+- A plan item that was stopped or failed can run again, with other agents if you pick them, from the plan and from
+  the plan's card in the Inbox. The earlier attempt stays in the history, and items that depend on it wait for it
+  again.
+
 - Everything in the **Inbox** can be decided where it is shown. A work item
   shows its decision (answer, accept, run again, extend, stop) on its card, and
   a plan's proposal can be started in full, sent back for a revision, or opened
