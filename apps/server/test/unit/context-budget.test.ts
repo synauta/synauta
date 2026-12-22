@@ -13,9 +13,10 @@ const history = Array.from({length: 99}, (_, index) => message(index + 1, 'x'.re
 const trigger = message(100, '@agent Status?');
 
 it('reserves room rules before history, so a long conversation keeps the rules and the trigger', () => {
-  const rules = roomTemplate('software').rules;
-  const context = buildContext('Long room', 100, [...history, trigger], trigger, limits, {participants: ['agent', 'peer'], rules});
-  expect(Buffer.byteLength(JSON.stringify(context))).toBeLessThanOrEqual(budget);
+  // Large enough for the longest template and some history; the smallest limits keep only the rules and the trigger.
+  const rules = roomTemplate('software').rules, roomy = RoomLimits.parse({maxInputTokens: 12288});
+  const context = buildContext('Long room', 100, [...history, trigger], trigger, roomy, {participants: ['agent', 'peer'], rules});
+  expect(Buffer.byteLength(JSON.stringify(context))).toBeLessThanOrEqual(roomy.maxInputTokens - 2048);
   expect(context.rules).toBe(rules);
   expect(context.participants).toEqual(['agent', 'peer']);
   expect(context.messages.at(-1)?.id).toBe(trigger.id);

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- New rooms from the **Software development** template keep reviews short: the
+  maker lists the test cases first, a review requests changes only for a listed
+  case that fails, a main-path defect, a security problem or data loss, and
+  other edge cases become follow-ups. Existing rooms keep their rules; see
+  [room rules](docs/room-rules.md).
+
 ## 0.4.2 — 2026-12-22
 
 ### Connecting computers

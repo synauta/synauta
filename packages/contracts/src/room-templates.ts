@@ -46,6 +46,15 @@ ${LONG_STEPS}
 - Report failures with the steps to reproduce them. Do not fix what you are testing unless asked.
 `;
 
+/** Since 0.4.3: a review ends when the agreed cases pass; other edge cases become follow-ups, not more rounds. */
+const REVIEW_SCOPE = `
+## Acceptance and review
+- Before making, the maker lists the test cases that show each acceptance criterion: the main paths and the failures a user will actually meet. The reviewer may add to this list only in round 1.
+- The reviewer approves when every listed test case passes, the checks pass, and the code is reasonable. Request changes only for a listed case that fails, a defect on a main path, a security problem or data loss.
+- Report any other edge case you find as a follow-up in the briefing; do not request changes for it, and do not fix it in this item.
+- Prefer the simplest change that makes the listed cases pass. Do not add special handling for cases that are not listed.
+`;
+
 const SOFTWARE_RULES = `
 ## Contribution rules
 - Commit with the author identity already configured in the checkout. Do not change it.
@@ -63,7 +72,7 @@ const SOFTWARE_RULES = `
 
 export const ROOM_TEMPLATES: readonly RoomTemplate[] = Object.freeze([
   {id: 'general', name: 'General', description: 'A room rules guide with maker, reviewer and tester instructions, for any kind of work.', rules: GENERAL},
-  {id: 'software', name: 'Software development', description: 'The general rules plus contribution rules for work in a code repository.', rules: GENERAL + SOFTWARE_RULES},
+  {id: 'software', name: 'Software development', description: 'The general rules plus contribution and review rules for work in a code repository.', rules: GENERAL + SOFTWARE_RULES + REVIEW_SCOPE},
   {id: 'blank', name: 'Blank', description: 'No rules. Agents follow only the room conversation and work items.', rules: ''},
 ]);
 
@@ -81,9 +90,12 @@ export interface RoomRulesState { kind: 'template' | 'edited' | 'custom' | 'none
 export function describeRoomRules(rules: string, base: RoomTemplateId | null): RoomRulesState {
   const text = rules.trim();
   if (!text) return {kind: 'none', templateId: null, label: 'No rules'};
-  // A template as shipped before 0.4.1, without the long-steps line, is still that template.
-  // Earlier shipped versions: before the sign-in line (0.4.1 P4), and before the long-steps line (0.4.1 P3).
-  const versions = (template: RoomTemplate) => [template.rules.trim(), template.rules.replace(SIGN_IN + '\n', '').trim(), template.rules.replace(SIGN_IN + '\n', '').replace(LONG_STEPS + '\n', '').trim()];
+  // A template as an earlier release shipped it is still that template. Newest first: before the review section
+  // (0.4.3), before the sign-in line (0.4.1 P4), and before the long-steps line (0.4.1 P3).
+  const versions = (template: RoomTemplate) => {
+    const beforeReview = template.rules.replace(REVIEW_SCOPE, ''), beforeSignIn = beforeReview.replace(SIGN_IN + '\n', '');
+    return [template.rules, beforeReview, beforeSignIn, beforeSignIn.replace(LONG_STEPS + '\n', '')].map(rules => rules.trim());
+  };
   const same = (template: RoomTemplate) => versions(template).includes(text);
   const exact = ROOM_TEMPLATES.find(template => template.id === base && same(template))
     ?? ROOM_TEMPLATES.find(template => template.rules.trim() !== '' && same(template));

@@ -64,10 +64,22 @@ describe('describing room rules', () => {
     // Text as shipped with the long-steps line but before the sign-in line is still the template.
     expect(describeRoomRules(general.replace(signIn + '\n', ''), 'general')).toEqual({kind: 'template', templateId: 'general', label: 'General'});
     // Rooms created from the template before 0.4.1 keep their text, and it is still that template.
-    const before = (rules: string) => rules.replace(signIn + '\n', '').replace(long + '\n', '');
+    const before = (rules: string) => rules.split('\n## Acceptance and review\n')[0]!.replace(signIn + '\n', '').replace(long + '\n', '');
     expect(describeRoomRules(before(general), 'general')).toEqual({kind: 'template', templateId: 'general', label: 'General'});
     expect(describeRoomRules(before(software), null)).toEqual({kind: 'template', templateId: 'software', label: 'Software development'});
     expect(describeRoomRules(before(general) + '\n- One more rule.', null).templateId).toBe('general');
+  });
+  it('ends software reviews when the listed cases pass, and still knows the rules as shipped before that section', () => {
+    const at = software.indexOf('\n## Acceptance and review\n');
+    expect(at).toBeGreaterThan(0);
+    expect(software.slice(at)).toContain('Report any other edge case you find as a follow-up');
+    expect(general).not.toContain('## Acceptance and review');
+    const earlier = software.slice(0, at);
+    expect(earlier.trimEnd().endsWith('- Report the branch and the final commit.')).toBe(true);
+    for (const base of ['software', null] as const) {
+      expect(describeRoomRules(earlier, base)).toEqual({kind: 'template', templateId: 'software', label: 'Software development'});
+    }
+    expect(describeRoomRules(earlier + '\n- One more rule.', null)).toEqual({kind: 'edited', templateId: 'software', label: 'Software development (edited)'});
   });
   it('calls other text custom and empty text no rules', () => {
     expect(describeRoomRules('Reply in plain language.', null)).toEqual({kind: 'custom', templateId: null, label: 'Custom'});
