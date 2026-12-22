@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { execFileSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { execFileSync, fork } from 'node:child_process';
+import { randomBytes, randomUUID, X509Certificate, createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { Transform } from 'node:stream';
+import { relay } from '../../src/control/relay.js';
+import { Routes } from '../../src/control/route.js';
+import { endpoint as native } from '../stream/endpoint.js';
+import { forward } from '../stream/connector.js';
+import { assets } from '../stream/assets.js';
+import type { Inner } from '../../../../packages/acp/broker/src/lease.js';
 import { WebSocket } from 'ws';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -28,13 +36,13 @@ if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw Err
 const pool = new pg.Pool({connectionString: url}), second = new pg.Pool({connectionString: url});
 const dir = mkdtempSync(join(tmpdir(), 'issuer-'));
 const pem = (...args: string[]) => execFileSync('openssl', args, {cwd: dir, stdio: ['ignore','pipe','pipe']});
-function certificate(name: string, role: 'clientAuth' | 'serverAuth') {
+function certificate(name: string, role: 'clientAuth' | 'serverAuth', root = 'ca') {
   let key = Buffer.alloc(0);
   provision(() => true, data => { key = Buffer.from(data); });
   writeFileSync(join(dir, name + '.key'), key, {mode: 0o600});
   pem('req','-new','-key',name+'.key','-subj','/CN='+name,'-out',name+'.csr');
   writeFileSync(join(dir, name+'.ext'), 'basicConstraints=CA:FALSE\nextendedKeyUsage='+role+'\nsubjectAltName=IP:127.0.0.1\n');
-  const cert = pem('x509','-req','-in',name+'.csr','-CA','ca.pem','-CAkey','ca.key','-set_serial',
+  const cert = pem('x509','-req','-in',name+'.csr','-CA',root+'.pem','-CAkey',root+'.key','-set_serial',
     String(++serial),'-days','1','-extfile',name+'.ext');
   return {key, cert};
 }
@@ -54,12 +62,13 @@ afterEach(() => { for (const stop of cleanup.splice(0).reverse()) stop(); });
 afterAll(async () => { await Promise.all([pool.end(), second.end()]); rmSync(dir, {recursive: true}); });
 
 const pin = () => randomBytes(32).toString('hex');
-async function fixture() {
+async function fixture(stream?: {origin: string; inner: Inner; routes: (credential: string) => Routes}) {
   const owner = randomUUID();
   await pool.query("INSERT INTO owners(id,display_name,auth_identity) VALUES($1,'Example owner',$2)", [owner, randomUUID()]);
   const store = new ProtocolRoomStore(pool, owner);
   const model = await store.createModel({name: 'Example agent', providerRef: 'mock', model: 'a'});
   const connection = model.executionTarget.slice(7);
+  const routes = stream && stream.routes((await new RunnerStore(store).rotate(connection)).credential);
   const gen: string = (await pool.query(`SELECT ${generation} AS g FROM runners r WHERE r.id=$1`, [connection])).rows[0].g;
   async function room(): Promise<Scope> {
     const m = await store.createRoom({title: 'Example room', mode: 'collaborative', limits: {}});
@@ -92,14 +101,14 @@ async function fixture() {
             const t = {room: (assignment ?? state.assigned).room, connection, instance: model.id, profile: profileId, tab};
             return state.ambiguous ? [t,t] : [t];
           },
-          create: () => ({fingerprint: pin(), async prove() { return state.proof; },
+          create: () => stream?.inner ?? ({fingerprint: pin(), async prove() { return state.proof; },
             async foreground(value) { state.renewals++; return value; }, warning() {}, close() {}})});
       }}));
     return {...await ready, action: 'Approve'};
   }
   const approval = await broker();
-  const origin = 'https://example.com', key = pin(), auth = new BrowserAuth(key, origin, owner);
-  const authority = new Authority(pool, auth, direct, audit);
+  const origin = stream?.origin ?? 'https://example.com', key = pin(), auth = new BrowserAuth(key, origin, owner);
+  const authority = new Authority(pool, auth, direct, audit, routes);
   async function session(id = owner, age = 0) {
     const login = auth.issue(id), s = login.session;
     s.authenticatedAt -= age;
@@ -367,4 +376,249 @@ it('rejects target, key and fence assertions carried in viewer or connector requ
   expect(await f.post('open', {confirmation, action: 'Open'})).toEqual(denied);
   await f.post('revoke', {lease: binding.lease});
   await expect(f.socket().consume({...grant, viewer: f.viewer})).rejects.toThrow();
+});
+
+async function port() {
+  const socket = createServer().listen(0,'127.0.0.1');
+  await once(socket,'listening');
+  const n = (socket.address() as AddressInfo).port;
+  socket.close();
+  await once(socket,'close');
+  return n;
+}
+
+// Opt-in real browser, Go, separate relay process and PostgreSQL. Run after
+// building the server and tools/inner. No credentials in argv or relay env.
+if (process.env.SYNAUTA_STREAM_TEST === '1') {
+  let relayCA: Buffer;
+  beforeAll(()=>{
+    relayCA = pem('req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1',
+      '-subj','/CN=RelayTest','-keyout','other.key','-config','ca.cnf');
+    writeFileSync(join(dir,'other.pem'),relayCA);
+  });
+  const active = ['revoke','loss','cancel','hide','warning','crash','live-tamper','live-replay','live-forge'];
+  it.each([...active,'pin','room','tamper','replay','forge','credential','stall'])(
+    'isolated viewer and native broker: %s', async mode => {
+      const viewPort = await port(), relayPort = await port();
+      const origin = 'https://localhost:'+viewPort, url = 'wss://127.0.0.1:'+relayPort;
+      const pair = certificate('relay','serverAuth','other');
+      const child = fork('apps/server/test/stream/isolated.mjs',[],{env:{},execArgv:[],serialization:'advanced'});
+      cleanup.push(()=>child.kill());
+      child.send({start:{...pair,origin,port:relayPort}});
+      expect((await once(child,'message'))[0]).toBe('ready');
+      if (mode === 'revoke') {
+        // Neither root authorizes a connection to the other listener.
+        await expect(once(new WebSocket(url+'/connector',{ca}),'open')).rejects.toBeDefined();
+      }
+      const local = await native();
+      cleanup.push(local.inner.close);
+      let lost = () => {};
+      let exposed = false, delivered = false, changed = false;
+      const wire = new Transform({transform(bytes: Buffer,_,done) {
+        for (const marker of ['synthetic-',local.inner.fingerprint,'https://','viewer-input','rgba-frame'])
+          if (bytes.includes(marker)) exposed = true;
+        const attack = mode.startsWith('live-') ? (local.verified() ? mode.slice(5) : '') : mode;
+        if (!changed && attack === 'tamper') {
+          changed = true;
+          bytes[bytes.length-1] = bytes[bytes.length-1]! ^ 1;
+        }
+        if (!changed && attack === 'replay') { changed = true; this.push(bytes); }
+        if (!changed && attack === 'forge') {
+          changed = true;
+          this.push(Buffer.from('{"origin":"https://example.org","frame":"synthetic-forgery"}'));
+        }
+        done(null,bytes);
+      }});
+      local.wire.source.pipe(wire);
+      local.wire.source.on('close',()=>wire.destroy());
+      const f = await fixture({origin,inner:{
+        ...local.inner,
+        prove(binding) {
+          const b = JSON.parse(binding);
+          if (mode === 'pin') b.viewer = pin();
+          if (mode === 'room') b.room = randomUUID();
+          return local.inner.prove(JSON.stringify(b));
+        },
+        warning(reason) { local.inner.warning(mode==='warning' ? 'idle' : reason); }
+      },routes:credential=>new Routes(pool,async(viewer,connector,signal)=>{
+        if (mode !== 'stall') child.send({viewer,connector});
+        if ((await once(child,'message',{signal}))[0]!=='issued') throw Error();
+        return ()=>{if(child.connected) child.send({stop:true});};
+      },()=>({credential:mode==='credential'?pin():credential, deliver(ticket) {
+        delivered = true;
+        lost = forward(url,relayCA,ticket,{source:wire,sink:local.wire.sink});
+        cleanup.push(lost);
+      }}))});
+      await f.approve();
+      await pool.query('UPDATE rooms SET title=$1 WHERE id=$2',['<img src=x onerror=alert(1)>',f.where.room]);
+      const listener = viewerServer(server,origin,f.authority,assets(f.auth,f.where,url));
+      listener.listen(viewPort,'127.0.0.1');
+      await once(listener,'listening');
+      cleanup.push(()=>listener.close());
+      if (mode === 'revoke') {
+        await expect(once(new WebSocket('wss://127.0.0.1:'+viewPort+'/control/viewer',
+          {ca:relayCA,headers:{host:new URL(origin).host,origin,cookie:f.headers.cookie}}),'open')).rejects.toBeDefined();
+      }
+      const browser = fork('apps/server/test/stream/browser.cjs',[],{execArgv:[],
+        env:{HOME:process.env.HOME,PATH:process.env.PATH,NODE_PATH:process.env.NODE_PATH,TMPDIR:process.env.TMPDIR}});
+      cleanup.push(()=>browser.kill());
+      const keys = [server,pair].map(({cert})=>createHash('sha256').update(new X509Certificate(cert)
+        .publicKey.export({type:'spki',format:'der'})).digest('base64')).join(',');
+      const exit = once(browser,'exit');
+      const success = active.includes(mode);
+      const verified = once(browser,'message');
+      browser.send({origin,cookie:f.headers.cookie,keys,mode,success});
+      if (success) {
+        expect((await Promise.race([verified,exit]))[0]).toBe('verified');
+        if (mode==='loss') lost();
+        if (mode==='crash') child.kill();
+        if (mode==='revoke' || mode==='warning') {
+          await vi.waitFor(()=>expect(f.indicator.mock.calls.filter(([v])=>v).length).toBeGreaterThan(1),{timeout:3000});
+          const {lease} = await f.post('card',f.where);
+          expect(await f.post('revoke',{lease},await f.session())).toBe(true);
+        }
+      }
+      expect((await exit)[0]).toBe(0);
+      await vi.waitFor(()=>expect(local.exited()).toBe(true),{timeout:3500});
+      await vi.waitFor(async()=>expect(await f.post('card',f.where)).toBeNull());
+      expect(f.indicator).toHaveBeenLastCalledWith(null);
+      expect(local.verified()).toBe(success);
+      expect(f.audit.forOwner(f.owner).some(e=>e.transition==='acquisition')).toBe(success);
+      expect(delivered).toBe(mode!=='credential' && mode!=='stall');
+      expect(changed).toBe(/(tamper|replay|forge)$/.test(mode));
+      expect(exposed).toBe(false);
+    });
+}
+
+async function routing() {
+  const origin = 'https://viewer.example.com';
+  const n = await port(), host = '127.0.0.1:'+n, url = 'wss://'+host;
+  const service = relay(certificate('relay','serverAuth'),origin,host);
+  service.server.listen(n,'127.0.0.1');
+  await once(service.server,'listening');
+  cleanup.push(()=>service.server.close());
+  const viewer = randomBytes(32), connector = randomBytes(32);
+  const digest = (key: Buffer)=>createHash('sha256').update(key).digest('hex');
+  const issue = (a = viewer,b = connector)=>cleanup.push(service.provision(digest(a),digest(b)));
+  issue();
+  function dial(path: string, headers: Record<string,string> = {}) {
+    const socket = new WebSocket(url+path,{ca,headers});
+    cleanup.push(()=>socket.terminate());
+    return socket;
+  }
+  async function join(role: 'viewer'|'connector', key: Buffer|string) {
+    const ws = dial('/'+role,role==='viewer'?{origin}:{});
+    const [res] = await once(ws,'upgrade');
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(ws.extensions).toBe('');
+    ws.send(key);
+    return ws;
+  }
+  async function connected() {
+    const a = await join('viewer',viewer);
+    const ready = once(a,'message');
+    const b = await join('connector',connector);
+    const values = await Promise.all([ready,once(b,'message')]);
+    for (const [message,binary] of values) {
+      expect(binary).toBe(true);
+      expect(message.length).toBe(0);
+    }
+    return [a,b] as const;
+  }
+  return {origin,viewer,connector,issue,dial,join,connected};
+}
+
+it('rejects relay cookies, credentials, extra paths, wrong Origins and role or message confusion',async()=>{
+  const {origin,viewer,connector,issue,dial,join} = await routing();
+  expect(()=>issue(viewer,viewer)).toThrow();
+  expect(()=>issue(viewer,randomBytes(32))).toThrow();
+  await Promise.all([
+    dial('/viewer'),dial('/viewer',{origin:origin+'.example.org'}),dial('/connector',{origin}),
+    dial('/viewer',{origin,cookie:'other=value'}),dial('/connector',{cookie:'other=value'}),
+    dial('/viewer',{origin,authorization:'Bearer '+pin()}),dial('/viewer?copy',{origin}),
+    dial('/control/viewer',{origin}),dial('/viewer',{origin,host:'example.com'})
+  ].map(ws=>expect(once(ws,'open')).rejects.toBeDefined()));
+  for (const key of [viewer.toString('hex'),connector,randomBytes(32),Buffer.alloc(0)]) {
+    const ws = await join('viewer',key);
+    await once(ws,'close');
+  }
+  const a = await join('viewer',viewer);
+  const closed = once(a,'close');
+  a.send(Buffer.from('no offline queue'));
+  await closed;
+  await once(await join('connector',connector),'close');
+});
+it('pairs once without multicast, ignores compression offers and closes both peers on text',async()=>{
+  const f = await routing();
+  const [a,b] = await f.connected();
+  for(const role of ['viewer','connector'] as const) await once(await f.join(role,f[role]),'close');
+  const packet = randomBytes(200);
+  const read = once(b,'message');
+  a.send(packet);
+  expect((await read)[0].equals(packet)).toBe(true);
+  b.send(Buffer.alloc(0));
+  const ended = Promise.all([once(a,'close'),once(b,'close')]);
+  b.send('unexpected text');
+  await ended;
+});
+it.each([0,1])('bounds relay direction %i with real WSS and no receiver credit',async direction=>{
+  const f = await routing();
+  const peers = await f.connected();
+  const from = peers[direction]!, to = peers[1-direction]!;
+  const ended = Promise.all(peers.map(p=>once(p,'close')));
+  let bytes = 0;
+  to.on('message',data=>{ if (Buffer.isBuffer(data)) bytes += data.length; });
+  for(let i=0;i<32;i++) from.send(Buffer.alloc(16384));
+  await vi.waitFor(()=>expect(bytes).toBe(524288));
+  expect(from.readyState).toBe(WebSocket.OPEN);
+  from.send(Buffer.alloc(1));
+  await ended;
+  expect(bytes).toBe(524288);
+});
+it('expires pending tickets and closes a stalled receiver after one second',async()=>{
+  const f = await routing();
+  const ticket = randomBytes(32);
+  f.issue(ticket,randomBytes(32));
+  const [a,b] = await f.connected();
+  const ended = once(a,'close');
+  const read = once(b,'message');
+  const start = performance.now();
+  a.send(Buffer.from([1]));
+  await read;
+  await ended;
+  expect(performance.now()-start).toBeGreaterThanOrEqual(990);
+  await new Promise(resolve=>setTimeout(resolve,2100));
+  await once(await f.join('viewer',ticket),'close');
+});
+it('limits each paired sender even with timely credit and tiny messages',async()=>{
+  const [a,b] = await (await routing()).connected();
+  const ended = once(a,'close');
+  let received = 0;
+  b.on('message',()=>{
+    received++;
+    if (b.readyState===WebSocket.OPEN) b.send(Buffer.alloc(0));
+  });
+  for(let i=0;i<4;i++) {
+    for(let j=0;j<64;j++) a.send(Buffer.from([1]));
+    await vi.waitFor(()=>expect(received).toBe(64*(i+1)),{interval:5});
+  }
+  a.send(Buffer.from([1]));
+  await ended;
+  expect(received).toBe(256);
+});
+it('does not bridge concurrent pairs even with interleaved arrivals',async()=>{
+  const f = await routing();
+  const secondViewer = randomBytes(32), secondConnector = randomBytes(32);
+  f.issue(secondViewer,secondConnector);
+  const a = await f.join('viewer',f.viewer);
+  const b = await f.join('connector',secondConnector);
+  const ready = Promise.all([once(a,'message'),once(b,'message')]);
+  const c = await f.join('viewer',secondViewer);
+  const d = await f.join('connector',f.connector);
+  await Promise.all([ready,once(d,'message')]);
+  const messages = Promise.all([once(b,'message'),once(d,'message')]);
+  a.send(Buffer.from([1]));
+  c.send(Buffer.from([2]));
+  const values = await messages;
+  expect(values.map(([bytes])=>bytes[0])).toEqual([2,1]);
 });
