@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch work items, driven by a fixture connector (acceptance criteria 1–7, 10, 14–18).
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -21,7 +22,7 @@ async function setup(mode: 'collaborative' | 'human_only' = 'collaborative') {
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
   const second = await store.addParticipant(room.id, {modelId: d.id, handle: 'second', displayName: 'Second', position: 2});
-  for (const m of [a, b, d]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [a, b, d]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, d, maker, reviewer, second};
 }
 const brief = (makerId: string, reviewerId: string, extra: object = {}) => WorkItemCreate.parse({title: 'Plan a trip', brief: 'Draft a three-day travel plan for Lisbon.', acceptance: ['Fits a weekend'], makerId, reviewerIds: [reviewerId], ...extra});
@@ -145,7 +146,7 @@ it('parks on a question and resumes the same role with the answer', async () => 
   const {room, a, maker, reviewer} = await setup();
   const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
   await turn((await claim(a.executionTarget))!, {type: 'question', question: 'Budget or luxury?', options: ['Budget', 'Luxury']});
-  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'question'}, currentParticipantId: null});
+  expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'question', options: ['Budget', 'Luxury']}, currentParticipantId: null});
   await store.work.decide(item.id, 'answer', 'Budget.');
   const resumed = (await claim(a.executionTarget))!;
   expect(resumed.task?.title).toContain('make 1'); expect(JSON.stringify(resumed.context)).toContain('Budget.');
@@ -218,7 +219,7 @@ it('does not count waiting for the owner or an offline agent as execution', asyn
   await pool.query("UPDATE runners SET last_heartbeat=now()-interval '10 minutes' WHERE id=$1", [a.executionTarget.slice(7)]);
   await store.work.note(item.id, 'Take your time.');
   expect((await store.work.get(item.id)).item).toMatchObject({state: 'waiting_for_agent', used: {seconds: 0}});
-  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
   await turn((await claim(a.executionTarget))!, {type: 'question', question: 'Which month?', options: []});
   const used = (await store.work.get(item.id)).item.used.seconds;
   await pool.query("UPDATE work_items SET updated_at=now()-interval '1 hour' WHERE id=$1", [item.id]);
@@ -236,9 +237,9 @@ it('lists items waiting for the owner first, across rooms', async () => {
 
 it('offers work roles only to connectors with dispatch, and gives them the full turn context', async () => {
   const {room, a, b, maker, reviewer} = await setup();
-  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing'], instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: ['task-handoff', 'execution-timing'], instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
   await expect(store.work.create(room.id, brief(maker.id, reviewer.id))).rejects.toMatchObject({code: 'work_connector_update_required'});
-  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
   await store.work.note(item.id, 'Prefer trains.');
   await turn((await claim(a.executionTarget))!, ready);
@@ -248,7 +249,7 @@ it('offers work roles only to connectors with dispatch, and gives them the full 
   expect(review.task?.work?.carry).toContain('Plan drafted.');
   // A connector without dispatch gets ordinary task context only, with no work fields.
   await turn(review, approve);
-  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing'], instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: ['task-handoff', 'execution-timing'], instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
   await store.tasks.create(room.id, {request: {title: 'Plain task', instructions: 'Say hello.', expectedResult: 'A greeting', participantId: reviewer.id, messageIds: [], attachmentIds: []}}, randomUUID());
   const plain = (await claim(b.executionTarget))!;
   expect(plain.task).toBeTruthy(); expect(plain.task).not.toHaveProperty('work');

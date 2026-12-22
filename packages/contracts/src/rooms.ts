@@ -3,6 +3,7 @@ import { z } from '@hono/zod-openapi';
 import { DEFAULT_ROOM_LIMITS as defaults } from './defaults.js';
 import { ROOM_RULES_MAX_LENGTH, ROOM_TEMPLATE_IDS } from './room-templates.js';
 import { BRIEFING_LANGUAGE_PATTERN, DEFAULT_BRIEFING_LANGUAGE } from './briefing-language.js';
+import { FailureReportView } from './failures.js';
 
 export const EntityId = z.uuid();
 export const Handle = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).refine(value => value !== 'all', 'Reserved handle');
@@ -59,11 +60,24 @@ export const RoomRules = z.string().trim().max(ROOM_RULES_MAX_LENGTH);
 export const RoomRulesTemplate = z.enum(ROOM_TEMPLATE_IDS);
 /** The language of briefings for the owner (P6), as a BCP 47 tag. Code, commits, docs and agent handoffs keep the project's language. */
 export const BriefingLanguage = z.string().trim().regex(BRIEFING_LANGUAGE_PATTERN, 'Use a language tag such as en or zh-CN');
-export const RoomCreate = z.strictObject({decideAfterMinutes: DecideAfter.optional(), contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only'), rules: RoomRules.default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: BriefingLanguage.default(DEFAULT_BRIEFING_LANGUAGE)});
+/** Absent on older rooms. The master switch preserves each individual preference. */
+export const RoomDelegation = z.strictObject({
+  enabled: z.boolean().default(false),
+  acceptReview: z.boolean().default(true),
+  extendLimits: z.boolean().default(true),
+  retryFailure: z.boolean().default(true),
+  repeatFinding: z.boolean().default(true),
+  scopedSplit: z.boolean().default(true),
+  optionalChecks: z.boolean().default(true),
+  integrate: z.boolean().default(true),
+});
+export type Delegation = z.infer<typeof RoomDelegation>;
+export type DelegationRule = Exclude<keyof Delegation, 'enabled'>;
+export const RoomCreate = z.strictObject({delegation: RoomDelegation.optional(), decideAfterMinutes: DecideAfter.optional(), contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only'), rules: RoomRules.default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: BriefingLanguage.default(DEFAULT_BRIEFING_LANGUAGE)});
 /** A Contitext project reference: NAME for your own project, OWNER/NAME for a shared one. */
 export const ContitextProjectRef = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/);
-export const RoomPatch = z.strictObject({decideAfterMinutes: DecideAfter.optional(), contitextProject: ContitextProjectRef.nullable().optional(), rules: RoomRules.optional(), rulesTemplate: RoomRulesTemplate.nullable().optional(), briefingLanguage: BriefingLanguage.optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
-export const RoomView = z.strictObject({id: EntityId, title: z.string(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), rules: z.string().default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: z.string().default(DEFAULT_BRIEFING_LANGUAGE), decideAfterMinutes: DecideAfter.default(DECIDE_AFTER_DEFAULT), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
+export const RoomPatch = z.strictObject({delegation: RoomDelegation.optional(), decideAfterMinutes: DecideAfter.optional(), contitextProject: ContitextProjectRef.nullable().optional(), rules: RoomRules.optional(), rulesTemplate: RoomRulesTemplate.nullable().optional(), briefingLanguage: BriefingLanguage.optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
+export const RoomView = z.strictObject({id: EntityId, title: z.string(), delegation: RoomDelegation.optional(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), rules: z.string().default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: z.string().default(DEFAULT_BRIEFING_LANGUAGE), decideAfterMinutes: DecideAfter.default(DECIDE_AFTER_DEFAULT), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
 export const ParticipantAdd = z.strictObject({modelId: EntityId, handle: Handle, displayName: z.string().trim().min(1).max(100), position: z.number().int().min(0).max(1000).default(0)});
 export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('RoomParticipant');
 export const ParticipantPatch = z.strictObject({displayName: z.string().trim().min(1).max(100).optional(), position: z.number().int().min(0).max(1000).optional(), enabled: z.boolean().optional()});
@@ -85,7 +99,9 @@ export const RunView = z.strictObject({
   resultMessageId: EntityId.nullable(), createdAt: z.iso.datetime(), startedAt: z.iso.datetime().nullable().default(null), finishedAt: z.iso.datetime().nullable().default(null),
   executionRemainingSeconds: z.number().nonnegative().optional(),
   executionSeconds: z.number().nonnegative().optional(), waitingSeconds: z.number().nonnegative().optional(),
-  cancelRequested: z.boolean().default(false), reservedCostUsd: z.number().nonnegative().nullable().default(null)
+  cancelRequested: z.boolean().default(false), reservedCostUsd: z.number().nonnegative().nullable().default(null),
+  /** v0.4.2: what the run's connector last reported about a failure; null when it reported none. */
+  failureReport: FailureReportView.nullable().default(null)
 }).openapi('Run');
 /** spentUsd and reservedUsd count metered agents only, as the room's cost limit does (P5); unknownCost: some run reported no cost. */
 export const ChainView = z.strictObject({id: EntityId, roomId: EntityId, status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(), followups: z.number().int(), invocations: z.number().int(), spentUsd: z.number().nonnegative(), reservedUsd: z.number().nonnegative(), unknownCost: z.boolean(), limits: RoomLimits, startedAt: z.iso.datetime()}).openapi('Chain');

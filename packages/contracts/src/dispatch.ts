@@ -3,6 +3,7 @@
 import { z } from '@hono/zod-openapi';
 import { EntityId, Handle } from './rooms.js';
 import { RunningTurnView } from './turns.js';
+import { publicText } from './public-text.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
@@ -29,6 +30,249 @@ export const WorkLimits = z.strictObject({
 });
 
 export const FINISH_PRESETS = ['Open a pull request for the branch.', 'Merge nothing; summarize the result in the room.'] as const;
+/**
+ * Branches a finish never integrates into directly (Q2): they stay the owner's, even when the plan names them.
+ */
+export const PROTECTED_FINISH_BRANCHES = ['main', 'master'] as const;
+/** The integration branches a finish may target in this release (Q2): accepted work goes to `next`. */
+export const FINISH_BRANCHES = ['next'] as const;
+/** A full commit id: SHA-1 or SHA-256. */
+const FULL_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/**
+ * Where an accepted item's finish integrates its result (Q2). For a repository: the repository as the agents
+ * name it, and the integration branch. Names only: Synauta never contacts the repository and holds no credentials.
+ */
+export const FinishTarget = z.strictObject({
+  kind: z.literal('repository'),
+  // A name such as `example/app`, or a URL without a user, password, query or fragment: nothing that can carry a credential.
+  repository: z.string().trim().min(1).max(300).regex(/^[^\s@?#]+$/, 'A repository name or URL without credentials').refine(v => !credentialInUrl(v), 'A repository name or URL without credentials'),
+  branch: z.string().trim().min(1).max(200),
+}).superRefine((v, ctx) => {
+  if ((PROTECTED_FINISH_BRANCHES as readonly string[]).includes(v.branch)) ctx.addIssue({code: 'custom', path: ['branch'], message: `A finish never integrates directly into ${v.branch}: name the integration branch (${FINISH_BRANCHES.join(', ')})`});
+  else if (!(FINISH_BRANCHES as readonly string[]).includes(v.branch)) ctx.addIssue({code: 'custom', path: ['branch'], message: `A finish integrates into ${FINISH_BRANCHES.join(', ')}`});
+});
+export type FinishTargetInput = z.infer<typeof FinishTarget>;
+/** How the finish integrated the accepted branch into the target. */
+export const IntegrationMethod = z.enum(['merge', 'squash', 'rebase', 'fast_forward']);
+/**
+ * What a finish integrated (Q2), as the agent did it with its own tools: the target, the accepted branch and
+ * commit it integrated, and the commit that now holds the result on the target. Synauta records it as reported.
+ */
+export const FinishIntegration = z.strictObject({
+  target: FinishTarget,
+  sourceBranch: z.string().trim().min(1).max(300),
+  /** The accepted commit that was integrated: full id. */
+  sourceRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id'),
+  /** The commit on the target branch that holds the result: full id. */
+  integratedRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id'),
+  method: IntegrationMethod,
+  /** True when the integrated commit's tree is the source commit's tree, so checks read on the source still describe it. */
+  sameTreeAsSource: z.boolean().default(false),
+  /** The pull request that was merged, when there is one. */
+  pullRequest: z.url({protocol: /^https?$/}).max(2000).refine(v => !credentialInUrl(v), 'A pull request URL without credentials (a user name, password, or a parameter such as a token)').optional(),
+  /**
+   * True when this attempt found the source already integrated on the target, for example by an earlier attempt that
+   * lost its connection after pushing, and merged nothing again (`finish-recovery`).
+   */
+  reconciled: z.boolean().optional(),
+});
+export type FinishIntegrationInput = z.infer<typeof FinishIntegration>;
+/** Why a finish could not integrate as reviewed (`finish-recovery`). */
+export const FINISH_PROBLEM_KINDS = ['conflict', 'stale_target', 'stale_source', 'partial', 'checks_failed', 'other'] as const;
+/**
+ * What stopped a finish, reported with a `blocked` result (`finish-recovery`). The agent never resolves a conflict or
+ * rewrites a branch by itself: it stops, says what it found, and the owner decides. Bounded: names only, no content.
+ */
+export const FinishProblem = z.strictObject({
+  /**
+   * conflict: the reviewed commit does not merge cleanly into the target. stale_target: the target was rewritten or
+   * no longer holds an earlier integration. stale_source: the source branch no longer holds the reviewed commit.
+   * partial: part of the integration happened (for example merged but not pushed, or pushed without its checks).
+   * checks_failed: required checks failed on the integrated commit.
+   */
+  kind: z.enum(FINISH_PROBLEM_KINDS),
+  /** The target branch's head as the agent last read it: full id. */
+  targetRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id').optional(),
+  /** For a partial integration: the commit that holds the result, when there is one. */
+  integratedRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id').optional(),
+  /**
+   * With an integrated commit: true when it is on the target branch (pushed), false when it exists only on the
+   * agent's computer. A pushed commit binds every later attempt: it is reconciled, never merged again.
+   */
+  pushed: z.boolean().optional(),
+  /** The reviewed branch and commit the integrated commit came from; needed when several were reviewed. */
+  sourceBranch: z.string().trim().min(1).max(300).optional(),
+  sourceRevision: z.string().trim().toLowerCase().regex(FULL_COMMIT, 'A full commit id').optional(),
+  /** For a conflict: the conflicting paths, at most 20. */
+  conflicts: z.array(z.string().trim().min(1).max(300)).max(20).optional(),
+  /** For checks_failed: the names of the checks that failed on the integrated commit, at most 20. */
+  failedChecks: z.array(z.string().trim().min(1).max(200)).min(1).max(20).optional(),
+  /** For checks_failed: when the agent read the failure. A later reading counts only when observed after it. */
+  observedAt: z.iso.datetime({offset: true}).optional(),
+  /**
+   * For checks_failed: how many more checks fail on the commit than "failedChecks" names, when they do not all fit.
+   * The finish then cannot complete under this pin: the owner sends the work back or stops it.
+   */
+  unlisted: z.number().int().min(1).max(100000).optional(),
+  detail: z.string().trim().min(1).max(1000),
+}).refine(v => !v.integratedRevision || v.pushed !== undefined, {message: 'Say whether the integrated commit was pushed to the target ("pushed": true or false)', path: ['pushed']})
+  // A pushed commit is identified, so every later attempt is bound to it; an agent that cannot tell does not claim a push.
+  .refine(v => !v.pushed || Boolean(v.integratedRevision), {message: 'A pushed integration names its commit in "integratedRevision"', path: ['integratedRevision']})
+  .refine(v => v.kind !== 'partial' || v.pushed !== undefined, {message: 'A partial integration says whether anything was pushed to the target ("pushed": true with "integratedRevision", or false)', path: ['pushed']})
+  .refine(v => v.kind === 'checks_failed' || (!v.failedChecks && !v.observedAt && !v.unlisted), {message: 'Failing checks are reported only with kind "checks_failed": report them in a separate stop of that kind', path: ['failedChecks']})
+  .refine(v => v.kind !== 'checks_failed' || (Boolean(v.failedChecks?.length) && Boolean(v.integratedRevision) && Boolean(v.observedAt)), {message: 'A checks_failed stop names the failing checks in "failedChecks", the commit they ran on in "integratedRevision" and when you read them in "observedAt"', path: ['failedChecks']});
+export type FinishProblemInput = z.infer<typeof FinishProblem>;
+/** An earlier finish attempt's recorded integration (`finish-recovery`): a retry reuses it and never merges the same source again. */
+export const FinishEarlier = z.strictObject({sourceBranch: z.string().max(300), sourceRevision: z.string().regex(FULL_COMMIT), integratedRevision: z.string().regex(FULL_COMMIT)});
+/** How an earlier finish attempt ended (`finish-recovery`), for the retry and the room. */
+export const FinishAttempt = z.strictObject({
+  attempt: z.number().int().min(1),
+  outcome: z.enum(['integrated', 'checks_blocking', 'blocked', 'question', 'failed', 'rejected']),
+  problem: z.enum([...FINISH_PROBLEM_KINDS, 'connector']).optional(),
+  detail: z.string().max(300),
+  integratedRevision: z.string().max(64).optional(),
+});
+/**
+ * Why a result's outputs carry a credential, or null (Q2): a link or pull request URL, or a repository named by a URL,
+ * with a user name, password, or a credential parameter in its query or fragment. Synauta never stores credentials.
+ */
+export function outputsCredentialProblem(outputs: z.infer<typeof OutputReference>[]): string | null {
+  for (const [n, o] of outputs.entries()) {
+    const value = o.kind === 'link' || o.kind === 'pull_request' ? o.url : o.kind === 'commit' || o.kind === 'branch' ? o.repository : null;
+    if (value && credentialInUrl(value)) return `output ${n + 1} carries a credential (a user name, password, or a parameter such as a token): name it without one`;
+  }
+  return null;
+}
+/** A branch and commit of the reviewed work that a finish may integrate (Q2). */
+export const FinishSource = z.strictObject({branch: z.string().max(300), revision: z.string().regex(FULL_COMMIT),
+  /** The required checks with a current passing reading on this very commit when the item was accepted. */
+  passing: z.array(z.string().max(200)).max(80).default([])});
+/**
+ * What a finish must integrate and report (Q2): the target, the reviewed branch-and-commit pairs it may integrate
+ * (one, unless the reviewed work delivered several), and the names of the checks required on the integrated commit.
+ */
+export type FinishSpec = {target: FinishTargetInput; sources: z.infer<typeof FinishSource>[]; requiredChecks: string[];
+  /** Integrations earlier attempts recorded: a retry reports the same one and never merges the same source again. */
+  integrated?: z.infer<typeof FinishEarlier>[] | undefined;
+  /**
+   * Checks earlier attempts of the current pin reported failing on an integrated commit and no later reading resolved,
+   * with when the failure was reported. While any is listed, checks read on the source no longer carry over; each of
+   * them, required or not before, is read again on the integrated commit after that time.
+   */
+  failedChecks?: z.infer<typeof FailedCheck>[] | undefined;
+  /**
+   * Why no finish can complete under the current pin, when one is known: failing checks a stop left unlisted, or more
+   * failures than one retry can read again. Only the owner clears it, by marking checks not required or sending the work back.
+   */
+  incomplete?: string | undefined};
+/**
+ * A check reported failing on an integrated commit and not resolved since (`finish-recovery`), with the commit it
+ * failed on. A failure on a commit an attempt pushed or recorded is resolved only by a reading of that commit.
+ */
+export const FailedCheck = z.strictObject({name: z.string().max(200), at: z.iso.datetime({offset: true}), revision: z.string().regex(FULL_COMMIT)});
+type FinishResultParts = {outputs?: z.infer<typeof OutputReference>[] | undefined; integration?: FinishIntegrationInput | undefined; externalChecks?: {output: number; name: string; status?: string | undefined; revision?: string | undefined; observedAt?: string | undefined}[] | undefined};
+/**
+ * The failures a finish result integrating `integratedRevision` must resolve, and those it cannot (finish-recovery).
+ * A failure on a commit that an attempt recorded or pushed (bound) is resolved only by readings of that commit; one
+ * on a commit nobody pushed is read again on whatever commit is integrated.
+ */
+export function failuresFor(spec: Pick<FinishSpec, 'integrated' | 'failedChecks'>, integratedRevision: string) {
+  const bound = new Set((spec.integrated ?? []).map(x => x.integratedRevision));
+  const failed = spec.failedChecks ?? [];
+  return {here: failed.filter(f => f.revision === integratedRevision || !bound.has(f.revision)), elsewhere: failed.filter(f => f.revision !== integratedRevision && bound.has(f.revision))};
+}
+/**
+ * How many readings beyond the required checks the best retry would need to resolve every failure (finish-recovery):
+ * one per failing check name on the commit it integrates (or on any commit nobody pushed), and one per commit and
+ * check on every other bound commit. With the required checks, more than FINISH_EXTERNAL_CHECKS_MAX cannot fit in one
+ * finish result (retryReadings).
+ */
+export function failureOverflow(spec: Pick<FinishSpec, 'requiredChecks' | 'integrated' | 'failedChecks'>): number {
+  const required = new Set(spec.requiredChecks.map(checkNameKey));
+  const pairs = new Map((spec.failedChecks ?? []).map(f => [`${f.revision} ${checkNameKey(f.name)}`, f]));
+  const bound = [...new Set((spec.integrated ?? []).map(x => x.integratedRevision))];
+  // Each bound commit, or a new commit no failure is on, as the one the retry integrates.
+  return Math.min(...[...bound, ''].map(x => {
+    const {here, elsewhere} = failuresFor({integrated: spec.integrated, failedChecks: [...pairs.values()]}, x);
+    return new Set(here.map(f => checkNameKey(f.name)).filter(k => !required.has(k))).size + elsewhere.length;
+  }));
+}
+/**
+ * Why a finish result does not integrate the accepted work into the item's target, or null (Q2). Shared by the
+ * connector, which tells the agent within its turn, and the server, which checks again before recording it.
+ */
+/** How many readings the best retry needs in one finish result: every required check, and every failure beyond them. */
+export function retryReadings(spec: Pick<FinishSpec, 'requiredChecks' | 'integrated' | 'failedChecks'>): number {
+  return new Set(spec.requiredChecks.map(checkNameKey)).size + failureOverflow(spec);
+}
+export function finishResultProblem(spec: FinishSpec, result: FinishResultParts): string | null {
+  const {target, sources} = spec, i = result.integration;
+  if (spec.incomplete) return `${spec.incomplete}. No finish can complete as it stands: end with "blocked" and say so; do not merge again`;
+  if (!i) return `report what you integrated in "integration": the target ${target.repository} ${target.branch}, the source branch and commit, the integrated commit and the method`;
+  if (i.target.repository !== target.repository || i.target.branch !== target.branch) return `the plan's target is ${target.repository} ${target.branch}; integrate there, not into ${i.target.repository} ${i.target.branch}`;
+  // Only a branch and commit that were delivered and reviewed may be integrated.
+  if (!sources.length) return 'no reviewed branch and commit is known for this item, so nothing can be integrated: end with "blocked" and ask the owner';
+  if (!sources.some(x => x.branch === i.sourceBranch && x.revision === i.sourceRevision))
+    return `integrate the reviewed work: ${sources.map(x => `${x.branch} at ${x.revision}`).join(' or ')}, not ${i.sourceBranch} at ${i.sourceRevision}`;
+  // A retry never merges the same reviewed commit twice: it reconciles with what an earlier attempt recorded (finish-recovery).
+  // Matched by the reviewed commit, whatever branch names it, so another branch at the same commit is no way around it.
+  const earlier = (spec.integrated ?? []).find(x => x.sourceRevision === i.sourceRevision);
+  if (earlier && earlier.integratedRevision !== i.integratedRevision)
+    return `an earlier finish attempt already integrated ${i.sourceRevision} (${earlier.sourceBranch}) into ${target.branch} as ${earlier.integratedRevision}: do not merge it again. If ${target.branch} still holds ${earlier.integratedRevision}, report that integration with "reconciled": true; if it no longer does, end with "blocked" and a "finishProblem" of kind "stale_target"`;
+  // A failure on a commit an attempt pushed or recorded is resolved on that commit only: integrating another commit
+  // never clears it, whatever its readings say.
+  const {here: failed, elsewhere} = failuresFor(spec, i.integratedRevision);
+  // The result may read them again on that commit, listed as another output, after the failure was reported.
+  const unread = elsewhere.filter(f => !(result.externalChecks ?? []).some(c => checkNameKey(c.name) === checkNameKey(f.name) && readingCommit({outputs: result.outputs ?? []}, target, c) === f.revision
+    && c.observedAt !== undefined && Date.parse(c.observedAt) > Date.parse(f.at)));
+  if (unread.length) return `these checks were reported failing on ${unread.map(f => `"${f.name}" on ${f.revision}`).join(', ')}, which an earlier attempt integrated, and are not resolved; integrating ${i.integratedRevision} does not resolve them. If ${target.branch} holds that commit, list it in "outputs" as a commit on ${target.branch} and read them on it again after their failure was reported; otherwise end with "blocked" and a "finishProblem" of kind "stale_target", so the owner marks them not required or sends the work back`;
+  // A check reported failing is required again until a newer reading resolves it, even one nobody required before.
+  const requiredChecks = [...spec.requiredChecks, ...failed.map(f => f.name).filter(n => !spec.requiredChecks.some(r => checkNameKey(r) === checkNameKey(n)))];
+  if (i.method === 'fast_forward' && i.integratedRevision !== i.sourceRevision) return 'a fast-forward integrates the source commit itself: report it as the integrated commit';
+  // The integrated commit is an output of the finish: a commit on the target branch of the target repository.
+  const at = (result.outputs ?? []).findIndex(o => o.kind === 'commit' && o.repository.toLowerCase() === target.repository.toLowerCase() && o.branch === target.branch && o.commit.toLowerCase() === i.integratedRevision);
+  if (at < 0) return `list the integrated commit in "outputs": {"kind": "commit", "repository": "${target.repository}", "branch": "${target.branch}", "commit": "${i.integratedRevision}"}`;
+  // Checks read on the source describe the integrated commit only when it is the same commit or holds the same tree,
+  // and then only those that passed on that very source commit; the others are read on the integrated commit.
+  const source = sources.find(x => x.branch === i.sourceBranch && x.revision === i.sourceRevision)!;
+  // After required checks were reported failing on an integrated commit, nothing carries over: they are read again.
+  const fresh = failed.length > 0;
+  const same = (i.method === 'fast_forward' || i.sameTreeAsSource) && !fresh;
+  const carried = same ? new Set(source.passing.map(checkNameKey)) : new Set<string>();
+  const onIt = (result.externalChecks ?? []).filter(c => c.output === at + 1 && (!c.revision || c.revision.toLowerCase() === i.integratedRevision));
+  if (fresh && !onIt.length) return `required checks were reported failing on an integrated commit: read every required check again on ${i.integratedRevision} and report it in "externalChecks" for output ${at + 1}`;
+  if (!same && !onIt.length && !fresh) return `the integrated commit ${i.integratedRevision} differs from the reviewed one: run the required checks on it and report them in "externalChecks" for output ${at + 1}`;
+  const missing = requiredChecks.filter(name => !carried.has(checkNameKey(name)) && !onIt.some(c => checkNameKey(c.name) === checkNameKey(name)));
+  if (missing.length) return `${fresh ? 'required checks were reported failing on an integrated commit, so checks of the source no longer count' : same ? `these required checks did not pass on the source commit ${i.sourceRevision}` : `the integrated commit ${i.integratedRevision} differs from the reviewed one`}: report every required check on the integrated commit in "externalChecks" for output ${at + 1}; missing: ${missing.map(n => `"${n}"`).join(', ')}`;
+  // A reading taken before the failure was reported is no evidence it was fixed: each failed check is read again after it.
+  const old = failed.filter(f => !onIt.some(c => checkNameKey(c.name) === checkNameKey(f.name) && c.observedAt !== undefined && Date.parse(c.observedAt) > Date.parse(f.at)));
+  if (old.length) return `read these checks again on ${i.integratedRevision} after their failure was reported, and report the new readings for output ${at + 1}: ${old.map(f => `"${f.name}" (failure reported ${f.at})`).join(', ')}`;
+  return null;
+}
+/**
+ * The reviewed commit a pushed partial integration came from, or null when it names none (finish-recovery): the one
+ * it names, which must be pinned, or the only pinned commit.
+ */
+export function partialSource(spec: Pick<FinishSpec, 'sources'>, p: FinishProblemInput): {branch: string; revision: string} | null {
+  if (p.sourceRevision) { const x = spec.sources.find(s => s.revision === p.sourceRevision && (!p.sourceBranch || s.branch === p.sourceBranch)); return x ? {branch: x.branch, revision: x.revision} : null; }
+  const revisions = [...new Set(spec.sources.map(s => s.revision))];
+  return revisions.length === 1 ? {branch: spec.sources.find(s => s.revision === revisions[0])!.branch, revision: revisions[0]!} : null;
+}
+/**
+ * Why a finish problem cannot be recorded as reported, or null (finish-recovery). A pushed integrated commit must
+ * name a reviewed commit (unless only one was reviewed), and cannot replace an earlier integration of it: that is a
+ * stale target, reported with kind "stale_target" and without a new commit.
+ */
+export function finishProblemIssue(spec: FinishSpec, p: FinishProblemInput, now = Date.now()): string | null {
+  if (p.observedAt && Date.parse(p.observedAt) > now + EXTERNAL_CHECK_CLOCK_SKEW_MS) return '"observedAt" is in the future: give the time you read the failing checks';
+  if (!p.integratedRevision || !p.pushed) return null;
+  if (p.kind === 'stale_target') return 'a stale target reports no new integrated commit: leave out "integratedRevision" and say in "detail" what the target holds';
+  const source = partialSource(spec, p);
+  if (!source) return `name the reviewed commit the pushed commit came from in "sourceBranch" and "sourceRevision": ${spec.sources.map(x => `${x.branch} at ${x.revision}`).join(' or ') || 'none was reviewed'}`;
+  const earlier = (spec.integrated ?? []).find(x => x.sourceRevision === source.revision);
+  if (earlier && earlier.integratedRevision !== p.integratedRevision) return `${source.revision} was already integrated as ${earlier.integratedRevision}: do not merge it again; if ${spec.target.branch} no longer holds it, report kind "stale_target"`;
+  return null;
+}
 
 export const WorkItemCreate = z.strictObject({
   title: text(200),
@@ -40,9 +284,12 @@ export const WorkItemCreate = z.strictObject({
   reviewerIds: z.array(EntityId).min(1).max(2).refine(v => new Set(v).size === v.length, 'Duplicate reviewer'),
   planFirst: z.boolean().default(false),
   finishInstruction: z.string().trim().max(2000).nullable().default(null),
+  /** Where the finish integrates the accepted result (Q2); it needs a finish instruction. */
+  finishTarget: FinishTarget.nullable().default(null),
   limits: WorkLimits.partial().default({}),
   messageIds: ids, attachmentIds: ids,
-}).refine(v => v.playbook === 'review' ? !v.makerId && !v.planFirst && !v.finishInstruction : Boolean(v.makerId) && v.reviewerIds.length === 1 && !v.reviewerIds.includes(v.makerId!), 'Make and review needs one maker and one different reviewer; Review takes only reviewers');
+}).refine(v => v.playbook === 'review' ? !v.makerId && !v.planFirst && !v.finishInstruction : Boolean(v.makerId) && v.reviewerIds.length === 1 && !v.reviewerIds.includes(v.makerId!), 'Make and review needs one maker and one different reviewer; Review takes only reviewers')
+  .refine(v => !v.finishTarget || Boolean(v.finishInstruction), {message: 'A finish target needs a finish instruction', path: ['finishTarget']});
 
 export const OutputReference = z.discriminatedUnion('kind', [
   z.strictObject({kind: z.literal('link'), url: z.url().max(2000), label: z.string().trim().max(200).optional()}),
@@ -54,6 +301,28 @@ export const OutputReference = z.discriminatedUnion('kind', [
   /** A branch of a repository, when there is no single commit to point to (P2). */
   z.strictObject({kind: z.literal('branch'), repository: z.string().trim().min(1).max(300), branch: z.string().trim().min(1).max(300)}),
 ]);
+/**
+ * What identifies an output across results (Q2): a pull request or link by its URL, a commit by its repository
+ * and commit id as given, a branch by its repository and name, a file by its path and an attachment by its id.
+ * Two commits are two outputs, even on the same branch. Commits match by full id only: a shortened id is never
+ * the same output as a full one.
+ */
+export function outputIdentity(o: z.infer<typeof OutputReference>): string {
+  switch (o.kind) {
+    case 'commit': return `commit:${o.repository.toLowerCase()}@${o.commit.toLowerCase()}`;
+    case 'branch': return `branch:${o.repository.toLowerCase()}#${o.branch}`;
+    case 'pull_request': case 'link': return `url:${o.url}`;
+    case 'file': return `file:${o.path}`;
+    case 'attachment': return `attachment:${o.attachmentId}`;
+  }
+}
+/**
+ * A commit id that identifies a commit: a full SHA-1 (40) or SHA-256 (64) id, in lower case. Commits match by
+ * full id only; a shortened id never matches a check, and its checks show the commit as unknown.
+ */
+export function fullCommitId(id: string | undefined): string | null {
+  return id && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(id) ? id.toLowerCase() : null;
+}
 /** Output kinds that only connectors with the `criteria-status` feature know (P2). */
 export const OUTCOME_OUTPUT_KINDS = ['file', 'branch'] as const;
 /** How a reviewer judged one acceptance criterion (P2). */
@@ -79,6 +348,141 @@ export function criteriaProblem(criteria: z.infer<typeof CriterionCheck>[], coun
   const missing = Array.from({length: count}, (_, i) => i + 1).filter(n => !seen.has(n));
   if (missing.length) return `give a status and reason for criteri${missing.length === 1 ? 'on' : 'a'} ${missing.join(', ')}`;
   if (verdict === 'approve' && criteria.some(c => c.status === 'not_met')) return 'an approval cannot have a criterion that is not met: request changes instead';
+  return null;
+}
+/**
+ * The status of an external check, as the check's own system reports it (Q2): waiting or running, passed,
+ * failed, cancelled, or not readable by the agent. Only this field says how a check stands; the result's
+ * prose (its summary and `checks` text) is never read as a status.
+ */
+export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'cancelled', 'unavailable']);
+/** At most this many external checks in one result. */
+export const EXTERNAL_CHECKS_MAX = 40;
+/**
+ * At most this many external checks in a finish result (finish-recovery). When the best retry needs more readings
+ * than this (retryReadings), every failure is still recorded and followed, but the finish waits for the owner
+ * (FinishSpec.incomplete).
+ */
+export const FINISH_EXTERNAL_CHECKS_MAX = 120;
+/**
+ * An external check of one output (Q2), for example a pull request's remote CI job, as an agent read it.
+ * Synauta does not contact the check's system: it shows what the agent reported, with where and when it
+ * was read, so the room can tell current results from stale ones.
+ */
+export const ExternalCheck = z.strictObject({
+  /** The output the check is about: its number in the same result's `outputs`, starting at 1. */
+  output: z.number().int().min(1).max(8),
+  /** The check's name in its system, for example `CI / test (macos, node 26)`. */
+  name: text(200),
+  /** The system that ran it, for example `GitHub Actions`. */
+  system: z.string().trim().min(1).max(100).optional(),
+  status: ExternalCheckStatus,
+  /** Where the check's run or output can be seen. */
+  url: z.url({protocol: /^https?$/}).max(2000).optional(),
+  /** The commit the check ran on, when the check has one. */
+  revision: z.string().trim().regex(/^[0-9a-f]{7,64}$/i).optional(),
+  /** When the agent read the status. */
+  observedAt: z.iso.datetime({offset: true}),
+  /** What failed, or why the check could not be read: a short summary, no logs. Needed for failing and unavailable checks. */
+  summary: z.string().trim().max(500).optional(),
+});
+/** How far in the future an observation time may be, for clock differences between computers. */
+export const EXTERNAL_CHECK_CLOCK_SKEW_MS = 5 * 60 * 1000;
+/**
+ * Why a result's external checks do not fit its outputs, or null. Shared by the connector, which tells the
+ * agent within its turn, and the server, which checks again.
+ */
+export function externalChecksProblem(outputs: z.infer<typeof OutputReference>[], checks: z.infer<typeof ExternalCheck>[], now = Date.now()): string | null {
+  const seen = new Set<string>();
+  for (const c of checks) {
+    const at = `check "${c.name}"`;
+    const output = outputs[c.output - 1];
+    if (!output) return `${at} is about output ${c.output}, but the result lists ${outputs.length} output${outputs.length === 1 ? '' : 's'}: add the output to "outputs" or correct its number`;
+    // Names are compared as the room stores them: cleaned, on one line, in any case.
+    const key = `${c.output}\u0000${checkNameKey(c.name)}`;
+    if (seen.has(key)) return `${at} is listed twice for output ${c.output}`;
+    seen.add(key);
+    if (Date.parse(c.observedAt) > now + EXTERNAL_CHECK_CLOCK_SKEW_MS) return `${at} was observed in the future: give the time you read its status`;
+    if ((c.status === 'failing' || c.status === 'unavailable') && !c.summary) return `${at} is ${c.status}: add a short "summary" of ${c.status === 'failing' ? 'what failed' : 'why it could not be read'}`;
+    if (c.url && credentialInUrl(c.url)) return `${at} links to a URL with credentials (a user name, password, or a parameter such as a token, key or signature): link to the check run without them`;
+    // Full ids are compared exactly; a shortened one is allowed but never matches (its commit is shown as unknown).
+    if (c.revision && output.kind === 'commit' && fullCommitId(c.revision) && fullCommitId(output.commit) && fullCommitId(c.revision) !== fullCommitId(output.commit)) return `${at} ran on ${c.revision}, not on the output's commit ${output.commit}: point it at the output it ran on`;
+  }
+  return null;
+}
+/** A check's name as the room compares it: cleaned for the room, whitespace collapsed, in lower case. */
+export function checkNameKey(name: string): string {
+  return publicText(name, 200).replace(/\s+/g, ' ').toLowerCase();
+}
+/** Query or fragment parameter names that carry credentials in links. */
+const CREDENTIAL_PARAM = /token|secret|passw|pwd|credential|signature|api[-_]?key|apikey|auth(?!or)|session|jwt|^key$|^sig$|^code$|^access[-_]?key/i;
+/**
+ * Whether a link carries credentials: a user name or password, or a query or fragment parameter that names a
+ * token, key, signature, password or session. Agents copy links from tools that sometimes sign them.
+ */
+export function credentialInUrl(url: string): boolean {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return false; }
+  if (parsed.username || parsed.password) return true;
+  const names = [...parsed.searchParams.keys(), ...new URLSearchParams(parsed.hash.replace(/^#/, '')).keys()];
+  return names.some(n => CREDENTIAL_PARAM.test(n));
+}
+/**
+ * The full commit a check ran on, or null, and whether its commit is unknown (Q2). Commits match by full id
+ * only: a commit output's own full id, or the check's `revision` when it is a full id and agrees with it. A
+ * commit output named by a shortened id, or a `revision` that is a shortened id (or contradicts the output),
+ * leaves the commit unknown. A check without a `revision` on a pull request, link or branch has no commit.
+ */
+export function checkCommit(output: z.infer<typeof OutputReference>, check: {revision?: string | undefined}): {ran: string | null; unknown: boolean} {
+  const own = output.kind === 'commit' ? fullCommitId(output.commit) : null;
+  if (output.kind === 'commit' && !own) return {ran: null, unknown: true};
+  if (check.revision === undefined) return {ran: own, unknown: false};
+  const revision = fullCommitId(check.revision);
+  if (!revision || (own && revision !== own)) return {ran: null, unknown: true};
+  return {ran: revision, unknown: false};
+}
+/** At most this many check names the owner marks as not required, on a plan or an item (Q2). */
+export const CHECKS_NOT_REQUIRED_MAX = 40;
+/** Check names the owner does not require: cleaned, each at most 200 characters, each once. */
+export const ChecksNotRequired = z.array(z.string().trim().min(1).max(200)).max(CHECKS_NOT_REQUIRED_MAX)
+  .refine(v => new Set(v.map(checkNameKey)).size === v.length, 'Duplicate check name');
+/** Whether a check is required (Q2): every check is, unless the owner named it as not required. */
+export function checkRequired(name: string, notRequired: readonly string[]): boolean {
+  const key = checkNameKey(name);
+  return !notRequired.some(n => checkNameKey(n) === key);
+}
+/** A required check reported failing on one of the item's outputs, as a reviewer's turn receives it (Q2). */
+export const KnownFailingCheck = z.strictObject({
+  outputKey: z.string().max(2400), name: z.string().max(200), observedAt: z.iso.datetime({offset: true}),
+  reportedBy: z.enum(['maker', 'reviewer']), round: z.number().int(),
+  /** The full commit the failing report ran on: only a reading of the same commit reads it again. */
+  revision: z.string().max(64).nullable().default(null),
+});
+/**
+ * Why a verdict cannot approve because of external checks, or null (Q2). An approval is refused while a required
+ * check is known to fail: failing in the verdict itself, or reported failing before (`known`) and not reported
+ * again by the verdict with an observation at least as recent. Shared by the connector and the server.
+ */
+export function approvalChecksProblem(result: {verdict: 'approve' | 'changes_requested'; outputs: z.infer<typeof OutputReference>[]; externalChecks?: z.infer<typeof ExternalCheck>[] | undefined},
+  known: z.infer<typeof KnownFailingCheck>[], notRequired: readonly string[]): string | null {
+  if (result.verdict !== 'approve') return null;
+  const checks = result.externalChecks ?? [];
+  for (const c of checks) {
+    const output = result.outputs[c.output - 1];
+    if (c.status === 'failing' && output && checkRequired(c.name, notRequired) && !checkCommit(output, c).unknown)
+      return `required check "${c.name}" is failing on output ${c.output}: request changes, or report a passing rerun before approving`;
+  }
+  for (const k of known) {
+    if (!checkRequired(k.name, notRequired)) continue;
+    const again = checks.find(c => {
+      const output = result.outputs[c.output - 1];
+      const commit = output ? checkCommit(output, c) : null;
+      // A reading of another commit is not a reading of the failing one: the delivered commit must be read again.
+      return output && commit && outputIdentity(output) === k.outputKey && checkNameKey(c.name) === checkNameKey(k.name) && !commit.unknown
+        && (!k.revision || commit.ran === k.revision) && Date.parse(c.observedAt) >= Date.parse(k.observedAt);
+    });
+    if (!again) return `required check "${k.name}" was reported failing by the ${k.reportedBy} in round ${k.round}${k.revision ? ` on commit ${k.revision}` : ''}: request changes, or read the check again${k.revision ? ' on that commit' : ''} and report it in "externalChecks" with its current status`;
+  }
   return null;
 }
 export const Finding = z.strictObject({
@@ -120,6 +524,8 @@ export const ProposedItem = z.strictObject({
   /** Whether the maker should propose a plan for the owner to approve before the work. */
   planFirst: z.boolean().default(false),
   finishInstruction: z.string().trim().max(2000).nullable().default(null),
+  /** Where the finish integrates the accepted result (Q2), for example `{"kind": "repository", "repository": "example/app", "branch": "next"}`. */
+  finishTarget: FinishTarget.nullable().default(null),
   /** A milestone: what the owner can try once this item is accepted; the plan pauses there for the owner (P10). */
   milestone: z.string().trim().max(1000).nullable().optional(),
   /** Keys of other proposed items, or ids of the plan's existing items, that must be accepted first. */
@@ -129,15 +535,147 @@ export const ProposedItem = z.strictObject({
 });
 /** How many new items a lead can add in one turn (P10). */
 export const LEAD_MAX_ITEMS = 10;
+/** How far ahead a sign-in request may expire (tool-sign-in): device and browser codes are short-lived. */
+export const SIGN_IN_MAX_SECONDS = 3600;
+/**
+ * A sign-in an agent's own tool needs from the owner (tool-sign-in). Only what the tool shows in public: its sign-in
+ * page, the one-time code to enter there, and when that code expires. For a tool with no remote flow, the command to
+ * run, and Synauta names the computer. The credential the tool receives stays with the tool on the agent's computer.
+ * The shape is checked here; `signInProblem` checks the content as an agent submits it.
+ */
+export const SignInRequest = z.strictObject({
+  /** The tool that needs the sign-in, for example "gh" or the agent harness. */
+  tool: text(100),
+  /** device: a page and a code to enter there; browser: a page to sign in on; command: no remote flow, a command to run. */
+  flow: z.enum(['device', 'browser', 'command']),
+  url: z.string().trim().max(2000).optional(),
+  code: z.string().trim().max(32).optional(),
+  expiresAt: z.iso.datetime({offset: true}).optional(),
+  /** For flow "command": the exact command to run on the computer. */
+  command: z.string().trim().max(300).optional(),
+  instructions: z.string().trim().max(1000).default(''),
+  /** The agent's computer, as Synauta knows it. Synauta fills it in; an agent's value is replaced. */
+  computer: z.string().max(200).optional(),
+});
+export type SignInRequestInput = z.infer<typeof SignInRequest>;
+/** Query parameters a sign-in page may carry: the code itself and harmless display hints. Anything else is refused. */
+const SIGN_IN_PARAMS = /^(?:user_code|usercode|code_hint|otp_hint|hl|lang|locale)$/i;
+/** A short code as a tool shows it. */
+const SIGN_IN_CODE = /^[A-Za-z0-9-]{4,32}$/;
+/** Text shaped like a credential: a private key, a bearer token, a known key prefix, a key=value secret, a JWT, or a long unbroken token. */
+function tokenText(value: string): boolean {
+  return /-----BEGIN [^-]*PRIVATE KEY-----/.test(value) || /Bearer\s+\S+/i.test(value) || /(?:^|[^A-Za-z0-9])(?:sk-|gh[pousr]_|github_pat_|npm_)[A-Za-z0-9_-]{8,}/.test(value)
+    || /(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S/i.test(value) || /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(value) || /[A-Za-z0-9+_=-]{40,}/.test(value);
+}
+/** Text that may be a credential or a local path: what the room's public text removes, or text shaped like a credential. */
+function credentialText(value: string): boolean {
+  if (!value) return false;
+  return tokenText(value) || publicText(value, 10000) !== [...value].map(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? ' ' : ch).join('').trim();
+}
+/** Why a sign-in page's address carries more than a public page and a short code, or null: every decoded part is checked. */
+function signInUrlProblem(raw: string): string | null {
+  let url: URL;
+  try { url = new URL(raw); } catch { return '"url" is not a URL'; }
+  if (url.protocol !== 'https:') return '"url" must be an https address';
+  if (url.username || url.password) return '"url" must not carry a user name or password';
+  if (url.hash) return '"url" must not carry a fragment';
+  if (credentialInUrl(raw) || [...url.searchParams.keys()].some(k => !SIGN_IN_PARAMS.test(k))) return '"url" may only carry the user code in its query (such as user_code): give the public sign-in page without other parameters';
+  const decode = (v: string) => { try { return decodeURIComponent(v); } catch { return v; } };
+  const parts = [url.hostname, ...url.pathname.split('/').map(decode)];
+  if (parts.some(p => tokenText(p))) return '"url" looks like it carries a credential in its path: give the public sign-in page';
+  for (const [k, v] of url.searchParams) if (!(/^(?:user_?code)$/i.test(k) ? SIGN_IN_CODE : /^[A-Za-z0-9_-]{1,32}$/).test(v) || tokenText(v)) return `"url" carries a value in "${k}" that is not a short code: give the public sign-in page with the user code only`;
+  return null;
+}
+/** Words that turn a sentence into a warning rather than a request ("never post the code in the room"). */
+const NEGATED = /\b(?:never|not|don't|dont|do not|no)\b|不要|切勿|请勿|别|不能|勿|禁止/i;
+const SECRET_EN = '(?:password|passcode|passphrase|pin|code|verification code|one[- ]time (?:code|password)|otp|2fa|two[- ]factor(?: code)?|mfa(?: code)?|token|secret|recovery code)s?';
+const SEND_EN = '(?:paste|post|send|share|type|put|write|enter|give|tell|provide|submit|drop|leave|add|include)';
+const PLACE_EN = '(?:room|chat|thread|conversation|message|comment|note|reply|answer|synauta)';
+const GAP = '[^,;:]{0,40}?';
+const ASKS_EN = [
+  new RegExp(`\\b${SEND_EN}\\b${GAP}\\b${SECRET_EN}\\b${GAP}\\b(?:in|into|to|on|as|via|through|with)\\b${GAP}\\b${PLACE_EN}\\b`, 'i'),
+  new RegExp(`\\b(?:in|into|to|on|via)\\b${GAP}\\b${PLACE_EN}\\b${GAP}\\b${SEND_EN}\\b${GAP}\\b${SECRET_EN}\\b`, 'i'),
+  new RegExp(`\\b(?:reply|respond|answer|message|comment)\\b${GAP}\\b(?:with|using)\\b${GAP}\\b${SECRET_EN}\\b`, 'i'),
+];
+const SECRET_ZH = '(?:验证码|密码|口令|代码|令牌|动态码|校验码|授权码|一次性码)';
+const PLACE_ZH = '(?:房间|聊天|对话|这里|此处|评论|消息|回复)';
+const SEND_ZH = '(?:发|贴|粘贴|输入|填|回复|提供|告诉|写|留|提交)';
+const GAP_ZH = '[^，；：,;:]{0,15}?';
+const ASKS_ZH = [new RegExp(`${PLACE_ZH}${GAP_ZH}${SEND_ZH}${GAP_ZH}${SECRET_ZH}`), new RegExp(`${SEND_ZH}${GAP_ZH}${SECRET_ZH}${GAP_ZH}${PLACE_ZH}`), new RegExp(`${SECRET_ZH}${GAP_ZH}${SEND_ZH}${GAP_ZH}${PLACE_ZH}`)];
+/** Whether text asks the owner to put a password, code or other secret in the room, in English or Chinese. Warnings do not count. */
+export function asksForSecret(text: string): boolean {
+  return text.split(/[.!?。！？\n]+/).some(sentence => !NEGATED.test(sentence) && [...ASKS_EN, ...ASKS_ZH].some(p => p.test(sentence)));
+}
+/**
+ * Why a sign-in request cannot be shown to the owner, or null (tool-sign-in). Shared by the connector, which tells the
+ * agent within its turn, and the server, which checks again before storing it.
+ */
+export function signInProblem(r: SignInRequestInput, now = Date.now()): string | null {
+  if (r.flow === 'command') {
+    if (!r.command) return 'a "command" sign-in gives the exact command to run in "command"';
+    if (/[\r\n]/.test(r.command)) return '"command" is one line';
+    if (r.url || r.code) return 'a "command" sign-in has no "url" or "code": use flow "device" or "browser" for a sign-in page';
+  } else {
+    if (!r.url) return `a "${r.flow}" sign-in gives the tool's sign-in page in "url"`;
+    const url = signInUrlProblem(r.url);
+    if (url) return url;
+    if (r.flow === 'device' && !r.code) return 'a "device" sign-in gives the code to enter in "code"';
+    if (r.code && !SIGN_IN_CODE.test(r.code)) return '"code" is the short code the tool shows: 4 to 32 letters, digits or dashes';
+    if (r.command) return '"command" is only for flow "command"';
+    if (!r.expiresAt) return `a "${r.flow}" sign-in says when its code or page expires in "expiresAt"`;
+    const at = Date.parse(r.expiresAt);
+    if (at <= now) return '"expiresAt" has passed: start the sign-in again and report the new code';
+    if (at > now + SIGN_IN_MAX_SECONDS * 1000) return `"expiresAt" is at most ${SIGN_IN_MAX_SECONDS / 60} minutes ahead`;
+  }
+  for (const [field, value] of [['tool', r.tool], ['code', r.code ?? ''], ['command', r.command ?? ''], ['instructions', r.instructions]] as const)
+    if (credentialText(value)) return `"${field}" looks like it carries a credential or a local path: report only what the tool shows in public`;
+  for (const [field, value] of [['tool', r.tool], ['command', r.command ?? ''], ['instructions', r.instructions]] as const)
+    if (asksForSecret(value)) return `"${field}" must not ask the owner to put a password, code or other secret in the room`;
+  return null;
+}
+/**
+ * Why a whole sign-in result cannot be stored or shown, or null (tool-sign-in): the request, and every part of the
+ * briefing, which the room posts as a message.
+ */
+export function signInResultProblem(result: {signIn: SignInRequestInput; briefing?: Partial<Record<string, string>> | undefined}, now = Date.now()): string | null {
+  const request = signInProblem(result.signIn, now);
+  if (request) return request;
+  for (const [part, value] of Object.entries(result.briefing ?? {})) {
+    if (!value) continue;
+    if (credentialText(value)) return `"briefing.${part}" looks like it carries a credential or a local path: describe the sign-in without it`;
+    if (asksForSecret(value)) return `"briefing.${part}" must not ask the owner to put a password, code or other secret in the room`;
+  }
+  return null;
+}
+/** A sign-in request after it ended (tool-sign-in): its code and the page's query are no longer kept. */
+export function endedSignIn(r: SignInRequestInput): SignInRequestInput {
+  const {code, ...ended} = r;
+  const rest = code ? {...ended, instructions: ended.instructions.split(code).join('[sign-in code]')} : ended;
+  if (!rest.url) return rest;
+  try { const url = new URL(rest.url); return {...rest, url: `${url.origin}${url.pathname}`}; } catch { const {url: _u, ...other} = rest; void _u; return other; }
+}
 export const TurnResult = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
-  z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]), briefing}),
+  z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]),
+    /**
+     * The outputs' external checks, from connectors with `external-checks` (Q2). At most EXTERNAL_CHECKS_MAX, except in a
+     * finish, which may report up to FINISH_EXTERNAL_CHECKS_MAX (finish-recovery).
+     */
+    externalChecks: z.array(ExternalCheck).max(FINISH_EXTERNAL_CHECKS_MAX).optional(),
+    /** In a finish with a target: what was integrated where, from connectors with `finish-integration` (Q2). */
+    integration: FinishIntegration.optional(), briefing}),
   z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]),
     /** A status and reason for every acceptance criterion, from connectors with `criteria-status` (P2). */
-    criteria: z.array(CriterionCheck).max(20).optional(), briefing})
+    criteria: z.array(CriterionCheck).max(20).optional(),
+    /** The outputs' external checks, from connectors with `external-checks` (Q2). */
+    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(), briefing})
     .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
-  z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000), briefing}),
+  z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000),
+    /** In a finish with a target: what stopped the integration, from connectors with `finish-recovery`. */
+    finishProblem: FinishProblem.optional(), briefing}),
   z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing}),
+  /** A sign-in an agent's own tool needs from the owner (tool-sign-in): the item waits; the owner's confirmation resumes the same work. */
+  z.strictObject({type: z.literal('sign_in'), signIn: SignInRequest, briefing}),
   /** A planner's proposed items for a work plan, in order, with a briefing for the owner (P1). */
   z.strictObject({type: z.literal('proposal'), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing}),
   /** A maker's proposal to replace its plan item with smaller items, for the owner to approve (P1). */
@@ -186,7 +724,8 @@ export function proposalProblem(items: z.infer<typeof ProposedItem>[], context: 
     if (item.maker) {
       if (item.reviewers.length !== 1) return `${at}: an item with a maker needs exactly one reviewer`;
       if (item.reviewers.includes(item.maker)) return `${at}: the maker cannot also review`;
-    } else if (item.planFirst || item.finishInstruction) return `${at}: an item without a maker is a review and takes no plan gate or finish instruction`;
+    } else if (item.planFirst || item.finishInstruction || item.finishTarget) return `${at}: an item without a maker is a review and takes no plan gate or finish instruction`;
+    if (item.finishTarget && !item.finishInstruction) return `${at}: a finish target needs a finish instruction`;
     for (const handle of [...item.maker ? [item.maker] : [], ...item.reviewers]) { const problem = role(handle); if (problem) return `${at}: ${problem}`; }
     for (const dep of item.dependsOn) {
       if (dep === item.key) return `${at}: depends on itself`;
@@ -230,10 +769,51 @@ export function withoutBriefing<T extends {briefing?: unknown}>(result: T): Omit
  */
 export function withoutOutcomes(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
   if (result.type !== 'verdict' && result.type !== 'ready_for_review') return result;
-  const outputs = result.outputs.filter(o => !(OUTCOME_OUTPUT_KINDS as readonly string[]).includes(o.kind));
-  if (result.type === 'ready_for_review') return {...result, outputs};
-  const {criteria: _criteria, ...rest} = result; void _criteria;
+  // Filtering outputs renumbers them, so external checks, which need a newer connector anyway, go too.
+  const stripped = withoutExternalChecks(result) as typeof result;
+  const outputs = stripped.outputs.filter(o => !(OUTCOME_OUTPUT_KINDS as readonly string[]).includes(o.kind));
+  if (stripped.type === 'ready_for_review') return {...stripped, outputs};
+  const {criteria: _criteria, ...rest} = stripped; void _criteria;
   return {...rest, outputs};
+}
+/** A result as an agent whose connector lacks `external-checks` can read it (Q2): without external checks. */
+export function withoutExternalChecks(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
+  if ((result.type !== 'verdict' && result.type !== 'ready_for_review') || !('externalChecks' in result)) return result;
+  const {externalChecks: _checks, ...rest} = result; void _checks;
+  return rest;
+}
+/** A result as an agent or server without `finish-integration` can read it (Q2): without an integration. */
+export function withoutIntegration(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
+  if (result.type !== 'ready_for_review' || !('integration' in result)) return result;
+  const {integration: _integration, ...rest} = result; void _integration;
+  return rest;
+}
+/** A result as an agent or server without `finish-recovery` can read it: no finish problem, no reconciled flag. */
+export function withoutFinishRecovery(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
+  if (result.type === 'blocked' && 'finishProblem' in result) { const {finishProblem: _p, ...rest} = result; void _p; return rest; }
+  if (result.type !== 'ready_for_review') return result;
+  // An older connector takes at most EXTERNAL_CHECKS_MAX checks per result: failing and pending first.
+  const order = {failing: 0, cancelled: 1, unavailable: 2, pending: 3, passing: 4} as const;
+  const checks = (result.externalChecks?.length ?? 0) > EXTERNAL_CHECKS_MAX ? {externalChecks: [...result.externalChecks!].sort((a, b) => order[a.status] - order[b.status]).slice(0, EXTERNAL_CHECKS_MAX)} : {};
+  if (result.integration && 'reconciled' in result.integration) { const {reconciled: _r, ...integration} = result.integration; void _r; return {...result, ...checks, integration}; }
+  return {...result, ...checks};
+}
+/**
+ * Whether a reading of a finish result was taken on its integrated commit (finish-recovery): it names, by number, an
+ * output that is that commit on the target branch of the target repository, and any commit it names is that commit.
+ */
+export function readingOnIntegration(result: {outputs: z.infer<typeof OutputReference>[]}, target: FinishTargetInput, integratedRevision: string, reading: {output: number; revision?: string | undefined}) {
+  return readingCommit(result, target, reading) === integratedRevision;
+}
+/**
+ * The commit on the target branch a reading of a finish result was taken on, or null (finish-recovery): the output it
+ * names by number is a commit on the target branch of the target repository, by full id, and any commit it names is that commit.
+ */
+export function readingCommit(result: {outputs: z.infer<typeof OutputReference>[]}, target: FinishTargetInput, reading: {output: number; revision?: string | undefined}): string | null {
+  const o = result.outputs[reading.output - 1];
+  if (!o || o.kind !== 'commit' || o.repository.toLowerCase() !== target.repository.toLowerCase() || o.branch !== target.branch || !FULL_COMMIT.test(o.commit)) return null;
+  const commit = o.commit.toLowerCase();
+  return !reading.revision || reading.revision.toLowerCase() === commit ? commit : null;
 }
 /** A briefing as stored and shown: who wrote it, and in which language. */
 export const StoredBriefing = Briefing.extend({
@@ -282,6 +862,24 @@ export const WorkTurnContext = z.strictObject({
    * work, and why the lead is called: an item was accepted, or an item ran out of rounds.
    */
   lead: z.strictObject({integration: z.string().max(4000), reason: z.enum(['accepted', 'out_of_rounds', 'owner_answered']), itemTitle: z.string().max(200)}).optional(),
+  /**
+   * For connectors that negotiated `check-gates` (Q2): the check names the owner does not require, and the
+   * required checks reported failing on the item's outputs, which an approval must report again.
+   */
+  checks: z.strictObject({notRequired: z.array(z.string().max(200)).max(CHECKS_NOT_REQUIRED_MAX * 2), failing: z.array(KnownFailingCheck).max(80)}).optional(),
+  /**
+   * For a finish turn with a target, through connectors that negotiated `finish-integration` (Q2): where to
+   * integrate, and the accepted commit of the reviewed branch, when one is known.
+   */
+  finish: z.strictObject({target: FinishTarget, sourceBranch: z.string().max(300).nullable(), acceptedRevision: z.string().max(64).nullable(),
+    /** The reviewed branch-and-commit pairs the finish may integrate, and the checks required on a new integrated commit. */
+    sources: z.array(FinishSource).max(8), requiredChecks: z.array(z.string().max(200)).max(80),
+    /** With `finish-recovery`: integrations earlier attempts recorded, and how earlier attempts ended, so a retry reconciles first. */
+    integrated: z.array(FinishEarlier).max(8).optional(), attempts: z.array(FinishAttempt).max(10).optional(),
+    /** With `finish-recovery`: checks reported failing on an integrated commit and not resolved, read again after `at`. */
+    failedChecks: z.array(FailedCheck).max(FINISH_EXTERNAL_CHECKS_MAX).optional(),
+    /** With `finish-recovery`: why no finish can complete until the owner acts, when that is so. */
+    incomplete: z.string().max(1000).optional()}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;
@@ -299,7 +897,7 @@ export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof Tur
  * A decision for the owner (P10): what to decide, the options with what each leads to, and a
  * recommendation. Item options name a work decision; plan options name a plan action.
  */
-export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend']);
+export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in']);
 export const DecisionCard = z.strictObject({
   question: z.string(),
   options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(4),
@@ -308,8 +906,10 @@ export const DecisionCard = z.strictObject({
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in']),
   detail: z.string().max(4000).default(''),
+  /** The answers an agent's question offers, so the owner can pick one; the detail lists them too. */
+  options: z.array(z.string().max(500)).max(8).optional(),
 });
 export const WorkTurnView = z.strictObject({
   id: EntityId, round: z.number().int(), stage: WorkStage, role: WorkRole, participantId: EntityId, taskId: EntityId,
@@ -330,6 +930,48 @@ export const CriterionView = z.strictObject({
   /** reviewer: the last verdict; owner: the owner accepted the work with it unmet or unchecked; synauta: no verdict reported it. */
   by: z.enum(['reviewer', 'owner', 'synauta']),
 });
+/** A report of a check as the room refers to it: who reported which status, when, in which turn (Q2). */
+export const CheckReportRef = z.strictObject({
+  status: ExternalCheckStatus, observedAt: z.iso.datetime({offset: true}), revision: z.string().nullable(), url: z.string().nullable(), summary: z.string().nullable(),
+  reportedBy: z.enum(['maker', 'reviewer']), participantId: EntityId, round: z.number().int(), turnId: EntityId,
+});
+/** The owner's waiver of a blocking check when accepting an item (Q2). */
+export const CheckWaiverView = z.strictObject({
+  outputKey: z.string(), name: z.string(), status: ExternalCheckStatus, blockingReason: z.string(), observedAt: z.iso.datetime({offset: true}),
+  /** The commit of the waived report: a waiver covers that report only, so a later report needs a new decision. */
+  revision: z.string().nullable().default(null),
+  note: z.string(), at: z.iso.datetime(),
+});
+/**
+ * An external check as the room shows it (Q2): the latest report of the check for an output, who reported
+ * it and when, and whether it is still current. A check is stale when the maker handed in the output again
+ * and nobody reported the check since, or when it ran on another commit than the output's latest.
+ */
+export const ExternalCheckView = z.strictObject({
+  output: OutputReference,
+  name: z.string(), system: z.string().nullable(), status: ExternalCheckStatus,
+  url: z.string().nullable(), revision: z.string().nullable(), observedAt: z.iso.datetime({offset: true}), summary: z.string().nullable(),
+  reportedBy: z.enum(['maker', 'reviewer']), participantId: EntityId, round: z.number().int(), turnId: EntityId,
+  current: z.boolean(),
+  /** Why the check is stale; null when it is current. */
+  staleReason: z.string().nullable(),
+  /** True when the commit is named only by a shortened id: the check cannot be matched to a commit and is not current. */
+  commitUnknown: z.boolean().default(false),
+  /** The output's identity (`outputIdentity`); `WorkItemView.outputKeys` uses the same. */
+  outputKey: z.string().default(''),
+  /** False when the owner marked the check's name as not required, for the item or its plan (Q2). */
+  required: z.boolean().default(true),
+  /** True when the check stops the item from completing normally: required, on an output of the latest results, and not passing and current (Q2). */
+  blocking: z.boolean().default(false),
+  /** Why the check blocks; null when it does not. */
+  blockingReason: z.string().nullable().default(null),
+  /** The earlier report of the same check that this one replaced, for example a failing run before a passing rerun (Q2). */
+  supersedes: CheckReportRef.nullable().default(null),
+  /** The current report of the same check that replaced this one, for example a reading of the delivered commit (Q2). It neither blocks nor counts. */
+  supersededBy: CheckReportRef.nullable().default(null),
+  /** The owner accepted the item with this check blocking, by their judgement (Q2). */
+  waived: CheckWaiverView.nullable().default(null),
+}).openapi('ExternalCheck');
 /**
  * Turns, execution and cost of work (P5). costUsd: the cost agents reported, and for metered agents that
  * report none an estimate; estimatedUsd is the estimated part. meteredUsd: what metered agents cost, which
@@ -337,10 +979,33 @@ export const CriterionView = z.strictObject({
  */
 export const WorkUsage = z.strictObject({turns: z.number().int(), seconds: z.number(), costUsd: z.number(),
   estimatedUsd: z.number().default(0), meteredUsd: z.number().default(0), unpricedRuns: z.number().int().default(0)});
+/** An issue that stops a finish, as the room lists it: required checks first (finish-recovery). */
+export const FinishIssue = z.strictObject({kind: z.enum(['check', ...FINISH_PROBLEM_KINDS, 'connector', 'rejected', 'question', 'no_agent', 'no_source']), text: z.string().max(300)});
+/**
+ * Where an item's finish stands (finish-recovery): queued (waiting to start or for its agent), running, blocked (it
+ * needs the owner's decision), failed (the attempt ended without a usable integration, or its checks block), or
+ * succeeded. Bounded: at most 12 issues of 300 characters, required checks first, and what to do next.
+ */
+export const FinishStatusView = z.strictObject({
+  state: z.enum(['queued', 'running', 'blocked', 'failed', 'succeeded']),
+  attempt: z.number().int().min(0), issues: z.array(FinishIssue).max(12), next: z.string().max(500),
+  attempts: z.array(FinishAttempt).max(10),
+}).openapi('FinishStatus');
+/**
+ * A sign-in request as the owner's card shows it (tool-sign-in): the request is the turn that asked for it. expired:
+ * its code or page has expired, so confirming is refused and the owner asks for a new code.
+ */
+export const SignInView = z.strictObject({requestId: EntityId, tool: z.string(), flow: SignInRequest.shape.flow,
+  url: z.string().nullable(), code: z.string().nullable(), expiresAt: z.iso.datetime({offset: true}).nullable(), command: z.string().nullable(),
+  instructions: z.string(), computer: z.string().nullable(), expired: z.boolean()}).openapi('SignIn');
 export const WorkItemView = z.strictObject({
   id: EntityId, roomId: EntityId, title: z.string(), brief: z.string(), acceptance: z.array(z.string()),
   playbook: WorkPlaybook, playbookVersion: z.number().int(), makerId: EntityId.nullable(), reviewerIds: z.array(EntityId),
-  planFirst: z.boolean(), finishInstruction: z.string().nullable(), limits: WorkLimits,
+  planFirst: z.boolean(), finishInstruction: z.string().nullable(),
+  /** Where the finish integrates the accepted result, and what the last finish integrated there (Q2). */
+  finishTarget: FinishTarget.nullable().default(null), acceptedRevision: z.string().nullable().default(null), integration: FinishIntegration.nullable().default(null),
+  finishStatus: FinishStatusView.nullable().default(null),
+  limits: WorkLimits,
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: WorkUsage,
   currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
@@ -350,25 +1015,62 @@ export const WorkItemView = z.strictObject({
   briefing: StoredBriefing.nullable().default(null),
   /** The work plan the item belongs to, or plans for. */
   planId: EntityId.nullable().default(null),
+  /** The item's number in its plan, so the owner can follow it as "#10 · make 1"; null outside a plan. */
+  planPosition: z.number().int().min(1).nullable().default(null),
   /** How the item stands for the owner (P2). */
   outcome: WorkOutcome.nullable().default(null),
   /** Each acceptance criterion's status, in order (P2). */
   criteria: z.array(CriterionView).default([]),
   /** What the work produced: the outputs of the latest results, newest first (P2). */
   outputs: z.array(OutputReference).default([]),
+  /** Each output's identity, in the order of `outputs` (Q2): checks with the same `outputKey` belong to it. */
+  outputKeys: z.array(z.string()).default([]),
+  /** The outputs' external checks: the latest report of each, failing and pending first (Q2). */
+  externalChecks: z.array(ExternalCheckView).default([]),
+  /** How many check reports are left out of `externalChecks`: current ones come first, the newest first. */
+  externalChecksHidden: z.number().int().min(0).default(0),
+  /** How many of those left out are current. */
+  externalChecksHiddenCurrent: z.number().int().min(0).default(0),
+  /** Every check that stops the item from completing normally, in the order the owner sees them: failing first (Q2). */
+  blockingChecks: z.array(ExternalCheckView).default([]),
+  /** Check names that are not required for this item: its own and its plan's (Q2). */
+  checksNotRequired: z.array(z.string()).default([]),
+  /** Check names the owner marked as not required on this item itself (Q2). */
+  itemChecksNotRequired: z.array(z.string()).default([]),
   /** The turn running now, with its deadline (P3); null when none runs. */
   turn: RunningTurnView.nullable().default(null),
+  /** The sign-in the item waits for (tool-sign-in); null when it waits for none. */
+  signIn: SignInView.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');
 export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});
 export const WorkDetail = z.strictObject({item: WorkItemView, turns: z.array(WorkTurnView), events: z.array(WorkEventView)});
+/** A blocking check the owner waives when accepting (Q2): the output by its key and the check by its name. */
+export const CheckWaiver = z.strictObject({outputKey: z.string().max(2400), name: z.string().trim().min(1).max(200),
+  /** The reading the owner saw, as the item listed it: a decision made on an older list is refused, not applied to newer readings. */
+  status: ExternalCheckStatus, observedAt: z.iso.datetime({offset: true}), revision: z.string().max(64).nullable()});
 export const WorkDecision = z.strictObject({
   decision: z.enum(['accept', 'send_back', 'answer', 'stop']),
   note: z.string().trim().max(6000).default(''),
-}).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note');
+  /** Accepting while checks block (Q2): every blocking check, waived by the owner's judgement. Needs a note. */
+  // As many as an item can block on: every check of every result, so waiving every listed check always fits.
+  waiveChecks: z.array(CheckWaiver).max(2000).default([]),
+  /**
+   * The owner's answer to a sign-in request (tool-sign-in), with decision "answer": completed (signed in), declined
+   * (cannot or will not), or renew (ask the agent for a new code). requestId names the request the owner saw.
+   */
+  signIn: z.strictObject({requestId: EntityId, outcome: z.enum(['completed', 'declined', 'renew'])}).optional(),
+}).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note')
+  .refine(v => !v.signIn || v.decision === 'answer', 'A sign-in is answered with decision "answer"')
+  .refine(v => !v.waiveChecks.length || v.decision === 'accept', 'Checks are waived only when accepting')
+  .refine(v => !v.waiveChecks.length || v.note.length > 0, 'Waiving checks needs a note');
+/** The check names the owner does not require for one item (Q2). */
+export const WorkChecksUpdate = z.strictObject({notRequired: ChecksNotRequired});
 export const WorkNote = z.strictObject({note: text(6000)});
-export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional()})
-  .refine(v => Object.keys(v).length > 0, 'Extend at least one limit');
+export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional(),
+  /** The owner's note for the agents, saved with the new limits so the next turn carries it. */
+  note: text(6000).optional()})
+  .refine(v => Object.keys(v).some(k => k !== 'note'), 'Extend at least one limit');
 export const WorkReassign = z.strictObject({role: WorkRole, participantId: EntityId, previousId: EntityId.optional()});
 export const WorkControl = z.strictObject({paused: z.boolean()});
 

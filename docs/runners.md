@@ -176,7 +176,7 @@ shows **Finishing work before upgrade**, and affected requests explain that wait
 Readiness is refreshed even while every worker is busy. Older servers negotiate
 the previous feature set; they do not receive unknown heartbeat fields.
 
-**Tasks & schedules → View task** shows each attempt's scheduled time, actual first
+**Work → One-off tasks and schedules → View task** shows each attempt's scheduled time, actual first
 start and delay. An explicit retry creates a new timing record and preserves the
 previous attempt. Historical attempts without a saved due time do not claim a
 calculated delay. **Latest start** is the deadline to begin, not to finish replies.

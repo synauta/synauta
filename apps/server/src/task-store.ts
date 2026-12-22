@@ -421,10 +421,10 @@ export class TaskStore {
     if(files.some(file=>Number(file.size)>RoomLimits.parse(room.limits).maxAttachmentMb*1024*1024))throw new DomainError('attachment_too_large',413);
     return {...trigger,attachments:files.map(attachmentView)};
   }
-  private async page(c: PoolClient, table: 'tasks'|'task_schedules'|'task_events', column: 'room_id'|'task_id'|'schedule_id', id: string, q: Page) {
+  private async page(c: PoolClient, table: 'tasks'|'task_schedules'|'task_events', column: 'room_id'|'task_id'|'schedule_id', id: string, q: Page, where = '') {
     let cursor: Row | undefined;
     if(q.cursor) {cursor=(await c.query<Row>(`SELECT * FROM ${table} WHERE id=$1 AND ${column}=$2`,[q.cursor,id])).rows[0];if(!cursor) throw new DomainError('invalid_cursor');}
-    const rows=(await c.query<Row>(`SELECT * FROM ${table} WHERE ${column}=$1 AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3::uuid)) ORDER BY created_at DESC,id DESC LIMIT $4`,[id,cursor?.created_at ?? null,cursor?.id ?? null,q.limit+1])).rows;
+    const rows=(await c.query<Row>(`SELECT * FROM ${table} WHERE ${column}=$1${where} AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3::uuid)) ORDER BY created_at DESC,id DESC LIMIT $4`,[id,cursor?.created_at ?? null,cursor?.id ?? null,q.limit+1])).rows;
     return {rows:rows.slice(0,q.limit),nextCursor:rows.length>q.limit ? String(rows[q.limit-1]!.id) : null};
   }
   private async explainMany(c: PoolClient, rows: Row[]) {
@@ -440,11 +440,16 @@ export class TaskStore {
     return rows.map(row=>taskView({...row,reason:reasons.find(r=>r.id===row.id)?.reason ?? row.reason}));
   }
   async cards(roomId: string) {
-    const page=await this.list(roomId,'tasks',{limit:100});
+    const page=await this.list(roomId,'tasks',{limit:100},{workTurns:true});
     return page.items.map(item=>{const t=TaskView.parse(item);return {id:t.id,title:t.title,participantId:t.participantId,participantIds:t.participantIds,triggerMessageId:t.triggerMessageId,state:t.state,reason:t.reason,dueAt:t.dueAt,startBy:t.startBy,scheduleId:t.scheduleId};});
   }
-  async list(roomId: string, kind: 'tasks'|'schedules', q: Page) {
-    return this.store.transaction(async c=>{await this.store.room(c,roomId);const p=await this.page(c,kind==='tasks'?'tasks':'task_schedules','room_id',roomId,q);return {items:kind==='tasks'?await this.explainMany(c,p.rows):p.rows.map(scheduleView),nextCursor:p.nextCursor};});
+  /**
+   * A room's tasks or schedules, newest first. The room's task list leaves out the turns of work items and what they
+   * hand off: those are shown with their work item. The conversation's task cards ask for them too.
+   */
+  async list(roomId: string, kind: 'tasks'|'schedules', q: Page, {workTurns = false}: {workTurns?: boolean} = {}) {
+    const where=kind==='tasks'&&!workTurns ? ' AND NOT EXISTS (SELECT 1 FROM work_turns w WHERE w.task_id IN (tasks.id,tasks.root_task_id))' : '';
+    return this.store.transaction(async c=>{await this.store.room(c,roomId);const p=await this.page(c,kind==='tasks'?'tasks':'task_schedules','room_id',roomId,q,where);return {items:kind==='tasks'?await this.explainMany(c,p.rows):p.rows.map(scheduleView),nextCursor:p.nextCursor};});
   }
   async detail(roomId: string, id: string, q: Page & {runCursor?: string | undefined}) {
     return this.store.transaction(async c=>{

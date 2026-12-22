@@ -139,6 +139,7 @@ export const rooms = pgTable('rooms', {
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
   repositoryBindingId: uuid('repository_binding_id'), contitextProject: text('contitext_project'), rules: text('rules').notNull().default(''), rulesTemplate: text('rules_template'), briefingLanguage: text('briefing_language').notNull().default('en'),
   // P10: minutes a decision that can be undone waits for the owner; null: every decision waits.
+  delegation: jsonb('delegation'),
   decideAfterMinutes: integer('decide_after_minutes').default(240), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
 export const roomParticipants = pgTable('room_participants', {
@@ -165,9 +166,12 @@ export const runs = pgTable('runs', {
   chainState: jsonb('chain_state'), cancelRequested: boolean('cancel_requested').default(false).notNull(), reservedCostUsd: numeric('reserved_cost_usd', {precision: 18, scale: 8}),
   /** v0.4.1 (P5): the agent's billing mode and hourly estimate when the run started; cost limits count only metered runs. */
   billing: text('billing'), hourlyUsd: numeric('hourly_usd', {precision: 18, scale: 8}),
+  /** v0.4.2: the latest valid failure report of the run's connector ({code, reason}), sanitized; never turn content. */
+  failureReport: jsonb('failure_report'), failureReportedAt: timestamp('failure_reported_at', {withTimezone: true}),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), startedAt: timestamp('started_at', {withTimezone: true}), finishedAt: timestamp('finished_at', {withTimezone: true})
 }, t => [uniqueIndex('runs_room_order').on(t.roomId, t.queueSeq), uniqueIndex('one_running_run_per_room').on(t.roomId).where(sql`${t.status} = 'running'`), index('runs_dispatch').on(t.status, t.roomId, t.queueSeq),
-  check('runs_status', sql`${t.status} IN ('queued','running','succeeded','failed','cancelled','interrupted')`)]);
+  check('runs_status', sql`${t.status} IN ('queued','running','succeeded','failed','cancelled','interrupted')`),
+  check('runs_failure_report_size', sql`${t.failureReport} IS NULL OR octet_length(${t.failureReport}::text) <= 1024`)]);
 export const runEvents = pgTable('run_events', {
   id: uuid('id').defaultRandom().primaryKey(), runId: uuid('run_id').notNull().references(() => runs.id), type: text('type').notNull(), payload: jsonb('payload').notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
@@ -205,24 +209,24 @@ export const nativeSessions = pgTable('native_sessions', {
 
 export const agentPairings = pgTable('agent_pairings', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
-  roomId: uuid('room_id').references(() => rooms.id), codeHash: text('code_hash').notNull().unique(),
   credentialHash: text('credential_hash').unique(), deviceName: text('device_name'), agents: jsonb('agents').default([]).notNull(),
   status: text('status').default('waiting').notNull(), runnerId: uuid('runner_id').references(() => runners.id), replacesRunnerId: uuid('replaces_runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
   expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [index('agent_pairings_owner').on(t.ownerId),
   check('agent_pairings_status', sql`${t.status} IN ('waiting','review','approved','rejected')`),
-  check('agent_pairings_code_hash', sql`${t.codeHash} ~ '^[a-f0-9]{64}$'`),
   check('agent_pairings_credential_hash', sql`${t.credentialHash} IS NULL OR ${t.credentialHash} ~ '^[a-f0-9]{64}$'`),
   check('agent_pairings_agents', sql`jsonb_typeof(${t.agents}) = 'array' AND jsonb_array_length(${t.agents}) <= 16`)
 ]);
 
 // A computer's request to connect, before any workspace owns it. Approval in a
 // signed-in browser turns it into an approved pairing with the same id.
+// previous_agent: the computer's hint at an agent of its earlier connection, resolved only within the approving owner's workspace.
 export const deviceRequests = pgTable('device_requests', {
   id: uuid('id').defaultRandom().primaryKey(), credentialHash: text('credential_hash').notNull().unique(), deviceName: text('device_name').notNull(),
   agents: jsonb('agents').notNull(), status: text('status').default('waiting').notNull(), ownerId: uuid('owner_id').references(() => owners.id),
   // Set when an existing connection asks to add agents; approval registers them on it.
   runnerId: uuid('runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
+  previousAgent: uuid('previous_agent'),
   expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [index('device_requests_expiry').on(t.expiresAt),
   check('device_requests_status', sql`${t.status} IN ('waiting','approved','rejected')`),
@@ -342,6 +346,12 @@ export const workItems = pgTable('work_items', {
   briefing: jsonb('briefing'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
   // P2: how the item stands for the owner, and each acceptance criterion's status from the last verdict or the owner's acceptance.
   outcome: text('outcome'), criteria: jsonb('criteria').default([]).notNull(),
+  // Q2: names of external checks the owner does not require for this item, and checks the owner waived when accepting.
+  checksNotRequired: jsonb('checks_not_required').default([]).notNull(), checkWaivers: jsonb('check_waivers').default([]).notNull(),
+  // Q2: where the finish integrates the accepted result, and the reviewed branch and commit pinned when the item was accepted.
+  finishTarget: jsonb('finish_target'), finishSourceBranch: text('finish_source_branch'), acceptedRevision: text('accepted_revision'),
+  // Q2: the reviewed branch-and-commit pairs the finish may integrate, and the checks required on a new integrated commit; null until accepted.
+  finishSources: jsonb('finish_sources'), finishRequiredChecks: jsonb('finish_required_checks'),
 }, t => [index('work_items_room').on(t.roomId), index('work_items_owner_state').on(t.ownerId, t.state),
   check('work_items_outcome', sql`${t.outcome} IS NULL OR ${t.outcome} IN ('completed','blocked','needs_you','ended_unmet')`),
   check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review','plan','lead')`),
@@ -375,6 +385,8 @@ export const workPlans = pgTable('work_plans', {
   pauses: integer('pauses').default(0).notNull(), pausedSeconds: doublePrecision('paused_seconds').default(0).notNull(),
   // P10: the lead that owns the plan's result, how it integrates accepted work, and its open question for the owner.
   leadId: uuid('lead_id').references(() => roomParticipants.id), integration: text('integration').default('').notNull(), leadAsk: jsonb('lead_ask'),
+  // Q2: names of external checks the owner does not require for the plan's items.
+  checksNotRequired: jsonb('checks_not_required').default([]).notNull(),
   // P5: the plan's allowance across its items (execution seconds, and an optional cost limit for metered agents).
   limits: jsonb('limits').default({}).notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
@@ -423,3 +435,19 @@ export const loginRequests = pgTable('login_requests', {
 }, t => [index('login_requests_expiry').on(t.expiresAt),
   check('login_requests_status', sql`${t.status} IN ('waiting','approved','delivered','rejected')`),
   check('login_requests_secret_hash', sql`${t.secretHash} ~ '^[a-f0-9]{64}$'`)]);
+
+// Browser control is deliberately separate from connector credentials and room events.
+export const brokerPins = pgTable('broker_pins', {
+  connection: uuid('connection').primaryKey().references(() => runners.id),
+  ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  generation: text('generation').notNull(), fingerprint: text('fingerprint').notNull(),
+  revision: uuid('revision').defaultRandom().notNull()
+});
+export const browserReservations = pgTable('browser_reservations', {
+  lease: uuid('lease').primaryKey(), profile: uuid('profile').notNull().unique(),
+  connection: uuid('connection').notNull().references(() => brokerPins.connection, {onDelete: 'cascade'}),
+  ownerId: uuid('owner_id').notNull().unique(), room: uuid('room').notNull(),
+  instance: uuid('instance').notNull(), seat: uuid('seat').notNull(),
+  correlation: uuid('correlation').notNull(), binding: text('binding').notNull(),
+  phase: text('phase').notNull(), expires: timestamp('expires', {withTimezone: true}).notNull()
+}, t => [check('reservation_phase', sql`${t.phase} IN ('pending','consumed','live')`)]);

@@ -140,7 +140,7 @@ proposer/reviewer roles. Review **Daily Council**, confirm the time from your
 rules, and choose **Enable daily Council**. No schedule is enabled by
 installing Synauta or saving rules. The default is to wait up to 24 hours
 for unavailable agents. Pause/resume/archive controls are on the same page; task
-history is in the room's **Tasks & schedules**. Running tasks require a separate
+history is in the room's **Work → One-off tasks and schedules**. Running tasks require a separate
 cancel action. Changing the Council time or timezone in your rules pauses future runs for review.
 
 Each occurrence uses the current rules version and a fresh agenda. The ordinary

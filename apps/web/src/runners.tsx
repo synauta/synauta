@@ -3,7 +3,7 @@
 import { browserLabel } from './format.js';
 import { BillingField } from './billing.js';
 import { useEffect, useRef, useState } from 'react';
-import {runnerCompatibility, UPGRADE_GUIDE} from '@synauta/contracts';
+import {RUNNER_UPGRADE, runnerCompatibility, UPGRADE_GUIDE} from '@synauta/contracts';
 import type { Model, RunnerInfo } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import {CapacitySettings,HoldSummary,RepositorySettings} from './concurrency.js';
@@ -78,18 +78,19 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     return <section className="runner-card" key={connection.id} aria-label={connection.name}>
       <div className="connection-heading"><RenameField value={connection.name} label="Computer name" save={async name => {await api(`/v1/runners/${connection.id}`,'PATCH',{name});await refresh();}}/><span className={`agent-state ${connection.status==='active' && connection.online?'ready':''}`}>{connection.status === 'revoked' ? 'Disconnected' : connection.online ? connection.acceptingWork===false ? 'Finishing work before upgrade' : 'Online' : 'Offline'}</span></div>
       {members.length ? <ul className="connection-agent-list">{members.map(agent=><li key={agent.id} className={agent.enabled?'':'retired'}><RenameField value={agent.name} label="Agent name" save={async name => {await api(`/v1/models/${agent.id}`,'PATCH',{name});await refresh();await changed();}}/><span>{agent.enabled ? agentStatus(agent,connections) : 'Not used by this connection'}</span>{agent.enabled && <small className="agent-browser">{browserLabel(agent.browser)}</small>}{agent.enabled && <BillingField model={agent} save={async patch => {await api(`/v1/models/${agent.id}`,'PATCH',patch);await refresh();await changed();}}/>}</li>)}</ul> : <p>No agents through this connection yet.</p>}
-      {connection.status === 'active' && !connection.online && !staleToken(connection) && <p className="notice">Offline. On that computer, run <code>{command} acp start</code>. No new pairing is needed.</p>}
+      {connection.status==='active' && compatibility.status==='unsupported' && <p className="notice" role="status">{RUNNER_UPGRADE}</p>}
+      {connection.status === 'active' && compatibility.status!=='unsupported' && !connection.online && !staleToken(connection) && <p className="notice">Offline. On that computer, run <code>{command} acp start</code>. No new approval is needed.</p>}
       {connection.status === 'revoked' && <div className="connection-actions">
         <button className="primary" onClick={() => connect({id:connection.id,name:connection.name})}>Reconnect</button>
         <button disabled={busy} onClick={() => { if (window.confirm('Remove '+connection.name+' from this list? Its agents stay in past conversations but can no longer be added to rooms.')) void action(async () => { await api(`/v1/runners/${connection.id}`, 'DELETE'); }); }}>Remove</button>
-        <p className="small-note">Reconnect pairs this computer again and keeps its agents in the rooms they are in.</p>
+        <p className="small-note">Reconnect: run the connect command on that computer and approve it in your browser as reconnecting this one. Its agents keep their places in your rooms.</p>
       </div>}
       {connection.holds?.map(hold=><HoldSummary key={hold.id} hold={hold} {...openRun?{openRun}:{}}/>)}
       {connection.status === 'active' && <>
-        {!connection.online && (staleToken(connection)
+        {compatibility.status!=='unsupported' && !connection.online && (staleToken(connection)
           ? <p className="notice" role="status">{staleToken(connection) === 'certain'
             ? <>This connection's token was rotated at {new Date(connection.rotatedAt).toLocaleString()}, after its connector last reported, so the connector still has the old token and Synauta will reject it.</>
-            : <>If you rotated this connection's token at {new Date(connection.rotatedAt).toLocaleString()}, the connector stopped when the old token expired two minutes later.</>} Save the new token in the connection's <code>credential</code> file on that computer (the connector picks it up without a restart), or pair the computer again and disconnect this connection.</p>
+            : <>If you rotated this connection's token at {new Date(connection.rotatedAt).toLocaleString()}, the connector stopped when the old token expired two minutes later.</>} Save the new token in the connection's <code>credential</code> file on that computer (the connector picks it up without a restart), or disconnect this connection and reconnect the computer with the connect command.</p>
           : null)}
         {connection.status === 'active' && connection.approvals && <p className="small-note">Approvals: {connection.approvals === 'synauta' ? 'answered in Synauta' : 'only in a terminal on that computer; in the background they are declined'}. To change it, on that computer run <code>{command} acp approvals {connection.approvals === 'synauta' ? 'terminal' : 'synauta'} --config …/acp.json</code>, then restart the connection.</p>}
         <details className="connection-manage"><summary>Manage</summary>
@@ -112,7 +113,7 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     <div className="directory-intro"><p>Agents you add here can join rooms. They are grouped by the computer they run on.</p>
     <button className="primary" onClick={() => connect()}>Add agents</button></div>
     {!loaded && !error && <p role="status">Loading…</p>}
-    {loaded && !active.length && <p>No computers connected yet. Use <strong>Add agents</strong> on a computer where you already use Claude Code, Codex, Hermes or another ACP agent.</p>}
+    {loaded && !active.length && <p>No computers connected yet. Use <strong>Add agents</strong> for a computer where you already use Claude Code, Codex, Hermes or another ACP agent.</p>}
     {active.map(card)}
     {!!historical.length && <details className="historical-connections"><summary>Disconnected ({historical.length})</summary><p>A disconnected computer can be reconnected, keeping its agents in their rooms, or removed from this list.</p>{historical.map(card)}</details>}
     {!!retired.length && <details className="historical-connections"><summary>Retired agents ({retired.length})</summary><p>Kept for past conversations. They cannot be added to rooms.</p><ul className="connection-agent-list">{retired.map(agent=><li key={agent.id}><strong>{agent.name}</strong><span>Retired</span></li>)}</ul></details>}

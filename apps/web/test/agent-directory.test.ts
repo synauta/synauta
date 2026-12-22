@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
 import { ModelView, RunnerView } from '@synauta/contracts';
-import { agentConnection, agentStatus, connectionAgents, historicalAgent } from '../src/agent-directory-state.js';
+import { connectorNotice, agentConnection, agentStatus, connectionAgents, historicalAgent } from '../src/agent-directory-state.js';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
@@ -28,4 +28,14 @@ describe('agent and connection directory state', () => {
     expect(historicalAgent({...agent,enabled:false},[connection])).toBe(true);
     expect(historicalAgent({...agent,adapter:'claude-agent'},[connection])).toBe(true);
   });
+});
+
+it('shows safe upgrade steps only for the affected room agent until reconnect',()=>{
+  const refused={...connection,online:false,versionStatus:{status:'unsupported' as const,message:'secret /workspace/private'}};
+  const notice=connectorNotice(agent,[refused]);
+  expect(notice).toContain('npm install -g synauta@0.4');
+  expect(notice).toContain('restart the connector to reconnect');
+  expect(notice).not.toContain('secret');
+  expect(connectorNotice(agent,[{...refused,id:other}])).toBeNull();
+  expect(connectorNotice(agent,[connection])).toBeNull();
 });

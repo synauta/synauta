@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -25,7 +26,7 @@ const request=()=>ActionApprovalRequest.parse({requestId:randomUUID(),decision:{
 async function setup(){
   const binding=await store.admission.createBinding('Synthetic checkout'),connection=await runners.create('Approval connector');
   const models=await Promise.all(['planner','reviewer'].map(name=>store.createModel({name,executionTarget:`runner:${connection.runner.id}`,providerRef:'external',model:'fixture'})));
-  await runners.register(connection.runner.id,{protocol:'v1',features:['execution-timing','concurrent-execution','governance-decisions','action-approvals'],instances:models.map(m=>({id:m.id,capabilities:chatCapabilities})),repositoryBindings:[binding],capacity:{mappingRevision:randomUUID(),connector:6,agents:models.map(m=>({id:m.id,maximum:3,verified:3,repositoryBindingIds:[binding.id]}))}});
+  await runners.register(connection.runner.id,{protocol:'v1', software:testSoftware,features:['execution-timing','concurrent-execution','governance-decisions','action-approvals'],instances:models.map(m=>({id:m.id,capabilities:chatCapabilities})),repositoryBindings:[binding],capacity:{mappingRevision:randomUUID(),connector:6,agents:models.map(m=>({id:m.id,maximum:3,verified:3,repositoryBindingIds:[binding.id]}))}});
   const room=await store.createRoom({title:'Approval room',mode:'collaborative',repositoryBindingId:binding.id});
   const agents=[];for(const model of models){const p=await store.addParticipant(room.id,{modelId:model.id,handle:model.name,displayName:model.name,position:agents.length});agents.push({role:model.name,participantId:p.id});}
   const session=await council.start({roomId:room.id,agents},randomUUID());
@@ -67,7 +68,7 @@ it('keeps a last-turn parked task bound to its original repository and connector
   const f=await setup();await f.finish(f.work);const last=(await f.claim())!;await f.finish(last,request());
   expect((await pool.query("SELECT id FROM runs WHERE room_id=$1 AND status IN ('queued','running')",[f.room.id])).rowCount).toBe(0);expect(await store.admission.holds()).toHaveLength(0);
   await expect(store.updateRoom(f.room.id,{repositoryBindingId:null})).rejects.toMatchObject({code:'room_busy'});
-  await expect(runners.register(f.connection.runner.id,{protocol:'v1',features:['execution-timing','concurrent-execution','governance-decisions','action-approvals'],instances:f.models.map(m=>({id:m.id,capabilities:chatCapabilities})),repositoryBindings:[],capacity:{mappingRevision:randomUUID(),connector:6,agents:f.models.map(m=>({id:m.id,maximum:3,verified:3,repositoryBindingIds:[]}))}})).rejects.toMatchObject({code:'repository_mapping_busy'});
+  await expect(runners.register(f.connection.runner.id,{protocol:'v1', software:testSoftware,features:['execution-timing','concurrent-execution','governance-decisions','action-approvals'],instances:f.models.map(m=>({id:m.id,capabilities:chatCapabilities})),repositoryBindings:[],capacity:{mappingRevision:randomUUID(),connector:6,agents:f.models.map(m=>({id:m.id,maximum:3,verified:3,repositoryBindingIds:[]}))}})).rejects.toMatchObject({code:'repository_mapping_busy'});
 });
 it('first decision wins and an expired pending request cannot be approved even before maintenance',async()=>{
   const f=await setup();await f.finish(f.work,request());const a=(await store.approvals.list()).items[0]!;

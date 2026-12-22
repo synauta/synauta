@@ -21,23 +21,25 @@ models, credentials, permissions or billing.
   It includes the expected web build, minimum runner version and recommended
   runner version. Hosts and per-user connections require authentication.
 
-Server 0.4.1 refuses connectors that report a version below 0.3.0, or an
-incompatible protocol, with upgrade instructions; 0.2 connectors could not read
-this server's registration reply already. 0.3 connectors are accepted with a
-warning: **server 0.4.2 accepts only 0.4 connectors**,
-and also refuses connectors that report no version (those before 0.2.1).
-Upgrade with `npm install -g synauta@latest` and restart the connector. Before
-1.0, support for old connectors ends after one release of warning, and the
-changelog says so.
+**Server 0.4.2 requires a versioned 0.4.x connector with protocol v1.**
+This includes 0.4.0 and 0.4.1. New features still require a connector that
+advertises them. A missing, malformed, older or later release line stops
+registration or reconnect with `runner_unsupported`.
+
+Before upgrading the server, let running turns finish and update incompatible
+connectors first. For npm, run `npm install -g synauta@0.4` on each affected
+computer. For other installations, select a 0.4.x build from the same source.
+Restart the saved connection and check **Agents & connections** for the running
+version. A rejected retry cannot extend a lease. If the lease expired, check
+the turn outcome in the room before retrying the work.
 
 ## Upgrade a connector on its own computer
 
 Finish current agent work first. Keep the saved `acp connect --config ...`
 command from initial setup; existing pairing and configuration remain valid.
 
-`runner upgrade` is introduced in 0.2.1. For the first upgrade from an older
-connector that does not recognize this command, run the npm or Homebrew command
-below directly, then restart the saved connection. No new pairing is required.
+Use the commands below only when the package manager offers a compatible
+0.4.x release. Otherwise install the matching version as described above.
 
 ```sh
 synauta upgrade
@@ -62,11 +64,8 @@ To explicitly run the detected command:
 synauta upgrade --yes
 ```
 
-The short `synauta upgrade` command is available from 0.2.2. It upgrades the local
-Synauta connector package only; it does not upgrade a remote server or an external
-agent. `synauta runner upgrade` remains a compatibility alias with identical
-behavior. On 0.2.1, use `synauta runner upgrade --yes` for the first upgrade; older
-versions use their original package manager. Neither command requires a new pairing.
+This upgrades the local connector package only. The remote server, external
+agent and pairing are unchanged.
 
 An unknown, project-local or source installation is not converted to a global
 installation. The npm or Homebrew on PATH must target the same installation
@@ -79,7 +78,7 @@ with the development toolchain documented in CONTRIBUTING.md.
 
 **Foreground connection:** stop the old connector with Ctrl+C when it is idle,
 then run the saved `synauta acp connect --config /absolute/path/acp.json` command.
-No new pairing code is needed. Agent executables and profiles are unchanged.
+No new approval is needed. Agent executables and profiles are unchanged.
 
 **Optional Synauta-managed service:** foreground operation remains the default.
 After stopping the foreground connector, operators who already use agents with
@@ -132,6 +131,24 @@ Afterward, confirm `synauta --version`, then verify that the connection is
 **Online** with the new running version and **current** in the web app. If it
 still shows the old version, the old process is still running or has not sent a
 new heartbeat. Do not create a duplicate connection to fix a version display.
+
+### Setup codes removed (0.4.2)
+
+From 0.4.2 a computer connects, and reconnects, only by running
+`synauta connect URL` on it and approving it in a browser signed in to Synauta.
+The web app no longer creates setup commands, and `synauta acp setup --server URL
+--code CODE` stops with a message pointing to `synauta connect URL`.
+
+- Supported 0.4.x connections already running need no new approval: they keep their credential
+  and agents.
+- To reconnect a disconnected computer, update the connector on it first, then
+  run `synauta connect URL` and choose **Reconnects …** on the approval page.
+  An older connector cannot reconnect through a 0.4.2 server: its setup-code
+  calls are no longer served.
+- A setup command copied before the upgrade, and a setup left half-done with an
+  older connector, no longer work. Run `synauta connect URL` instead.
+- The server migration removes pairings that were created with a code and never
+  approved.
 
 ## Web and hosted Synauta
 

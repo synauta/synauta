@@ -8,10 +8,9 @@ import { supportsNodeVersion, supportedNodeDescription } from './node-support.mj
 const help = `Synauta — shared rooms for people and their independent agents
 
 Usage:
-  synauta connect URL
+  synauta connect URL   (connect or reconnect this computer)
   synauta login URL | logout
   synauta work start | list | show | note | accept | send-back | answer | stop [options]
-  synauta acp setup --server URL --code CODE
   synauta acp check | connect --config FILE   (acp check --reply also tests a reply)
   synauta upgrade [--yes]
   synauta runner list | create | rotate | revoke | upgrade [options]

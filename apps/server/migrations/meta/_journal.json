@@ -379,6 +379,48 @@
       "when": 1797691630747,
       "tag": "0053_agent_billing_and_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797734057242,
+      "tag": "0054_run_failure_reports",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797745118417,
+      "tag": "0055_check_gates",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797773847131,
+      "tag": "0056_finish_targets",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797828217569,
+      "tag": "0057_browser_connect_only",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797916126198,
+      "tag": "0058_live_authority",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797921793198,
+      "tag": "0059_room_delegation",
+      "breakpoints": true
     }
   ]
 }

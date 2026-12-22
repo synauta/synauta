@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import {randomUUID} from 'node:crypto';
 import {afterAll,beforeAll,beforeEach,expect,it} from 'vitest';
 import pg from 'pg';
@@ -19,7 +20,7 @@ beforeEach(async()=>{const owner=(await pool.query("INSERT INTO owners(display_n
 async function setup(limits:Record<string,number>={},modern=true) {
   const connection=await runners.create('Synthetic connector'),id=connection.runner.id;
   const model=await store.createModel({name:'Synthetic agent',kind:'agent',adapter:'external-agent',providerRef:'local',model:'fixture',executionTarget:`runner:${id}`});
-  const register=(supported:boolean)=>runners.register(id,{protocol:'v1',...(supported?{features:['execution-timing' as const]}:{}),instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+  const register=(supported:boolean)=>runners.register(id,{protocol:'v1', software:testSoftware,...(supported?{features:['execution-timing' as const]}:{}),instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]});
   await register(modern);
   const room=await store.createRoom({title:'Execution fixture',limits});
   const seat=await store.addParticipant(room.id,{modelId:model.id,handle:'agent',displayName:'Agent',position:0});
@@ -92,7 +93,7 @@ it('caps lost-connection accounting at the lease instead of the later recovery s
 });
 it('counts in-session ACP permission waits and preserves consumed time when limits increase',async()=>{
   const x=await setup({maxRunSeconds:120,maxChainSeconds:180});
-  await runners.register(x.id,{protocol:'v1',features:['execution-timing','work-status'],instances:[{id:x.model.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+  await runners.register(x.id,{protocol:'v1', software:testSoftware,features:['execution-timing','work-status'],instances:[{id:x.model.id,capabilities:chatCapabilities}],repositoryBindings:[]});
   await x.post();const w=(await x.claim())!;
   await pool.query("UPDATE runs SET started_at=now()-interval '12 seconds' WHERE id=$1",[w.lease.runId]);
   await runners.event(x.id,EventPost.parse({runId:w.lease.runId,fencingToken:w.lease.fencingToken,sequence:1,event:{type:'work_status',state:'awaiting_permission',summary:'Awaiting an in-session permission choice'}}));

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -28,7 +29,7 @@ beforeEach(async()=>{
 async function setup(){
  const connection=await runners.create('Council scheduling connector');
  const models=await Promise.all(['planner','reviewer'].map(name=>store.createModel({name,executionTarget:`runner:${connection.runner.id}`,providerRef:'external',model:'fixture'})));
- await runners.register(connection.runner.id,{protocol:'v1',repositoryBindings:[],features:['execution-timing','governance-decisions'],instances:models.map(m=>({id:m.id,capabilities:chatCapabilities}))});
+ await runners.register(connection.runner.id,{protocol:'v1', software:testSoftware,repositoryBindings:[],features:['execution-timing','governance-decisions'],instances:models.map(m=>({id:m.id,capabilities:chatCapabilities}))});
  const room=await store.createRoom({title:'Daily Council',mode:'collaborative'}),agents=[];
  for(const m of models){const p=await store.addParticipant(room.id,{modelId:m.id,handle:m.name,displayName:m.name,position:agents.length});agents.push({role:m.name,participantId:p.id});}
  const input={roomId:room.id,agents},revision=(await governance.overview()).revision!;

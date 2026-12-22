@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import {randomUUID} from 'node:crypto';
 import {afterAll,beforeAll,beforeEach,expect,it} from 'vitest';
 import pg from 'pg';
@@ -76,7 +77,7 @@ it('gives new rooms the default project and tells a capable connector about it',
   expect((await integration.handoff(store.ownerId,'synauta'))?.summary).toBe('Streaming fixes landed.');
   const runners=new RunnerStore(store),created=await runners.create('Fixture'),id=created.runner.id;
   const model=await store.createModel({name:'Fixture agent',providerRef:'external',model:'fixture',executionTarget:`runner:${id}`});
-  await runners.register(id,{protocol:'v1',features:['execution-timing','contitext-project'],instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]} as never);
+  await runners.register(id,{protocol:'v1', software:testSoftware,features:['execution-timing','contitext-project'],instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]} as never);
   await store.addParticipant(room.id,{modelId:model.id,handle:'agent',displayName:'Agent',position:0});
   await store.postMessage(room.id,'@agent Status?',randomUUID());
   const work=(await runners.claim(id,randomUUID())).work!;

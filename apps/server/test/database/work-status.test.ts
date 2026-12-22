@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import {randomUUID} from 'node:crypto';
 import {afterAll,beforeAll,beforeEach,expect,it} from 'vitest';
 import pg from 'pg';
@@ -15,7 +16,7 @@ beforeEach(async()=>{const o=await pool.query("INSERT INTO owners(display_name,a
 async function setup(supported=true) {
  const room=await store.createRoom({title:'Status fixture',mode:'human_only',limits:{maxRunSeconds:600,maxChainSeconds:3600}}),model=await store.createModel({name:'Agent',providerRef:'mock',model:'a'}),runner=model.executionTarget.slice(7);
  const seat=await store.addParticipant(room.id,{modelId:model.id,handle:'agent',displayName:'Agent',position:0});
- await runners.register(runner,{protocol:'v1',...(supported?{features:['work-status' as const]}:{}),instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+ await runners.register(runner,{protocol:'v1', software:testSoftware,...(supported?{features:['work-status' as const]}:{}),instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]});
  const task=await store.tasks.create(room.id,{request:TaskRequest.parse({title:'Work',instructions:'Test progress',participantId:seat.id})},randomUUID());const work=(await runners.claim(runner,randomUUID())).work!;
  const report=(sequence:number,summary='Waiting for owner input',fence=work.lease.fencingToken)=>runners.event(runner,EventPost.parse({runId:work.lease.runId,fencingToken:fence,sequence,event:{type:'work_status',state:'blocked',summary}}));
  return {room,runner,task,work,report};

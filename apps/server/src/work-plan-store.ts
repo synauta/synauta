@@ -10,7 +10,7 @@
 // accounting are the work item's own; planning runs as a work item too.
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { LEAD_MAX_ITEMS, StoredBriefing, WORK_PLAN_MAX_ITEMS, type WorkOutcome, WorkItemCreate, WorkPlanCreate, type WorkPlanExtend, WorkPlanLimits, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
+import { RoomDelegation, LEAD_MAX_ITEMS, StoredBriefing, WORK_PLAN_MAX_ITEMS, type WorkOutcome, WorkItemCreate, WorkPlanCreate, type WorkPlanExtend, WorkPlanLimits, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import type { WorkStore } from './work-store.js';
@@ -199,11 +199,13 @@ export class WorkPlanStore {
       limit: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_limit',
       milestone: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_milestone' ? String(row.pending) : null};
     // P10: after a milestone the plan continues by itself once the room's time passes without an answer.
-    const after = (await db.query<{m: number | null}>('SELECT decide_after_minutes AS m FROM rooms WHERE id=$1', [row.room_id])).rows[0]?.m ?? null;
+    const settings = (await db.query<{decide_after_minutes: number | null; delegation: unknown}>('SELECT decide_after_minutes,delegation FROM rooms WHERE id=$1', [row.room_id])).rows[0];
+    const delegation = RoomDelegation.parse(settings?.delegation ?? {});
+    const after = delegation.enabled ? null : settings?.decide_after_minutes ?? null;
     const by = after !== null && row.autonomy === 'milestones' && row.paused_at && !await this.revising(db as PoolClient, row) ? new Date(new Date(iso(row.paused_at)).getTime() + after * 60_000) : null;
     const decision = withDefault(planCard(facts, language), planDefault(facts), by);
     return WorkPlanView.parse({id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null, briefing: briefing ? StoredBriefing.parse(briefing) : null,
-      autonomy: row.autonomy ?? 'every_step', decision, measures, leadId: row.lead_id ?? null, integration: row.integration ?? '',
+      delegation, autonomy: row.autonomy ?? 'every_step', decision, measures, leadId: row.lead_id ?? null, integration: row.integration ?? '', checksNotRequired: row.checks_not_required ?? [],
       leadItems: leadRows.slice(0, 10).map(r => ({id: r.id, title: r.title, state: r.state})), leadQuestionId: (row.lead_ask as LeadAsk | null)?.id ?? null,
       items: items.map(i => ({id: i.id, position: i.position, spec: i.spec, selected: i.selected, workItemId: i.work_item_id ?? null, status: status(i),
         dependsOn: i.depends_on ?? [], independent: i.independent, origin: i.origin, edited: i.edited, waived: i.waived, milestone: i.milestone ?? null, replacedBy: i.replaced_by ?? [], blockedBy: blocked.get(String(i.id)) ?? null, outcome: outcomes.get(String(i.id)) ?? null})),
@@ -372,10 +374,15 @@ export class WorkPlanStore {
     return this.view(null, row);
   }
   /** Changes how much the plan asks the owner (P10). Items already waiting for the owner keep waiting. */
-  async update(id: string, change: {autonomy?: 'milestones' | 'every_step' | undefined; lead?: {participantId: string; integration: string} | null | undefined}) {
+  async update(id: string, change: {autonomy?: 'milestones' | 'every_step' | undefined; lead?: {participantId: string; integration: string} | null | undefined; checksNotRequired?: string[] | undefined}) {
     return this.locked(id, async (c, room, plan) => {
       this.open(plan);
       if (change.lead !== undefined) await this.setLead(c, room, plan, change.lead);
+      // Q2: check names the plan's items do not require; an item already waiting for the owner shows the change when it is read.
+      if (change.checksNotRequired !== undefined) {
+        await c.query('UPDATE work_plans SET checks_not_required=$2::jsonb,updated_at=now() WHERE id=$1', [plan.id, JSON.stringify(change.checksNotRequired)]);
+        await this.say(c, plan, change.checksNotRequired.length ? `the owner set these external checks as not required for its items: ${change.checksNotRequired.join(', ')}.` : 'the owner set every external check as required for its items.');
+      }
       if (!change.autonomy || change.autonomy === plan.autonomy) return;
       await c.query('UPDATE work_plans SET autonomy=$2,updated_at=now() WHERE id=$1', [plan.id, change.autonomy]);
       await this.say(c, plan, change.autonomy === 'milestones'
@@ -428,6 +435,28 @@ export class WorkPlanStore {
       await this.advance(c, room, plan);
     });
   }
+  /**
+   * Runs an item again that ended without being accepted (stopped or failed): its earlier work item stays in the
+   * history, and the item is selected afresh, so the owner can change its agents first and its dependants wait for it.
+   */
+  async rerunItem(id: string, itemId: string, agents: {makerId?: string | undefined; reviewerIds?: string[] | undefined} = {}) {
+    return this.locked(id, async (c, room, plan) => {
+      this.open(plan);
+      const item = await this.item(c, plan, itemId);
+      const state = item.work_item_id ? String((await c.query<Row>('SELECT state FROM work_items WHERE id=$1', [item.work_item_id])).rows[0]?.state) : null;
+      if (!state || !['stopped', 'failed'].includes(state)) throw new DomainError('work_plan_item_not_ended', 409);
+      if (agents.makerId || agents.reviewerIds) {
+        const spec = {...item.spec as WorkItemInput, ...agents.makerId ? {makerId: agents.makerId} : {}, ...agents.reviewerIds ? {reviewerIds: agents.reviewerIds} : {}};
+        await this.work.validate(c, room, spec);
+        await c.query('UPDATE work_plan_items SET spec=$2,edited=true WHERE id=$1', [item.id, JSON.stringify(spec)]);
+      }
+      await c.query('UPDATE work_plan_items SET work_item_id=NULL,selected=true,waived=false WHERE id=$1', [item.id]);
+      await this.say(c, plan, `the owner runs "${(item.spec as {title: string}).title}" again.`);
+      // Running it again answers the pause its end caused, so the plan goes on.
+      if (plan.state !== 'running') await this.set(c, plan, 'running');
+      await this.advance(c, room, plan);
+    });
+  }
   async removeItem(id: string, itemId: string) {
     return this.locked(id, async (c, room, plan) => {
       this.open(plan);
@@ -449,7 +478,7 @@ export class WorkPlanStore {
    * plan keeps its pause: the items are selected and start when the owner resumes.
    */
   async start(id: string, itemIds: string[]) {
-    return this.locked(id, async (c, room, plan) => {
+    const result = await this.locked(id, async (c, room, plan) => {
       this.open(plan);
       for (const itemId of itemIds) {
         const item = await this.item(c, plan, itemId);
@@ -464,6 +493,11 @@ export class WorkPlanStore {
       await this.set(c, plan, 'running');
       await this.advance(c, room, plan);
     });
+    // Starting the proposed items is the owner's answer to the proposal: planning ends, so it no longer waits in the Inbox.
+    const planning = (await this.store.pool.query<{id: string}>(`SELECT w.id FROM work_plans p JOIN work_items w ON w.id=p.planning_item_id
+      WHERE p.id=$1 AND p.state='running' AND w.state='waiting_for_you' AND w.pending->>'kind'='review_proposal'`, [id])).rows[0];
+    if (planning) await this.work.decide(planning.id, 'accept', '');
+    return result;
   }
   /**
    * Whether a milestone pause is due for its default, checked again under the lock: still the same kind of pause,
@@ -471,8 +505,8 @@ export class WorkPlanStore {
    */
   private async milestoneDue(c: PoolClient, plan: Row) {
     if (plan.state !== 'paused' || plan.autonomy !== 'milestones' || plan.lead_ask || (plan.briefing as {reason?: string} | null)?.reason !== 'plan_milestone' || !plan.paused_at) return false;
-    const room = (await c.query<Row>('SELECT decide_after_minutes,status FROM rooms WHERE id=$1', [plan.room_id])).rows[0];
-    if (room?.status !== 'active' || room.decide_after_minutes === null || room.decide_after_minutes === undefined) return false;
+    const room = (await c.query<Row>('SELECT decide_after_minutes,status,delegation FROM rooms WHERE id=$1', [plan.room_id])).rows[0];
+    if (room?.status !== 'active' || RoomDelegation.parse(room.delegation ?? {}).enabled || room.decide_after_minutes === null || room.decide_after_minutes === undefined) return false;
     if (Date.now() - new Date(iso(plan.paused_at)).getTime() < Number(room.decide_after_minutes) * 60_000) return false;
     return !await this.revising(c, plan);
   }
@@ -484,7 +518,7 @@ export class WorkPlanStore {
   async takeDefaults() {
     const due = (await this.store.pool.query<{id: string}>(`SELECT p.id FROM work_plans p JOIN rooms r ON r.id=p.room_id
       WHERE r.owner_id=$1 AND p.state='paused' AND p.autonomy='milestones' AND p.lead_ask IS NULL AND p.briefing->>'reason'='plan_milestone' AND r.status='active'
-        AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`, [this.store.ownerId])).rows;
+        AND r.delegation->>'enabled' IS DISTINCT FROM 'true' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`, [this.store.ownerId])).rows;
     for (const {id} of due) await this.control(id, 'resume', true).catch(error => { if (!(error instanceof DomainError)) throw error; });
   }
   async control(id: string, action: 'pause' | 'resume' | 'stop' | 'accept', byDefault = false) {
@@ -591,7 +625,7 @@ export class WorkPlanStore {
       // A failed start leaves no partial work item behind.
       await c.query('SAVEPOINT work_plan_item');
       let started: Row;
-      try { started = await this.work.createIn(c, room, spec, true, String(plan.id)); }
+      try { started = await this.work.createIn(c, room, spec, true, String(plan.id), Number(next.position)); }
       catch (error) {
         if (!(error instanceof DomainError)) throw error;
         await c.query('ROLLBACK TO SAVEPOINT work_plan_item');
@@ -1013,7 +1047,7 @@ export class WorkPlanStore {
     for (const item of items) {
       const makerId = item.maker ? id(item.maker) : undefined, reviewerIds = item.reviewers.map(id);
       const spec = (!item.maker || makerId) && reviewerIds.every(Boolean) ? WorkItemCreate.safeParse({title: item.title, brief: item.brief, acceptance: item.acceptance,
-        playbook: item.maker ? 'make_and_review' : 'review', ...makerId ? {makerId} : {}, reviewerIds, planFirst: item.planFirst, finishInstruction: item.finishInstruction}) : null;
+        playbook: item.maker ? 'make_and_review' : 'review', ...makerId ? {makerId} : {}, reviewerIds, planFirst: item.planFirst, finishInstruction: item.finishInstruction, finishTarget: item.finishTarget}) : null;
       if (spec?.success) out.push({item, spec: spec.data}); else skipped.push(item.title);
     }
     // An item that depends on one left out is left out too: it must not run without its prerequisite.
@@ -1087,12 +1121,52 @@ export class WorkPlanStore {
     const kept = rows.length - remove.length;
     await this.say(c, plan, `the planner proposed ${out.length} item${out.length === 1 ? '' : 's'}${kept ? `; ${kept} existing item${kept === 1 ? ' is' : 's are'} kept` : ''}.${skipped.length ? ` Left out because their roles are no longer available, the plan is full or they no longer fit its dependencies: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''} Review them, then select and start the ones to run.`);
   }
+  /** Retain the proposed parts and their history but restore the original dependencies and selection. */
+  async undoSplit(c: PoolClient, plan: Row, parts: string[]) {
+    for (const part of parts) await this.rewire(c, plan, part, [String(plan.original)]);
+    await c.query("UPDATE work_plan_items SET selected=false,depends_on='[]',edited=true WHERE plan_id=$1 AND id=ANY($2::uuid[])", [plan.id, parts]);
+    await c.query("UPDATE work_plan_items SET waived=false,replaced_by='[]' WHERE id=$1", [plan.original]);
+    await this.checkCycle(c, plan);
+  }
+
+  /** Never infer scope from an agent's description. Allow only a partition of the owner's criteria. */
+  async scopedSplit(c: PoolClient, workItem: Row, result: Extract<TurnResultInput, {type: 'split'}>) {
+    const original = (await c.query<Row>(`SELECT i.*,p.state FROM work_plan_items i JOIN work_plans p ON p.id=i.plan_id WHERE i.work_item_id=$1`, [workItem.id])).rows[0];
+    if (!original || original.state !== 'running' || original.origin === 'split') return null;
+    const parts = result.items;
+    const target = workItem.finish_target as WorkItemInput['finishTarget'];
+    const criteria = [...workItem.acceptance as string[]].sort();
+    if (!parts.every(p => p.acceptance.length) || JSON.stringify(parts.flatMap(p => p.acceptance).sort()) !== JSON.stringify(criteria)) return null;
+    const {out} = await this.specs(c, workItem.room_id, parts);
+    if (out.length !== parts.length || out.some(({item, spec}, index) => {
+      const last = index === parts.length - 1;
+      return spec.makerId !== workItem.maker_id || JSON.stringify(spec.reviewerIds) !== JSON.stringify(workItem.reviewer_ids)
+        || item.brief !== workItem.brief || (workItem.plan_first && !item.planFirst) || item.independent || item.milestone
+        || item.dependsOn.some(d => !parts.slice(0, index).some(p => p.key === d))
+        || item.finishInstruction !== (last ? workItem.finish_instruction : null)
+        || (item.finishTarget?.branch ?? null) !== (last ? target?.branch ?? null : null)
+        || (item.finishTarget?.repository ?? null) !== (last ? target?.repository ?? null : null);
+    })) return null;
+    // A fresh item cannot silently lose owner guidance or reference material.
+    const refs = workItem.references as {attachmentIds?: string[]; messageIds?: string[]};
+    if (refs.attachmentIds?.length || refs.messageIds?.length || (await c.query("SELECT 1 FROM work_events WHERE work_item_id=$1 AND type='note'", [workItem.id])).rowCount) return null;
+    const items = parts.map((p, i) => ({...p, title: `${String(workItem.title).slice(0, 175)} (part ${i + 1} of ${parts.length})`}));
+    await c.query('SAVEPOINT delegated_split');
+    try {
+      return await this.applySplit(c, workItem, {...result, items}, true);
+    } catch (error) {
+      if (!(error instanceof DomainError)) throw error;
+      await c.query('ROLLBACK TO SAVEPOINT delegated_split');
+      return null;
+    } finally { await c.query('RELEASE SAVEPOINT delegated_split'); }
+  }
+
   /**
    * Replaces a plan item with the items of an approved split. They take its place in the order and its
    * dependencies; the original stands for all of them, so items that waited for it wait for every part.
    * Caller holds the room lock.
    */
-  async applySplit(c: PoolClient, workItem: Row, result: Extract<TurnResultInput, {type: 'split'}>) {
+  async applySplit(c: PoolClient, workItem: Row, result: Extract<TurnResultInput, {type: 'split'}>, delegated = false) {
     const original = (await c.query<Row>('SELECT * FROM work_plan_items WHERE work_item_id=$1 FOR UPDATE', [workItem.id])).rows[0];
     if (!original) throw new DomainError('not_a_work_plan_turn', 409);
     const plan = (await c.query<Row>('SELECT * FROM work_plans WHERE id=$1 FOR UPDATE', [original.plan_id])).rows[0]!;
@@ -1110,7 +1184,7 @@ export class WorkPlanStore {
     await c.query('UPDATE work_plan_items SET waived=true,replaced_by=$2 WHERE id=$1', [original.id, JSON.stringify(added)]);
     // The parts' dependencies may have changed since the maker proposed them.
     await this.checkCycle(c, plan);
-    await this.say(c, plan, `the owner approved splitting "${workItem.title}" into ${out.length} items: ${out.map(o => `"${o.item.title}"`).join(', ')}.`);
+    await this.say(c, plan, `${delegated ? 'Synauta approved splitting under the room’s scoped split rule' : 'the owner approved splitting'} "${workItem.title}" into ${out.length} items: ${out.map(o => `"${o.item.title}"`).join(', ')}.`);
     return added;
   }
 }

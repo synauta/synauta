@@ -13,6 +13,7 @@ import { createWorkspaces } from '../../src/workspaces.js';
 import { LocalAttachmentStorage } from '../../src/attachment-storage.js';
 import { RoomStore } from '../../src/store.js';
 import { RunnerStore } from '../../src/runner-store.js';
+import { testSoftware } from '../database/software.js';
 import { RunnerClient } from '../../../../packages/runner/src/client.js';
 import { AcpExecutor } from '../../../../packages/acp/dist/adapter.js';
 import {TrialUsers,TrialUser} from '@synauta/contracts';
@@ -176,6 +177,12 @@ it('preserves the existing owner and runner, isolates two real OIDC identities, 
   expect(cookie(denied, 'synauta_session')).toBe('');
   expect((await pool.query('SELECT * FROM login_identities')).rows).toHaveLength(2);
   const machine = {authorization: 'Bearer ' + connection.credential};
+  const unregistered = await workspaces.app.request('/v1/runs/claim', post({runnerId: connection.runner.id, requestId: randomUUID()}, machine));
+  expect(unregistered.status).toBe(409);
+  expect(await unregistered.json()).toMatchObject({error: 'runner_unsupported'});
+  expect((await workspaces.app.request('/v1/runners/register', post({
+    protocol: 'v1', software: testSoftware, instances: [], repositoryBindings: [],
+  }, machine))).status).toBe(200);
   expect((await workspaces.app.request('/v1/runs/claim', post({runnerId: connection.runner.id, requestId: randomUUID()}, machine))).status).toBe(200);
   expect((await workspaces.app.request('/v1/rooms', {headers: machine})).status).toBe(401);
   const switched = await session('friend', a.cookie);

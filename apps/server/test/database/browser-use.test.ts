@@ -2,6 +2,7 @@
 // P4 on the server: an agent's browser tool, as its connector reports it, is kept and shown with the agent;
 // a sign-in the agent cannot do ends its turn with a question, and the work continues after the owner's answer.
 // The work here is not software: booking a community hall on a website.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -31,13 +32,13 @@ const BROWSER = {tool: 'playwright' as const, visible: true, persistentProfile: 
 
 it('keeps the browser tool a connector reports with browser-tools, shows it with the agent, and never sends it back to connectors', async () => {
   const model = await store.createModel({name: 'Booker', providerRef: 'mock', model: 'a'}), runner = model.executionTarget.slice(7);
-  await runners.register(runner, {protocol: 'v1', features: FEATURES, instances: [{id: model.id, capabilities: {...chatCapabilities, browser: BROWSER}}], repositoryBindings: []});
+  await runners.register(runner, {protocol: 'v1', software:testSoftware, features: FEATURES, instances: [{id: model.id, capabilities: {...chatCapabilities, browser: BROWSER}}], repositoryBindings: []});
   expect((await store.listModels()).find(m => m.id === model.id)?.browser).toEqual(BROWSER);
   // What connectors receive keeps its fixed shape: released connectors reject unknown instance fields.
-  const registered = await runners.register(runner, {protocol: 'v1', features: FEATURES, instances: [{id: model.id, capabilities: {...chatCapabilities, browser: BROWSER}}], repositoryBindings: []});
+  const registered = await runners.register(runner, {protocol: 'v1', software:testSoftware, features: FEATURES, instances: [{id: model.id, capabilities: {...chatCapabilities, browser: BROWSER}}], repositoryBindings: []});
   expect(registered.instances[0]).not.toHaveProperty('browser');
   // A connector without the feature cannot report one: the agent shows none.
-  await runners.register(runner, {protocol: 'v1', features: ['task-handoff', 'execution-timing'], instances: [{id: model.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(runner, {protocol: 'v1', software:testSoftware, features: ['task-handoff', 'execution-timing'], instances: [{id: model.id, capabilities: chatCapabilities}], repositoryBindings: []});
   expect((await store.listModels()).find(m => m.id === model.id)?.browser).toBeNull();
 });
 
@@ -46,7 +47,7 @@ it('a sign-in the agent cannot do ends its turn with a question; the owner signs
   const a = await store.createModel({name: 'Booker', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Checker', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'booker', displayName: 'Booker', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
-  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: FEATURES, instances: [{id: m.id, capabilities: {...chatCapabilities, browser: BROWSER}}], repositoryBindings: []});
+  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: FEATURES, instances: [{id: m.id, capabilities: {...chatCapabilities, browser: BROWSER}}], repositoryBindings: []});
   const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Book the hall', brief: 'Book the community hall for 12 May on the booking website.', acceptance: ['The hall is booked for 12 May'], makerId: maker.id, reviewerIds: [reviewer.id]}));
   const claim = async () => (await runners.claim(a.executionTarget.slice(7), randomUUID())).work!;
   const finish = async (w: RemoteWork, result: TurnResultInput) => {
