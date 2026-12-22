@@ -116,7 +116,10 @@ Worker, Go runtime and Wasm were 8,108,498 bytes raw and 2,154,285 bytes
 with each resource gzipped separately at level 9. This is a significant
 on-demand transfer. No production loading strategy has been enabled.
 
-**Open evidence.** Both phone profiles used desktop engines. Repeat on an
+## Open evidence for item 17
+
+Both phone profiles used desktop engines. Emulation covers the current
+review. At the integrated transport gate, repeat the exchange on an
 authorized physical phone before claiming phone support. Use an isolated,
 fresh test browser with the same intercepted resources, native peer and
 control separation. Record OS, browser, transfer size, startup and memory
