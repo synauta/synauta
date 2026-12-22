@@ -407,6 +407,13 @@
       "when": 1797828217569,
       "tag": "0057_browser_connect_only",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797916126198,
+      "tag": "0058_live_authority",
+      "breakpoints": true
     }
   ]
 }

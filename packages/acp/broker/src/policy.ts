@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync} from 'node:fs';
+import {fsyncSync, writeFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync} from 'node:fs';
 import {z} from 'zod';
 import {acpFileSchema} from '../../dist/config.js';
 
@@ -81,4 +81,40 @@ export function operatorDiscard(request: string) {
     const decision = z.strictObject({discard: z.uuid()}).parse(JSON.parse(readProtected('discard.json', 0)));
     return decision.discard === request;
   } catch { return false; }
+}
+
+// The guest administrator provisions this separate persistent volume. The
+// directory belongs only to the isolated broker. Never take a key path from
+// the agent, connection configuration or environment. Rotation provisions a
+// new volume and goes through independent approval again.
+export function identityStore() {
+  const policy = localPolicy();
+  const path = '/var/lib/synauta-broker';
+  const uid = process.getuid!();
+  function check() {
+    if (!policy.permitted()) throw Error('broker unavailable');
+    for (const parent of ['/', '/var', '/var/lib']) {
+      const info = lstatSync(parent);
+      if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o022)) throw Error('broker unavailable');
+    }
+    const info = lstatSync(path);
+    if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o777) !== 0o700) throw Error('broker unavailable');
+  }
+  return {
+    persist(key: Buffer) {
+      check();
+      const fd = openSync(path + '/identity', constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o400);
+      try { writeFileSync(fd, key); fsyncSync(fd); } finally { closeSync(fd); }
+    },
+    load() {
+      check();
+      const fd = openSync(path + '/identity', constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const info = fstatSync(fd);
+        if (!info.isFile() || info.nlink !== 1 || info.uid !== uid ||
+            (info.mode & 0o777) !== 0o400 || info.size > 4096) throw Error('broker unavailable');
+        return readFileSync(fd);
+      } finally { closeSync(fd); }
+    }
+  };
 }

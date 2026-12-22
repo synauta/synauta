@@ -434,3 +434,19 @@ export const loginRequests = pgTable('login_requests', {
 }, t => [index('login_requests_expiry').on(t.expiresAt),
   check('login_requests_status', sql`${t.status} IN ('waiting','approved','delivered','rejected')`),
   check('login_requests_secret_hash', sql`${t.secretHash} ~ '^[a-f0-9]{64}$'`)]);
+
+// Browser control is deliberately separate from connector credentials and room events.
+export const brokerPins = pgTable('broker_pins', {
+  connection: uuid('connection').primaryKey().references(() => runners.id),
+  ownerId: uuid('owner_id').notNull().references(() => owners.id),
+  generation: text('generation').notNull(), fingerprint: text('fingerprint').notNull(),
+  revision: uuid('revision').defaultRandom().notNull()
+});
+export const browserReservations = pgTable('browser_reservations', {
+  lease: uuid('lease').primaryKey(), profile: uuid('profile').notNull().unique(),
+  connection: uuid('connection').notNull().references(() => brokerPins.connection, {onDelete: 'cascade'}),
+  ownerId: uuid('owner_id').notNull().unique(), room: uuid('room').notNull(),
+  instance: uuid('instance').notNull(), seat: uuid('seat').notNull(),
+  correlation: uuid('correlation').notNull(), binding: text('binding').notNull(),
+  phase: text('phase').notNull(), expires: timestamp('expires', {withTimezone: true}).notNull()
+}, t => [check('reservation_phase', sql`${t.phase} IN ('pending','consumed','live')`)]);
