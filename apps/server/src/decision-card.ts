@@ -11,7 +11,21 @@ type Pending = z.infer<typeof WorkPending>;
 type Action = Card['options'][number]['action'];
 type Lang = 'en' | 'zh';
 
-export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean};
+export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean;
+  /** Q2: a finish with a target has not reported a valid integration yet, so accepting cannot complete the item. */
+  finishRequired?: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean;
+  /** Required external checks that block completion (Q2): accepting waives them, and the card says so first. */
+  blocking?: number;
+  /** finish-recovery: required checks that block plus check failures reported on an integrated commit and not resolved. */
+  unresolved?: number;
+  /** finish-recovery: no finish can complete under the current pin until the owner acts; sending back starts new work. */
+  held?: boolean;
+  /** tool-sign-in: the sign-in the item waits for. */
+  signIn?: {tool: string; computer: string | null; flow: string; expired: boolean} | null};
+/** Shown on every sign-in card (tool-sign-in): the room never takes passwords or codes. */
+export const SIGN_IN_WARNING = {en: 'Never post passwords or verification codes in the room.', zh: '不要把密码或验证码发到房间里。'} as const;
+/** The stops of a finish whose card offers new work while the finish is held (finish-recovery). */
+export const HELD_FINISH_STOPS = ['blocked', 'question', 'turn_failed', 'checks_blocking', 'finish_conflict'];
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
   /** The lead's question, when the lead paused the plan (P10). */
   ask?: {question: string; options: string[]; recommendation: string} | null;
@@ -23,6 +37,13 @@ const T = {
     stop: ['Stop', 'The work ends here; what was done is kept.'],
     accept: (finish: string | null, finishing: boolean) => ['Accept as it is', finishing ? 'The item is accepted as it is; the finish is not run again.' : finish ? `The maker carries out the finish: ${finish}` : 'The item is accepted and the plan goes on.'],
     sendBack: ['Send back with a note', 'Another round: the maker works on your note.'],
+    waive: (n: number, finish: string | null, finishing: boolean) => [`Waive ${n} blocking check${n === 1 ? '' : 's'} and accept`, `Accepted by your judgement with ${n === 1 ? 'a required check that does' : `${n} required checks that do`} not pass; each waiver is recorded with your note. ${finishing ? 'The finish is not run again.' : finish ? `The maker then carries out the finish: ${finish}` : 'The plan goes on.'}`],
+    blockingRec: (n: number) => `${n} required check${n === 1 ? ' blocks' : 's block'} completion: read ${n === 1 ? 'it' : 'them'} first. Send the work back to fix or rerun ${n === 1 ? 'it' : 'them'}, or waive ${n === 1 ? 'it' : 'them'} with a note.`,
+    checks_blocking: (t: string) => ({q: `Required checks block "${t}" from completing. Send it back to fix or rerun them, or waive them and accept?`, back: ['Send back with a note', 'The maker carries out the finish again with your note, and reports the checks again.']}),
+    held: {back: ['Send back for new work', 'The finish stops here. The maker updates the work and hands in a new commit; it is reviewed again, and the next acceptance integrates it with every check read afresh.'], rec: 'The finish cannot complete as it stands, and a retry alone is refused: read why on the item. Send it back for new work, or stop.'},
+    finish_no_source: (t: string) => ({q: `"${t}" names no branch at a known commit to integrate.`, back: ['Send back with a note', 'The maker hands in the branch with its full commit; after review and acceptance the finish integrates it.'], rec: 'Send it back so the maker hands in the branch with its commit.'}),
+    finish_conflict: (t: string) => ({q: `The finish of "${t}" stopped: it could not integrate the work as reviewed.`, answer: ['Retry the finish', 'The agent reads the target again and integrates the same reviewed commit, or reports an integration it finds there; it never merges twice.'], back: ['Send back for new work', 'The maker updates the branch so it integrates cleanly; it is reviewed again, and the next acceptance integrates the new commit.'], rec: 'Read what stopped it. A conflict or a changed source branch needs new work: send it back. A target that changed needs a check first, then retry. Nothing was resolved automatically.'}),
+    finish_unassigned: (t: string) => ({q: `No agent can carry out the finish of "${t}".`, answer: ['Start the finish', 'Once the maker\'s agent is connected with an up-to-date connector, it integrates the accepted work.'], rec: 'Reconnect or update the maker\'s agent, or reassign the maker, then start the finish. The item is not completed until the finish reports its integration.'}),
     answer: ['Answer', 'The agent continues with your answer.'],
     approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve the plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
     ready: (t: string, unmet: number, reviews: boolean) => ({q: `Accept "${t}"?`, rec: reviews ? 'Read the reviews: accept if their findings need no more work, otherwise send it back with a note.' : unmet ? `${unmet} acceptance criteri${unmet === 1 ? 'on is' : 'a are'} not met or not checked: read ${unmet === 1 ? 'it' : 'them'} before accepting.` : 'Accept: the review found every acceptance criterion met.'}),
@@ -34,6 +55,12 @@ const T = {
     review_proposal: (t: string) => ({q: `The planner proposed the items of "${t}". Are they right?`, accept: ['Accept the proposal', 'Planning ends; select and start the items in the plan.'], back: ['Ask for a revision with a note', 'The planner proposes again.'], rec: 'Accept if the items reach the goal; select the ones to run.'}),
     approve_split: (t: string) => ({q: `The maker proposes to split "${t}" into smaller items.`, accept: ['Split it', 'The parts replace this item in the plan.'], back: ['Keep it whole', 'The maker continues the item as it is.'], rec: 'Split it if the parts are each small enough to review on their own.'}),
     approval_pending: () => ({q: 'An agent asks for your approval before an action.', rec: 'Approve or reject it in the Inbox.'}),
+    sign_in: (tool: string, computer: string | null, command: boolean, expired: boolean) => ({
+      q: expired ? `The sign-in for ${tool}${computer ? ` on ${computer}` : ''} expired.` : command ? `${tool} needs you to sign in on ${computer ?? 'the agent\'s computer'}: run the command below there.` : `${tool}${computer ? ` on ${computer}` : ''} needs you to sign in: open the page below and enter the code if there is one.`,
+      done: ['I\'ve signed in', 'The agent checks that the tool is signed in and continues the same work.'],
+      decline: ['I can\'t sign in', 'The agent continues without it, or says it is blocked.'],
+      renew: ['Ask for a new code', 'The agent starts the sign-in again and sends a new request.'],
+      rec: expired ? 'Ask for a new code, then sign in before it expires.' : `Sign in yourself on the tool's own page. ${SIGN_IN_WARNING.en}`}),
     plan: {
       milestone: (m: string) => ({q: `Milestone reached. Try this: ${m}`, resume: ['Continue the plan', 'The next items start.'], revise: ['Ask for changes', 'The planner revises the plan with your note.'], rec: 'Try it first; continue if it works as you expect.'}),
       paused: {q: 'The plan is paused. Why, and what to decide, is in the briefing below.', resume: ['Resume the plan', 'The next selected items start when their turn comes.']},
@@ -46,6 +73,13 @@ const T = {
     stop: ['停止', '工作到此结束，已完成的内容会保留。'],
     accept: (finish: string | null, finishing: boolean) => ['按现状验收', finishing ? '按现状验收这一项，不再执行收尾。' : finish ? `制作者执行收尾：${finish}` : '验收这一项，计划继续。'],
     sendBack: ['附说明退回', '再做一轮：制作者按你的说明修改。'],
+    waive: (n: number, finish: string | null, finishing: boolean) => [`豁免 ${n} 项阻塞检查并验收`, `按你的判断验收，其中有 ${n} 项必需检查未通过；每项豁免都会连同你的说明记录下来。${finishing ? '不再执行收尾。' : finish ? `之后制作者执行收尾：${finish}` : '计划继续。'}`],
+    blockingRec: (n: number) => `有 ${n} 项必需检查阻止完成，请先看这些检查。可以退回让制作者修复或重跑，或者附说明豁免。`,
+    checks_blocking: (t: string) => ({q: `必需检查阻止"${t}"完成。退回修复或重跑，还是豁免后验收？`, back: ['附说明退回', '制作者按你的说明重新执行收尾，并重新报告检查。']}),
+    held: {back: ['退回做新的修改', '收尾到此为止。制作者更新工作并提交新的提交，再次评审；下次验收后收尾合并它，并重新读取每项检查。'], rec: '收尾按现状无法完成，单纯重试会被拒绝：原因见工作项。请退回做新的修改，或者停止。'},
+    finish_no_source: (t: string) => ({q: `"${t}"没有指明可以合并的分支和提交。`, back: ['附说明退回', '制作者补交分支及其完整提交；评审和验收后，收尾会合并它。'], rec: '退回，让制作者补交分支及其提交。'}),
+    finish_conflict: (t: string) => ({q: `"${t}"的收尾停下了：无法按评审通过的版本合并。`, answer: ['重试收尾', '代理重新读取目标分支，合并同一个评审通过的提交，或报告目标上已有的合并结果；不会重复合并。'], back: ['退回做新的修改', '制作者更新分支使其能干净合并，再次评审；下次验收后收尾合并新的提交。'], rec: '先看停下的原因。合并冲突或源分支变化需要新的修改：请退回。目标分支变化请先检查，再重试。系统没有自动处理任何冲突。'}),
+    finish_unassigned: (t: string) => ({q: `没有代理能执行"${t}"的收尾。`, answer: ['开始收尾', '制作者的代理连接并使用最新连接器后，会合并验收通过的工作。'], rec: '请重新连接或更新制作者的代理，或者更换制作者，然后开始收尾。收尾报告合并结果之前，这一项不会完成。'}),
     answer: ['回答', '代理根据你的回答继续。'],
     approve_plan: (t: string) => ({q: `批准制作者为"${t}"做的计划吗？`, accept: ['批准计划', '制作者按这个计划开始工作。'], back: ['附说明退回', '制作者修改计划。'], rec: '计划覆盖了任务说明和验收标准就批准。'}),
     ready: (t: string, unmet: number, reviews: boolean) => ({q: `验收"${t}"吗？`, rec: reviews ? '先看评审意见：如果发现的问题不需要再处理就验收，否则附说明退回。' : unmet ? `有 ${unmet} 条验收标准未达到或未检查，验收前请先看一下。` : '可以验收：评审认为每条验收标准都已达到。'}),
@@ -57,6 +91,12 @@ const T = {
     review_proposal: (t: string) => ({q: `规划者为"${t}"提出了工作项，对吗？`, accept: ['接受提议', '规划结束；在计划里选择并开始工作项。'], back: ['附说明要求修改', '规划者重新提出。'], rec: '这些工作项能达成目标就接受，再选择要运行的项目。'}),
     approve_split: (t: string) => ({q: `制作者提议把"${t}"拆成几个更小的项目。`, accept: ['拆分', '拆出的部分替换计划中的这一项。'], back: ['不拆分', '制作者按原样继续这一项。'], rec: '如果每个部分都小到可以单独评审，就拆分。'}),
     approval_pending: () => ({q: '一个代理在执行操作前请求你的批准。', rec: '请在收件箱中批准或拒绝。'}),
+    sign_in: (tool: string, computer: string | null, command: boolean, expired: boolean) => ({
+      q: expired ? `${tool}${computer ? `（${computer}）` : ''}的登录已过期。` : command ? `${tool} 需要你在 ${computer ?? '代理的电脑'} 上登录：在那台电脑上运行下面的命令。` : `${tool}${computer ? `（${computer}）` : ''}需要你登录：打开下面的页面，如有代码请输入。`,
+      done: ['我已登录', '代理确认工具已登录，然后继续同一项工作。'],
+      decline: ['我无法登录', '代理在没有登录的情况下继续，或者报告受阻。'],
+      renew: ['重新获取代码', '代理重新发起登录，并发送新的请求。'],
+      rec: expired ? '先重新获取代码，在过期前完成登录。' : `请在工具自己的页面上登录。${SIGN_IN_WARNING.zh}`}),
     plan: {
       milestone: (m: string) => ({q: `到达里程碑。请试用：${m}`, resume: ['继续计划', '接下来的项目开始。'], revise: ['要求修改', '规划者按你的说明修改计划。'], rec: '先试用；符合预期就继续。'}),
       paused: {q: '计划已暂停。原因和需要你决定的事见下面的简报。', resume: ['恢复计划', '轮到时，已选的项目会开始。']},
@@ -92,8 +132,24 @@ const opt = (action: Action, [label, leadsTo]: readonly [string, string] | reado
 /** The decision card for a work item that waits for the owner; null when it does not. */
 export function itemCard(f: ItemFacts, language: string): Card | null {
   if (!f.pending || !['waiting_for_you', 'ready_for_you'].includes(f.state)) return null;
-  const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang], stop = opt('stop', t.stop), accept = opt('accept', t.accept(f.finishInstruction, f.finishing));
+  const lang: Lang = builtInLanguage(language).lang === 'zh' ? 'zh' : 'en', t = T[lang], stop = opt('stop', t.stop), blocking = f.blocking ?? 0;
+  // Accepting while required checks block waives them: the option says so, and the card recommends reading them first.
+  const accept = opt('accept', blocking ? t.waive(blocking, f.finishInstruction, f.finishing) : t.accept(f.finishInstruction, f.finishing));
+  const full = itemCardFor(f as ItemFacts & {pending: Pending}, t, accept, stop);
+  const required = full && f.finishRequired ? {...full, options: full.options.filter(o => o.action !== 'accept'), byDefault: full.byDefault?.action === 'accept' ? null : full.byDefault} : full;
+  // A held finish (finish-recovery): whatever stopped the latest attempt, sending back for new work is offered first.
+  const held = Boolean(required && f.held && f.finishing && HELD_FINISH_STOPS.includes(f.pending.kind));
+  const card = required && held ? {...required, options: [opt('send_back', t.held.back), ...required.options.filter(o => o.action !== 'send_back')], recommendation: t.held.rec} : required;
+  // Only where accepting accepts the work: approving a plan, a split or a proposal does not.
+  return card && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict', 'sign_in'].includes(f.pending.kind) ? {...card, recommendation: t.blockingRec(blocking)} : card;
+}
+type Option = ReturnType<typeof opt>;
+function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accept: Option, stop: Option): Card | null {
   switch (f.pending.kind) {
+    case 'finish_no_source': { const c = t.finish_no_source(f.title); return {question: c.q, options: [opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
+    case 'finish_conflict': { const c = t.finish_conflict(f.title); return {question: c.q, options: [opt('answer', c.answer), opt('send_back', c.back), stop], recommendation: (f.unresolved ?? f.blocking) ? `${t.blockingRec(f.unresolved ?? f.blocking ?? 0).split(/[.。]/)[0]}. ${c.rec}` : c.rec, byDefault: null}; }
+    case 'finish_unassigned': { const c = t.finish_unassigned(f.title); return {question: c.q, options: [opt('answer', c.answer), stop], recommendation: c.rec, byDefault: null}; }
+    case 'checks_blocking': { const c = t.checks_blocking(f.title); return {question: c.q, options: [opt('send_back', c.back), accept, stop], recommendation: null, byDefault: null}; }
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec, byDefault: null}; }
     case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
@@ -104,6 +160,11 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
     case 'review_proposal': { const c = t.review_proposal(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'approve_split': { const c = t.approve_split(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'approval_pending': { const c = t.approval_pending(); return {question: c.q, options: [], recommendation: c.rec, byDefault: null}; }
+    case 'sign_in': {
+      if (!f.signIn) return null;
+      const c = t.sign_in(f.signIn.tool, f.signIn.computer, f.signIn.flow === 'command', f.signIn.expired);
+      return {question: c.q, options: [f.signIn.expired ? opt('renew_sign_in', c.renew) : opt('signed_in', c.done), opt('decline_sign_in', c.decline), ...f.signIn.expired ? [] : [opt('renew_sign_in', c.renew)], stop], recommendation: c.rec, byDefault: null};
+    }
   }
   return null;
 }

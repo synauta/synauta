@@ -14,6 +14,7 @@ import { HandoffRequest, WorkFeatures, WorkTask } from './work.js';
 import { CouncilDecisionRequest } from './governance-api.js';
 import { ActionApprovalRequest } from './approvals.js';
 import { AttachmentView, EntityId, ModelView, RoomLimits } from './rooms.js';
+import { FailureReport } from './failures.js';
 
 export const RepositoryBinding = z.strictObject({
   id: EntityId,
@@ -67,7 +68,7 @@ export const RunnerSecret = z.strictObject({
 export const RunnerRegister = z.strictObject({
   capacity: CapacityAdvertisement.optional(),
   protocol: z.string().regex(/^v[1-9][0-9]?$/),
-  software: RunnerSoftware.optional(),
+  software: RunnerSoftware,
   features: WorkFeatures.optional(),
   instances: z
     .array(z.strictObject({ id: EntityId, capabilities: Capabilities }))
@@ -179,8 +180,10 @@ export const CompletePost = Fence.extend({
     .string()
     .regex(/^[a-z][a-z0-9_]{0,63}$/)
     .optional(),
-  /** Why the agent failed, in one line, shown to the owner. Servers with `dispatch`. */
+  /** Why the agent failed, in one line. Servers with `dispatch`. Since 0.4.2 not shown in the room; use `failure`. */
   errorDetail: z.string().min(1).max(300).regex(/^[^\p{Cc}]+$/u).optional(),
+  /** v0.4.2, with `failure-reports`: the failure report for this turn, as in a `failure_report` event. */
+  failure: FailureReport.optional(),
   nativeSession: NativeSessionRef.nullable().default(null),
   resumed: z.boolean().default(false),
   usage: Usage.nullable().default(null),

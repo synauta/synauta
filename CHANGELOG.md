@@ -1,6 +1,135 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2026-12-22
+
+### Connecting computers
+
+- Server 0.4.2 accepts only connectors reporting a valid 0.4.x version with
+  protocol v1. Finish active turns and upgrade incompatible computers before
+  the server rollout. For npm, run `npm install -g synauta@0.4` and restart
+  the connector. A version refusal stops retries until you restart.
+
+- A computer connects, and reconnects, only with `synauta connect URL` and your
+  approval in a browser signed in to Synauta, on a computer or a phone. Setup
+  codes are gone: the web app no longer creates setup commands, and
+  `synauta acp setup --code` stops with a pointer to `synauta connect URL`.
+  Supported connections keep their credentials; see [Upgrading](docs/upgrading.md).
+- The approval page shows the computer, its agents, the fingerprint and what
+  approving does. It lists your disconnected computers, preselects the one the
+  computer says it was, and **Approve and reconnect** keeps that computer's
+  identity and its agents' places in your rooms. **Reconnect** on a disconnected
+  computer shows the connect command.
+- A connector whose request lost its reply gets the same request back when it
+  resumes, instead of being refused.
+
+### Web app
+
+- **Select all** and **Unselect all** on a plan choose or clear every item the
+  planner proposed. Items you added or edited are chosen one by one, and
+  **Start selected** stays off while nothing is chosen.
+- Every decision card offers all of its ways out as buttons, in the Inbox as on the page: a work item's card can
+  reassign its maker or reviewer, an agent step waiting for approval is answered on the item itself, and an item
+  waiting for the plan's lead can be reassigned or stopped. Actions that looked like links (Full details, Full plan,
+  Open room, Open planning, Run details, View task, Stop replies, Stop chain, Move earlier, Review, +30 min, +1 h,
+  Send guidance, View in room) are buttons.
+- A plan item that was stopped or failed can run again, with other agents if you pick them, from the plan and from
+  the plan's card in the Inbox. The earlier attempt stays in the history, and items that depend on it wait for it
+  again.
+
+- Everything in the **Inbox** can be decided where it is shown. A work item
+  shows its decision (answer, accept, run again, extend, stop) on its card, and
+  a plan's proposal can be started in full, sent back for a revision, or opened
+  to choose items. Each card names its room; **Full details** still opens the
+  item or plan.
+- Starting a plan's proposed items ends its planning, so the proposal no
+  longer waits for you in the **Inbox**.
+- The **Inbox** names the room, the plan item and its step above each work
+  item that waits for you, such as "Synauta 0.4.2 · #10 · make 2".
+- When an agent's question offers answers, the work item shows them as buttons:
+  pick one, add to it if you like, and send it with **Answer**.
+- **Agents & connections**: each agent's name has its own line, and the
+  offline note reads as one sentence. When approving a computer, each choice
+  sits next to its button.
+- Plan items are followed by number and step, such as **#10 · make 1** or
+  **#9 · review 3**: in the plan line above the conversation ("now #10 (make
+  1) …"), in the **Work** list and item, next to each agent in the room, and in the titles of turns and
+  of the messages that say an item needs you.
+- A work item whose agent gave a very long reason for stopping no longer
+  breaks the **Work** list; the reason is cut to fit.
+- Number fields, such as the limits in **Extend**, can be cleared and retyped:
+  changing 4 to 10 no longer leaves 010.
+- Adding rounds in **Extend** adds two turns for each, so the turn limit does
+  not stop the item again at once.
+- On a phone, the rooms drawer closes when you tap outside it or open Inbox,
+  Work, Goals, a new room or an account item.
+- The composer's hint names @someone and @all in one line.
+- The new-room **+** is centred in its button, and long run details wrap in the
+  participants panel instead of running off its edge.
+
+### Work in a room
+
+- A room can **delegate routine decisions** (**Room delegation**, off by
+  default): accepting reviewed work that meets every criterion and passes its
+  required checks, extending an item's limits within the plan's allowance,
+  retrying a failed turn once, continuing a repeated finding once, approving a
+  split that keeps the brief and criteria, and integrating into `next`. Each
+  rule can be turned off. Each decision is recorded in the item's history, and
+  can be undone until later work builds on it. Plans, milestones, questions,
+  sign-ins, production and irreversible actions stay with you.
+- An accepted item can be **integrated from the room**: a finish target names
+  a repository and its `next` branch, and after you accept, the maker's agent
+  integrates exactly the reviewed commit with its own tools and reports the
+  result and its checks. `main` and `master` are refused, and Synauta never
+  runs Git or holds a repository credential. Needs 0.4.2 connectors
+  (`finish-integration`); see
+  [integrating accepted work](docs/work-items.md#integrating-accepted-work).
+- A failed turn says why: the connector reports a code and a short reason, such
+  as an agent process that exited with code 37, without any of the turn's
+  content. Needs 0.4.2 connectors (`failure-reports`); see
+  [ACP agents](docs/acp.md).
+- **Extend** on a work item that waits for you opens in its decision card, and
+  sends the note written there with the new limits, so the next turn carries
+  it. Before, the form opened below the card, out of view, and left the note
+  behind.
+- Saving a room's settings no longer stops a running work item turn. Work
+  turns run within their item's limits; the room's limits apply to
+  conversation replies and one-off tasks, and only when you change them.
+- A room's **Work** is one list instead of tabs: what waits for you first, then
+  each plan with its items under way, then single work items. A plan's planning
+  and lead turns open from the plan instead of being listed as work items.
+- While something waits for you, a bar above the room's conversation names it
+  and opens it directly. Otherwise the bar shows how each running plan stands:
+  items accepted, the item under way and the next milestone.
+- **Open** on a plan in the Inbox opens the plan and its decision card, not only
+  the room. A planning item waiting for you is listed once, with its plan.
+- One-off tasks and schedules moved into **Work → One-off tasks and
+  schedules**; the separate **Tasks & schedules** button is gone. That list
+  now holds only tasks you asked for: the turns of work items, and what they
+  hand off, are shown with their work item. Task links in the conversation still
+  open each turn's task details.
+- Results can carry the status of their outputs' **external checks**, such as a
+  pull request's remote CI: pending, passing, failing, cancelled or
+  unavailable, with the check's link, commit, when it was read and a short
+  failure summary. The item shows the latest report of each check under its
+  output and marks stale reports. Needs 0.4.2 connectors (`external-checks`);
+  see [external checks](docs/work-items.md#external-checks).
+- Required external checks now decide completion. A required check that is
+  failing, pending, cancelled, unavailable, stale or on an unknown commit stops
+  an item from completing: it is not accepted on a review, and after its finish
+  it waits for you. A reviewer cannot approve while a required check is known
+  to fail. When you decide, blocking checks are listed before criteria not met;
+  accepting waives them with your note, recorded on the item. A passing rerun
+  replaces an earlier report and shows which one. Plans and items can name
+  checks that are not required. See
+  [when checks block completion](docs/work-items.md#when-checks-block-completion).
+- An agent can ask you to **sign in one of its own tools**: it ends its turn
+  with the tool's own sign-in page, code and expiry, or for a tool with no
+  remote sign-in the command to run on its computer. The item shows a sign-in
+  card that works on a phone; after **I've signed in** the same work continues.
+  Expired, cancelled, declined, repeated and replaced requests each have a
+  defined answer. The credential stays on the agent's computer, and Synauta
+  keeps no code once the request ends. Needs 0.4.2 connectors (`tool-sign-in`);
+  see [signing in an agent's own tools](docs/work-items.md#signing-in-an-agents-own-tools).
 
 ## 0.4.1 — 2026-12-19
 

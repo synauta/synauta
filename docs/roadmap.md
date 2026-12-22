@@ -56,6 +56,15 @@ Released as 0.4.1 on 2026-12-19. See the [plan](specs/v0.4.1-plan.md), [work pla
 - Briefings for the owner, outcomes against acceptance criteria, long-running turns that the owner can follow and steer, browser use by agents, and guards for time and cost that fit how each agent is paid for.
 - Room rules and templates. 0.4.1 was developed in a Synauta room.
 
+## v0.4.2 released: ship from the room
+
+Released as 0.4.2 on 2026-12-22. See the [changelog](../CHANGELOG.md).
+
+- Accepted work integrated into `next` by the maker's own tools, held back by required external checks.
+- Agents' tool sign-ins, and connecting or reconnecting a computer, approved in the browser.
+- Decisions made where the Inbox shows them, and routine ones delegated per room.
+- Operating an agent's browser live is deferred: it needs a protected browser-side change and its own security review ([ADR-0021](adr/0021-live-browser-operation.md)). It stays disabled.
+
 ## Direction after v0.4
 
 - **v0.4.2.** Develop and ship a small release through Synauta, with every sign-in and approval in the web app: the agent's browser and the agent's own tools signed in from the room, accepted items integrated and a preview published from the room, failure reasons and checks in the outcome, and only 0.4 connectors. See the draft [v0.4.2 plan](specs/v0.4.2-plan.md).

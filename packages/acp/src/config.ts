@@ -9,6 +9,8 @@ export const agentConfigSchema = z.strictObject({
   instanceId: z.uuid(), command: z.string().min(1).max(4096),
   args: z.array(z.string().max(4096)).max(64).default([]),
   cwd: z.string().min(1).max(4096),
+  // Parsed for compatibility only. Only the isolated broker can authorize access.
+  liveBrowser: z.boolean().optional(),
   verifiedParallelRuns:z.number().int().min(1).max(5).optional(),
   verifiedAgent:z.strictObject({name:z.string().min(1).max(200),version:z.string().min(1).max(200)}).optional(),
   /** Folders, besides the working folder, the agent may share files from with attach_file (P4). Chosen by the local operator. */
@@ -20,7 +22,7 @@ export const agentConfigSchema = z.strictObject({
 // "terminal": only in a terminal running this connection; in the background they are declined.
 // Only the person who runs setup on this computer chooses; the server cannot change it.
 export const ApprovalMode = z.enum(['synauta', 'terminal']);
-const schema = z.strictObject({connectionFile: z.string().min(1), approvals: ApprovalMode.optional(), agents: z.array(agentConfigSchema).min(1).max(32)});
+export const acpFileSchema = z.strictObject({connectionFile: z.string().min(1), approvals: ApprovalMode.optional(), agents: z.array(agentConfigSchema).min(1).max(32)});
 export type AgentConfig = z.infer<typeof agentConfigSchema>;
 /** A configured agent left offline because a local folder it needs is missing. */
 export type UnavailableAgent = {instanceId: string; path: string; reason: 'working_directory_missing' | 'repository_checkout_missing'};
@@ -29,7 +31,7 @@ const isDirectory = (path: string) => {try {return lstatSync(path).isDirectory()
 export function loadAcpConfig(file: string): AcpConfig {
   let result: AcpConfig;
   try {
-    const config = schema.parse(JSON.parse(readSecret(file)));
+    const config = acpFileSchema.parse(JSON.parse(readSecret(file)));
     const connection = loadConfig(resolve(dirname(file), config.connectionFile));
     const ids = config.agents.map(item => item.instanceId);
     if (new Set(ids).size !== ids.length || ids.length !== connection.instances.length || connection.instances.some(i => !ids.includes(i.id))) throw new Error();

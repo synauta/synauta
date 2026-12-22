@@ -27,11 +27,11 @@ function RunningTurn({status, changed}: {status: WorkStatus; changed?: () => unk
   const left = Date.parse(turn.deadlineAt) - now;
   return <div className="running-turn">
     <div className="turn-time"><strong>{timeLeft(left)}</strong><small>until <time dateTime={turn.deadlineAt}>{new Date(turn.deadlineAt).toLocaleTimeString()}</time></small>
-      {turn.controls && <span><button className="text-button" disabled={busy} onClick={() => void act('extend-turn', {minutes: 30})}>+30 min</button><button className="text-button" disabled={busy} onClick={() => void act('extend-turn', {minutes: 60})}>+1 h</button></span>}</div>
+      {turn.controls && <span><button className="small-button" disabled={busy} onClick={() => void act('extend-turn', {minutes: 30})}>+30 min</button><button className="small-button" disabled={busy} onClick={() => void act('extend-turn', {minutes: 60})}>+1 h</button></span>}</div>
     {!turn.controls && <small className="muted">This agent's connector cannot take more time, guidance or show its steps. Update the connector to use them.</small>}
     {turn.controls && <form className="turn-guidance" onSubmit={event => { event.preventDefault(); if (text.trim()) void act('guidance', {text: text.trim()}).then(ok => { if (ok) setText(''); }); }}>
       <label>Add guidance<textarea value={text} maxLength={4000} rows={2} placeholder="The agent receives it while it works, without stopping." onChange={event => setText(event.target.value)}/></label>
-      <button className="text-button" disabled={busy || !text.trim()}>Send guidance</button>
+      <button className="small-button" disabled={busy || !text.trim()}>Send guidance</button>
     </form>}
     {status.guidance.length > 0 && <ul className="guidance-list">{status.guidance.map(g => <li key={g.id}><span className={`guidance-state ${g.state}`}>{g.state === 'pending' ? 'Waiting for the agent' : g.state === 'delivered' ? 'Received' : 'Not delivered'}</span> {g.text}</li>)}</ul>}
     {error && <p className="error">{error}</p>}

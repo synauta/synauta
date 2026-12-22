@@ -17,7 +17,7 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
   }
   return <section className="step-approval" aria-label={`Approval for ${item.agentName}`}>
     <strong>{item.agentName} asks for approval</strong>
-    {showRoom && <p className="small-note">Room: {openRoom ? <button className="text-button" onClick={() => openRoom(item.roomId)}>{item.roomTitle}</button> : item.roomTitle}</p>}
+    {showRoom && <p className="small-note">Room: {item.roomTitle}{openRoom && <> <button className="small-button" onClick={() => openRoom(item.roomId)}>Open room</button></>}</p>}
     <p className="step-approval-title">{item.title}</p>
     {item.detail && <details open={item.detail.length <= 400}><summary>Details</summary><pre className="step-approval-detail">{item.detail}</pre></details>}
     <div className="step-approval-actions">{item.options.map(option =>
@@ -56,6 +56,6 @@ export function StepApprovalBanner({openRoom}: {openRoom: (id: string) => void})
   if (!first) return null;
   return <div className="notice step-approval-banner" role="status">
     {items.length === 1 ? `${first.agentName} is waiting for your approval in ${first.roomTitle}.` : `${items.length} agent steps are waiting for your approval.`}
-    {' '}<button className="text-button" onClick={() => openRoom(first.roomId)}>Review</button>
+    {' '}<button className="small-button" onClick={() => openRoom(first.roomId)}>Review</button>
   </div>;
 }

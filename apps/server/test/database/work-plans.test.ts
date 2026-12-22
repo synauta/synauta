@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.1 work plans: proposed items, owner selection, and items running one after another.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -19,7 +20,7 @@ async function setup() {
   const a = await store.createModel({name: 'Maker', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reviewer', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
-  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, maker, reviewer};
 }
 // Not software: a plan for an event, as any owner might start.
@@ -73,6 +74,26 @@ it('runs selected items one at a time, starting the next when the owner accepts 
   expect(messages).toContain('item 1 of 2 started: "Choose a venue"');
   expect(messages).toContain('item 2 of 2 started: "Book travel"');
   expect(next.items[1]!.id).toBe(second!.id);
+});
+
+it('starts every item chosen with Select all at most once, in plan order and after its dependencies', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Offsite', items: ['Choose a venue', 'Draft the agenda', 'Book travel'].map(t => spec(maker.id, reviewer.id, t))});
+  const [first, second, third] = plan.items;
+  // "Book travel" waits for "Choose a venue" and may run beside the order once it is accepted.
+  await store.work.plans.updateItem(plan.id, third!.id, {dependsOn: [first!.id], independent: true});
+  const all = [third!.id, first!.id, second!.id, first!.id];
+  const running = await store.work.plans.start(plan.id, all);
+  expect(running.items.map(i => i.status)).toEqual(['queued', 'selected', 'selected']);
+  // A second Start with the same items, as after a stale page, starts nothing again.
+  const again = await store.work.plans.start(plan.id, all);
+  expect(again.items.map(i => [i.status, i.workItemId])).toEqual(running.items.map(i => [i.status, i.workItemId]));
+  expect(await store.work.list(room.id)).toHaveLength(1);
+  await toReady(a, b);
+  await store.work.decide(again.items[0]!.workItemId!, 'accept', '');
+  const next = await store.work.plans.get(plan.id);
+  expect(next.items.map(i => i.status)).toEqual(['accepted', 'queued', 'queued']);
+  expect(new Set(next.items.map(i => i.workItemId)).size).toBe(3);
 });
 
 it('finishes when every selected item has ended, and continues when more items are selected', async () => {

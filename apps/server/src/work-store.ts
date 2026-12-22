@@ -5,25 +5,76 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { PLANNING_RESULTS, type OutputReference, criteriaProblem, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
+import { storedFailureReport } from './failure-reports.js';
+import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions, type ReportedTurn } from './external-checks.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
-import { itemCard, itemDefault, withDefault } from './decision-card.js';
+import { HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
+/** A result as a connector can read it: recovery fields and integrations each reach only connectors that negotiated them. */
+const integrations = (features: string[], result: TurnResultInput): TurnResultInput => {
+  const recovered = features.includes('finish-recovery') ? result : withoutFinishRecovery(TurnResult.parse(result));
+  return features.includes('finish-integration') ? recovered : withoutIntegration(TurnResult.parse(recovered));
+};
+type Attempt = z.infer<typeof FinishAttempt>;
+type Issue = z.infer<typeof FinishIssue>;
+/** A finish problem in one bounded line, for the room and the retry (finish-recovery). */
+function problemLine(p: FinishProblemInput) {
+  const what = {conflict: 'Merge conflict', stale_target: 'Target changed', stale_source: 'Source branch changed', partial: 'Partial integration', checks_failed: 'Checks failed', other: 'Finish stopped'}[p.kind];
+  return [`${what}: ${p.detail}`, p.conflicts?.length ? `conflicting paths: ${p.conflicts.slice(0, 5).join(', ')}${p.conflicts.length > 5 ? ` and ${p.conflicts.length - 5} more` : ''}` : '',
+    p.failedChecks?.length ? `failing: ${p.failedChecks.slice(0, 5).join(', ')}${p.failedChecks.length > 5 ? ` and ${p.failedChecks.length - 5} more` : ''}${p.unlisted ? `, and ${p.unlisted} not listed` : ''}` : '',
+    p.targetRevision ? `target at ${p.targetRevision}` : '',
+    p.integratedRevision ? `${p.kind === 'partial' ? 'partly integrated' : 'integrated'} as ${p.integratedRevision}${p.pushed ? ', pushed' : ', not pushed'}` : ''].filter(Boolean).join('; ');
+}
+const clip = (text: string, n: number) => text.length > n ? `${text.slice(0, n - 1)}…` : text;
+/** JSON with object keys sorted, for comparing a stored result with a replayed one. */
+const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
+const targetText = (t: FinishTargetInput) => `${t.repository}, branch ${t.branch}`;
+/** The finish turn's instruction about its target (Q2): where to integrate, what, and never into a protected branch. */
+function finishTargetLine({target, sources, requiredChecks}: FinishSpec) {
+  const what = sources.length === 1 ? `the accepted branch ${sources[0]!.branch} at commit ${sources[0]!.revision}` : `one of the reviewed branches: ${sources.map(x => `${x.branch} at commit ${x.revision}`).join(', ')}`;
+  return [`Finish target: ${targetText(target)}.`, `Integrate ${what} into ${target.branch} with your own tools. Never push to or merge into main.`,
+    `End with ready_for_review: report in "integration" the target, the source branch and commit, the integrated commit on the target and the method; list the integrated commit in "outputs"; and unless it is the reviewed commit or has its tree, report on it in "externalChecks" every required check${requiredChecks.length ? ` (${requiredChecks.join(', ')})` : ''}.`].join(' ');
+}
+/**
+ * For a finish run again (finish-recovery): how earlier attempts ended, and that the agent reconciles with the target
+ * before merging, so a retry after a timeout, a lost connector or an unclear result never merges twice.
+ */
+function retryLine({recent: attempts, total}: {recent: Attempt[]; total: number}, target: FinishTargetInput) {
+  if (!attempts.length) return '';
+  return clip([`This finish ran before (${total} attempt${total === 1 ? '' : 's'}): ${attempts.slice(-4).map(a => `#${a.attempt} ${a.outcome}: ${a.detail}`).join(' ')}`,
+    `Before merging, fetch ${target.branch} and check whether it already holds the reviewed commit or an earlier attempt's integration. If it does, merge nothing: report that integration with "reconciled": true.`,
+    'If you find a conflict, a changed source branch, or a target that no longer holds an earlier integration, do not resolve, reset or force-push anything: end with "blocked" and a "finishProblem".'].join(' '), 2000);
+}
+/** A blocking check the owner waives, as the item listed it (Q2). */
+type Waiver = z.infer<typeof CheckWaiver>;
+/** A verdict as the check gate reads it: its outputs and the checks it reported (Q2). */
+type Approval = {verdict?: string; outputs?: z.infer<typeof OutputReference>[] | undefined; externalChecks?: Parameters<typeof unevaluated>[1]['externalChecks']};
 type Stage = 'plan' | 'make' | 'review' | 'finish' | 'planning' | 'lead';
 type Role = 'maker' | 'reviewer' | 'planner' | 'lead';
 type Pending = z.infer<typeof WorkPending>;
+/** The owner's answer to a sign-in request (tool-sign-in). */
+type SignInAnswer = {requestId: string; outcome: 'completed' | 'declined' | 'renew'};
 /** The next turn to start. `carry` is what the previous turn or the owner hands over. */
 type NextTurn = {stage: Stage; role: Role; participantId: string; round: number; carry: string};
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
+const PENDING_DETAIL_MAXIMUM = 4000;
+/** What an item waits for, with its detail cut to what the view allows: an agent's long reason must not break the work list. */
+const fitPending = (p: Pending): Pending => p.detail && p.detail.length > PENDING_DETAIL_MAXIMUM ? {...p, detail: p.detail.slice(0, PENDING_DETAIL_MAXIMUM - 1) + '…'} : p;
+const delegation = (room: Row) => RoomDelegation.parse(room.delegation ?? {});
+const delegates = (room: Row, item: Row, rule: DelegationRule) => {
+  const settings = delegation(room);
+  return settings.enabled && settings[rule] && !item.paused && !room.paused && room.status === 'active';
+};
 const ACTIVE = ['queued', 'working', 'waiting_for_agent', 'finishing'];
 const OPEN = [...ACTIVE, 'waiting_for_you', 'ready_for_you'];
 /**
@@ -31,7 +82,7 @@ const OPEN = [...ACTIVE, 'waiting_for_you', 'ready_for_you'];
  * paused, in an active room that decides, not in a plan that asks at every step, and either a maker's plan to approve or
  * a failed plan, make or review turn not yet run again by default and not cancelled or stopped.
  */
-export const DEFAULTABLE = `w.state='waiting_for_you' AND NOT w.paused AND r.status='active' AND r.decide_after_minutes IS NOT NULL
+export const DEFAULTABLE = `w.state='waiting_for_you' AND NOT w.paused AND r.status='active' AND r.delegation->>'enabled' IS DISTINCT FROM 'true' AND r.decide_after_minutes IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM work_plans p WHERE p.autonomy<>'milestones' AND (p.planning_item_id=w.id
     OR p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=w.id) OR p.id::text=w."references"->'lead'->>'planId'))
   AND (w.pending->>'kind'='approve_plan' OR (w.pending->>'kind'='turn_failed' AND w.next_turn->>'stage' IN ('plan','make','review','planning')
@@ -64,6 +115,9 @@ const STAGE_GUIDE: Record<Stage, string> = {
   planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: the plan pauses there for the owner, and otherwise runs on.',
 };
 /** Connector features a role needs: every role needs `dispatch`; a planner also proposes items with a briefing. */
+// A structured target never authorizes extra instructions. Unknown wording goes to the owner.
+const routineIntegration = /^(?:after acceptance,? )?(?:integrate|merge)(?: (?:the )?(?:(?:accepted|reviewed|item|work) )?(?:branch|commit|result|work|it))? (?:in)?to [\x60]?next[\x60]?(?: from the room)?(?: and report (?:the )?(?:security and )?(?:required )?checks)?\.?$/i;
+const integrationPermission = (target: FinishTargetInput) => `Room delegation allows only integrating the reviewed commit into ${target.repository} on the non-production branch ${target.branch} and reporting checks. Stop for the owner if protected, production, irreversible or requiring new resources. No other action is authorized.`;
 /**
  * Told to the maker in every make and finish turn of a plan that asks at milestones, so the agents do not do
  * what only the owner may decide: their plans and acceptances are not the owner's (P10).
@@ -88,10 +142,13 @@ export class WorkStore {
   private async set(c: PoolClient, item: Row, input: Partial<{state: string; stage: Stage | null; round: number; pending: Pending | null; next_turn: NextTurn | null; paused: boolean; limits: object; briefing: StoredBriefingValue | null; criteria: object[]}>) {
     // A briefing belongs to the stop it was made for: a state change without one clears it.
     let fields: Record<string, unknown> = input.state && input.briefing === undefined ? {...input, briefing: null} : input;
+    if (input.pending) fields = {...fields, pending: fitPending(input.pending)};
     // The outcome follows the state and what the item waits for (P2).
     if (input.state || input.pending !== undefined) fields = {...fields, outcome: itemOutcome(String(input.state ?? item.state), (input.pending !== undefined ? input.pending : item.pending) as Pending | null)};
     const entries = Object.entries(fields);
     if (!entries.length) return;
+    // A sign-in request ends when the item stops waiting for it, however that happens (tool-sign-in).
+    if ((item.pending as Pending | null)?.kind === 'sign_in' && input.pending !== undefined && (input.pending?.kind !== 'sign_in')) await this.endSignIn(c, item, 'cancelled');
     const json = new Set(['pending', 'next_turn', 'limits', 'briefing', 'criteria']);
     await c.query(`UPDATE work_items SET ${entries.map(([k], i) => `${k}=$${i + 2}`).join(',')},updated_at=now() WHERE id=$1`, [item.id, ...entries.map(([k, v]) => json.has(k) && v !== null ? JSON.stringify(v) : v)]);
     Object.assign(item, fields);
@@ -117,24 +174,133 @@ export class WorkStore {
     const open = (await db.query<Row>("SELECT participant_id FROM work_turns WHERE work_item_id=$1 AND state='open'", [row.id])).rows[0];
     const last = (await db.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL ORDER BY created_at DESC LIMIT 1", [row.id])).rows[0];
     const result = last?.result as TurnResultInput | undefined;
-    const plan = (await db.query<{id: string}>('SELECT plan_id AS id FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
+    const plan = (await db.query<{id: string; position: number | null}>('SELECT plan_id AS id, position FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id, NULL FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
     const criteria = (row.criteria as unknown[] | undefined)?.length ? row.criteria : uncheckedCriteria(row.acceptance as string[]);
     const byDefault = await this.defaultOf(db as PoolClient, row);
-    const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish', pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
+    const checks = await this.outputsAndChecks(db as PoolClient, row);
+    // Q2: an accepted item shows what its last finish integrated; an open one only an integration that still holds now.
+    const finish = row.finish_target ? await this.finishOutcome(db as PoolClient, row) : null;
+    const integration = finish ? (row.state === 'accepted' ? finish.recorded : finish.problem ? null : finish.integration) : null;
+    const status = row.finish_target ? await this.finishStatus(db as PoolClient, row, checks.blockingChecks, integration) : null;
+    const {unresolved = 0, held = false, ...finishStatus} = status ?? {};
+    const signIn = await this.signInView(db as PoolClient, row);
+    const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
+      finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
-      planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, pending: row.pending ?? null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, outputs: await this.outputs(db as PoolClient, row.id), briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
-      turn: runningTurnView(await runningTurn(db as PoolClient, row.id)),
+      planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
+      integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
+      round: row.round, paused: row.paused, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn,
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
 
   /**
+   * The outcome of an item's latest finish attempt (Q2). Completion is bound to that one attempt: it must have ended
+   * with a result Synauta validated as it ended, and that result must still meet the item's rules now, such as the
+   * checks the owner requires at this moment. An earlier attempt never stands in for a later one; it stays in history.
+   * `recorded`: the integration the attempt recorded, if any; `problem`: why it cannot complete the item now.
+   */
+  private async finishOutcome(c: PoolClient, item: Row): Promise<{integration: FinishIntegrationInput | null; recorded: FinishIntegrationInput | null; problem: string | null}> {
+    const latest = (await c.query<Row>(`SELECT id,state,result FROM work_turns WHERE work_item_id=$1 AND stage='finish' AND state<>'open' ORDER BY created_at DESC, id DESC LIMIT 1`, [item.id])).rows[0];
+    if (!latest) return {integration: null, recorded: null, problem: 'no finish has run yet'};
+    const event = (await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND type='integrated' AND detail->>'turnId'=$2 ORDER BY created_at DESC LIMIT 1`, [item.id, String(latest.id)])).rows[0];
+    const {turnId: _turn, ...detail} = (event?.detail as Record<string, unknown> | undefined) ?? {}; void _turn;
+    const recorded = event ? FinishIntegration.safeParse(detail).data ?? null : null;
+    const result = latest.state === 'done' ? TurnResult.safeParse(latest.result).data : undefined;
+    if (!result || result.type !== 'ready_for_review' || !result.integration) return {integration: null, recorded, problem: 'the latest finish did not report an integration'};
+    if (!recorded) return {integration: null, recorded, problem: 'the latest finish result was not accepted'};
+    // The attempt's own reported failures do not count against it; those of earlier attempts do.
+    const problem = finishResultProblem(await this.finishSpec(c, item, String(latest.id)), result);
+    return {integration: result.integration, recorded, problem};
+  }
+  /**
+   * How each finish attempt of an item ended (finish-recovery), oldest first, at most the last 10: integrated (its
+   * integration was validated and recorded), checks_blocking, blocked, question, failed (the turn ended without a
+   * result, such as a lost connector or a timeout) or rejected (its integration was not recorded).
+   */
+  private async finishAttempts(c: PoolClient, itemId: unknown): Promise<{recent: Attempt[]; total: number}> {
+    const turns = (await c.query<Row>(`SELECT id,task_id,state,reason,result FROM work_turns WHERE work_item_id=$1 AND stage='finish' AND state<>'open' ORDER BY created_at, id`, [itemId])).rows;
+    const recorded = new Map((await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND type='integrated'`, [itemId])).rows.map(r => { const d = r.detail as Record<string, unknown>; return [String(d.turnId), String(d.integratedRevision)]; }));
+    const blocked = new Set((await c.query<Row>(`SELECT detail->>'turnId' AS turn FROM work_events WHERE work_item_id=$1 AND type='finish_checks_blocking'`, [itemId])).rows.map(r => String(r.turn)));
+    const attempts: Attempt[] = [];
+    // Numbered from the first attempt; only the last 10 are described.
+    for (const [n, t] of turns.entries()) {
+      if (n < turns.length - 10) continue;
+      const attempt = n + 1, result = t.state === 'done' ? TurnResult.safeParse(t.result).data : undefined;
+      if (!result) {
+        const report = await this.lastFailureReport(c, String(t.task_id));
+        attempts.push({attempt, outcome: 'failed', problem: 'connector', detail: clip(`The turn ended without a result (${String(t.reason ?? 'unknown')})${report ? `; the connector last reported ${report.code}: ${report.reason}` : ''}. Whether it integrated is unknown until a retry reads the target.`, 300)});
+      } else if (result.type === 'blocked') attempts.push({attempt, outcome: 'blocked', ...result.finishProblem ? {problem: result.finishProblem.kind} : {}, detail: clip(result.finishProblem ? problemLine(result.finishProblem) : result.reason, 300),
+        ...result.finishProblem?.integratedRevision ? {integratedRevision: result.finishProblem.integratedRevision} : {}});
+      else if (result.type === 'question') attempts.push({attempt, outcome: 'question', detail: clip(result.question, 300)});
+      else if (result.type === 'sign_in') attempts.push({attempt, outcome: 'question', detail: clip(`Asked the owner to sign in ${result.signIn.tool}.`, 300)});
+      else if (result.type === 'ready_for_review' && recorded.has(String(t.id))) attempts.push({attempt, outcome: blocked.has(String(t.id)) ? 'checks_blocking' : 'integrated', detail: clip(`Integrated ${result.integration?.sourceBranch ?? ''} as ${recorded.get(String(t.id))}${result.integration?.reconciled ? ', found already on the target' : ''}.`, 300), integratedRevision: recorded.get(String(t.id))!});
+      else attempts.push({attempt, outcome: 'rejected', detail: clip(result.type === 'ready_for_review' && result.integration ? `Reported ${result.integration.integratedRevision}, which did not meet the item's rules: it does not complete the item, and later attempts reconcile with it instead of merging again.` : 'The result did not report an integration that could be recorded.', 300),
+        ...result.type === 'ready_for_review' && result.integration ? {integratedRevision: result.integration.integratedRevision} : {}});
+    }
+    return {recent: attempts, total: turns.length};
+  }
+  /**
+   * Where the finish of an item with a target stands (finish-recovery), with bounded issues, required checks that
+   * block first, and what the owner or the agent does next. Null until the item has been accepted for its finish.
+   */
+  private async finishStatus(c: PoolClient, row: Row, blocking: {name: string; status: string; summary: string | null; blockingReason?: string | null | undefined}[], integration: FinishIntegrationInput | null) {
+    const {recent: attempts, total} = await this.finishAttempts(c, row.id), pending = (row.pending as Pending | null) ?? null;
+    const open = (await c.query<Row>(`SELECT 1 FROM work_turns WHERE work_item_id=$1 AND stage='finish' AND state='open'`, [row.id])).rowCount ?? 0;
+    const finishing = row.stage === 'finish' || attempts.length > 0 || ['finish_unassigned', 'finish_no_source'].includes(pending?.kind ?? '');
+    if (!finishing) return null;
+    const latest = attempts.at(-1), count = total + (open ? 1 : 0);
+    const issues: Issue[] = [];
+    // Required checks that block come first, before any other issue.
+    const checkIssues = row.state === 'accepted' ? [] : blocking.map(v => ({kind: 'check' as const, text: clip(`${v.name}: ${v.blockingReason ?? v.status}${v.summary ? ` (${v.summary})` : ''}`, 300)}));
+    issues.push(...checkIssues);
+    // Failures that no retry can resolve within one result, or that a stop left unlisted, need the owner first.
+    const incomplete = row.state === 'accepted' ? null : (await this.finishSpec(c, row)).incomplete ?? null;
+    if (incomplete) issues.push({kind: 'check', text: clip(`${incomplete}.`, 300)});
+    // Check failures reported on an integrated commit stay listed, after the structured readings and before any other issue, until resolved.
+    const unresolved = row.state === 'accepted' ? [] : (await this.unresolvedFailures(c, row)).filter(f => !blocking.some(v => checkNameKey(v.name) === checkNameKey(f.name)));
+    issues.push(...unresolved.map(f => ({kind: 'check' as const, text: clip(`${f.name}: reported failing on ${f.revision.slice(0, 12)}, not resolved; read it again on that commit`, 300)})));
+    let state: z.infer<typeof FinishStatusView>['state'], next: string;
+    if (row.state === 'accepted') { state = 'succeeded'; next = integration ? `Done: ${integration.target.branch} holds the result at ${integration.integratedRevision}.` : 'Done.'; }
+    else if (open) {
+      state = row.state === 'finishing' || pending?.kind === 'approval_pending' ? 'running' : 'queued';
+      next = state === 'running' ? 'The agent is integrating. Wait for its result.' : row.state === 'waiting_for_agent' ? 'Waiting for the maker\'s agent to connect.' : 'Waiting for the agent to start.';
+    } else if (row.state === 'stopped' || row.state === 'failed') { state = 'failed'; next = 'The item was stopped before its finish completed; nothing more runs.'; }
+    else switch (pending?.kind) {
+      case 'checks_blocking': state = 'failed'; next = 'Send it back so the agent fixes or reruns the required checks on the integrated commit (it does not merge again), waive them with a note, or stop.'; break;
+      case 'turn_failed': state = 'failed'; issues.push({kind: 'connector', text: latest?.detail ?? clip(pending.detail, 300)}); next = 'Answer to run the finish again: the agent first reads the target and reports an integration it finds there instead of merging again. Reconnect the agent first if it is offline.'; break;
+      case 'finish_conflict': {
+        const problem = latest?.problem ?? 'other'; state = 'blocked';
+        // A reported check failure is a check issue: it comes right after the structured checks, before anything else.
+        issues.push({kind: problem === 'connector' ? 'other' : problem === 'checks_failed' ? 'check' : problem, text: latest?.detail ?? clip(pending.detail, 300)});
+        next = problem === 'conflict' || problem === 'stale_source' ? 'Send it back so the maker updates the branch, gets it reviewed again and hands in a new commit; or answer to retry the finish as it is after the target is fixed; or stop. Nothing was resolved automatically.'
+          : problem === 'stale_target' ? 'Check the target branch. Answer to retry the finish once the target is as expected, send it back for new work, or stop. Nothing was overwritten.'
+          : problem === 'partial' ? 'Answer to retry: the agent reads the target and completes or reports what is already there, without merging again. Or stop.'
+          : problem === 'checks_failed' ? 'Send it back to fix the failure, or answer to retry: the agent reads every required check again on the integrated commit, without merging again. Or stop.'
+          : 'Answer to retry the finish, send it back for new work, or stop.';
+        break;
+      }
+      case 'finish_unassigned': state = 'blocked'; issues.push({kind: 'no_agent', text: clip(pending.detail, 300)}); next = 'Reconnect or update the maker\'s agent, or reassign the maker, then answer to start the finish.'; break;
+      case 'finish_no_source': state = 'blocked'; issues.push({kind: 'no_source', text: clip(pending.detail, 300)}); next = 'Send it back so the maker hands in the branch with its full commit.'; break;
+      case 'question': state = 'blocked'; issues.push({kind: 'question', text: latest?.detail ?? clip(pending.detail, 300)}); next = 'Answer the agent\'s question; the finish continues with your answer.'; break;
+      case 'sign_in': state = 'blocked'; issues.push({kind: 'question', text: clip(pending.detail, 300)}); next = 'Complete the sign-in on the item\'s card; the finish continues after you confirm.'; break;
+      case 'blocked': {
+        state = latest?.outcome === 'rejected' ? 'failed' : 'blocked';
+        issues.push({kind: latest?.outcome === 'rejected' ? 'rejected' : 'other', text: clip(pending.detail.split('\n')[0] ?? '', 300)});
+        next = 'Answer to run the finish again with your note, or stop.'; break;
+      }
+      default: state = 'blocked'; if (pending) issues.push({kind: 'other', text: clip(pending.detail, 300)}); next = pending ? 'Decide on the item\'s card.' : 'Waiting.';
+    }
+    if (incomplete && !open) next = `The finish cannot complete as it stands, and a retry alone is refused: ${incomplete}. Send the work back to start a new round of making and review; or stop.`;
+    return {state, attempt: count, issues: issues.slice(0, 12), next, attempts, unresolved: checkIssues.length + unresolved.length + (incomplete ? 1 : 0), held: Boolean(incomplete)};
+  }
+  /**
    * What the work produced (P2): the outputs of the latest finish, ready_for_review and verdict results,
    * newest first, each once.
    */
-  private async outputs(c: PoolClient, id: unknown) {
+  private async outputs(c: PoolClient, id: unknown, prospective?: ReportedTurn) {
     // Only results that carry outputs: a later question or blocker does not hide them.
     const all = (await c.query<Row>(`SELECT stage,participant_id,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
       AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at DESC`, [id])).rows;
@@ -150,7 +316,55 @@ export class WorkStore {
       if (!result.success || (result.data.type !== 'ready_for_review' && result.data.type !== 'verdict')) continue;
       for (const o of result.data.outputs) { const key = JSON.stringify(o); if (!seen.has(key)) { seen.add(key); list.push(o); } }
     }
+    // finish-recovery: once a finish result is the latest, it says what its target branch holds. A commit or branch on
+    // the target that a make or review result listed and the finish did not, such as an earlier integration a stale
+    // target replaced, is history: its readings no longer decide anything. Failures bound to such a commit are still
+    // followed separately (unresolvedFailures).
+    const latest = prospective?.stage === 'finish' ? prospective.result : all[0]?.stage === 'finish' ? TurnResult.safeParse(all[0].result).data : undefined;
+    const t = latest?.type === 'ready_for_review' ? latest.integration?.target : undefined;
+    if (latest?.type === 'ready_for_review' && t) {
+      const listed = new Set(latest.outputs.map(o => JSON.stringify(o)));
+      return list.filter(o => !((o.kind === 'commit' || o.kind === 'branch') && o.repository.toLowerCase() === t.repository.toLowerCase() && o.branch === t.branch) || listed.has(JSON.stringify(o))).slice(0, 24);
+    }
     return list.slice(0, 24);
+  }
+
+  /** The outputs' external checks (Q2): the latest report of each across the item's maker and reviewer results. */
+  private async outputsAndChecks(c: PoolClient, row: Row) {
+    const outputs = await this.outputs(c, row.id);
+    const {blocking, required: _required, requiredChecks: _checks, deliveredRevisions: _delivered, ...rest} = await this.externalChecks(c, row, outputs); void _required; void _checks; void _delivered;
+    return {outputs, ...rest, blockingChecks: blocking};
+  }
+  /**
+   * The item's check gate (Q2): the checks of its latest outputs, which of them block completion, how many
+   * required checks there are, and the check names the owner does not require.
+   */
+  async checkGate(c: PoolClient, item: Row, prospective?: ReportedTurn) {
+    const outputs = await this.outputs(c, item.id, prospective);
+    // A result not recorded yet lists its outputs too: the gate as it would stand with it.
+    if (prospective && (prospective.result.type === 'verdict' || prospective.result.type === 'ready_for_review'))
+      for (const o of prospective.result.outputs) if (!outputs.some(x => JSON.stringify(x) === JSON.stringify(o))) outputs.push(o);
+    return this.externalChecks(c, item, outputs, prospective);
+  }
+  /** The check names the owner does not require for an item: its own, then its plan's (Q2). */
+  private async notRequired(c: PoolClient, item: Row) {
+    const own = (item.checks_not_required as string[] | undefined) ?? [];
+    const plan = (await c.query<{names: string[]}>('SELECT p.checks_not_required AS names FROM work_plan_items pi JOIN work_plans p ON p.id=pi.plan_id WHERE pi.work_item_id=$1', [item.id])).rows[0]?.names ?? [];
+    return {own, all: [...own, ...plan.filter(n => !own.some(o => checkNameKey(o) === checkNameKey(n)))]};
+  }
+  private async externalChecks(c: PoolClient, item: Row, outputs: z.infer<typeof OutputReference>[], prospective?: ReportedTurn) {
+    const id = item.id;
+    const names = await this.notRequired(c, item);
+    const options: GateOptions = {notRequired: names.all, waivers: (item.check_waivers as GateOptions['waivers']) ?? []};
+    const rows = (await c.query<Row>(`SELECT id,stage,participant_id,round,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review','finish')
+      AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at, id`, [id])).rows;
+    const {checks, hidden, hiddenCurrent, outputKeys, blocking, required, requiredChecks, deliveredRevisions} = externalCheckViews([...rows.flatMap(r => {
+      const result = TurnResult.safeParse(r.result);
+      return result.success ? [{turnId: String(r.id), stage: String(r.stage), participantId: String(r.participant_id), round: Number(r.round), result: result.data}] : [];
+    }), ...prospective ? [prospective] : []], outputs, options);
+    // The page groups checks under outputs by these keys, so it never guesses with less history than the server.
+    return {externalChecks: checks, externalChecksHidden: hidden, externalChecksHiddenCurrent: hiddenCurrent, outputKeys, blocking, required, requiredChecks, deliveredRevisions,
+      checksNotRequired: names.all, itemChecksNotRequired: names.own};
   }
 
   /** Validates a role holder: an enabled agent participant of this room. */
@@ -181,23 +395,24 @@ export class WorkStore {
    * start throws instead of leaving the item waiting, so a work plan can roll it back and pause.
    */
   /** `planId`: the plan the item belongs to, so its first turn is held to the plan's allowance (P5). */
-  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null) {
+  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null, planPosition: number | null = null) {
     const roomId = String(room.id);
     await this.validate(c, room, input);
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
     const limits = WorkLimits.parse(input.limits);
     const playbook = PLAYBOOKS[input.playbook];
     // The brief is posted once; every turn reads it from the room and from its instructions.
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, input.brief, input.acceptance.length ? 'Acceptance criteria:\n' + input.acceptance.map(a => `- ${a}`).join('\n') : '', input.finishInstruction ? `Finish instruction: ${input.finishInstruction}` : ''].filter(Boolean).join('\n\n'));
-    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'queued',NULL,1) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(input.acceptance), input.playbook, JSON.stringify(playbook),
-      input.makerId ?? null, JSON.stringify(input.reviewerIds), input.planFirst, input.finishInstruction, JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds}), JSON.stringify(limits)])).rows[0]!;
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, input.brief, input.acceptance.length ? 'Acceptance criteria:\n' + input.acceptance.map(a => `- ${a}`).join('\n') : '', input.finishInstruction ? `Finish instruction: ${input.finishInstruction}` : '', input.finishTarget ? `Finish target: ${targetText(input.finishTarget)}` : ''].filter(Boolean).join('\n\n'));
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,finish_target)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'queued',NULL,1,$14) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(input.acceptance), input.playbook, JSON.stringify(playbook),
+      input.makerId ?? null, JSON.stringify(input.reviewerIds), input.planFirst, input.finishInstruction, JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds}), JSON.stringify(limits),
+      input.finishTarget ? JSON.stringify(input.finishTarget) : null])).rows[0]!;
     await this.event(c, row, 'created', {playbook: input.playbook, version: playbook.version});
     const first: NextTurn = input.playbook === 'review'
       ? {stage: 'review', role: 'reviewer', participantId: input.reviewerIds[0]!, round: 1, carry: ''}
       : {stage: input.planFirst ? 'plan' : 'make', role: 'maker', participantId: input.makerId!, round: 1, carry: ''};
     // start updates the row it is given, and the caller returns this row.
-    row.plan_id = planId;
+    row.plan_id = planId; row.plan_position = planPosition;
     await this.start(c, room, row, first, strict);
     return row;
   }
@@ -264,6 +479,38 @@ export class WorkStore {
     if (attachmentIds.length && (await c.query("SELECT id FROM attachments WHERE owner_id=$1 AND room_id=$2 AND message_id IS NOT NULL AND state='ready' AND id=ANY($3::uuid[])", [this.store.ownerId, roomId, attachmentIds])).rowCount !== attachmentIds.length) throw new DomainError('work_reference_unavailable', 409);
   }
 
+  private async delegated(c: PoolClient, item: Row, rule: DelegationRule, detail: object = {}) {
+    await this.event(c, item, 'delegated', {rule, stage: item.stage, round: item.round, ...detail});
+  }
+
+  private async alreadyDelegated(c: PoolClient, item: Row, rule: DelegationRule, match: object = {}) {
+    return Boolean((await c.query("SELECT 1 FROM work_events WHERE work_item_id=$1 AND type='delegated' AND detail @> $2::jsonb LIMIT 1", [item.id, JSON.stringify({rule, ...match})])).rowCount);
+  }
+
+  /** Grow only the exhausted dimensions. The plan still caps execution at claim time. */
+  private async extendWithinPlan(c: PoolClient, room: Row, item: Row, next: NextTurn) {
+    if (!delegates(room, item, 'extendLimits') || item.playbook === 'lead') return false;
+    const plan = await this.plans.allowanceFor(c, item.id);
+    const metered = await this.metered(c, next.participantId);
+    if (!plan || plan.plan.state !== 'running' || planStop(plan, metered)) return false;
+    const before = WorkLimits.parse(item.limits), used = await this.usage(c, item.id);
+    const after = {...before, rounds: Math.max(before.rounds, next.round), turns: Math.max(before.turns, used.turns + 1)};
+    if (before.seconds - used.seconds < 1) {
+      after.seconds = Math.min(WORK_LIMIT_MAXIMUMS.seconds, Math.floor(used.seconds + Math.min(before.turnSeconds, plan.secondsLeft)));
+      if (after.seconds - used.seconds < 1) return false;
+    }
+    const cost = before.costUsd ?? RoomLimits.parse(room.limits).maxChainCostUsd;
+    if (metered && cost != null && used.meteredUsd >= cost) {
+      if (plan.limits.costUsd == null || before.costUsd == null) return false;
+      after.costUsd = Math.min(10000, used.meteredUsd + (plan.limits.costUsd - plan.used.meteredUsd));
+      if (after.costUsd <= used.meteredUsd) return false;
+    }
+    if (!WorkLimits.safeParse(after).success || canonical(before) === canonical(after)) return false;
+    await this.set(c, item, {limits: after});
+    await this.delegated(c, item, 'extendLimits', {before, after});
+    return true;
+  }
+
   /** Starts a turn, or parks the item when paused or out of allowance. Caller holds the room lock. */
   private async start(c: PoolClient, room: Row, item: Row, next: NextTurn, strict = false) {
     if (item.paused) { await this.set(c, item, {state: 'queued', next_turn: next, pending: null}); await this.plans.placeFreed(c, item); return; }
@@ -273,6 +520,17 @@ export class WorkStore {
       await this.event(c, item, 'held', {});
       await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": your answer is kept. Another item of the plan is working, so this one goes on when that one finishes or stops for you.`);
       return;
+    }
+    // Q2: only an agent whose connector reports integrations carries out a finish with a target; otherwise the owner reassigns or reconnects.
+    if (next.stage === 'finish' && item.finish_target) {
+      // Without a reviewed branch at a known commit there is nothing to integrate: the work goes back to the maker, not to a finish.
+      if (!((item.finish_sources as unknown[] | null) ?? []).length) {
+        await this.wait(c, item, {kind: 'finish_no_source', detail: `The maker's accepted hand-in names no branch of ${FinishTarget.parse(item.finish_target).repository} at a full commit, so there is nothing to integrate. Send the work back so the maker hands in the branch with its commit, or stop.`},
+          null, await this.system(c, item, {reason: 'cannot_start', code: 'finish_no_source', role: next.role}));
+        return;
+      }
+      const problem = await this.finishIneligible(c, String(room.id), next.participantId);
+      if (problem) { await this.wait(c, item, {kind: 'finish_unassigned', detail: `${problem} Reassign the maker or reconnect its agent, then answer to start the finish.`}, next, await this.system(c, item, {reason: 'cannot_start', code: 'finish_unassigned', role: next.role})); return; }
     }
     const limits = WorkLimits.parse(item.limits), used = await this.usage(c, item.id);
     const roomLimits = RoomLimits.parse(room.limits);
@@ -291,8 +549,12 @@ export class WorkStore {
       : limits.seconds - used.seconds < 1 ? `The execution time allowance (${allowance(limits.seconds)}) is used up.`
       : overCost ? `The cost limit for metered agents ($${cost}) is used up.` : null;
     if (over && strict) throw new DomainError('work_allowance_used_up', 409);
+    if (over && await this.extendWithinPlan(c, room, item, next)) {
+      await this.start(c, room, item, next);
+      return;
+    }
     // An item of a plan with a lead that runs out of rounds goes to the lead first, once (P10).
-    const leadPlan = over && stop?.limit === 'rounds' && next.role === 'maker' && !strict ? await this.plans.leadSettles(c, item) : null;
+    const leadPlan = !delegation(room).enabled && over && stop?.limit === 'rounds' && next.role === 'maker' && !strict ? await this.plans.leadSettles(c, item) : null;
     if (leadPlan) {
       await this.set(c, item, {state: 'waiting_for_agent', pending: {kind: 'with_lead', detail: 'The round limit is reached; the plan\'s lead is settling the finding.'}, next_turn: next});
       await this.plans.nextLead(c, room, leadPlan);
@@ -354,7 +616,8 @@ export class WorkStore {
   }
   /** Posts the briefing to the room, first, with a pointer to the technical detail. */
   private async announce(c: PoolClient, item: Row, kind: 'item' | 'done', briefing: StoredBriefingValue) {
-    await this.store.append(c, String(item.room_id), 'system', 'Work item', briefingMessage(kind, String(item.title), briefing));
+    const position = (await c.query<{position: number}>('SELECT position FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0]?.position;
+    await this.store.append(c, String(item.room_id), 'system', 'Work item', briefingMessage(kind, `${position ? `#${position} ` : ''}${String(item.title)}`, briefing));
   }
   /**
    * P10: the default Synauta takes for an item waiting for the owner, and when; null when it waits for the owner.
@@ -421,19 +684,23 @@ export class WorkStore {
     const header = [`Work item "${item.title}" · ${playbook.label} · stage ${next.stage}, round ${next.round} · turn ${used.turns + 1} · your role: ${next.role}`,
       STAGE_GUIDE[next.stage], 'If you cannot continue, end with submit_turn_result type "blocked" (reason, what is needed) or "question" (the question for the owner). Exactly one result ends the turn.',
       next.stage === 'finish' && item.finish_instruction ? `Finish instruction: ${item.finish_instruction}` : '',
+      next.stage === 'finish' && item.finish_target ? finishTargetLine(await this.finishSpec(c, item)) : '',
+      next.stage === 'finish' && item.finish_target ? retryLine(await this.finishAttempts(c, item.id), FinishTarget.parse(item.finish_target)) : '',
       next.carry ? `From the previous step:\n${next.carry}` : ''].filter(Boolean).join('\n\n');
     const brief = [`Brief:\n${item.brief}`, acceptance.length ? 'Acceptance criteria:\n' + acceptance.map((a, i) => `${i + 1}. ${a}`).join('\n') : ''].filter(Boolean).join('\n\n');
     const room = 'The full brief, notes and earlier results are in this room\'s conversation.';
     let instructions = `${header}\n\n${brief}`;
     if (instructions.length > 5900) instructions = `${header.slice(0, 4500)}\n\n${brief.slice(0, Math.max(0, 5800 - Math.min(header.length, 4500)))}…\n\n${room}`;
-    return {title: `${String(item.title).slice(0, 150)} · ${next.stage} ${next.round}`, instructions: instructions.slice(0, 6000), expectedResult: STAGE_RESULTS[next.stage].join(', '),
+    // The first turn of a plan item starts before the plan links the item, so its number comes with the row.
+    const position = item.plan_position as number | null ?? (await c.query<{position: number}>('SELECT position FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0]?.position;
+    return {title: `${position ? `#${position} · ` : ''}${next.stage} ${next.round} · ${String(item.title).slice(0, 150)}`, instructions: instructions.slice(0, 6000), expectedResult: STAGE_RESULTS[next.stage].join(', '),
       participantId: next.participantId, messageIds: [...new Set([refs.briefMessageId, ...refs.messageIds, ...notes.map(n => n.messageId)])].slice(0, 8), attachmentIds: refs.attachmentIds};
   }
 
   /** The full context of a work turn, for connectors that negotiated `dispatch`. */
   async context(chainId: string, features: string[] = []): Promise<WorkTurnContextInput | undefined> {
     const db = this.store.pool;
-    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i.acceptance,i.finish_instruction,i.playbook,r.briefing_language AS room_briefing_language FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
+    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i.acceptance,i.finish_instruction,i.finish_target,i.finish_source_branch,i.accepted_revision,i.playbook,r.delegation,r.briefing_language AS room_briefing_language FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
       WHERE a.chain_id=$1 AND i.owner_id=$2`, [chainId, this.store.ownerId])).rows[0];
     if (!turn) return undefined;
     const notes = (await db.query<{note: string}>("SELECT detail->>'note' AS note FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 20", [turn.work_item_id])).rows.map(r => r.note.slice(0, 4000)).reverse();
@@ -441,34 +708,61 @@ export class WorkStore {
     const previous = (await db.query<Row>("SELECT stage,role,round,result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL AND id<>$2 ORDER BY created_at DESC LIMIT 24", [turn.work_item_id, turn.id])).rows.reverse()
       // An older connector's strict schema does not know proposals and splits.
       .filter(r => planning || !(PLANNING_RESULTS as readonly string[]).includes((r.result as TurnResultInput).type))
+      // Sign-in requests reach only connectors that know them (tool-sign-in), and only after they ended: without the code.
+      .filter(r => features.includes('tool-sign-in') || (r.result as TurnResultInput).type !== 'sign_in')
+      .map(r => (r.result as TurnResultInput).type === 'sign_in' ? {...r, result: {...r.result as Extract<TurnResultInput, {type: 'sign_in'}>, signIn: endedSignIn((r.result as Extract<TurnResultInput, {type: 'sign_in'}>).signIn)}} : r)
       // Briefings are for the owner, in the owner's language; agents receive results without them.
       // This also keeps the context valid for older connectors, whose result schema has no briefing.
       // An older connector knows neither criteria nor the newer output kinds (P2).
-      .map(r => ({stage: r.stage, role: r.role, round: r.round, result: withoutBriefing(features.includes('criteria-status') ? r.result as TurnResultInput : withoutOutcomes(TurnResult.parse(r.result)))}));
+      // External checks reach only connectors that know them (Q2).
+      // An integration reaches only connectors that know it (Q2).
+      .map(r => ({stage: r.stage, role: r.role, round: r.round, result: withoutBriefing(integrations(features, features.includes('criteria-status') ? features.includes('external-checks') ? r.result as TurnResultInput : withoutExternalChecks(TurnResult.parse(r.result)) : withoutOutcomes(TurnResult.parse(r.result))))}));
     const language = String(turn.briefing_language ?? turn.room_briefing_language ?? 'en');
     // What only the owner may decide stays with the owner in a plan that runs at milestones, on every try of a turn (P10).
-    const guard = ['make', 'finish'].includes(String(turn.stage)) && await this.plans.autonomyOf(db as unknown as PoolClient, turn.work_item_id) === 'milestones' ? OWNER_ONLY : '';
+    const guard = delegation(turn).enabled
+      ? 'Room delegation never authorizes production or irreversible actions, publishing, new external resources, spending beyond the plan, messages to others or owner-only actions. Stop and ask the owner. For a routine split, copy the original brief and roles, partition the exact acceptance criteria, and keep any finish only on the last part.'
+      : ['make', 'finish'].includes(String(turn.stage)) && await this.plans.autonomyOf(db as unknown as PoolClient, turn.work_item_id) === 'milestones' ? OWNER_ONLY : '';
     // A maker of a plan item may propose a split, through a connector that knows splits (P1).
     const splits = planning && turn.stage === 'make' && await this.plans.planOf(db as unknown as PoolClient, turn.work_item_id);
     const leading = turn.stage === 'lead' && features.includes('plan-lead');
     const plan = planning && (turn.stage === 'planning' || splits || leading) ? await this.plans.planningContext(db as unknown as PoolClient, String(turn.work_item_id), turn.stage === 'planning' ? 'planning' : leading ? 'lead' : 'split') : undefined;
     const lead = leading ? await this.plans.leadContext(db as unknown as PoolClient, String(turn.work_item_id)) : undefined;
+    // Q2: what the gate holds, so the connector can tell a reviewer within its turn why an approval is refused.
+    const gate = features.includes('check-gates') ? await this.checkGate(db as unknown as PoolClient, await this.item(db as unknown as PoolClient, String(turn.work_item_id), false)) : null;
+    const checks = gate ? {notRequired: gate.checksNotRequired.slice(0, 80), failing: knownFailing(gate.blocking, gate.deliveredRevisions).slice(0, 80)} : undefined;
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
-      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
+      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
-      ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {})});
+      ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {}), ...(checks ? {checks} : {}),
+      ...(turn.stage === 'finish' && turn.finish_target && features.includes('finish-integration') ? {finish: {sourceBranch: turn.finish_source_branch ?? null, acceptedRevision: turn.accepted_revision ?? null,
+        ...await this.finishContext(db as unknown as PoolClient, await this.item(db as unknown as PoolClient, String(turn.work_item_id), false), features)}} : {})});
   }
   /** Records a turn result from the run event stream. One result per turn; a replay of the same result is accepted. */
   async recordResult(c: PoolClient, run: Row, result: TurnResultInput) {
-    const turn = (await c.query<Row>(`SELECT w.*,i.state AS item_state,i.acceptance FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id
+    const turn = (await c.query<Row>(`SELECT w.*,i.state AS item_state,i.acceptance,i.finish_target,i.accepted_revision FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id
       WHERE a.chain_id=$1 AND i.owner_id=$2 FOR UPDATE OF w`, [run.chain_id, this.store.ownerId])).rows[0];
     if (!turn) throw new DomainError('not_a_work_turn', 409);
     if (turn.state !== 'open' || turn.participant_id !== run.participant_id) throw new DomainError('work_turn_closed', 409);
     const features = (run.runner_features as string[] | null) ?? [];
     // A split replaces a plan item, so only a maker of a plan item may propose one, through a connector that knows splits.
     const split = result.type === 'split' && turn.stage === 'make' && features.includes('work-planning') && Boolean(await this.plans.planOf(c, turn.work_item_id));
-    if (!STAGE_RESULTS[turn.stage as Stage].includes(result.type) && !split) throw new DomainError('result_not_allowed_for_stage', 409, {allowed: STAGE_RESULTS[turn.stage as Stage]});
+    // A sign-in request may end a turn of any stage, from a connector that knows it (tool-sign-in).
+    const signIn = result.type === 'sign_in' && features.includes('tool-sign-in');
+    if (!STAGE_RESULTS[turn.stage as Stage].includes(result.type) && !split && !signIn) throw new DomainError('result_not_allowed_for_stage', 409, {allowed: STAGE_RESULTS[turn.stage as Stage]});
     const parsed = TurnResult.parse(result);
+    if (parsed.type === 'sign_in') {
+      // Only what the tool shows in public; nothing that looks like a credential is stored (tool-sign-in).
+      // The whole result: the request and the briefing, which the room posts as a message.
+      const problem = signInResultProblem(parsed);
+      if (problem) throw new DomainError('sign_in_invalid', 409, {problem});
+      // The computer is the one Synauta knows the agent by, never the agent's own words.
+      const computer = (await c.query<{name: string}>('SELECT name FROM runners WHERE id=$1', [run.runner_id])).rows[0]?.name;
+      parsed.signIn = {...parsed.signIn, ...computer ? {computer: computer.slice(0, 200)} : {}};
+      if (!computer) delete parsed.signIn.computer;
+      // The briefing goes to the room's messages: the code stays on the card only.
+      const code = parsed.signIn.code;
+      if (code && parsed.briefing) parsed.briefing = Object.fromEntries(Object.entries(parsed.briefing).map(([k, v]) => [k, v.split(code).join('[sign-in code]')])) as typeof parsed.briefing;
+    }
     if (parsed.type === 'proposal' || parsed.type === 'split') {
       if (!parsed.briefing || !features.includes('work-planning')) throw new DomainError(parsed.briefing ? 'result_not_allowed_for_stage' : 'briefing_required', 409);
       await this.plans.checkProposal(c, String(turn.work_item_id), parsed);
@@ -485,13 +779,55 @@ export class WorkStore {
         if (problem) throw new DomainError('criteria_invalid', 409);
       }
     }
+    // External checks come from connectors that negotiated them, each about one of the result's outputs (Q2).
+    if ((parsed.type === 'ready_for_review' || parsed.type === 'verdict') && parsed.externalChecks) {
+      if (!features.includes('external-checks')) delete parsed.externalChecks;
+      else {
+        // Checked as stored: names that clean up to the same text are one check listed twice.
+        parsed.externalChecks = publicChecks(parsed.externalChecks);
+        if (externalChecksProblem(parsed.outputs, parsed.externalChecks)) throw new DomainError('external_checks_invalid', 409);
+        // Only a finish with a target may report more than EXTERNAL_CHECKS_MAX checks (finish-recovery).
+        if (parsed.type === 'ready_for_review' && (parsed.externalChecks?.length ?? 0) > EXTERNAL_CHECKS_MAX && !(turn.stage === 'finish' && turn.finish_target && features.includes('finish-recovery')))
+          throw new DomainError('external_checks_invalid', 409, {problem: `at most ${EXTERNAL_CHECKS_MAX} external checks in one result`});
+      }
+    }
+    // Outputs carry no credentials, in any result (Q2).
+    const secret = parsed.type === 'ready_for_review' || parsed.type === 'verdict' || parsed.type === 'lead' ? outputsCredentialProblem(parsed.outputs) : null;
+    if (secret) throw new DomainError('outputs_invalid', 409, {problem: secret});
+    // A finish with a target reports what it integrated where; only a connector that knows the feature can (Q2).
+    if (parsed.type === 'ready_for_review') {
+      if (turn.stage === 'finish' && turn.finish_target && parsed.type === 'ready_for_review') {
+        if (!features.includes('finish-integration')) throw new DomainError('finish_connector_upgrade_required', 409);
+        const problem = finishResultProblem(await this.finishSpec(c, await this.item(c, String(turn.work_item_id), false)), parsed);
+        if (problem) throw new DomainError('finish_result_invalid', 409, {problem});
+      } else delete parsed.integration;
+      if (parsed.integration && !features.includes('finish-recovery')) delete parsed.integration.reconciled;
+    }
+    // What stopped a finish is kept only in a finish with a target, from a connector that knows it (finish-recovery).
+    if (parsed.type === 'blocked' && parsed.finishProblem && !(turn.stage === 'finish' && turn.finish_target && features.includes('finish-recovery'))) delete parsed.finishProblem;
+    if (parsed.type === 'blocked' && parsed.finishProblem) {
+      const problem = finishProblemIssue(await this.finishSpec(c, await this.item(c, String(turn.work_item_id), false)), parsed.finishProblem);
+      if (problem) throw new DomainError('finish_problem_invalid', 409, {problem});
+    }
+    // A reviewer cannot approve while a required check is known to fail: in the verdict, or reported before and not read again (Q2).
+    if (parsed.type === 'verdict' && parsed.verdict === 'approve') {
+      const item = await this.item(c, String(turn.work_item_id), false);
+      const gate = await this.checkGate(c, item);
+      const problem = approvalChecksProblem(parsed, knownFailing(gate.blocking, gate.deliveredRevisions), gate.checksNotRequired);
+      if (problem) throw new DomainError('work_checks_failing', 409, {problem});
+      // And as the gate would stand with this verdict: no required failure may remain that may be about the delivered commit.
+      const after = await this.checkGate(c, item, {turnId: String(turn.id), stage: String(turn.stage), participantId: String(turn.participant_id), round: Number(turn.round), result: parsed});
+      const left = knownFailing(after.blocking, after.deliveredRevisions)[0];
+      if (left) throw new DomainError('work_checks_failing', 409, {problem: `required check "${left.name}" would still be failing${left.revision ? ` on commit ${left.revision}` : ''}: request changes, or read it again on the delivered commit and report its current status`});
+    }
     // A connector that can send briefings must send one with every result that can stop for the owner (P6).
     // The error reaches the agent within its turn, so it can add the briefing and submit again.
     if (!parsed.briefing && briefingRequired(turn.stage as Stage, parsed.type) && (run.runner_features as string[] | null)?.includes('owner-briefing'))
       throw new DomainError('briefing_required', 409);
     // A connector without the feature never sends one; a briefing it could not have negotiated is not stored.
     if (parsed.briefing && !(run.runner_features as string[] | null)?.includes('owner-briefing')) delete parsed.briefing;
-    if (turn.result) { if (JSON.stringify(turn.result) === JSON.stringify(parsed)) return; throw new DomainError('turn_result_already_recorded', 409); }
+    // A replay compares content, not key order: jsonb does not keep the order the result was sent in.
+    if (turn.result) { if (canonical(turn.result) === canonical(parsed)) return; throw new DomainError('turn_result_already_recorded', 409); }
     await c.query('UPDATE work_turns SET result=$2 WHERE id=$1', [turn.id, JSON.stringify(parsed)]);
   }
 
@@ -530,6 +866,7 @@ export class WorkStore {
       const again: NextTurn = {stage: turn.stage as Stage, role: turn.role as Role, participantId: String(turn.participant_id), round: Number(turn.round), carry: turn.stage === 'lead' ? String(turn.carry ?? '') : ''};
       // A turn cut off by the item's time allowance waits as a limit, so Extend continues it.
       if (!result && DURATION_REASONS.includes(String(reason)) && await this.outOfTime(c, item)) {
+        if (await this.extendWithinPlan(c, room, item, again)) { await this.start(c, room, item, again); continue; }
         const seconds = allowance(WorkLimits.parse(item.limits).seconds);
         await this.wait(c, item, {kind: 'limit', detail: `The execution time allowance (${seconds}) ran out during this turn. Extend the limits to run the turn again, or accept or stop the work.`}, again,
           await this.system(c, item, {reason: 'limit', limit: 'time', value: seconds, duringTurn: true}));
@@ -550,12 +887,26 @@ export class WorkStore {
         continue;
       }
       if (!result) {
+        const key = {stage: turn.stage, round: turn.round, participantId: turn.participant_id};
+        if (delegates(room, item, 'retryFailure') && ['plan', 'make', 'review', 'planning'].includes(String(turn.stage))
+          && turn.task_state !== 'cancelled' && !/cancel|governance|stop|approval|denied|limit|budget/i.test(String(reason))
+          && !await this.alreadyDelegated(c, item, 'retryFailure', key)) {
+          await this.delegated(c, item, 'retryFailure', {...key, turnId: turn.id});
+          await this.start(c, room, item, {...again, carry: String(turn.carry ?? '')});
+          continue;
+        }
         await this.wait(c, item, {kind: 'turn_failed', detail: reason === 'no_result' ? 'The turn ended without a structured result. Answer to run it again, or stop the work.' : `The turn ended: ${reason}. Answer to run it again, or stop the work.`}, again,
-          await this.system(c, item, {reason: 'turn_failed', code: String(reason), role: turn.role as Role}));
+          await this.system(c, item, {reason: 'turn_failed', code: String(reason), role: turn.role as Role, report: await this.lastFailureReport(c, String(turn.task_id))}));
         continue;
       }
       await this.afterResult(c, room, item, turn, result, again);
     }
+  }
+  /** The latest failure report of the turn's runs (v0.4.2), from the turn's task chains; null when none was reported. */
+  private async lastFailureReport(c: PoolClient, taskId: string): Promise<{code: string; reason: string} | null> {
+    const rows = (await c.query<Row>("SELECT q.failure_report,q.failure_reported_at FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id WHERE a.task_id=$1 AND q.failure_report IS NOT NULL AND q.status<>'succeeded' ORDER BY q.failure_reported_at DESC LIMIT 1", [taskId])).rows;
+    const report = rows[0] ? storedFailureReport(rows[0]) : null;
+    return report ? {code: report.code, reason: report.reason} : null;
   }
   /** Whether less than one second of the item's execution time allowance is left. */
   private async outOfTime(c: PoolClient, item: Row) {
@@ -572,9 +923,61 @@ export class WorkStore {
   }
   private async afterResult(c: PoolClient, room: Row, item: Row, turn: Row, result: TurnResultInput, again: NextTurn) {
     const round = Number(turn.round);
-    if (result.type === 'question') { await this.wait(c, item, {kind: 'question', detail: [result.question, ...result.options.map((o, i) => `${i + 1}. ${o}`)].join('\n')}, again, await this.resultBriefing(c, item, turn, result, 'question')); return; }
+    if (result.type === 'sign_in') {
+      // The item waits for the owner to sign the tool in; the code stays out of the room's messages and events (tool-sign-in).
+      const r = result.signIn;
+      await this.wait(c, item, {kind: 'sign_in', detail: clip(`${r.tool} needs a sign-in${r.computer ? ` on ${r.computer}` : ''}${r.flow === 'command' ? ': run the command on the card there' : ': open the page on the card and complete it'}.`, 4000)}, again, await this.resultBriefing(c, item, turn, result, 'question'));
+      return;
+    }
+    if (result.type === 'question') { await this.wait(c, item, {kind: 'question', detail: [result.question, ...result.options.map((o, i) => `${i + 1}. ${o}`)].join('\n'), ...result.options.length ? {options: result.options} : {}}, again, await this.resultBriefing(c, item, turn, result, 'question')); return; }
+    if (result.type === 'blocked' && turn.stage === 'finish' && item.finish_target && result.finishProblem) {
+      // A conflict or a changed target stops the finish for the owner; nothing is resolved automatically (finish-recovery).
+      // Required checks that block are listed before the problem.
+      const {blocking} = await this.checkGate(c, item);
+      // Check failures reported earlier and not resolved stay listed first, whatever stopped this attempt.
+      const earlier = (await this.unresolvedFailures(c, item)).filter(f => !blocking.some(v => checkNameKey(v.name) === checkNameKey(f.name)));
+      const source = result.finishProblem.integratedRevision && result.finishProblem.pushed ? partialSource(await this.finishSpec(c, item), result.finishProblem) : null;
+      await this.event(c, item, 'finish_problem', {turnId: turn.id, ...result.finishProblem, ...source ? {sourceBranch: source.branch, sourceRevision: source.revision} : {}});
+      // Whether, with this stop, the finish can no longer complete without the owner.
+      const {incomplete} = await this.finishSpec(c, item);
+      const detail = [blocking.length ? `Required checks block completion:\n${blockingLines(blocking)}` : '', incomplete ? `${incomplete}. A retry alone cannot complete.` : '', earlier.length ? `Checks reported failing and not resolved: ${earlier.map(f => `${f.name} (on ${f.revision.slice(0, 12)})`).join(', ')}` : '', problemLine(result.finishProblem), `${result.reason}\nNeeded: ${result.needed}`].filter(Boolean).join('\n\n');
+      await this.wait(c, item, {kind: 'finish_conflict', detail: detail.slice(0, 4000)}, {...again, carry: clip(`The previous finish attempt stopped: ${problemLine(result.finishProblem)}`, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
+      return;
+    }
     if (result.type === 'blocked') { await this.wait(c, item, {kind: 'blocked', detail: `${result.reason}\nNeeded: ${result.needed}`}, again, await this.resultBriefing(c, item, turn, result, 'blocked')); return; }
     if (turn.stage === 'finish') {
+      // Q2: an integration is checked again as it completes, against the rules as they stand now, such as a check
+      // the owner requires again; one that no longer fits is not recorded and the finish runs again.
+      if (result.type === 'ready_for_review' && item.finish_target) {
+        const problem = finishResultProblem(await this.finishSpec(c, item), result);
+        if (problem) {
+          // What it reported still binds later attempts: the reported commit is reconciled, never merged again.
+          // Its readings that did not pass stay followed too, on the commit each ran on, as for readings that blocked:
+          // a later attempt, on this commit or another, must read them again or the owner waives them.
+          const target = FinishTarget.parse(item.finish_target);
+          const direct = (result.externalChecks ?? []).flatMap(k => { const on = k.status === 'passing' ? null : readingCommit(result, target, k); return on ? [{name: k.name, observedAt: k.observedAt, revision: on}] : []; });
+          // And every reading the gate holds blocking, mapped as for finish_checks_blocking: on its own full commit when it names one,
+          // otherwise (no revision, or a shortened one) on this result's integrated commit.
+          const gated: {name: string; observedAt: string; revision?: string}[] = (await this.checkGate(c, item)).blocking.map(v => ({name: v.name, observedAt: v.observedAt, ...v.revision && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(v.revision) ? {revision: v.revision.toLowerCase()} : {}}));
+          const checks = [...new Map([...direct, ...gated].map(k => [`${k.revision ?? result.integration?.integratedRevision} ${checkNameKey(k.name)} ${k.observedAt}`, k])).values()];
+          if (result.integration) await this.event(c, item, 'integration_reported', {turnId: turn.id, sourceBranch: result.integration.sourceBranch, sourceRevision: result.integration.sourceRevision, integratedRevision: result.integration.integratedRevision, ...checks.length ? {checks} : {}});
+          await this.wait(c, item, {kind: 'blocked', detail: `The finish result no longer meets the item's rules: ${problem}.\nAnswer to run the finish again, or stop.`.slice(0, 4000)},
+            {...again, carry: `The previous finish result was not accepted: ${problem}`.slice(0, 3000)}, await this.system(c, item, {reason: 'cannot_start', code: 'finish_result_invalid', role: 'maker'}));
+          return;
+        }
+        await this.event(c, item, 'integrated', {turnId: turn.id, ...result.integration});
+      }
+      // Delivered work whose required checks block is not completed: the owner sends it back to retry, waives them, or stops (Q2).
+      const gate = result.type === 'ready_for_review' ? await this.checkGate(c, item) : null;
+      if (gate?.blocking.length) {
+        const lines = blockingLines(gate.blocking);
+        if (item.finish_target) await this.event(c, item, 'finish_checks_blocking', {turnId: turn.id, integratedRevision: result.type === 'ready_for_review' ? result.integration?.integratedRevision : undefined,
+          // Each with the commit it ran on when known, so a failure is resolved on that commit only.
+          checks: gate.blocking.map(v => ({name: v.name, observedAt: v.observedAt, ...v.revision && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(v.revision) ? {revision: v.revision.toLowerCase()} : {}}))});
+        await this.wait(c, item, {kind: 'checks_blocking', detail: `Required checks block completion:\n${lines}\nSend it back to carry out the finish again, waive the checks and accept, or stop.`.slice(0, 4000)},
+          {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round, carry: `Required checks blocked completion after the finish:\n${lines}`.slice(0, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
+        return;
+      }
       const briefing = await this.resultBriefing(c, item, turn, result, 'finished');
       await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null, briefing});
       await this.announce(c, item, 'done', briefing);
@@ -593,6 +996,13 @@ export class WorkStore {
       return;
     }
     if (result.type === 'split') {
+      const added = delegates(room, item, 'scopedSplit') && await this.plans.scopedSplit(c, item, result);
+      if (added) {
+        await this.delegated(c, item, 'scopedSplit', {items: added});
+        await this.event(c, item, 'split', {items: added});
+        await this.set(c, item, {state: 'stopped', stage: null, pending: null, next_turn: null});
+        return;
+      }
       await this.wait(c, item, {kind: 'approve_split', detail: [`The maker proposes to split this item into ${result.items.length}: ${result.reason}`, ...result.items.map((i, n) => `${n + 1}. ${i.title}`), 'Accept to replace this item with them in the plan, or send it back with a note to continue the item as it is.'].join('\n').slice(0, 4000)},
         {stage: 'make', role: 'maker', participantId: String(item.maker_id), round, carry: ''}, await this.resultBriefing(c, item, turn, result, 'plan'));
       return;
@@ -600,14 +1010,15 @@ export class WorkStore {
     if (result.type === 'plan') {
       const make: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: 1, carry: `Approved plan:\n${result.plan}`.slice(0, 3000)};
       // A plan that asks at milestones approves an item's plan without the owner (P10).
-      if (await this.plans.autonomyOf(c, item.id) === 'milestones') { await this.auto(c, item, 'plan_approved', 'its plan is approved without the owner, as the plan asks at milestones'); await this.start(c, room, item, make); return; }
+      if (!delegation(room).enabled && await this.plans.autonomyOf(c, item.id) === 'milestones') { await this.auto(c, item, 'plan_approved', 'its plan is approved without the owner, as the plan asks at milestones'); await this.start(c, room, item, make); return; }
       await this.wait(c, item, {kind: 'approve_plan', detail: 'Approve the plan, or send it back with a note.'}, make, await this.resultBriefing(c, item, turn, result, 'plan')); return;
     }
     if (result.type === 'ready_for_review') {
       const reviewer = (item.reviewer_ids as string[])[0]!;
       // Changed work: the last verdict's statuses no longer hold until a reviewer checks it again (P2).
       if ((item.criteria as unknown[] | undefined)?.length) await this.set(c, item, {criteria: recheckCriteria(item.criteria as ReturnType<typeof uncheckedCriteria>)});
-      await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: reviewer, round, carry: `The maker reports:\n${result.summary}${result.checks ? `\n\nChecks: ${result.checks}` : ''}${result.outputs.length ? `\n\nOutputs:\n${outputs(result.outputs)}` : ''}`.slice(0, 3000)});
+      const blocking = blockingLines((await this.checkGate(c, item)).blocking);
+      await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: reviewer, round, carry: withExternalChecks(`${blocking ? `Required checks that block completion now (report each again in your verdict):\n${blocking}\n\n` : ''}The maker reports:\n${result.summary}${result.checks ? `\n\nChecks: ${result.checks}` : ''}${result.outputs.length ? `\n\nOutputs:\n${outputs(result.outputs)}` : ''}`, result)});
       return;
     }
     if (result.type !== 'verdict') return;
@@ -618,31 +1029,35 @@ export class WorkStore {
       const remaining = reviewers.find(id => !done.includes(id));
       if (remaining) { await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: remaining, round, carry: ''}); return; }
       // Every reviewer approved, in a plan that asks at milestones: the item is accepted (P10).
-      if (await this.plans.autonomyOf(c, item.id) === 'milestones') {
-        const verdicts = (await c.query<Row>(`SELECT DISTINCT ON (participant_id) result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review' ORDER BY participant_id,created_at DESC`, [item.id, round])).rows;
-        if (verdicts.length && verdicts.every(v => (v.result as TurnResultInput | null)?.type === 'verdict' && (v.result as Extract<TurnResultInput, {type: 'verdict'}>).verdict === 'approve') && this.allMet(item)) {
-          await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewers\' approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return;
-        }
-      }
+      const verdicts = (await c.query<Row>(`SELECT DISTINCT ON (participant_id) result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND state='done' AND stage='review' ORDER BY participant_id,created_at DESC`, [item.id, round])).rows;
+      if (verdicts.length && verdicts.every(v => (v.result as Approval).verdict === 'approve')
+        && await this.acceptReview(c, room, item, verdicts.map(v => v.result as Approval))) return;
       const briefing = reviewers.length > 1 ? await this.reviewsBriefing(c, item, round) : await this.resultBriefing(c, item, turn, result, 'reviews_in');
-      await this.ready(c, item, 'The reviews are in. Accept, send back for another round with a note, or stop.', briefing);
+      await this.ready(c, item, await this.readyDetail(c, item, 'The reviews are in. Accept, send back for another round with a note, or stop.', verdicts.map(v => v.result as Approval)), briefing);
       return;
     }
     if (result.verdict === 'approve') {
       // Accepted on the review only when every acceptance criterion is met; otherwise the owner decides.
-      if (await this.plans.autonomyOf(c, item.id) === 'milestones' && this.allMet(item)) { await this.auto(c, item, 'accepted_on_review', 'accepted on the reviewer\'s approval, as the plan asks at milestones'); await this.accept(c, room, item, '', false); return; }
-      await this.ready(c, item, 'The reviewer approved. Accept, send back with a note, or stop.', await this.resultBriefing(c, item, turn, result, 'approve'));
+      // Required checks must pass and be current, and the approval must have reported them (Q2).
+      if (await this.acceptReview(c, room, item, [result])) return;
+      await this.ready(c, item, await this.readyDetail(c, item, 'The reviewer approved. Accept, send back with a note, or stop.', [result]), await this.resultBriefing(c, item, turn, result, 'approve'));
       return;
     }
     const findings = result.findings.map((f, i) => `${i + 1}. [${f.severity}]${f.location ? ` ${f.location}:` : ''} ${f.description}${f.repeated ? ' (repeated)' : ''}`).join('\n');
     const unmet = (result.criteria ?? []).filter(k => k.status !== 'met').map(k => `${k.criterion}. ${k.status === 'not_met' ? 'Not met' : 'Not checked'}: ${k.reason}`).join('\n');
-    const next: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: round + 1, carry: `The reviewer requested changes:\n${result.summary}\n\nFindings:\n${findings}${unmet ? `\n\nCriteria not met yet:\n${unmet}` : ''}`.slice(0, 3000)};
+    const next: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: round + 1, carry: withExternalChecks(`The reviewer requested changes:\n${result.summary}\n\nFindings:\n${findings}${unmet ? `\n\nCriteria not met yet:\n${unmet}` : ''}`, result)};
     // The same finding in two consecutive rounds goes to the owner.
     // In a plan that asks at milestones the maker goes on; the owner is asked when the rounds run out (P10).
-    if (result.findings.some(f => f.repeated) && round > 1 && await this.plans.autonomyOf(c, item.id) === 'milestones') await this.auto(c, item, 'finding_repeated', 'the reviewer repeated a finding; it goes back to the maker, as the plan asks at milestones');
+    if (result.findings.some(f => f.repeated) && round > 1 && !delegation(room).enabled && await this.plans.autonomyOf(c, item.id) === 'milestones') await this.auto(c, item, 'finding_repeated', 'the reviewer repeated a finding; it goes back to the maker, as the plan asks at milestones');
     else if (result.findings.some(f => f.repeated) && round > 1) {
       const prior = (await c.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND stage='review' AND state='done' ORDER BY created_at DESC LIMIT 1", [item.id, round - 1])).rows[0];
-      if ((prior?.result as TurnResultInput | undefined)?.type === 'verdict') { await this.wait(c, item, {kind: 'repeated_finding', detail: 'The reviewer raised the same finding in two consecutive rounds. Answer with guidance to continue, accept, or stop.'}, next, await this.resultBriefing(c, item, turn, result, 'repeated_finding')); return; }
+      if ((prior?.result as TurnResultInput | undefined)?.type === 'verdict') {
+        if (delegates(room, item, 'repeatFinding') && !await this.alreadyDelegated(c, item, 'repeatFinding')) {
+          await this.delegated(c, item, 'repeatFinding');
+          await this.start(c, room, item, next);
+          return;
+        }
+        await this.wait(c, item, {kind: 'repeated_finding', detail: 'The reviewer raised the same finding in two consecutive rounds. Answer with guidance to continue, accept, or stop.'}, next, await this.resultBriefing(c, item, turn, result, 'repeated_finding')); return; }
     }
     await this.start(c, room, item, next);
   }
@@ -666,19 +1081,72 @@ export class WorkStore {
     await this.set(c, item, {criteria: acceptedCriteria(current)});
   }
 
+  /** Undo one transaction of automatic decisions, only while its consequences are still local and reversible. */
+  async undoDelegation(id: string, eventId: string) {
+    return this.locked(id, async (c, room, item) => {
+      const stale = new DomainError('delegation_already_advanced', 409);
+      // PostgreSQL now() is fixed for the transaction. Compare in SQL, without rounding to milliseconds.
+      const group = (await c.query<{id: string; detail: Row}>(`SELECT e.id,e.detail FROM work_events e
+        JOIN work_items w ON w.id=e.work_item_id AND w.updated_at=e.created_at
+        JOIN work_events chosen ON chosen.work_item_id=w.id AND chosen.created_at=e.created_at
+        WHERE w.id=$1 AND chosen.id=$2 AND chosen.type='delegated' AND e.type='delegated'
+        AND NOT EXISTS (SELECT 1 FROM work_events later WHERE later.work_item_id=w.id AND later.created_at>e.created_at)`, [id, eventId])).rows;
+      if (!group.length) throw stale;
+      const decision = (rule: DelegationRule) => group.find(e => e.detail.rule === rule)?.detail;
+      const split = decision('scopedSplit'), approval = decision('acceptReview');
+      const limits = decision('extendLimits');
+      const plan = (await c.query<Row>(`SELECT p.*,i.id AS original,i.replaced_by FROM work_plan_items i
+        JOIN work_plans p ON p.id=i.plan_id WHERE i.work_item_id=$1 FOR UPDATE`, [id])).rows[0];
+      if (plan && (!['running', 'done'].includes(String(plan.state)) || plan.lead_id)) throw stale;
+      let next = item.next_turn as NextTurn | null;
+      if (split) {
+        if (!plan || item.state !== 'stopped' || canonical(plan.replaced_by) !== canonical(split.items)) throw stale;
+        const parts = (await c.query<Row>('SELECT * FROM work_plan_items WHERE plan_id=$1 AND id=ANY($2::uuid[]) FOR UPDATE', [plan.id, split.items])).rows;
+        if (parts.length !== (split.items as string[]).length || parts.some(p => p.edited || p.origin !== 'split')) throw stale;
+        for (const part of parts) {
+          if (!part.work_item_id) continue;
+          const child = await this.item(c, String(part.work_item_id));
+          if (!await this.withdrawUnstarted(c, room, child)) throw stale;
+          await c.query('UPDATE work_plan_items SET work_item_id=NULL WHERE id=$1', [part.id]);
+          await this.set(c, child, {state: 'stopped', stage: null, pending: null, next_turn: null});
+        }
+        await this.plans.undoSplit(c, plan, split.items as string[]);
+        next = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry: ''};
+      } else if (item.state === 'accepted' && approval) {
+        if (plan && (await c.query(`SELECT 1 FROM work_plan_items i JOIN work_items w ON w.id=i.work_item_id
+          WHERE i.plan_id=$1 AND w.id<>$2 AND w.created_at >= (SELECT created_at FROM work_events WHERE id=$3)`, [plan.id, id, eventId])).rowCount) throw stale;
+        if (plan?.state === 'done') await c.query("UPDATE work_plans SET state='running',updated_at=now() WHERE id=$1", [plan.id]);
+      } else {
+        next ??= await this.withdrawUnstarted(c, room, item);
+        if (!next) throw stale;
+      }
+      if (limits) await this.set(c, item, {limits: WorkLimits.parse(limits.before)});
+      await this.event(c, item, 'delegation_undone', {events: group.map(e => e.id)});
+      if (approval) {
+        await c.query('UPDATE work_items SET finish_sources=NULL,finish_required_checks=NULL,finish_source_branch=NULL,accepted_revision=NULL WHERE id=$1', [id]);
+        await this.set(c, item, {stage: 'review', state: 'ready_for_you', pending: {kind: 'ready', detail: 'Automatic acceptance undone. Review the result before accepting.'}, next_turn: null});
+      } else {
+        const kind = split ? 'approve_split' : decision('retryFailure') ? 'turn_failed' : decision('repeatFinding') ? 'repeated_finding' : 'limit';
+        await this.set(c, item, {stage: group[0]!.detail.stage as Stage, round: Number(group[0]!.detail.round), state: 'waiting_for_you',
+          pending: {kind, detail: 'Automatic decision undone. Review the last turn and decide how to proceed.'}, next_turn: next});
+      }
+    });
+  }
+
   /** Owner decisions at a gate or while the item waits for them. */
-  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string) {
-    return this.locked(id, (c, room, item) => this.decideIn(c, room, item, decision, note));
+  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
+    return this.locked(id, (c, room, item) => this.decideIn(c, room, item, decision, note, waivers, signIn));
   }
   /** An owner decision. Caller holds the room lock and the item row. */
-  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string) {
+  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
     {
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
+      if (signIn || (item.pending as Pending | null)?.kind === 'sign_in') { await this.answerSignIn(c, room, item, decision, signIn); return; }
       const pending = item.pending as Pending | null;
       if (note) await this.postNote(c, item, note);
       const carry = note ? `The owner says:\n${note}` : '';
       if (item.state === 'ready_for_you') {
-        if (decision === 'accept') { await this.accept(c, room, item, carry); return; }
+        if (decision === 'accept') { await this.waive(c, item, waivers, note); await this.accept(c, room, item, carry); return; }
         if (decision !== 'send_back') throw new DomainError('work_decision_not_allowed', 409);
         // A new review round: the last verdicts no longer hold until a reviewer reports again (P2).
         if (item.playbook === 'review' && (item.criteria as unknown[] | undefined)?.length) await this.set(c, item, {criteria: recheckCriteria(item.criteria as ReturnType<typeof uncheckedCriteria>, 'the owner sent the work back for another review')});
@@ -694,6 +1162,24 @@ export class WorkStore {
         else await this.start(c, room, item, {stage: 'plan', role: 'maker', participantId: String(item.maker_id), round: 1, carry});
         return;
       }
+      // Q2: no reviewed branch to integrate: sending back is a new round of making and review, and the next acceptance pins again.
+      // finish-recovery: a conflict or changed branch needs new work: sending back is a new round of making and review,
+      // and the next acceptance pins the new commit. Answering runs the finish again on the same pinned work.
+      if (pending.kind === 'finish_conflict') {
+        if (decision === 'accept') throw new DomainError('work_finish_required', 409, {problem: 'the latest finish stopped without an integration'});
+        if (decision === 'answer') { await this.start(c, room, item, {...next!, carry: [next!.carry, carry].filter(Boolean).join('\n\n')}); return; }
+      }
+      // A held finish (finish-recovery): no retry can complete it, so sending back starts new work and clears the pin,
+      // whatever stopped the latest attempt (a plain stop, a question, a lost turn or blocking checks alike).
+      const held = decision === 'send_back' && item.stage === 'finish' && item.finish_target && HELD_FINISH_STOPS.includes(pending.kind) ? (await this.finishSpec(c, item)).incomplete ?? null : null;
+      if (pending.kind === 'finish_no_source' || pending.kind === 'finish_conflict' || held) {
+        if (decision !== 'send_back') throw new DomainError('work_decision_not_allowed', 409);
+        await c.query('UPDATE work_items SET finish_sources=NULL,finish_required_checks=NULL,finish_source_branch=NULL,accepted_revision=NULL,updated_at=now() WHERE id=$1', [item.id]);
+        Object.assign(item, {finish_sources: null, finish_required_checks: null, finish_source_branch: null, accepted_revision: null});
+        await this.start(c, room, item, {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: Number(item.round) + 1, carry: [held ? `${next?.carry ?? ''}\nThe finish was held: ${held}. Fix the failing checks, and hand in a new full commit for review.`
+          : pending.kind === 'finish_conflict' ? (next?.carry ?? '') + '\nUpdate the branch so it integrates cleanly into the target, and hand in its new full commit for review.' : '', carry || (pending.kind === 'finish_no_source' ? 'Hand in the branch of the target repository with its full commit, so the accepted work can be integrated.' : '')].filter(Boolean).join('\n\n').trim()});
+        return;
+      }
       if (pending.kind === 'approve_split' && decision === 'accept') {
         // The split items take this item's place in the plan; it ends without holding its dependants.
         const turn = (await c.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND state='done' ORDER BY created_at DESC LIMIT 1", [item.id])).rows[0];
@@ -704,10 +1190,99 @@ export class WorkStore {
         await this.set(c, item, {state: 'stopped', stage: null, pending: null, next_turn: null});
         return;
       }
-      if (decision === 'accept') { await this.accept(c, room, item, carry); return; }
+      if (decision === 'accept') { await this.waive(c, item, waivers, note); await this.accept(c, room, item, carry); return; }
       if (!next) throw new DomainError('work_decision_not_allowed', 409);
       await this.start(c, room, item, {...next, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
     }
+  }
+  /** The item's latest sign-in request (tool-sign-in): the newest turn that ended with one, or null. */
+  private async latestSignIn(c: PoolClient, itemId: unknown): Promise<{id: string; request: SignInRequestInput} | null> {
+    const row = (await c.query<Row>("SELECT id,result FROM work_turns WHERE work_item_id=$1 AND result->>'type'='sign_in' ORDER BY created_at DESC, id DESC LIMIT 1", [itemId])).rows[0];
+    return row ? {id: String(row.id), request: SignInRequest.parse((row.result as {signIn: unknown}).signIn)} : null;
+  }
+  /** How a sign-in request ended, or null while it is open (tool-sign-in). */
+  private async signInEnd(c: PoolClient, item: Row, requestId: string): Promise<string | null> {
+    const row = (await c.query<Row>("SELECT detail->>'outcome' AS outcome FROM work_events WHERE work_item_id=$1 AND type='sign_in_ended' AND detail->>'requestId'=$2 LIMIT 1", [item.id, requestId])).rows[0];
+    return row ? String(row.outcome) : null;
+  }
+  /**
+   * Ends the item's open sign-in request (tool-sign-in): records how, and keeps neither its code nor its page's query.
+   * Once ended, nothing can act on it again. Does nothing when no request is open.
+   */
+  private async endSignIn(c: PoolClient, item: Row, outcome: 'completed' | 'declined' | 'renew' | 'cancelled') {
+    // Every request of the item not ended yet, including one recorded by a turn that has not completed.
+    const open = (await c.query<Row>(`SELECT w.id,w.result FROM work_turns w WHERE w.work_item_id=$1 AND w.result->>'type'='sign_in'
+      AND NOT EXISTS (SELECT 1 FROM work_events e WHERE e.work_item_id=w.work_item_id AND e.type='sign_in_ended' AND e.detail->>'requestId'=w.id::text)`, [item.id])).rows;
+    for (const row of open) {
+      const request = SignInRequest.parse((row.result as {signIn: unknown}).signIn);
+      await c.query(`UPDATE work_turns SET result=jsonb_set(result,'{signIn}',$2::jsonb) WHERE id=$1`, [row.id, JSON.stringify(endedSignIn(request))]);
+      await this.event(c, item, 'sign_in_ended', {requestId: String(row.id), tool: request.tool, outcome});
+    }
+  }
+  /**
+   * The owner's answer to a sign-in request (tool-sign-in). The same request answered the same way again (a double tap, a
+   * second device) changes nothing. A request a newer one replaced, one that ended, or one that expired is refused.
+   */
+  private async answerSignIn(c: PoolClient, room: Row, item: Row, decision: string, answer: SignInAnswer | undefined) {
+    if (decision !== 'answer' || !answer) throw new DomainError('sign_in_answer_required', 409, {problem: 'answer the sign-in on its card: signed in, cannot sign in, or ask for a new code'});
+    const latest = await this.latestSignIn(c, item.id);
+    if (!latest) throw new DomainError('sign_in_not_found', 404);
+    if (latest.id !== answer.requestId) {
+      const known = (await c.query("SELECT 1 FROM work_turns WHERE id=$1 AND work_item_id=$2 AND result->>'type'='sign_in'", [answer.requestId, item.id])).rowCount;
+      throw known ? new DomainError('sign_in_superseded', 409) : new DomainError('sign_in_not_found', 404);
+    }
+    const ended = await this.signInEnd(c, item, latest.id);
+    if (ended === answer.outcome) return;
+    if (ended || item.state !== 'waiting_for_you' || (item.pending as Pending | null)?.kind !== 'sign_in') throw new DomainError('sign_in_ended', 409, {problem: ended ? `the request already ended: ${ended}` : 'the item no longer waits for this sign-in'});
+    const r = latest.request, expired = Boolean(r.expiresAt && Date.parse(r.expiresAt) <= Date.now());
+    if (answer.outcome === 'completed' && expired) throw new DomainError('sign_in_expired', 409);
+    const next = item.next_turn as NextTurn | null;
+    if (!next) throw new DomainError('work_decision_not_allowed', 409);
+    await this.endSignIn(c, item, answer.outcome);
+    const where = r.computer ? ` on ${r.computer}` : '';
+    const carry = answer.outcome === 'completed' ? `The owner completed the sign-in for ${r.tool}${where}. Check that ${r.tool} is signed in, then continue the work. If it is not, end the turn with a new sign_in request.`
+      : answer.outcome === 'declined' ? `The owner could not complete the sign-in for ${r.tool}${where}. Continue without it if you can; otherwise end the turn with "blocked" saying what the sign-in is needed for.`
+      : `The owner asked for a new sign-in for ${r.tool}${where}${expired ? ': the earlier code expired' : ''}. Start the tool's sign-in again and end the turn with a new sign_in request, or continue if ${r.tool} is already signed in.`;
+    await this.start(c, room, item, {...next, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
+  }
+  /** The sign-in the item waits for, as the owner's card shows it (tool-sign-in); null when it waits for none. */
+  private async signInView(c: PoolClient, row: Row) {
+    if (row.state !== 'waiting_for_you' || (row.pending as Pending | null)?.kind !== 'sign_in') return null;
+    const latest = await this.latestSignIn(c, row.id);
+    if (!latest || await this.signInEnd(c, row, latest.id)) return null;
+    const r = latest.request;
+    return {requestId: latest.id, tool: r.tool, flow: r.flow, url: r.url ?? null, code: r.code ?? null, expiresAt: r.expiresAt ?? null, command: r.command ?? null,
+      instructions: r.instructions, computer: r.computer ?? null, expired: Boolean(r.expiresAt && Date.parse(r.expiresAt) <= Date.now())};
+  }
+  /**
+   * The owner accepts while required checks block (Q2): only by waiving each blocking check, with a note. Each
+   * waiver is kept on the item with the check's status then and shown with the check; nothing completes silently.
+   * Waivers of checks that no longer block are ignored.
+   */
+  private async waive(c: PoolClient, item: Row, waivers: Waiver[], note: string) {
+    const {blocking} = await this.checkGate(c, item);
+    // Each waiver names the reading the owner saw. A decision made on another list, such as a stale page or a
+    // replayed request after new readings arrived, is refused whole: nothing is waived and the owner decides again.
+    const same = (w: Waiver, v: (typeof blocking)[number]) => w.outputKey === v.outputKey && checkNameKey(w.name) === checkNameKey(v.name)
+      && w.status === v.status && Date.parse(w.observedAt) === Date.parse(v.observedAt) && (w.revision ?? null) === v.revision;
+    const missing = blocking.filter(v => !waivers.some(w => same(w, v)));
+    const changed = waivers.filter(w => !blocking.some(v => same(w, v)));
+    const list = (vs: typeof blocking) => vs.map(v => ({outputKey: v.outputKey, name: v.name, reason: v.blockingReason ?? v.status}));
+    if (changed.length) throw new DomainError('work_checks_changed', 409, {checks: list(blocking)});
+    if (!blocking.length) return;
+    if (missing.length || !note) throw new DomainError('work_checks_blocking', 409, {checks: list(missing)});
+    const at = new Date().toISOString();
+    const added = blocking.map(v => ({outputKey: v.outputKey, name: v.name, status: v.status, blockingReason: v.blockingReason ?? v.status, observedAt: v.observedAt, revision: v.revision, note: note.slice(0, 2000), at}));
+    await c.query('UPDATE work_items SET check_waivers=check_waivers || $2::jsonb WHERE id=$1', [item.id, JSON.stringify(added)]);
+    item.check_waivers = [...(item.check_waivers as object[] | undefined) ?? [], ...added];
+    await this.event(c, item, 'checks_waived', {checks: added.map(({note: _note, ...w}) => w), note});
+  }
+  /** The check names the owner does not require for one item (Q2). */
+  async setChecksNotRequired(id: string, names: string[]) {
+    return this.locked(id, async (c, _room, item) => {
+      await c.query('UPDATE work_items SET checks_not_required=$2::jsonb,updated_at=now() WHERE id=$1', [item.id, JSON.stringify(names)]);
+      await this.event(c, item, 'checks_not_required', {names});
+    });
   }
   /** The owner accepts the work. Every way of accepting runs the finish instruction, so accepted work is delivered work. */
   private async accept(c: PoolClient, room: Row, item: Row, carry: string, byOwner = true) {
@@ -717,8 +1292,159 @@ export class WorkStore {
     // One that no agent ever claimed is started again, so accepted work is still delivered.
     const began = item.stage === 'finish' && Boolean((await c.query(`SELECT 1 FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN runs r ON r.chain_id=a.chain_id
       WHERE w.work_item_id=$1 AND w.stage='finish' AND r.runner_id IS NOT NULL LIMIT 1`, [item.id])).rowCount);
-    if (item.finish_instruction && item.maker_id && !began) await this.start(c, room, item, {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry});
-    else await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
+    if (item.finish_instruction && item.maker_id && !began) {
+      const finish: NextTurn = {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry};
+      // Q2: the finish integrates the reviewed work; what it may integrate is pinned once, when the item is first accepted.
+      if (item.finish_target && item.finish_sources == null) await this.pinAccepted(c, item, FinishTarget.parse(item.finish_target));
+      await this.start(c, room, item, finish);
+      return;
+    }
+    // Q2: an item with a target completes only by a finish that reported a valid integration. A finish that began and then
+    // was blocked or failed is answered or sent back, which runs it again; accepting cannot complete it without one.
+    if (item.finish_target && item.stage === 'finish') {
+      // Checked as the owner accepts: the latest attempt, against the rules as they stand now. A waiver covers a reported
+      // check that blocks, never a required check that was not reported.
+      const {problem} = await this.finishOutcome(c, item);
+      if (problem) throw new DomainError('work_finish_required', 409, {problem});
+    }
+    await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
+  }
+  /**
+   * Pins what the finish may integrate (Q2): the branches of the target's repository, other than the target itself,
+   * that the maker's accepted hand-in named with a full commit on them. Reviewer evidence adds none. A branch named at
+   * two commits is left out. With them it records every check name reported on the work, before any exemption, so the
+   * owner's current choice of required checks applies when the finish reports; and for each source the checks with a
+   * current passing reading on that very commit.
+   */
+  private async pinAccepted(c: PoolClient, item: Row, target: FinishTargetInput) {
+    const rows = (await c.query<Row>(`SELECT stage,result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage IN ('make','review')
+      AND result->>'type' IN ('ready_for_review','verdict') ORDER BY created_at DESC, id DESC`, [item.id])).rows;
+    const delivered = rows.find(r => r.stage === 'make');
+    const hand = delivered ? TurnResult.safeParse(delivered.result).data : undefined;
+    const same = (repository: string) => repository.toLowerCase() === target.repository.toLowerCase();
+    const candidates = new Map<string, string | null>();
+    for (const o of hand && hand.type === 'ready_for_review' ? hand.outputs : []) {
+      if (o.kind !== 'commit' || !o.branch || !same(o.repository) || o.branch === target.branch) continue;
+      const revision = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(o.commit) ? o.commit.toLowerCase() : null;
+      candidates.set(o.branch, candidates.has(o.branch) && candidates.get(o.branch) !== revision ? null : revision);
+    }
+    const names = new Map<string, string>();
+    for (const r of rows) { const result = TurnResult.safeParse(r.result).data; if (result && (result.type === 'ready_for_review' || result.type === 'verdict')) for (const k of result.externalChecks ?? []) if (!names.has(checkNameKey(k.name))) names.set(checkNameKey(k.name), k.name); }
+    const requiredChecks = [...names.values()].slice(0, 80);
+    const gate = await this.externalChecks(c, item, await this.outputs(c, item.id));
+    const sources = [...candidates].flatMap(([branch, revision]) => revision ? [{branch, revision,
+      passing: [...new Set(gate.externalChecks.filter(v => v.current && v.status === 'passing' && v.revision === revision).map(v => v.name))].slice(0, 80)}] : []).slice(0, 8);
+    const one = sources.length === 1 ? sources[0]! : null;
+    await c.query('UPDATE work_items SET finish_sources=$2,finish_required_checks=$3,finish_source_branch=$4,accepted_revision=$5,updated_at=now() WHERE id=$1',
+      [item.id, JSON.stringify(sources), JSON.stringify(requiredChecks), one?.branch ?? null, one?.revision ?? null]);
+    Object.assign(item, {finish_sources: sources, finish_required_checks: requiredChecks, finish_source_branch: one?.branch ?? null, accepted_revision: one?.revision ?? null});
+    await this.event(c, item, 'finish_pinned', {sources, requiredChecks});
+  }
+  /** What the finish of an item with a target must integrate and report (Q2); checks the owner no longer requires are left out. */
+  private async finishSpec(c: PoolClient, item: Row, exceptTurn?: string): Promise<FinishSpec> {
+    const notRequired = new Set((await this.notRequired(c, item)).all.map(checkNameKey));
+    const spec: FinishSpec = {target: FinishTarget.parse(item.finish_target), sources: ((item.finish_sources as FinishSpec['sources'] | null) ?? []).map(x => ({...x, passing: x.passing ?? []})),
+      requiredChecks: ((item.finish_required_checks as string[] | null) ?? []).filter(n => !notRequired.has(checkNameKey(n))),
+      integrated: await this.earlierIntegrations(c, item), failedChecks: await this.unresolvedFailures(c, item, exceptTurn)};
+    const incomplete = await this.incomplete(c, item, spec, exceptTurn);
+    return incomplete ? {...spec, incomplete} : spec;
+  }
+  /**
+   * Why no finish can complete under the current pin until the owner acts, or null (finish-recovery): a stop said
+   * failing checks were left unlisted, or the failures recorded need more readings than one finish result can carry.
+   * Every failure stays recorded either way; marking checks not required or sending the work back clears it.
+   */
+  private async incomplete(c: PoolClient, item: Row, spec: FinishSpec, exceptTurn?: string): Promise<string | null> {
+    const unlisted = (await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND type='finish_problem' AND detail ? 'unlisted'
+      AND created_at > coalesce((SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND type='finish_pinned'), '-infinity') ORDER BY created_at, id`, [item.id])).rows
+      .map(r => r.detail as {turnId?: string; unlisted: number; integratedRevision?: string}).filter(d => d.turnId !== exceptTurn);
+    // Each message says what clears it: unnamed checks cannot be marked not required, so only new work does.
+    if (unlisted.length) { const d = unlisted.at(-1)!; return `${d.unlisted} failing checks on ${String(d.integratedRevision ?? '').slice(0, 12)} were reported without their names, so they cannot be read again or marked not required; only sending the work back for new work clears this`; }
+    const needed = retryReadings(spec);
+    if (needed > FINISH_EXTERNAL_CHECKS_MAX) return `${spec.failedChecks?.length ?? 0} check failures are not resolved; reading them again with the required checks would take ${needed} readings, more than the ${FINISH_EXTERNAL_CHECKS_MAX} one finish result can carry; mark checks not required until they fit, or send the work back for new work`;
+    return null;
+  }
+  /**
+   * Checks reported failing on an integrated commit by attempts of the current pin (other than `exceptTurn`) and not
+   * resolved since (finish-recovery): as readings that blocked, or by name in a checks_failed stop, whether or not they
+   * were required before. A failure is resolved by a passing reading of the check on an integrated commit, observed
+   * after the failure was reported, in an attempt whose integration was recorded; marking the check not required waives
+   * it. The latest report of each check on each commit counts. A failure on a commit an attempt recorded or pushed is
+   * resolved only by a reading of that very commit; one on a commit nobody pushed, by a reading of any later integration.
+   */
+  private async unresolvedFailures(c: PoolClient, item: Row, exceptTurn?: string): Promise<{name: string; at: string; revision: string}[]> {
+    const rows = (await c.query<Row>(`SELECT type,detail,created_at FROM work_events WHERE work_item_id=$1 AND type IN ('finish_checks_blocking','finish_problem','integrated','integration_reported')
+      AND created_at > coalesce((SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND type='finish_pinned'), '-infinity') ORDER BY created_at, id`, [item.id])).rows;
+    const failed = new Map<string, {name: string; at: string; revision: string}>();
+    const integratedIn = new Map(rows.filter(x => x.type === 'integrated').map(x => [String((x.detail as {turnId: string}).turnId), String((x.detail as {integratedRevision: string}).integratedRevision)]));
+    for (const r of rows) {
+      const d = r.detail as {turnId?: string; kind?: string; checks?: {name: string; observedAt: string; revision?: string}[]; failedChecks?: string[]; observedAt?: string; integratedRevision?: string};
+      if (r.type === 'integrated' || d.turnId === exceptTurn || (r.type === 'finish_problem' && d.kind !== 'checks_failed')) continue;
+      // The commit the checks failed on: the stop names it, and readings that blocked are of the attempt's integration.
+      const revision = d.integratedRevision ?? integratedIn.get(String(d.turnId));
+      if (!revision) continue;
+      // Dated by when the agent read the failure, on the same clock as the readings that resolve it.
+      const reported: {name: string; observedAt: string; revision?: string}[] = r.type !== 'finish_problem' ? d.checks ?? [] : (d.failedChecks ?? []).map(name => ({name, observedAt: d.observedAt ?? new Date(r.created_at as Date).toISOString()}));
+      // The latest observed failure of each check on each commit counts, whatever order the reports arrived in.
+      for (const {name, observedAt, revision: ran} of reported) {
+        const on = ran ?? revision, key = `${on} ${checkNameKey(name)}`, at = new Date(observedAt).toISOString(), known = failed.get(key);
+        if (!known || Date.parse(at) > Date.parse(known.at)) failed.set(key, {name, at, revision: on});
+      }
+    }
+    if (!failed.size) return [];
+    const target = FinishTarget.parse(item.finish_target);
+    const bound = new Set((await this.earlierIntegrations(c, item)).map(x => x.integratedRevision));
+    for (const r of rows.filter(x => x.type === 'integrated')) {
+      const d = r.detail as {turnId: string; integratedRevision: string};
+      const turn = (await c.query<Row>('SELECT result FROM work_turns WHERE id=$1', [d.turnId])).rows[0];
+      const result = turn ? TurnResult.safeParse(turn.result).data : undefined;
+      if (result?.type !== 'ready_for_review') continue;
+      // Only a reading of a commit on the target that the result lists counts, never a check of the same name on another
+      // output. A failure on a bound commit is resolved only by a reading of that very commit, even one the result lists
+      // besides its own integration; one on a commit nobody pushed, by a reading of the result's integrated commit.
+      for (const k of result.externalChecks ?? []) {
+        const ran = k.status === 'passing' ? readingCommit(result, target, k) : null;
+        if (!ran) continue;
+        for (const [key, f] of failed) if (checkNameKey(f.name) === checkNameKey(k.name) && (f.revision === ran || (!bound.has(f.revision) && ran === d.integratedRevision)) && Date.parse(k.observedAt) > Date.parse(f.at)) failed.delete(key);
+      }
+    }
+    // Not truncated: every failure is enforced; when they cannot all be read in one result the finish is held (incomplete).
+    const notRequired = new Set((await this.notRequired(c, item)).all.map(checkNameKey));
+    return [...failed.values()].filter(f => !notRequired.has(checkNameKey(f.name)));
+  }
+  /**
+   * The integrations earlier finish attempts recorded for the pinned work, latest per source (finish-recovery). A retry
+   * must report the same one, so a timeout, a lost connector or an unclear result never leads to a second merge.
+   */
+  private async earlierIntegrations(c: PoolClient, item: Row) {
+    // Only integrations of the current pin count: work sent back, reviewed and accepted again is pinned anew.
+    const rows = (await c.query<Row>(`SELECT detail FROM work_events WHERE work_item_id=$1 AND (type IN ('integrated','integration_reported') OR (type='finish_problem' AND (detail->>'pushed')::boolean AND detail ? 'sourceRevision' AND detail ? 'integratedRevision'))
+      AND created_at > coalesce((SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND type='finish_pinned'), '-infinity') ORDER BY created_at DESC, id DESC`, [item.id])).rows;
+    const pinned = (item.finish_sources as {branch: string; revision: string}[] | null) ?? [];
+    const seen = new Map<string, {sourceBranch: string; sourceRevision: string; integratedRevision: string}>();
+    for (const r of rows) {
+      const d = r.detail as {sourceBranch: string; sourceRevision: string; integratedRevision: string};
+      // Keyed by the reviewed commit: another branch at the same commit is the same work (a pushed partial counts too).
+      const key = d.sourceRevision;
+      if (!seen.has(key) && pinned.some(x => x.revision === d.sourceRevision)) seen.set(key, {sourceBranch: d.sourceBranch, sourceRevision: d.sourceRevision, integratedRevision: d.integratedRevision});
+    }
+    return [...seen.values()].slice(0, 8);
+  }
+  /** The finish context for a connector: the spec, and with `finish-recovery` earlier integrations and attempts. */
+  private async finishContext(c: PoolClient, item: Row, features: string[]) {
+    const {integrated, ...spec} = await this.finishSpec(c, item);
+    const {failedChecks, incomplete, ...plain} = spec;
+    // Every failure stays enforced on the server; the task carries as many as one result can read, oldest commit first.
+    return features.includes('finish-recovery') ? {...plain, integrated: integrated ?? [], failedChecks: (failedChecks ?? []).slice(0, FINISH_EXTERNAL_CHECKS_MAX), ...incomplete ? {incomplete: clip(incomplete, 1000)} : {}, attempts: (await this.finishAttempts(c, item.id)).recent} : plain;
+  }
+  /** Why a participant cannot carry out a finish with a target, or null (Q2): it must be an agent of the room whose connector reports integrations. */
+  private async finishIneligible(c: PoolClient, roomId: string, participantId: string) {
+    const row = (await c.query<Row>(`SELECT p.handle,t.execution_target,coalesce(r.features,'[]'::jsonb) AS features FROM room_participants p JOIN participant_templates t ON t.id=p.template_id
+      LEFT JOIN runners r ON 'runner:'||r.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`, [participantId, roomId])).rows[0];
+    if (!row) return 'The maker is no longer in the room.';
+    if (!String(row.execution_target ?? '').startsWith('runner:')) return `@${String(row.handle)} is not a connected agent, so it cannot integrate the result.`;
+    if (!(row.features as string[]).includes('finish-integration')) return `@${String(row.handle)}'s connector cannot report an integration yet: update it.`;
+    return null;
   }
   /** Stops an open work item for the system, such as the turn of a lead that no longer leads (P10). Caller holds the room lock. */
   async stopIn(c: PoolClient, id: string) {
@@ -735,11 +1461,51 @@ export class WorkStore {
       if (task?.active) await this.tasks.cancelTree(c, room, String(turn.task_id));
     }
     if (note) await this.postNote(c, item, note);
+    // A sign-in request ends with the item, also one its turn recorded before the turn completed (tool-sign-in).
+    await this.endSignIn(c, item, 'cancelled');
     await this.set(c, item, {state: 'stopped', pending: null, next_turn: null});
   }
   /** Every acceptance criterion is met by the latest verdicts (or the item has none). */
   private allMet(item: Row) {
     return ((item.criteria as {status: string}[] | undefined) ?? []).every(k => k.status === 'met');
+  }
+  /**
+   * Whether the checks let approved work complete without the owner (Q2): no required check blocks, and when
+   * the item has required checks, every approval reported the checks it evaluated.
+   */
+  private async acceptReview(c: PoolClient, room: Row, item: Row, approvals: Approval[]) {
+    const enabled = delegation(room).enabled;
+    if (!this.allMet(item) || !(enabled ? delegates(room, item, 'acceptReview') : await this.plans.autonomyOf(c, item.id) === 'milestones')) return false;
+    const gate = await this.checkGate(c, item);
+    if (gate.blocking.length || approvals.some(a => unevaluated(gate.requiredChecks, a).length)) return false;
+    let carry = '';
+    if (enabled) {
+      const target = FinishTarget.safeParse(item.finish_target);
+      if (item.finish_instruction && (!delegates(room, item, 'integrate') || !target.success || !routineIntegration.test(String(item.finish_instruction)))) return false;
+      const excluded = gate.checksNotRequired.filter(name => gate.externalChecksHidden > 0 ||
+        gate.externalChecks.some(check => !check.required && checkNameKey(check.name) === checkNameKey(name)));
+      if (excluded.length && !delegates(room, item, 'optionalChecks')) return false;
+      if (excluded.length) await this.delegated(c, item, 'optionalChecks', {names: excluded});
+      await this.delegated(c, item, 'acceptReview');
+      if (item.finish_instruction && target.success) {
+        await this.delegated(c, item, 'integrate', {target: target.data});
+        carry = integrationPermission(target.data);
+      }
+    } else {
+      const who = item.playbook === 'review' ? "reviewers'" : "reviewer's";
+      await this.auto(c, item, 'accepted_on_review', `accepted on the ${who} approval, as the plan asks at milestones`);
+    }
+    await this.accept(c, room, item, carry, false);
+    return true;
+  }
+  /** What the owner reads when work is ready: blocking checks first, then what reviewers did not evaluate, then the choice (Q2). */
+  private async readyDetail(c: PoolClient, item: Row, choice: string, approvals: Approval[]) {
+    const gate = await this.checkGate(c, item);
+    const blocking = gate.blocking.length ? `Required checks block completion; accepting waives them:\n${blockingLines(gate.blocking)}\n` : '';
+    // Each approval must report every required check; name what it left out.
+    const missing = [...new Map(approvals.filter(a => a.verdict === 'approve').flatMap(a => unevaluated(gate.requiredChecks, a)).map(m => [`${m.outputKey}\u0000${m.name}`, m])).values()];
+    const omitted = missing.length ? `The approval did not report these required checks, so the reviewer did not evaluate them: ${missing.map(m => m.name).join(', ')}.\n` : '';
+    return `${blocking}${omitted}${choice}`.slice(0, 4000);
   }
   /** A step the plan took without the owner (P10): recorded, and said in the room. */
   private async auto(c: PoolClient, item: Row, type: string, text: string) {
@@ -767,9 +1533,11 @@ export class WorkStore {
       await this.postNote(c, item, note);
     });
   }
-  async extend(id: string, change: z.infer<typeof WorkExtend>) {
+  async extend(id: string, {note, ...change}: z.infer<typeof WorkExtend>) {
     return this.locked(id, async (c, room, item) => {
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
+      // The note is saved first, so the turn that continues the item carries it.
+      if (note) await this.postNote(c, item, note);
       const before = WorkLimits.parse(item.limits), after = WorkLimits.parse({...before, ...change});
       await this.set(c, item, {limits: after});
       await this.event(c, item, 'extended', {by: 'owner', before, after});
@@ -938,7 +1706,10 @@ export class WorkStore {
     const row = (await c.query<Row>('SELECT * FROM work_items WHERE id=$1 AND owner_id=$2', [id, this.store.ownerId])).rows[0];
     if (!row) throw new DomainError('work_item_not_found', 404);
     const turns = (await c.query<Row>('SELECT * FROM work_turns WHERE work_item_id=$1 ORDER BY created_at', [id])).rows.map(t => WorkTurnView.parse({id: t.id, round: t.round, stage: t.stage, role: t.role, participantId: t.participant_id, taskId: t.task_id, state: t.state, result: t.result ?? null, reason: t.reason ?? null, createdAt: iso(t.created_at), finishedAt: t.finished_at ? iso(t.finished_at) : null}));
-    const events = (await c.query<Row>('SELECT * FROM work_events WHERE work_item_id=$1 ORDER BY created_at,id LIMIT 500', [id])).rows.map(e => WorkEventView.parse({id: e.id, type: e.type, detail: e.detail, createdAt: iso(e.created_at)}));
+    const events = (await c.query<Row>(`SELECT * FROM (
+      (SELECT * FROM work_events WHERE work_item_id=$1 AND type NOT IN ('delegated','delegation_undone') ORDER BY created_at,id LIMIT 500)
+      UNION ALL SELECT * FROM work_events WHERE work_item_id=$1 AND type IN ('delegated','delegation_undone')
+    ) history ORDER BY created_at,id`, [id])).rows.map(e => WorkEventView.parse({id: e.id, type: e.type, detail: e.detail, createdAt: iso(e.created_at)}));
     return {item: await this.view(null, row), turns, events};
   }
   /** Work items of one room, or of the workspace, with those waiting for the owner first. */
@@ -949,6 +1720,15 @@ export class WorkStore {
   }
 }
 
+/**
+ * The next agent's instructions from a result (at most 3000 characters), with the result's external checks (Q2)
+ * at the end: a long report is shortened so that they still fit.
+ */
+function withExternalChecks(text: string, result: Extract<TurnResultInput, {type: 'ready_for_review' | 'verdict'}>) {
+  const lines = checkLines(result.outputs, result.externalChecks);
+  const tail = lines ? `\n\nExternal checks:\n${lines}`.slice(0, 1200) : '';
+  return text.slice(0, 3000 - tail.length) + tail;
+}
 function outputs(list: Extract<TurnResultInput, {type: 'ready_for_review'}>['outputs']) {
   return list.map(o => o.kind === 'commit' ? `- ${o.repository}${o.branch ? ` ${o.branch}` : ''} @ ${o.commit}` : o.kind === 'attachment' ? `- attachment ${o.attachmentId}`
     : o.kind === 'file' ? `- file ${o.label ? `${o.label}: ` : ''}${o.path}` : o.kind === 'branch' ? `- ${o.repository} branch ${o.branch}` : `- ${o.label ? o.label + ': ' : ''}${o.url}`).join('\n');

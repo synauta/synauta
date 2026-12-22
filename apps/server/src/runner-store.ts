@@ -2,7 +2,9 @@
 import { isSupportedAdapter } from './integrations.js';
 import { deadlineReason } from './execution.js';
 import {admissionLock} from './admission.js';
-import { RUNNER_POLICY, RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary } from '@synauta/contracts';
+import {requireRegisteredSoftware, unsupportedRunner} from './runner-policy.js';
+import { RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary, FAILURE_REPORTS_PER_RUN } from '@synauta/contracts';
+import { keepFailureReport } from './failure-reports.js';
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -32,13 +34,16 @@ const digest = (text: string) =>
 const iso = (value: unknown) =>
   value instanceof Date ? value.toISOString() : String(value);
 function view(r: Row, includeSoftware = false) {
+  const report=RunnerSoftware.safeParse(r.software);
+  const software=report.success ? report.data : null;
+  const versionStatus=runnerCompatibility(software);
   return RunnerView.parse({
-    ...(includeSoftware ? {software:r.software ?? null,versionStatus:runnerCompatibility(r.software ? RunnerSoftware.parse(r.software) : null)} : {}),
+    ...(includeSoftware ? {software,versionStatus:r.awaiting_registration ? {status:'unknown',message:'Waiting for the connector to register.'} : versionStatus} : {}),
     id: r.id,
     name: r.name,
     status: r.status,
     online:
-      r.status === 'active' &&
+      r.status === 'active' && versionStatus.status!=='unsupported' &&
       r.last_heartbeat instanceof Date &&
       r.last_heartbeat.getTime() > Date.now() - 45000,
     lastHeartbeat: r.last_heartbeat ? iso(r.last_heartbeat) : null,
@@ -82,7 +87,7 @@ export class RunnerStore {
     return row.id;
   }
   async list() {
-    const rows=(await this.store.pool.query<Row>("SELECT * FROM runners WHERE owner_id=$1 AND status<>'removed' ORDER BY name,id",[this.store.ownerId])).rows;
+    const rows=(await this.store.pool.query<Row>("SELECT *,software IS NULL AND last_heartbeat IS NULL AS awaiting_registration FROM runners WHERE owner_id=$1 AND status<>'removed' ORDER BY name,id",[this.store.ownerId])).rows;
     const holds=await this.store.admission.holds();
     return Promise.all(rows.map(async row=>({...view(row,true),acceptingWork:Boolean(row.accepting_work),capacity:await this.store.admission.capacity(row),holds:holds.filter(h=>h.runnerId===row.id)})));
   }
@@ -121,7 +126,6 @@ export class RunnerStore {
       if(row.status!=='revoked') throw new DomainError('connection_not_disconnected',409);
       await c.query("UPDATE runners SET status='removed' WHERE id=$1",[id]);
       await c.query("UPDATE participant_templates SET enabled=false WHERE owner_id=$1 AND execution_target=$2",[this.store.ownerId,'runner:'+id]);
-      await c.query("UPDATE agent_pairings SET status='rejected' WHERE replaces_runner_id=$1 AND status IN ('waiting','review')",[id]);
       return {ok:true as const};
     });
   }
@@ -140,12 +144,15 @@ export class RunnerStore {
       return view(row);
     });
   }
+  async refuseVersion(id:string):Promise<never> {
+    // SQL NULL means never registered. JSON null records a refused report
+    // without retaining its untrusted fields. Preserve leases for recovery.
+    await this.store.pool.query("UPDATE runners SET software='null'::jsonb,last_heartbeat=NULL WHERE id=$1 AND owner_id=$2 AND status='active'",[id,this.store.ownerId]);
+    throw unsupportedRunner();
+  }
   async register(id: string, input: z.infer<typeof RunnerRegister>) {
     const compatibility = runnerCompatibility(input.software);
-    if (input.protocol !== 'v1' || compatibility.status === 'unsupported') {
-      await this.store.pool.query("UPDATE runners SET software=$2,last_heartbeat=NULL WHERE id=$1 AND owner_id=$3", [id, JSON.stringify(input.software ?? null), this.store.ownerId]);
-      throw new DomainError('runner_unsupported', 409, {minimumVersion:RUNNER_POLICY.minimumVersion, protocol:RUNNER_POLICY.protocol, message:compatibility.status==='unsupported'?compatibility.message:'Unsupported runner protocol. Run synauta runner upgrade, then restart the connector.'});
-    }
+    if (input.protocol !== 'v1' || compatibility.status === 'unsupported') return this.refuseVersion(id);
     return this.store.transaction(async c=> {
     await admissionLock(c,this.store.ownerId);
     const previous=(await c.query<Row>("SELECT * FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'",[id,this.store.ownerId])).rows[0];
@@ -205,7 +212,7 @@ export class RunnerStore {
           JSON.stringify(input.instances),
           JSON.stringify(input.repositoryBindings),
           JSON.stringify((input.features ?? [])),
-          JSON.stringify(input.software ?? null),
+          JSON.stringify(input.software),
           JSON.stringify(input.capacity ?? null),
         ],
       )
@@ -213,8 +220,8 @@ export class RunnerStore {
     if (!row) throw new DomainError('unauthorized', 401);
     return {
       ...(input.features ? {features:WorkFeatures.parse(row.features)} : {}),
-      ...(input.software ? {compatibility} : {}),
-      runner: {...view(row, Boolean(input.software)),...(input.capacity?{capacity:await this.store.admission.capacity(row)}:{})},
+      compatibility,
+      runner: {...view(row, true),...(input.capacity?{capacity:await this.store.admission.capacity(row)}:{})},
       instances: instances.filter((i) =>
         input.instances.some((a) => a.id === i.id),
       ).map(runnerInstance),
@@ -234,6 +241,9 @@ export class RunnerStore {
         [runId, id, this.store.ownerId],
       )
     ).rows[0];
+    // now() is fixed when the transaction starts; a request that waited for the row lock must be
+    // judged by the time it got the lock, or a lease that ran out while it waited would still count.
+    if (row && lock) row.valid = (await client.query<{valid: boolean}>('SELECT lease_expires_at>clock_timestamp() AS valid FROM runs WHERE id=$1', [runId])).rows[0]?.valid === true;
     if (
       !row ||
       row.status !== 'running' ||
@@ -244,16 +254,14 @@ export class RunnerStore {
     return row;
   }
   async control(id: string, input: z.infer<typeof Heartbeat>) {
-    if (runnerCompatibility(input.software).status === 'unsupported') throw new DomainError('runner_unsupported',409,{minimumVersion:RUNNER_POLICY.minimumVersion,protocol:RUNNER_POLICY.protocol,message:runnerCompatibility(input.software).message});
     if (input.runnerId !== id) throw new DomainError('runner_mismatch', 403);
+    if (input.software!==undefined && runnerCompatibility(input.software).status==='unsupported') return this.refuseVersion(id);
     return this.transaction(async (client) => {
-      // A drain changes admission, not the validity of existing execution leases.
-      // Lease-only heartbeats never overwrite readiness from the serialized loop.
-      if(input.acceptingWork!==undefined){
-        await admissionLock(client,this.store.ownerId);
-        const registered=(await client.query("SELECT features FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'",[id,this.store.ownerId])).rows[0];
-        if(!registered?.features.includes('admission-readiness'))throw new DomainError('readiness_negotiation_required');
-      }
+      if(input.acceptingWork!==undefined) await admissionLock(client,this.store.ownerId);
+      const registered=(await client.query("SELECT features,software FROM runners WHERE id=$1 AND owner_id=$2 AND status='active' FOR UPDATE",[id,this.store.ownerId])).rows[0];
+      if(!registered)throw new DomainError('unauthorized',401);
+      requireRegisteredSoftware(registered.software);
+      if(input.acceptingWork!==undefined && !registered.features.includes('admission-readiness'))throw new DomainError('readiness_negotiation_required');
       await client.query(
         "UPDATE runners SET last_heartbeat=clock_timestamp(),software=CASE WHEN $2::jsonb IS NULL THEN software ELSE $2::jsonb END,accepting_work=coalesce($3,accepting_work) WHERE id=$1 AND status='active'",
         [id, input.software ? JSON.stringify(input.software) : null,input.acceptingWork??null],
@@ -396,6 +404,15 @@ export class RunnerStore {
           await client.query('UPDATE runs SET activity=$2 WHERE id=$1', [input.runId, JSON.stringify(mergeActivity(row.activity, update))]);
         } else await client.query("UPDATE run_guidance SET state='delivered',delivered_at=now() WHERE run_id=$1 AND id=ANY($2::uuid[]) AND state='pending'", [input.runId, input.event.ids]);
       }
+      if (input.event.type === 'failure_report') {
+        if (!(row.runner_features as string[]).includes('failure-reports')) throw new DomainError('feature_not_negotiated', 409);
+        // Consume the sequence but stop recording at the cap, like work status.
+        const count = await client.query("SELECT count(*)::int AS n FROM run_events WHERE run_id=$1 AND type='failure_report'", [input.runId]);
+        if (count.rows[0].n >= FAILURE_REPORTS_PER_RUN) return row;
+        if (!await keepFailureReport(client, input.runId, input.event.report)) throw new DomainError('invalid_failure_report');
+        // The event log keeps the code only; the reason lives on the run.
+        await client.query("INSERT INTO run_events(run_id,type,payload) VALUES ($1,'failure_report',$2)", [input.runId, JSON.stringify({code: input.event.report.code})]);
+      }
       if (input.event.type === 'tool_activity')
         await client.query(
           'INSERT INTO run_events(run_id,type,payload) VALUES ($1,$2,$3)',
@@ -434,6 +451,7 @@ export class RunnerStore {
       )
     ).rows[0];
     if (!row) throw new DomainError('run_not_found', 404);
+    if (input.failure && !(row.runner_features as string[]).includes('failure-reports')) throw new DomainError('feature_not_negotiated', 409);
     const claim = await this.store.claimed(this.store.pool, row);
     claim.fence = input.fencingToken;
     const usage = input.usage

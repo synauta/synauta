@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import {randomUUID} from 'node:crypto';
 import {beforeAll,beforeEach,afterAll,it,expect,vi} from 'vitest';
 import pg from 'pg';
@@ -16,7 +17,7 @@ beforeEach(async()=>{const owner=(await pool.query("INSERT INTO owners(display_n
 async function connection(maximum=1,binding?:{id:string;name:string}) {
   const runners=new RunnerStore(store),created=await runners.create('Fixture'),id=created.runner.id;
   const model=await store.createModel({name:'Fixture agent',providerRef:'external',model:'fixture',executionTarget:`runner:${id}`});
-  await runners.register(id,{protocol:'v1',features:['execution-timing','concurrent-execution','admission-readiness'],instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:binding?[binding]:[],capacity:{mappingRevision:randomUUID(),connector:maximum,agents:[{id:model.id,maximum,verified:maximum,repositoryBindingIds:binding?[binding.id]:[]}]}});
+  await runners.register(id,{protocol:'v1', software:testSoftware,features:['execution-timing','concurrent-execution','admission-readiness'],instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:binding?[binding]:[],capacity:{mappingRevision:randomUUID(),connector:maximum,agents:[{id:model.id,maximum,verified:maximum,repositoryBindingIds:binding?[binding.id]:[]}]}});
   const room=async(bound=true)=>{
     const r=await store.createRoom({title:'Fair room',repositoryBindingId:bound?binding?.id??null:null});
     const seat=await store.addParticipant(r.id,{modelId:model.id,handle:'agent',displayName:'Agent',position:0});return {...r,seat};

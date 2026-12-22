@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// A room's Work as one list: waiting for you first, plans with their items under way, single items; and the bar above the conversation.
+import { expect, it } from 'vitest';
+import type { WorkItem, WorkPlan } from '@synauta/contracts';
+import { itemStep, planProgress, roomWork, roomWorkBar } from '../src/room-work.js';
+import { planProgressText } from '../src/work.js';
+
+const spec = (title: string) => ({title, brief: title, acceptance: [], playbook: 'make_and_review', makerId: 'm', reviewerIds: ['r'], planFirst: false, finishInstruction: null, limits: {}, messageIds: [], attachmentIds: []});
+const entry = (id: string, position: number, extra: object = {}) => ({id, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, replacedBy: [], milestone: null, ...extra});
+const plan = (extra: object = {}) => ({id: 'p1', roomId: 'r1', title: 'Clean-up day', state: 'running', waitingFor: null, items: [
+  entry('a', 1, {workItemId: 'w1', status: 'accepted', milestone: 'Try the map.'}),
+  entry('b', 2, {workItemId: 'w2', status: 'working'}),
+  entry('c', 3, {milestone: 'Try the sign-up.'}),
+  entry('d', 4, {selected: false, status: 'proposed'})], ...extra}) as unknown as WorkPlan;
+const item = (id: string, extra: object = {}) => ({id, title: id, playbook: 'make_and_review', state: 'working', planId: null, ...extra}) as unknown as WorkItem;
+
+const items = [item('w1', {planId: 'p1', state: 'accepted'}), item('w2', {planId: 'p1'}), item('planning', {planId: 'p1', playbook: 'plan', state: 'waiting_for_you'}),
+  item('lead', {planId: 'p1', playbook: 'lead'}), item('solo'), item('solo-waits', {state: 'ready_for_you'})];
+
+it('lists a plan with its items under way, single items apart, and planning and lead turns only through the plan', () => {
+  const list = roomWork(items, [plan()]);
+  expect(list.plans.map(p => [p.plan.id, p.items.map(i => i.id)])).toEqual([['p1', ['w2']]]);
+  expect(list.single.map(i => i.id)).toEqual(['solo']);
+  expect(list.waiting.map(w => w.kind === 'item' ? w.item.id : w.plan.id)).toEqual(['solo-waits']);
+});
+
+it('puts a plan that waits for you first, before items that wait', () => {
+  const list = roomWork(items, [plan({state: 'paused'})]);
+  expect(list.waiting.map(w => w.kind === 'item' ? w.item.id : w.plan.id)).toEqual(['p1', 'solo-waits']);
+  // Listed once: the waiting plan keeps its items under way, and is not repeated under Plans.
+  expect(list.waiting[0]).toMatchObject({kind: 'plan', items: [{id: 'w2'}]});
+  expect(list.plans).toEqual([]);
+  expect(roomWork(items, [plan({state: 'draft', waitingFor: 'proposal'})]).waiting[0]).toMatchObject({kind: 'plan'});
+});
+
+it('counts selected items, names the item under way and the next milestone not yet accepted', () => {
+  const p = planProgress(plan());
+  expect([p.accepted, p.total, p.current.map(i => i.id), p.nextMilestone?.id]).toEqual([1, 3, ['b'], 'c']);
+  expect(planProgressText(plan())).toBe('1 of 3 selected items accepted · now #2 Step 2 · next milestone #3');
+  // With the room's items, the step the item under way is at follows its number.
+  expect(planProgressText(plan(), [item('w2', {planId: 'p1', stage: 'review', round: 3})])).toBe('1 of 3 selected items accepted · now #2 (review 3) Step 2 · next milestone #3');
+});
+
+it('names a work item by its plan number and step', () => {
+  expect(itemStep({planPosition: 10, stage: 'make', round: 1})).toBe('#10 · make 1');
+  expect(itemStep({planPosition: null, stage: 'review', round: 2})).toBe('review 2');
+  expect(itemStep({planPosition: 4, stage: null, round: 0})).toBe('#4');
+});
+
+it('shows in the bar what waits for you, otherwise the running plans, and nothing in a quiet room', () => {
+  expect(roomWorkBar(items, [plan()]).waiting).toHaveLength(1);
+  expect(roomWorkBar(items, [plan()]).running).toEqual([]);
+  const calm = roomWorkBar([item('solo')], [plan()]);
+  expect([calm.waiting.length, calm.running.map(p => p.id)]).toEqual([0, ['p1']]);
+  const quiet = roomWorkBar([item('solo')], [plan({state: 'completed'})]);
+  expect([quiet.waiting.length, quiet.running.length]).toEqual([0, 0]);
+});

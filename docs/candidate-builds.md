@@ -33,12 +33,14 @@ Give the candidate connection its own working directory.
 
 ## Pair with a trial server
 
-A candidate connector pairs with a separate trial server, never with the
+A candidate connector connects to a separate trial server, never to the
 production server:
 
 ```bash
-synauta-next acp setup --server https://TRIAL-SERVER --code CODE
+synauta-next connect https://TRIAL-SERVER
 ```
+
+Approve it in a browser signed in to the trial server.
 
 Options: `--name`, `--home`, `--prefix` and `--bin` choose another command name
 and locations. Run `node scripts/install-candidate.mjs --help` for details.

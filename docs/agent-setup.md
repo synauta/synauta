@@ -64,16 +64,23 @@ the new agents to it instead of creating a second connection. You approve the
 added agents in the browser the same way, and setup restarts the connection's
 background service to start them.
 
-### With a setup command
+### Reconnect a disconnected computer
 
-The earlier way still works, and is how you reconnect a disconnected computer:
+Run the same command on that computer: `synauta connect https://your-synauta.example`.
+The approval page lists your disconnected computers and asks whether this is a
+new computer or one of them. When this computer still has its earlier connection
+saved, that computer is already selected. Choose it, check the fingerprint, and
+select **Approve and reconnect**: the computer keeps its name, and the agents you
+select again keep their places in your rooms. The page says so before you approve:
+its agents not selected again stop working in rooms. The old
+credential stays revoked. When the computer still has the earlier connection
+saved, setup writes the new credential into that connection, so its saved
+commands and background service keep working; otherwise it stops the old
+background service of the connection it replaces. A computer that is still connected cannot be taken over;
+disconnect it first.
 
-1. In **Agents & connections**, select **Add agents**, then **Create setup command**. Copy the command. It works for ten minutes.
-2. Run it in a terminal on the computer where your agents run, from the folder you want them to work in. On a phone, leave the page open and run the command on that computer.
-3. Setup shows the computer's name and lists the agents it finds: Claude Code and Codex (when their ACP adapter is installed) and Hermes. Press Enter to add all of them, or type the numbers you want. Choose **Custom ACP program** for anything else; setup then asks for the program, its arguments, its working folder and a name. Commands and folders stay local.
-4. Agents are named after the computer and the agent, for example `jsw-mbp16-claude`. A second agent of the same kind gets a number. Rename the computer or any agent later on the **Agents & connections** page.
-5. Open the printed approval URL in your signed-in Synauta browser. Check the fingerprint and agents, then approve. A code alone cannot authorize a connection.
-6. Setup starts the agents once, then runs the connection in the background (on macOS and Linux with the published package). It keeps running after you close the terminal or restart. Starting does not prove an agent is signed in: add it to a room and mention it to check that it replies.
+If setup offers to add agents to the earlier connection and that connection was
+disconnected, it says so and asks to connect again instead.
 
 ### Approvals
 
@@ -89,11 +96,11 @@ The wizard writes mode-0600 files inside a mode-0700 connection directory under 
 
 ## Offline, disconnected and removed
 
-- **Offline**: the connection is valid but not running, for example after the computer was off. Run `synauta acp start` on that computer. No new pairing is needed.
-- **Disconnected**: **Manage → Disconnect** on the computer's card revokes its Synauta access and cancels its pending room replies. It cannot be undone. **Reconnect** on a disconnected computer creates a setup command that pairs it again under the same name, keeping its agents in the rooms they are in. Agents not selected again are retired. Setup stops the old background service of the connection it replaces.
+- **Offline**: the connection is valid but not running, for example after the computer was off. Run `synauta acp start` on that computer. No new approval is needed.
+- **Disconnected**: **Manage → Disconnect** on the computer's card revokes its Synauta access and cancels its pending room replies. It cannot be undone. **Reconnect** on a disconnected computer shows the `synauta connect` command to run on it; approve it as reconnecting that computer (see above).
 - **Removed**: **Remove** takes a disconnected computer off the list. Its agents stay in past conversations but can no longer be added to rooms. Only disconnected computers can be removed.
 
-If setup stops before approval, continue with the printed `synauta acp setup --resume …` command. Resume retries the same proposal and recovers the same registrations for 24 hours after the code expires. An unapproved, expired or rejected request requires a new command. Do not run two connectors against the same state directory.
+If setup stops, continue with the printed `synauta acp setup --resume …` command. Resume asks again with the same credential and gets the same request back, and recovers an approval for 24 hours after the request's ten minutes run out. Only the computer holding the credential can collect the approval. A denied or expired request, or a connection disconnected since, requires running `synauta connect` again. After an approved reconnect, both the printed command and `--resume` on the original connection's folder continue without a new approval; the temporary setup folder is removed once the connection has started. Do not run two connectors against the same state directory.
 
 Disabling a participant in one Room does not revoke the shared connection or affect its other Rooms.
 
@@ -109,7 +116,7 @@ No background service, scheduler, task manager, provider account or durable cros
 
 The `hermes` preset is published in 0.1.0-rc.3. Upgrade the server first, then install the matching connector. Earlier servers reject the new pairing kind. See [published versions versus candidate source](packages-and-releases.md).
 
-Use your existing Hermes installation and account. Verify ACP support before generating a pairing code:
+Use your existing Hermes installation and account. Verify ACP support before running `synauta connect`:
 
 ```bash
 command -v hermes

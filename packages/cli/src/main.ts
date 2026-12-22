@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { BUILD_INFO, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@synauta/contracts';
+import { BUILD_INFO, FINISH_BRANCHES, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@synauta/contracts';
 import { planRequest, planSummary, seatId } from './plan.js';
 import { turnSeconds, withTimeLeft } from './turns.js';
 
@@ -12,7 +12,7 @@ const help = `Synauta room and runner commands
 
   login URL
   logout
-  work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--plan-first] [--finish TEXT] [--turn-hours HOURS]
+  work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--plan-first] [--finish TEXT [--finish-repository REPOSITORY]] [--turn-hours HOURS]
   work start --room ROOM --playbook review --reviewer HANDLE[,HANDLE] --brief FILE [--title TITLE]
   work list [--room ROOM]
   work show --item ID | --plan ID   a work item with its running turn's time left, or a plan's items with status, outcome, roles and dependencies
@@ -23,10 +23,9 @@ const help = `Synauta room and runner commands
   work stop --item ID
   work extend-turn --item ID --minutes N   give the running turn more time, without stopping it
   work guide --item ID --text TEXT   add guidance to the running turn; the agent receives it while it works
-  connect [URL] [--approvals synauta|terminal] [--foreground]
+  connect URL [--approvals synauta|terminal] [--foreground]   connect or reconnect this computer; approve it in your browser
   acp connect --config FILE
   acp check --config FILE [--reply]   --reply also asks each agent for a one-word reply
-  acp setup --server URL --code CODE [--approvals synauta|terminal] [--foreground]
   acp setup --resume DIRECTORY [--foreground]
   acp approvals synauta|terminal --config FILE
   acp start
@@ -67,7 +66,7 @@ async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
-    config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}, 'turn-hours': {type: 'string'}, minutes: {type: 'string'}
+    config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, 'finish-repository': {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}, 'turn-hours': {type: 'string'}, minutes: {type: 'string'}
   }});
   if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
@@ -80,6 +79,8 @@ async function main() {
   if(['upgrade','runner upgrade'].includes(positionals.join(' '))){if(Object.keys(values).some(key=>key!=='yes'))throw new Error('Use synauta upgrade [--yes]');const {upgradeRunner}=await import('./upgrade.js');await upgradeRunner(Boolean(values.yes));return;}
   if(positionals.join(' ')==='runner service install'){if(Object.keys(values).some(key=>!['yes','config'].includes(key)))throw new Error('Use runner service install --config FILE [--yes]');const {installService}=await import('./upgrade.js');await installService(required('config'),Boolean(values.yes));return;}
   if(values.yes)throw new Error('--yes is only accepted for an explicit upgrade or service installation');
+  // Setup codes were removed: a computer connects, or reconnects, only by browser approval.
+  if (values.code !== undefined) throw new Error(`Setup codes were removed. On this computer run: ${(await import('@synauta/runner')).commandName()} connect URL, and approve it in your browser.`);
   // `connect URL`: this computer asks to connect, and you approve it in your signed-in browser.
   const device = positionals[0] === 'connect' && positionals.length <= 2;
   if (device) {
@@ -87,20 +88,21 @@ async function main() {
     if (positionals[1]) values.server = positionals[1];
   }
   if (device || positionals.join(' ') === 'acp setup') {
-    if (!device && (Object.keys(values).some(key => !['server','code','resume','foreground','approvals'].includes(key)) || values.resume && (values.server || values.code || values.approvals))) throw new Error('Use acp setup --server URL --code CODE, or acp setup --resume DIRECTORY');
+    if (!device && (Object.keys(values).some(key => !['resume','foreground'].includes(key)) || !values.resume)) throw new Error('Use connect URL, or acp setup --resume DIRECTORY');
     if (values.approvals !== undefined && !['synauta','terminal'].includes(values.approvals)) throw new Error('--approvals must be synauta or terminal');
-    const {setupAcp, runAcp} = await import('@synauta/acp');
+    const {setupAcp, runAcp, retireSetups} = await import('@synauta/acp');
     const {commandName} = await import('@synauta/runner');
-    const file = await setupAcp({...device ? {device:true} : {},...values.server ? {server:values.server} : {},...values.code ? {code:values.code} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
+    const file = await setupAcp({...values.server ? {server:values.server} : {},...values.resume ? {resume:values.resume} : {},...values.approvals ? {approvals:values.approvals as 'synauta'|'terminal'} : {}});
     // A background service survives closing the terminal and restarting the
     // computer. Steps an agent asks to approve in a terminal need the foreground.
     const {serviceSupported,installService,retireReplacedServices,restartService} = await import('./upgrade.js');
     const unsupported = values.foreground ? null : serviceSupported();
     // Agents added to an existing connection start when its service restarts.
-    if (!values.foreground && !unsupported && await restartService(file)) { console.info('Done. The connection restarted in the background with the added agents.'); return; }
+    if (!values.foreground && !unsupported && await restartService(file)) { await retireSetups(file); console.info('Done. The connection restarted in the background with its new agents or credential.'); return; }
     if (!values.foreground && !unsupported) {
       await installService(file, true, true);
       await retireReplacedServices(file);
+      await retireSetups(file);
       const {loadAcpConfig} = await import('@synauta/acp');
       console.info(loadAcpConfig(file).approvals === 'synauta'
         ? 'Done. The connection runs in the background and starts again after a restart. You can close this terminal.\nWhen an agent asks you to approve a step, answer it in Synauta.'
@@ -108,6 +110,7 @@ async function main() {
       return;
     }
     if (unsupported) console.info(`${unsupported} Running in this terminal instead.`);
+    await retireSetups(file);
     await runAcp(file); return;
   }
   if (positionals[0] === 'acp' && positionals[1] === 'approvals') {
@@ -135,7 +138,7 @@ async function main() {
     return;
   }
   if(positionals.join(' ')==='runner') throw new Error('Synauta does not start agents. Connect your existing agent using the external-agent protocol.');
-  if(values.check || values.server || values.config || values.code || values.resume || values.foreground || values.approvals)throw new Error('Use acp setup or acp connect to configure an existing-agent connection');
+  if(values.check || values.server || values.config || values.resume || values.foreground || values.approvals)throw new Error('Use acp setup or acp connect to configure an existing-agent connection');
   // A browser-approved sign-in (synauta login) unless the owner key is configured explicitly.
   const {savedLogin} = await import('./login.js');
   const saved = process.env.SYNAUTA_URL || process.env.SYNAUTA_OWNER_TOKEN_FILE ? null : await savedLogin();
@@ -192,7 +195,7 @@ async function main() {
     const allowed = (...keys: string[]) => { const extra = Object.keys(values).filter(k => !keys.includes(k)); if (extra.length) throw new Error(`work ${action} does not take --${extra[0]}`); };
     switch (action) {
       case 'start': {
-        allowed('room', 'maker', 'reviewer', 'brief', 'title', 'playbook', 'plan-first', 'finish', 'turn-hours');
+        allowed('room', 'maker', 'reviewer', 'brief', 'title', 'playbook', 'plan-first', 'finish', 'finish-repository', 'turn-hours');
         const playbook = (values.playbook ?? 'make-and-review').replaceAll('-', '_');
         if (!['make_and_review', 'review'].includes(playbook)) throw new Error('--playbook must be make-and-review or review');
         const roomId = await room();
@@ -202,7 +205,8 @@ async function main() {
         if (!brief) throw new Error('The brief file is empty');
         const title = values.title ?? brief.split('\n')[0]!.replace(/^#+\s*/, '').slice(0, 200);
         return request(`/v1/rooms/${roomId}/work`, {title, brief, playbook, reviewerIds: required('reviewer').split(',').map(seat),
-          ...(playbook === 'make_and_review' ? {makerId: seat(required('maker')), planFirst: Boolean(values['plan-first']), finishInstruction: values.finish ?? null} : {}),
+          ...(playbook === 'make_and_review' ? {makerId: seat(required('maker')), planFirst: Boolean(values['plan-first']), finishInstruction: values.finish ?? null,
+            finishTarget: values['finish-repository'] ? {kind: 'repository', repository: values['finish-repository'], branch: FINISH_BRANCHES[0]} : null} : {}),
           ...(values['turn-hours'] ? {limits: {turnSeconds: turnSeconds(values['turn-hours'])}} : {})});
       }
       case 'list': allowed('room'); return request(values.room ? `/v1/rooms/${await room()}/work` : '/v1/work');

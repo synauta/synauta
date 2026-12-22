@@ -270,7 +270,8 @@ it('isolates three room processes, permission attribution and cancellation witho
   const pb=executor.execute(b,new AbortController().signal,async text=>{outputs[1]!.push(text);},noFiles);
   const pc=executor.execute(c,new AbortController().signal,async text=>{outputs[2]!.push(text);},noFiles);
   await expect.poll(async()=>(await events()).filter(e=>e.type==='prompt').length).toBe(3);
-  await expect.poll(()=>identities.length).toBe(1);abort.abort();await rejected;expect(executor.quiescent(a)).toBe(true);
+  // Room A's partial reply must have arrived before it is cancelled; cancelling first raced with it on every base.
+  await expect.poll(()=>identities.length).toBe(1);await expect.poll(()=>outputs[0]!.length).toBe(1);abort.abort();await rejected;expect(executor.quiescent(a)).toBe(true);
   decisions[0]!({outcome:{outcome:'cancelled'}});await expect.poll(()=>identities.length).toBe(2);decisions[1]!({outcome:{outcome:'cancelled'}});
   const results=await Promise.all([pb,pc]);expect(results.map(r=>r.text)).toEqual(['Not approved','Not approved']);
   expect(identities.map(i=>i?.room).sort()).toEqual(['Room B','Room C']);expect(new Set(identities.map(i=>i?.runId)).size).toBe(2);

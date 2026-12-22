@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { RoomStore } from '../../src/store.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -11,7 +12,7 @@ export class ProtocolRoomStore extends RoomStore {
     const connections = new RunnerStore(this, new RunStreams());
     const connection = await connections.create('Synthetic external connection');
     const instance = await super.createModel({...input,kind:'agent',adapter:'external-agent',executionTarget:'runner:'+connection.runner.id});
-    await connections.register(connection.runner.id,{protocol:'v1',features:['execution-timing'],instances:[{id:instance.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+    await connections.register(connection.runner.id,{protocol:'v1', software:testSoftware,features:['execution-timing'],instances:[{id:instance.id,capabilities:chatCapabilities}],repositoryBindings:[]});
     return instance;
   }
   override async finish(...args:Parameters<RoomStore['finish']>) {

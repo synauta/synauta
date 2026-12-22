@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { OpenAPIHono } from '@hono/zod-openapi';
-import { PairingClaim, PairingPoll, DeviceRequestCreate, LoginPoll, LoginRequestCreate } from '@synauta/contracts';
+import { PairingPoll, DeviceRequestCreate, LoginPoll, LoginRequestCreate } from '@synauta/contracts';
 import { createLoginRequest, pollLoginRequest, tokenOwner } from './access.js';
 import { createDeviceRequest, pollDeviceRequest } from './device-requests.js';
 import { ContitextIntegration, CONTITEXT_DEFAULT_API } from './contitext.js';
@@ -14,7 +14,6 @@ import { AttachmentService } from './attachments.js';
 import type { AttachmentStorage } from './attachment-storage.js';
 import { RunStreams } from './live.js';
 import { IdentityStore } from './identity-store.js';
-import { isPairingMachineRoute } from './pairing-routes.js';
 import { isRunnerRoute } from './runner-routes.js';
 import { DigestStore } from './digest-store.js';
 import { NotificationStore } from './notification-store.js';
@@ -102,25 +101,9 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
         }
         const input = PairingPoll.safeParse(body), token = credential(c.req.raw);
         if (!input.success || !token) throw new DomainError('unauthorized', 401);
-        const result = await pollDeviceRequest(pool, input.data.id, token);
-        if (!('ownerId' in result)) return c.json(result, 200);
-        // Approved: the request is now a pairing in that owner's workspace, with the same id.
-        return context(result.ownerId).app.fetch(new Request(new URL('/v1/agent-pairings/poll', c.req.url), {method: 'POST', headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json'}, body: JSON.stringify({id: input.data.id})}), c.env);
+        return c.json(await pollDeviceRequest(pool, input.data.id, token), 200);
       }
-      if (isPairingMachineRoute(c.req.method, c.req.path)) {
-        if (!pairingRate.allow()) throw new DomainError('rate_limited', 429);
-        if (c.req.header('origin') && c.req.header('origin') !== origin) throw new DomainError('forbidden', 403);
-        const body = await pairingBody(c.req.raw);
-        if (c.req.path.endsWith('/claim')) {
-          const input = PairingClaim.safeParse(body); if (!input.success) throw new DomainError('invalid_request');
-          const matches = (await pool.query<{owner_id: string}>('SELECT owner_id FROM agent_pairings WHERE code_hash=$1 LIMIT 2', [digest(input.data.code)])).rows;
-          if (matches.length === 1) ownerId = matches[0]!.owner_id;
-        } else {
-          const input = PairingPoll.safeParse(body), token = credential(c.req.raw);
-          if (!input.success || !token) throw new DomainError('unauthorized', 401);
-          ownerId = (await pool.query<{owner_id: string}>('SELECT owner_id FROM agent_pairings WHERE id=$1 AND credential_hash=$2', [input.data.id, digest(token)])).rows[0]?.owner_id;
-        }
-      } else if (isRunnerRoute(c.req.method, c.req.path)) {
+      if (isRunnerRoute(c.req.method, c.req.path)) {
         if (!machineRate.allow()) throw new DomainError('rate_limited', 429);
         const token = credential(c.req.raw);
         if (!token) throw new DomainError('unauthorized', 401);
@@ -185,7 +168,7 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
       // P10: only owners with a decision past its room's time take defaults, found in one query.
       const due = new Set((await pool.query<{id: string}>(`SELECT w.owner_id AS id FROM work_items w JOIN rooms r ON r.id=w.room_id WHERE ${DEFAULTABLE} AND ${DEFAULT_AT} <= now()
         UNION SELECT r.owner_id FROM work_plans p JOIN rooms r ON r.id=p.room_id WHERE p.state='paused' AND p.autonomy='milestones' AND p.lead_ask IS NULL AND r.status='active'
-          AND p.briefing->>'reason'='plan_milestone' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`)).rows.map(r => r.id));
+          AND p.briefing->>'reason'='plan_milestone' AND r.delegation->>'enabled' IS DISTINCT FROM 'true' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`)).rows.map(r => r.id));
       let failed = false;
       for (const row of rows) {
         try { const store = new RoomStore(pool, row.id); await store.recoverExpired(); await store.skipOffline(); await store.approvals.expireDue(); await store.approvals.resumeResolved(); await store.tasks.tick(); if (due.has(row.id)) { await store.work.takeDefaults(); await store.work.plans.takeDefaults(); } }

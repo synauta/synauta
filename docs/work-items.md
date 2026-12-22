@@ -17,14 +17,16 @@ the templates include maker, reviewer and tester instructions.
 
 Optional: ask the maker for a plan first (**Approve plan**), and give a finish
 instruction such as "open a pull request" that the maker carries out after you
-accept.
+accept. A finish instruction can name a **finish target**, where the accepted
+result is integrated; see [Integrating accepted work](#integrating-accepted-work).
 
 ## Starting and steering
 
-In a room, select **Work**, then **New work**. The item's page shows its turns,
-results and findings, and lets you pause, add a note, extend limits, reassign a
-role or stop. Items waiting for you appear in the **Inbox** and on the **Work**
-page.
+In a room, select **Work**, then **New work item**. The item's page shows its
+turns, results and findings, and lets you pause, add a note, extend limits,
+reassign a role or stop. Items waiting for you come first in the room's **Work**
+and appear in the **Inbox**, on the workspace **Work** page and in the bar above
+the room's conversation. Items of a plan are listed under their plan.
 
 To run several items from one goal, use a [work plan](work-plans.md): a planner
 agent can propose the items, and a maker of a plan item can propose to split it
@@ -113,6 +115,422 @@ can be. An item that ended without any shows "No output
 linked". Files and branches as outputs need 0.4.1 connectors; older connectors
 can report links, commits, pull requests and attached files.
 
+## External checks
+
+A result can also say how its outputs' external checks stand, for example the
+remote CI jobs of a pull request. Makers report them when they hand in work
+and in the finish; reviewers report them in their verdict. Each check names:
+
+- the output it is about, by its number in the result's outputs;
+- its name, and optionally the system that ran it;
+- its status, as that system reports it: **pending**, **passing**,
+  **failing**, **cancelled**, or **unavailable** when the agent could not read
+  it;
+- where it can be seen (a web link) and the commit it ran on, when there are
+  any;
+- when the agent read it;
+- for a failing or unavailable check, a short summary of what failed or why it
+  could not be read.
+
+Only the status field says how a check stands; a result's prose is never read as
+a status. The connector refuses checks about an output the result does not
+list, a failure without a summary, a time in the future, a link that carries
+credentials (a user name, password, or a token, key or signature parameter),
+and two checks of one output whose names are the same once cleaned, and tells
+the agent within its turn. Credentials and local paths are removed from what
+agents wrote before it is stored.
+
+The item's page shows, under each output, the latest report of each of its
+checks, by when it was read: failing and pending first, with its link, commit,
+when it was read and by whom. Each commit is its own output, so two commits
+never share a check.
+
+Commits match by full id only (40 or 64 hexadecimal characters). A commit
+named by a shortened id never matches a check: such a check, and a check whose
+`revision` is a shortened id (even on an output named by its full id), is shown
+with its commit as **unknown** and does not count as current. It is kept apart
+from readings with a full id, so it never replaces one. Agents are asked to give full commit ids. The page groups
+checks under outputs by the keys the server sends with them.
+
+A report is marked **stale** when:
+
+- the maker handed in the output again and did not report the check;
+- a later result handed in another commit on the same branch (for a check of a
+  branch: a commit the check did not run on). A commit handed in there by a
+  shortened id counts as another commit;
+- for a pull request, link or branch, it ran on another commit than the
+  output's newest observed check.
+
+Checks of outputs the latest results no longer list are shown after them. The
+item shows at most 80 reports: current ones first, failing and pending before
+passing, the most recently read first. The page says how many it leaves out and
+how many of those are current.
+
+Everything shown is what agents reported: Synauta does not contact
+the checks' systems. The reviewer receives the maker's checks with the work,
+and the maker the reviewer's with the findings.
+
+External checks need 0.4.2 connectors and server (`external-checks` feature).
+Older connectors neither send nor receive them, and results without checks
+work as before.
+
+### When checks block completion
+
+Checks decide whether an item completes. Only a check's status counts: a
+result's prose (for example "the tests pass locally") never makes a check pass.
+
+**Required checks.** Every check reported on the item's outputs is required,
+unless the owner marked its name as not required: for all items of a plan (the
+plan's "External checks not required" setting, `PATCH /v1/plans/{id}` with
+`checksNotRequired`) or for one item (`PUT /v1/work/{id}/checks-not-required`).
+The page takes one name per line, so names can contain commas. Names match as
+the room compares them: cleaned, on one line, in any case. A check that is not
+required is still shown, marked **Not required**.
+
+**Blocking.** A required check of an output the latest results list blocks
+normal completion unless its latest report is **passing** and current. These
+block:
+
+- failing, cancelled and pending checks;
+- unavailable checks: the agent could not read the check's system. Synauta
+  never contacts it, so an unavailable provider blocks like a pending check
+  until an agent reads it again or the owner waives it;
+- a stale report, even a passing one (see the rules above): a pass on an
+  earlier commit, or one the maker did not report again after handing the
+  output in again;
+- a report whose commit is unknown (a shortened id).
+
+Checks of outputs the latest results no longer list do not block.
+
+**Delivered commit.** Each output is delivered at one commit, and only readings
+of that commit decide its checks:
+
+- a commit output: its own full id;
+- a branch the maker's latest hand-in lists together with a commit on that
+  branch: that commit, even when no check names it;
+- a branch on which a later maker or finish result handed in a commit, without
+  listing the branch: that commit. A verdict listing another commit does not
+  move it;
+- otherwise a pull request, link or branch: the newest commit the checks of the
+  maker's latest hand-in of it name; when they name none, the newest commit any
+  check of it names.
+
+A delivered commit named by a shortened id cannot be matched, so all of its
+checks block until the output is handed in with the full id. A reviewer's
+reading never moves a commit the maker delivered. A reading that does not say
+its commit counts only when no commit is known, or when it was reported in the
+result that delivered the commit.
+
+**Which reading decides.** For each output and check, the newest reading of the
+delivered commit decides: it blocks unless it passes. A newer reading of the
+same check on the same commit replaces an older one, and the item shows which
+report it replaced (its status, commit, when it was read, by whom, in which
+round). Other readings of the check:
+
+- an older reading the deciding one outdates is history, shown as replaced by
+  it: for example a failure that did not say its commit, after a provider
+  recovered and the check was read on the delivered commit. A reading on a
+  shortened id is replaced only by a deciding reading with a full id;
+- a reading on a shortened id that is not replaced blocks, and so does a newer
+  reading that does not say its commit, unless it passes: either may be about
+  the delivered commit;
+- a reading of another commit is shown as stale and neither blocks nor counts,
+  and it is never shown as replaced by an older reading;
+- when no reading of the delivered commit counts, the newest reading blocks as
+  stale.
+
+**Reviewers.** A reviewer reports the checks it evaluated in its verdict's
+`externalChecks`; the reviewer's instructions list the required checks that
+block at that moment. An approval is refused, within the reviewer's turn, while
+a required check is known to fail: failing in the verdict, or a blocking
+failure, on the delivered commit or not saying its commit, that the reviewer did
+not read again with an observation at least as recent, on the same commit (for
+a failure that does not say its commit: on the delivered commit, when one is
+known). An approval is also refused when, with the verdict counted, a required
+failure that may be about the delivered commit would still block. A required check that is pending, cancelled, unavailable or stale does
+not stop an approval, but the item then goes to the owner instead of being
+accepted on the review. So does an approval that does not report every required check
+of the item's outputs read on its delivered commit: the owner is told which
+checks the reviewer did not evaluate. Reporting only checks that are not
+required, or reading another commit, does not count.
+
+**Owner acceptance.** When the owner decides, the blocking checks are listed
+first, before acceptance criteria not met. Accepting while checks block waives
+each of them by the owner's judgement and needs a note. The decision names each
+reading it waives as the item listed it (output, check, status, commit and
+reading time). The server refuses an acceptance that leaves out a blocking check
+(`work_checks_blocking`), and one that names a reading the item no longer lists
+as blocking, such as a stale page or a replayed request after new readings
+arrived (`work_checks_changed`); then nothing is waived.
+Each waiver is kept on the item with the check's status, commit and reading
+time and the note, and shown with the check. A waiver covers only the report
+the owner saw: a later report of the same check, for example a failure after
+the finish, blocks again and needs a new decision. Sending the work back starts another round, as
+before: the maker reruns or fixes the checks and reports them again.
+
+**Finish.** When the finish reports a required check that blocks, for example
+a remote check failing after the result was integrated, the item is not
+completed: it waits for the owner, who sends it back to carry out the finish
+again, waives the checks and accepts, or stops it.
+
+Plans that accept on approved reviews follow the same rules: an item is
+accepted on the review only when every criterion is met and no required check
+blocks. The gate needs a 0.4.2 server; connectors with the `check-gates`
+feature also tell reviewers within their turn. Older reviewers' approvals are
+still checked by the server.
+
+## Integrating accepted work
+
+An item, or a plan item, with a finish instruction can also carry a finish
+target: a repository and its integration branch. In 0.4.2 the only integration
+branch is `next`; `main` and `master` are refused, on the item and in any
+result. The target holds names only. Synauta never runs Git, never contacts the
+repository and never receives the agent's or the repository's credentials: the
+agent integrates with its own tools.
+
+**Accepting starts one finish.** Accepting an item with a target starts one
+finish turn for the maker. Accepting again, a replayed request, or two
+acceptances at the same time start no second turn: only one turn of an item is
+open at a time, and a finish an agent already began is not started again.
+
+**The reviewed work is pinned.** When the item is first accepted, Synauta
+records each branch of the target's repository (other than the target itself)
+that the maker's accepted hand-in listed as a commit output with a full commit
+id; a branch a reviewer lists adds nothing. A branch handed in at two commits is
+left out. For each branch it also records which checks had a current passing
+reading on that very commit. And it records every check name reported on the
+work, before any exemption, so that the owner's choice of required checks when
+the finish reports applies, in both directions. The finish integrates one of
+the recorded branches exactly at its commit; any other branch or commit is
+refused. When no branch is recorded, no finish starts: the item waits for the
+owner (**Nothing to integrate**), who sends it back for another round of making
+and review, after which the next acceptance records the branches again.
+
+**Who can finish.** The maker's agent carries out the finish when its connector
+negotiated `finish-integration`. If the maker left the room, is not a connected
+agent, or its connector is older, the item waits for the owner (**Finish needs
+an agent**) instead of completing: reconnect or update the agent, or reassign
+the maker, then start the finish.
+
+**What the finish reports.** The finish ends with `ready_for_review` and an
+`integration`: the target, the source branch and its full commit id, the full
+id of the commit on the target that holds the result, the method (merge,
+squash, rebase or fast-forward), whether that commit has the same tree as the
+source, and the merged pull request, if any. It lists the integrated commit in
+its outputs. The server refuses, and the connector tells the agent within its
+turn, a result that:
+
+- has no integration, or names another repository or branch;
+- integrates a branch or commit other than a recorded reviewed pair;
+- calls a merge a fast-forward while the integrated commit is not the source
+  commit;
+- does not list the integrated commit in its outputs as a commit on the
+  target branch of the target repository;
+- does not report, on that output, every required check that is not carried
+  over. Checks carry over only when the integrated commit is the source commit
+  or holds its tree, and only those that passed on that source commit. Checks
+  the owner marks as not required are left out.
+
+Repository names and pull request URLs carry no user, password, query or
+fragment credentials: such values are refused. So are outputs of any result
+whose URL or repository carries one; the room never links or shows a stored
+output URL with a credential.
+
+A push to an integration branch often runs no remote checks. When the
+integrated commit is the reviewed commit, or holds the same tree, the reviewed
+commit's checks still describe it. Otherwise the agent runs the required checks
+on the integrated commit and reports them, and the check gate decides as for
+any result.
+
+**Completion.** The item is completed only when the finish reports a valid
+integration and no required check blocks. A finish that asks a question, is
+blocked, fails or reports blocking checks waits for the owner, who answers or
+sends it back: that starts the finish again, for the same recorded work. Until
+a finish has reported a valid integration, accepting is not offered and is
+refused (`work_finish_required`). The integration is checked again as the
+finish turn ends, against the checks required then; one that no longer fits is
+not recorded and the finish runs again.
+
+Completion is bound to the latest finish attempt. Accepting is refused unless
+that attempt ended with an integration Synauta validated, and that integration
+still meets the item's rules at the moment of acceptance, including the checks
+the owner requires then. An earlier integration never stands in for a later
+attempt that was blocked, failed or rejected; earlier attempts stay in the
+item's history. A waiver covers a reported check that blocks, never a required
+check that was not reported on the integrated commit. Otherwise blocking checks of
+the integrated commit can be waived as for any item. The room shows the integration on the item and in the finish's result, and the
+item's history records the pin (`finish_pinned`) and the integration
+(`integrated`).
+
+### Following and recovering a finish
+
+The item's page shows where its finish stands (`finishStatus`, needs 0.4.2
+connectors with `finish-recovery` for the details below):
+
+- **Queued**: the finish waits to start, or for the maker's agent to connect.
+- **Running**: the agent is integrating.
+- **Blocked**: it needs your decision: the agent stopped on a conflict or a
+  changed branch, asked a question, or no agent or no reviewed branch is
+  available.
+- **Failed**: the attempt ended without a usable integration (its connector
+  stopped, it timed out, or its result did not meet the item's rules), or
+  required checks of the integrated commit block.
+- **Succeeded**: the item completed with its integration.
+
+Under the state, the page lists the issues, at most 12 of 300 characters each,
+with required checks that block always first, then what you or the agent do
+next, and how the last 10 attempts ended. Attempts are numbered from the first,
+so the count stays right when older ones are no longer described.
+
+**Conflicts and changed branches stop the finish.** The agent never resolves a
+conflict, resets, rebases or force-pushes by itself. It ends with `blocked` and
+a `finishProblem`: its kind (`conflict`, `stale_target` when the target was
+rewritten or lost an earlier integration, `stale_source` when the branch no
+longer holds the reviewed commit, `partial`, `checks_failed` or `other`), one
+short sentence, the target head it read, and for a conflict the paths, at most
+20. Names only, no file contents. The item waits for you (**Finish stopped**),
+and accepting is refused:
+
+- **Retry the finish** runs it again on the same reviewed commit, for example
+  after the target is repaired.
+- **Send back for new work** starts a new round of making and review; the next
+  acceptance pins the new commit, and the finish integrates that.
+- **Stop** ends the item.
+
+When required checks also block, the stop lists them first.
+
+**Retrying never merges twice.** Each retry is told how earlier attempts ended
+and which integration of the pinned work was already recorded. Before merging,
+the agent reads the target: if it already holds the reviewed commit, for
+example because the previous attempt pushed and then lost its connector or
+timed out, it merges nothing and reports that integration with
+`"reconciled": true`. Once an attempt has recorded an integration of a reviewed
+commit, any later attempt that reports another integrated commit for it is
+refused, by the connector within the turn and by the server; if the target no
+longer holds the recorded commit, the agent stops with `stale_target` and you
+decide. Earlier integrations are matched by the reviewed commit, so another
+reviewed branch at the same commit is the same work.
+
+A stop that names an integrated commit says whether it was pushed to the target
+(`"pushed": true`) or exists only on the agent's computer (`false`), and a stop
+that says it pushed names the commit; a `partial` stop always says which. A
+pushed commit binds later attempts exactly like a recorded integration: they
+reconcile with it and never merge the same reviewed commit again. When several
+commits were reviewed, the stop names the one it came from (`sourceBranch`,
+`sourceRevision`). A local-only commit binds nothing. A finish result whose
+integration was reported but then rejected as the turn ended, for example
+because the owner required another check meanwhile, binds later attempts too:
+they read the missing checks on that commit, or stop with `stale_target`.
+
+**Reported check failures need fresh readings.** An attempt reports checks
+failing on an integrated commit as readings that block, or as a stop of kind
+`checks_failed` that names the checks (`failedChecks`), the commit and when the
+agent read them (`observedAt`); only that kind of stop carries failing checks.
+A failure belongs to the commit it was read on. It stays unresolved until a
+later attempt whose integration is recorded reads the check passing on that
+same commit (an output of the result that is that commit on the target branch),
+observed after the latest reported failure of that check on that commit,
+whatever order the reports arrived in; until then it is required even if no
+earlier result reported it. A failure on a commit that an attempt pushed or
+recorded is never resolved by readings of another integration: a result that
+integrates another commit is refused unless it also lists the failed commit
+and reads the check on it again. A failure on a commit nobody pushed is read
+again on whatever commit is integrated. While any is unresolved, checks that passed on the source no
+longer carry over, a result without readings is refused, and a reading taken
+before the failure does not count. Unresolved failures are listed as check
+issues, before any other issue, in the item, the stop's detail and its card,
+whatever stopped a later attempt. Marking such a check not required is the
+explicit way to waive it; sending the work back and accepting it again starts
+a new pin.
+
+Every failure is recorded and followed, whatever its number: none is dropped to
+fit a result, a task or a display. A finish result may report up to 120 checks.
+A retry reads every required check, plus one reading per failing check on the
+commit it integrates (or on a commit nobody pushed) and one per check and commit
+on every other pushed commit. When even the best choice of commit needs more
+than 120 readings in all, or a `checks_failed` stop says that more checks fail
+than it names (`unlisted`), the finish is held: every finish result is refused,
+and the item lists this first and says what clears it. Mark checks not required
+until the failures fit (not possible for unnamed checks), or send the work back
+for new work, or stop. While the finish is held, every later stop of the finish
+(a plain stop, a question, a lost turn or blocking checks) offers **Send back for
+new work** first: it clears the pin and starts a new round of making and review,
+even when the latest stop was not the one that held the finish. When every
+failure fits, sending back from blocking checks runs the finish again, and one
+result can read them all. A finish result rejected as its turn ends (for
+example because the owner required a check again) still binds its commit, and
+its readings that did not pass stay followed like readings that blocked. A retry that reports the same integrated
+commit again keeps the earlier readings of that commit: a commit does not
+change, so only the required checks and the failures are read again. Once a
+finish result is the latest, it says what its target branch holds: a commit on
+the target that make or review results listed and the finish did not, such as
+an earlier integration a stale target replaced, is history and no longer
+decides completion. The task still reaches the agent, with the first 120
+failures. Results outside a finish still report at most 40 checks, and a
+connector without `finish-recovery` sees at most 40 of a finish's checks,
+failing ones first. Sending the work back and accepting it again starts a new pin, which
+can be integrated anew. A replayed result, decision or event is recorded once
+and starts no second finish turn.
+
+A connector without `finish-recovery` still finishes as above; its stops show
+as **Blocked** without the problem detail, and the server enforces the
+no-second-merge rule for it too.
+
+Items without a target finish as before.
+
+## Signing in an agent's own tools
+
+When one of an agent's own tools needs a sign-in, for example the agent harness
+or a command-line tool such as `gh`, the agent starts the tool's own device or
+browser sign-in on its computer and ends its turn with a `sign_in` result. The
+item waits for you with a sign-in card:
+
+- the tool and the computer it runs on, as Synauta knows the computer;
+- for a device or browser sign-in, **Open sign-in page** (the tool's own https
+  page, in a new tab), the code to enter there with a copy button, and how long
+  the code is valid;
+- for a tool with no remote sign-in, the exact command to run in a terminal on
+  that computer;
+- a reminder never to post passwords or verification codes in the room. The
+  card has no note field.
+
+Sign in on the tool's page, on a computer or a phone, then choose:
+
+| Choice | What happens |
+| --- | --- |
+| **I've signed in** | The same stage and round start again with the same agent, told only that you signed in. It checks that the tool is signed in, then continues. |
+| **I can't sign in** | The same work continues without it; the agent goes on or reports that it is blocked. |
+| **Ask for a new code** | The agent starts the sign-in again and sends a new request. Offered first once the code expired. |
+| **Stop** | The item stops. |
+
+How a request ends:
+
+- **Expired.** After its expiry, **I've signed in** is refused
+  (`sign_in_expired`) and nothing starts; ask for a new code instead.
+- **Cancelled.** Once the item stops or stops waiting for the sign-in, every
+  answer to the request is refused (`sign_in_ended`).
+- **Denied.** **I can't sign in** resumes the agent with that answer.
+- **Duplicate.** The same answer sent twice, for example from a phone and a
+  computer at once, starts one turn; the second changes nothing. A different
+  answer after the first is refused (`sign_in_ended`).
+- **Superseded.** A newer request replaces the earlier one. The card shows the
+  newest only, and answers to the earlier one are refused
+  (`sign_in_superseded`).
+
+The credential the tool receives stays with the tool on the agent's computer;
+Synauta never receives it. A request carries only what the tool shows in
+public: an https page without credentials in its link (only the user code may be
+in its query), a short code, an expiry at most an hour ahead, and short
+instructions that never ask for a password or code in the room, in English or
+Chinese. Synauta and the connector refuse anything that looks like a token or
+key, in any decoded part of the page's address, the request or the agent's
+briefing. A request stopped before its turn completes is cleared too. The code is shown on
+the card only, not in the room's messages, the briefing or the item's events,
+and the connector keeps it out of what the agent says after submitting it. Once
+the request ends, Synauta keeps neither the code nor the page's query. Needs
+0.4.2 connectors (`tool-sign-in`); older connectors cannot send sign-in
+requests.
+
 ## From the command line
 
 ```bash
@@ -138,7 +556,7 @@ synauta work extend-turn --item ID --minutes 30
 synauta work guide --item ID --text "Use the March answers only."
 ```
 
-`work start` takes `--turn-hours` for the time per turn.
+`work start` takes `--turn-hours` for the time per turn, and `--finish-repository REPOSITORY` with `--finish TEXT` to integrate the accepted branch into `next` of that repository.
 
 `synauta logout` ends the sign-in; **Account → Access** lists every signed-in
 command line and can revoke it or issue a token for a script.

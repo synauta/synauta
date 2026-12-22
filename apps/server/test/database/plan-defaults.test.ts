@@ -2,10 +2,11 @@
 // P10 Waiting does not stop the plan, and a decision that can be undone takes its default when the owner does
 // not answer in the room's time. A plan that asks at every step, and a room where every decision waits for the
 // owner, keep the owner's gates.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { CompletePost, EventPost, TaskRequest, WorkExtend, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -25,7 +26,7 @@ async function setup(decideAfterMinutes: number | null = 240) {
   const [a, b] = models as [typeof models[0], typeof models[0]];
   const organiser = await store.addParticipant(room.id, {modelId: a.id, handle: 'organiser', displayName: 'Organiser', position: 0});
   const checker = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
-  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, organiser, checker};
 }
 const claim = async (target: string) => (await runners.claim(target.slice(7), randomUUID())).work;
@@ -192,4 +193,25 @@ it('continues the plan after a milestone the owner has not answered in time', as
   expect(view.state).toBe('running');
   expect(view.items.map(i => i.status)).toEqual(['accepted', 'queued']);
   expect(await said(room.id)).toContain('no answer after 31 minutes at the milestone, so Synauta continued the plan');
+});
+
+it("leaves work items' turns out of the room's task list, and keeps them for the conversation's task cards", async () => {
+  const {room, organiser, checker} = await setup();
+  const item = await store.work.create(room.id, spec(organiser.id, checker.id, 'Book the park'));
+  const turnTask = (await pool.query<{task_id: string}>('SELECT task_id FROM work_turns WHERE work_item_id=$1', [item.id])).rows[0]!.task_id;
+  const own = await store.tasks.create(room.id, {request: TaskRequest.parse({title: 'Weather check', instructions: 'Check the forecast.', participantId: organiser.id})}, randomUUID());
+  const listed = (await store.tasks.list(room.id, 'tasks', {limit: 25})).items.map(t => (t as {id: string}).id);
+  expect(listed).toContain(own.id);
+  expect(listed).not.toContain(turnTask);
+  expect((await store.tasks.cards(room.id)).map(t => t.id)).toContain(turnTask);
+});
+
+it('saves the owner note given with new limits, so the turn that continues the item carries it', async () => {
+  const {room, a, organiser, checker} = await setup();
+  const item = await store.work.create(room.id, spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}}));
+  await turn((await claim(a.executionTarget))!, ready);
+  expect(() => WorkExtend.parse({note: 'Only a note'})).toThrow();
+  await store.work.extend(item.id, WorkExtend.parse({rounds: 3, note: 'Ask the council first.'}));
+  expect(await said(room.id)).toContain('Ask the council first.');
+  expect((await pool.query("SELECT 1 FROM work_events WHERE work_item_id=$1 AND type='note' AND detail->>'note'=$2", [item.id, 'Ask the council first.'])).rowCount).toBe(1);
 });

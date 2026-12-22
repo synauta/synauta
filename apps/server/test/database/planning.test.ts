@@ -2,6 +2,7 @@
 // P1 From a goal to work items: a planner proposes a plan's items, the owner revises and
 // starts them, dependencies decide what may start, and a maker can split its item.
 // The goal here is not software: a neighbourhood clean-up day.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -23,8 +24,8 @@ async function setup(features: {organiser?: Feature[]; checker?: Feature[]} = {}
   const a = await store.createModel({name: 'Organiser', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Checker', providerRef: 'mock', model: 'b'});
   const organiser = await store.addParticipant(room.id, {modelId: a.id, handle: 'organiser', displayName: 'Organiser', position: 0});
   const checker = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
-  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features: features.organiser ?? PLANNING, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: features.checker ?? PLANNING, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: features.organiser ?? PLANNING, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: features.checker ?? PLANNING, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, organiser, checker};
 }
 const claim = async (target: string) => (await runners.claim(target.slice(7), randomUUID())).work;
@@ -153,6 +154,9 @@ it('lets a maker split its plan item, and the owner approves the split at the ga
   await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {dependsOn: [plan.items[0]!.id]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const w = (await claim(a.executionTarget))!;
+  // The owner follows a plan item by its number and step, in the turn's title and in the item.
+  expect(w.task?.title).toBe('#1 · make 1 · Organise the day');
+  expect((await store.work.get((await store.work.plans.get(plan.id)).items[0]!.workItemId!)).item.planPosition).toBe(1);
   // A maker of a plan item may split it.
   expect(w.task?.work?.allowedResults).toEqual(['ready_for_review', 'blocked', 'question', 'split']);
   const split: TurnResultInput = {type: 'split', reason: 'Too much for one person.', briefing: briefing('Split into the park and the volunteers.'),
@@ -389,7 +393,7 @@ it('leaves out an item whose prerequisite is left out of a proposal', async () =
   // A third agent reviews the park, so only the permit loses a role.
   const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
   await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
-  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   const w = (await claim(a.executionTarget))!;
   await submit(w, {type: 'proposal', summary: '', briefing: briefing('Two steps.'),
@@ -413,7 +417,7 @@ it('keeps the prerequisites of an old item that stays because its replacement wa
   const {room, a, b, organiser} = await setup();
   const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
   await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
-  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
     items: [item('permit', 'Get a permit', {reviewers: ['@helper']}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']}), item('day', 'Hold the day', {dependsOn: ['park'], reviewers: ['@helper']})]} as never);
@@ -434,7 +438,7 @@ it('keeps the prerequisites of an old item that stays because its replacement wa
 async function withHelper(room: {id: string}) {
   const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
   const helper = await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
-  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return helper;
 }
 const titles = async (planId: string) => (await store.work.plans.get(planId)).items.map(i => i.spec.title);
@@ -635,4 +639,36 @@ it('places a revised item that waits for one part of a split after the whole spl
   expect(await titles(plan.id)).toEqual(['Organise the day', 'Book the park', 'Recruit volunteers', 'Print posters for the park']);
   const view = await store.work.plans.get(plan.id);
   await expect(store.work.plans.start(plan.id, [view.items[3]!.id])).resolves.toBeTruthy();
+});
+
+it('ends planning when the owner starts proposed items, so the proposal no longer waits in the Inbox', async () => {
+  const {room, a, organiser} = await setup();
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, PROPOSAL);
+  const view = await store.work.plans.get(plan.id);
+  await store.work.plans.start(plan.id, [view.items[2]!.id]);
+  expect((await store.work.get(view.planningItemId!)).item.state).not.toBe('waiting_for_you');
+  expect((await store.work.plans.waiting()).map(p => p.id)).toEqual([]);
+  expect((await store.work.plans.get(plan.id)).state).toBe('running');
+});
+
+it('runs an item again that was stopped, with other agents, and its dependants wait for it', async () => {
+  const {room, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {dependsOn: [plan.items[0]!.id]});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  const first = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
+  await store.work.decide(first, 'stop', '');
+  // Only an item that ended can run again.
+  await expect(store.work.plans.rerunItem(plan.id, plan.items[1]!.id)).rejects.toMatchObject({code: 'work_plan_item_not_ended'});
+  let view = await store.work.plans.rerunItem(plan.id, plan.items[0]!.id, {makerId: checker.id, reviewerIds: [organiser.id]});
+  expect(view.items[0]!.spec).toMatchObject({makerId: checker.id, reviewerIds: [organiser.id]});
+  expect(view.items[0]).toMatchObject({selected: true, waived: false});
+  // Running it again answers the pause its end caused.
+  expect(view.state).toBe('running');
+  expect(view.items[0]!.workItemId).not.toBe(first);
+  expect(view.items[0]!.workItemId).not.toBeNull();
+  expect((await store.work.get(view.items[0]!.workItemId!)).item.state).not.toBe('stopped');
+  view = await store.work.plans.get(plan.id);
+  expect(view.items[1]!.workItemId).toBeNull();
 });

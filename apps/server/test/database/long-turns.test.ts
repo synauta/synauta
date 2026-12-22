@@ -2,10 +2,11 @@
 // P3 and P6 on the server: a work turn runs for the item's turn limit, the owner sees the time left and can
 // extend it; the room shows the agent's steps; the owner's guidance reaches the connector of a running turn.
 // The work here is not software: summarising a neighbourhood survey.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { EventPost, RunnerControl, WorkItemCreate, type Feature, type RemoteWork } from '@synauta/contracts';
+import { EventPost, RunnerControl, WorkItemCreate, WorkItemView, type Feature, type RemoteWork } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -24,8 +25,8 @@ async function setup(features = CURRENT, limits: object = {}) {
   const a = await store.createModel({name: 'Writer', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reader', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'writer', displayName: 'Writer', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reader', displayName: 'Reader', position: 1});
-  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Summarise the survey', brief: 'Summarise the neighbourhood survey in three points.', acceptance: ['Three points'], makerId: maker.id, reviewerIds: [reviewer.id], limits}));
   const work = (await runners.claim(a.executionTarget.slice(7), randomUUID())).work!;
   return {room, a, item, work, runner: a.executionTarget.slice(7)};
@@ -47,6 +48,27 @@ it('runs a work turn for the item\'s turn limit, not the room\'s reply limit, an
   expect(view.limits.turnSeconds).toBe(4 * 3600);
 });
 
+it('keeps a running work turn when the owner saves the room settings, even with tighter conversation limits', async () => {
+  const {room, work, runner} = await setup();
+  const status = async () => (await pool.query<{status: string}>('SELECT status FROM runs WHERE id=$1', [work.lease.runId])).rows[0]!.status;
+  // The settings form sends the limits with every save, unchanged.
+  await store.updateRoom(room.id, {rules: 'Merging accepted items into the shared branch is approved.', limits: room.limits});
+  expect(await status()).toBe('running');
+  // Work turns run within their item's limits, not the room's limits for conversation replies.
+  await store.updateRoom(room.id, {limits: {...room.limits, maxRunSeconds: 600, maxChainSeconds: 1200}});
+  expect(await status()).toBe('running');
+  const control = await heartbeat(runner, work);
+  expect(control.cancellations).toEqual([]);
+});
+
+it('lists an item whose agent gave a reason longer than the view allows, with the reason cut', async () => {
+  const {room, item} = await setup();
+  await pool.query("UPDATE work_items SET state='waiting_for_you', pending=$2 WHERE id=$1", [item.id, JSON.stringify({kind: 'blocked', detail: 'x'.repeat(4200)})]);
+  const listed = (await store.work.list(room.id)).map(v => WorkItemView.parse(v));
+  expect(listed[0]!.pending!.detail).toHaveLength(4000);
+  expect(listed[0]!.pending!.detail.endsWith('…')).toBe(true);
+});
+
 it('shows the time left and lets the owner extend a running turn; the new deadline reaches the connector', async () => {
   const {item, work, runner, room} = await setup(CURRENT, {seconds: 3 * 3600});
   const view = await store.work.get(item.id);
@@ -57,8 +79,9 @@ it('shows the time left and lets the owner extend a running turn; the new deadli
   expect(Date.parse(extended.turn!.deadlineAt) - Date.parse(work.deadlineAt)).toBe(30 * 60000);
   expect((await heartbeat(runner, work)).deadlines).toEqual([{runId: work.lease.runId, deadlineAt: extended.turn!.deadlineAt}]);
   // Within the item's execution time left (3 h from the start): asking for 4 more hours gives what is left.
+  // The server's clock and the database's time used are read separately, so allow a second either way.
   const most = await store.work.extendTurn(item.id, 240);
-  expect(Date.parse(most.turn!.deadlineAt) - Date.parse(work.deadlineAt)).toBeLessThanOrEqual(60 * 60000);
+  expect(Date.parse(most.turn!.deadlineAt) - Date.parse(work.deadlineAt)).toBeLessThanOrEqual(60 * 60000 + 1000);
   expect(Date.parse(most.turn!.deadlineAt) - Date.parse(work.deadlineAt)).toBeGreaterThan(59 * 60000);
   await expect(store.work.extendTurn(item.id, 30)).rejects.toMatchObject({code: 'work_allowance_used_up'});
   expect((await store.work.get(item.id)).events.filter(e => e.type === 'turn_extended')).toHaveLength(2);

@@ -2,6 +2,7 @@
 // P10 A plan's lead owns its result: after each accepted item it integrates the work and turns findings
 // into new items, it settles an item that runs out of rounds once, and it asks the owner only what only
 // the owner can decide. The next items wait while the lead integrates; a milestone waits for it too.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -25,8 +26,8 @@ async function setup(leadFeatures: readonly string[] = FEATURES) {
   const organiser = await store.addParticipant(room.id, {modelId: a.id, handle: 'organiser', displayName: 'Organiser', position: 0});
   const checker = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
   const lead = await store.addParticipant(room.id, {modelId: l.id, handle: 'coordinator', displayName: 'Coordinator', position: 2});
-  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  await runners.register(l.executionTarget.slice(7), {protocol: 'v1', features: [...leadFeatures] as never, instances: [{id: l.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(l.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: [...leadFeatures] as never, instances: [{id: l.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, l, organiser, checker, lead};
 }
 const claim = async (target: string) => (await runners.claim(target.slice(7), randomUUID())).work;
