@@ -44,6 +44,8 @@ not demonstrate these checks. Record only pass/fail and component versions.
 ## Protected Linux probe contract
 
 1. Build with the repository's frozen dependencies and `pnpm typecheck`.
+   Compile the probe separately with `pnpm exec tsc -p packages/acp/broker`.
+   It stays outside the distributed connector runtime.
    The operator installs reviewed artifacts on the trusted image. Provision
    `/run/synauta-broker` under root-owned directories with no group or other
    writes, no ACL grants, links or mount substitution. Create `state` inside,
@@ -76,7 +78,7 @@ not demonstrate these checks. Record only pass/fail and component versions.
    path, descriptor or decision. The probe checks the record and policy
    before commands, on responses and every 100 ms. It trusts the supervisor
    for facts it cannot observe, including sole access and clean provenance.
-5. Execute `node packages/acp/dist/broker/probe.js` under the dedicated
+5. Execute `node packages/acp/broker/dist/probe.js` under the dedicated
    broker UID with those descriptors and a protected console. Expect a title
    read and activation, exclusive acquisition, renewal, denied stale read and
    Stop. Only after the operator chooses disposal, install a root-owned

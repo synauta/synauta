@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type * as Fs from 'node:fs';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
-import {claimGuest, localPolicy, operatorDiscard, optedIn} from '../dist/broker/policy.js';
+import {claimGuest, localPolicy, operatorDiscard, optedIn} from '../broker/src/policy.js';
 
 const instance = '10000000-0000-4000-8000-000000000001';
 const connection = '10000000-0000-4000-8000-000000000002';

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {PassThrough} from 'node:stream';
 import {expect, it, vi} from 'vitest';
-import {chromium} from '../dist/broker/chromium.js';
+import {chromium} from '../broker/src/chromium.js';
 
 function pipe() {
   const input = new PassThrough();

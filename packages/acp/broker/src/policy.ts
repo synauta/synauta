@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync} from 'node:fs';
 import {z} from 'zod';
-import {acpFileSchema} from '../config.js';
+import {acpFileSchema} from '../../dist/config.js';
 
 // Only a protected administrator in the isolated guest may issue this
 // short-lived record. Never accept a path or evidence from a connector.

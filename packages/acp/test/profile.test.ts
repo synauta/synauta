@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {expect, it, vi} from 'vitest';
-import {profile, type Adapter} from '../dist/broker/profile.js';
+import {profile, type Adapter} from '../broker/src/profile.js';
 
 const binding = {connection: 'one', instance: 'first'};
 const unavailable = 'browser unavailable';
