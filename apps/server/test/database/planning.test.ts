@@ -650,3 +650,24 @@ it('ends planning when the owner starts proposed items, so the proposal no longe
   expect((await store.work.plans.waiting()).map(p => p.id)).toEqual([]);
   expect((await store.work.plans.get(plan.id)).state).toBe('running');
 });
+
+it('runs an item again that was stopped, with other agents, and its dependants wait for it', async () => {
+  const {room, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', items: ['Book the park', 'Recruit volunteers'].map(t => spec(organiser.id, checker.id, t))});
+  await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {dependsOn: [plan.items[0]!.id]});
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  const first = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
+  await store.work.decide(first, 'stop', '');
+  // Only an item that ended can run again.
+  await expect(store.work.plans.rerunItem(plan.id, plan.items[1]!.id)).rejects.toMatchObject({code: 'work_plan_item_not_ended'});
+  let view = await store.work.plans.rerunItem(plan.id, plan.items[0]!.id, {makerId: checker.id, reviewerIds: [organiser.id]});
+  expect(view.items[0]!.spec).toMatchObject({makerId: checker.id, reviewerIds: [organiser.id]});
+  expect(view.items[0]).toMatchObject({selected: true, waived: false});
+  // Running it again answers the pause its end caused.
+  expect(view.state).toBe('running');
+  expect(view.items[0]!.workItemId).not.toBe(first);
+  expect(view.items[0]!.workItemId).not.toBeNull();
+  expect((await store.work.get(view.items[0]!.workItemId!)).item.state).not.toBe('stopped');
+  view = await store.work.plans.get(plan.id);
+  expect(view.items[1]!.workItemId).toBeNull();
+});

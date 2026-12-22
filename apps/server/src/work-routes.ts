@@ -2,7 +2,7 @@
 // v0.4 Dispatch: work item API. Only the owner creates and steers work items.
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { EntityId, ErrorResponse, IdParam, WorkChecksUpdate, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanExtend, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanAnswer, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
+import { EntityId, ErrorResponse, IdParam, WorkChecksUpdate, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanExtend, WorkPlanItemRerun, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanAnswer, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
 
 const security = [{ownerBearer: []}, {browserSession: []}];
@@ -55,6 +55,8 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => c.json(await plans.addItem(c.req.valid('param').id, WorkItemCreate.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'patch', path: '/v1/plans/{id}/items/{itemId}', security, request: {params: ItemParam, body: body(WorkPlanItemUpdate)}, responses: {...errors, 200: plan()}}),
     async c => { const p = c.req.valid('param'); return c.json(await plans.updateItem(p.id, p.itemId, WorkPlanItemUpdate.parse(await c.req.json())), 200); });
+  app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/items/{itemId}/rerun', security, request: {params: ItemParam, body: body(WorkPlanItemRerun)}, responses: {...errors, 200: plan()}}),
+    async c => { const p = c.req.valid('param'); return c.json(await plans.rerunItem(p.id, p.itemId, WorkPlanItemRerun.parse(await c.req.json())), 200); });
   app.openapi(createRoute({method: 'delete', path: '/v1/plans/{id}/items/{itemId}', security, request: {params: ItemParam}, responses: {...errors, 200: plan()}}),
     async c => { const p = c.req.valid('param'); return c.json(await plans.removeItem(p.id, p.itemId), 200); });
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/start', security, request: {params: IdParam, body: body(WorkPlanStart)}, responses: {...errors, 200: plan()}}),

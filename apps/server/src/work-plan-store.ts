@@ -433,6 +433,28 @@ export class WorkPlanStore {
       await this.advance(c, room, plan);
     });
   }
+  /**
+   * Runs an item again that ended without being accepted (stopped or failed): its earlier work item stays in the
+   * history, and the item is selected afresh, so the owner can change its agents first and its dependants wait for it.
+   */
+  async rerunItem(id: string, itemId: string, agents: {makerId?: string | undefined; reviewerIds?: string[] | undefined} = {}) {
+    return this.locked(id, async (c, room, plan) => {
+      this.open(plan);
+      const item = await this.item(c, plan, itemId);
+      const state = item.work_item_id ? String((await c.query<Row>('SELECT state FROM work_items WHERE id=$1', [item.work_item_id])).rows[0]?.state) : null;
+      if (!state || !['stopped', 'failed'].includes(state)) throw new DomainError('work_plan_item_not_ended', 409);
+      if (agents.makerId || agents.reviewerIds) {
+        const spec = {...item.spec as WorkItemInput, ...agents.makerId ? {makerId: agents.makerId} : {}, ...agents.reviewerIds ? {reviewerIds: agents.reviewerIds} : {}};
+        await this.work.validate(c, room, spec);
+        await c.query('UPDATE work_plan_items SET spec=$2,edited=true WHERE id=$1', [item.id, JSON.stringify(spec)]);
+      }
+      await c.query('UPDATE work_plan_items SET work_item_id=NULL,selected=true,waived=false WHERE id=$1', [item.id]);
+      await this.say(c, plan, `the owner runs "${(item.spec as {title: string}).title}" again.`);
+      // Running it again answers the pause its end caused, so the plan goes on.
+      if (plan.state !== 'running') await this.set(c, plan, 'running');
+      await this.advance(c, room, plan);
+    });
+  }
   async removeItem(id: string, itemId: string) {
     return this.locked(id, async (c, room, plan) => {
       this.open(plan);
