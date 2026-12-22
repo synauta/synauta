@@ -67,7 +67,8 @@ Released as 0.4.2 on 2026-12-22. See the [changelog](../CHANGELOG.md).
 
 ## Direction after v0.4
 
-- **v0.4.2.** Develop and ship a small release through Synauta, with every sign-in and approval in the web app: the agent's browser and the agent's own tools signed in from the room, accepted items integrated and a preview published from the room, failure reasons and checks in the outcome, and only 0.4 connectors. See the draft [v0.4.2 plan](specs/v0.4.2-plan.md).
+- **v0.4.3.** One model of the work across the web app, asking an agent before deciding, and fewer interruptions for the owner ([plan](specs/v0.4.3-plan.md)).
+- **v0.4.4.** Previews published from the room, and parallel work on a shared resource.
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 
