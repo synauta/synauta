@@ -8,6 +8,7 @@ import type { RoomStore } from './store.js';
 const security = [{ownerBearer: []}, {browserSession: []}];
 const json = (schema: z.ZodType, description = 'Work item') => ({description, content: {'application/json': {schema}}});
 const body = (schema: z.ZodType) => ({required: true as const, content: {'application/json': {schema}}});
+const UndoDelegation = z.strictObject({eventId: EntityId});
 const ItemParam = z.object({id: EntityId, itemId: EntityId});
 const errors = {400: json(ErrorResponse, 'Invalid request'), 401: json(ErrorResponse, 'Authentication required'), 404: json(ErrorResponse, 'Not found'), 409: json(ErrorResponse, 'Conflict')};
 export function registerWork(app: OpenAPIHono, store: RoomStore) {
@@ -22,6 +23,8 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => c.json(await work.get(c.req.valid('param').id), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/decision', security, request: {params: IdParam, body: body(WorkDecision)}, responses: {...errors, 200: json(WorkItemView)}}),
     async c => { const input = WorkDecision.parse(await c.req.json()); return c.json(await work.decide(c.req.valid('param').id, input.decision, input.note, input.waiveChecks, input.signIn), 200); });
+  app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/undo-delegation', security, request: {params: IdParam, body: body(UndoDelegation)}, responses: {...errors, 200: json(WorkItemView)}}),
+    async c => c.json(await work.undoDelegation(c.req.valid('param').id, UndoDelegation.parse(await c.req.json()).eventId), 200));
   // Q2: the check names the owner does not require for this item.
   app.openapi(createRoute({method: 'put', path: '/v1/work/{id}/checks-not-required', security, request: {params: IdParam, body: body(WorkChecksUpdate)}, responses: {...errors, 200: json(WorkItemView)}}),
     async c => c.json(await work.setChecksNotRequired(c.req.valid('param').id, WorkChecksUpdate.parse(await c.req.json()).notRequired), 200));

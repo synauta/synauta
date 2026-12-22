@@ -168,7 +168,7 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
       // P10: only owners with a decision past its room's time take defaults, found in one query.
       const due = new Set((await pool.query<{id: string}>(`SELECT w.owner_id AS id FROM work_items w JOIN rooms r ON r.id=w.room_id WHERE ${DEFAULTABLE} AND ${DEFAULT_AT} <= now()
         UNION SELECT r.owner_id FROM work_plans p JOIN rooms r ON r.id=p.room_id WHERE p.state='paused' AND p.autonomy='milestones' AND p.lead_ask IS NULL AND r.status='active'
-          AND p.briefing->>'reason'='plan_milestone' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`)).rows.map(r => r.id));
+          AND p.briefing->>'reason'='plan_milestone' AND r.delegation->>'enabled' IS DISTINCT FROM 'true' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`)).rows.map(r => r.id));
       let failed = false;
       for (const row of rows) {
         try { const store = new RoomStore(pool, row.id); await store.recoverExpired(); await store.skipOffline(); await store.approvals.expireDue(); await store.approvals.resumeResolved(); await store.tasks.tick(); if (due.has(row.id)) { await store.work.takeDefaults(); await store.work.plans.takeDefaults(); } }

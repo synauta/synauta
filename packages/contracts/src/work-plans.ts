@@ -4,7 +4,7 @@
 // another unless the owner marks them independent; an item with dependencies starts
 // when they are accepted, and an item that ends unaccepted holds only its dependants.
 import { z } from '@hono/zod-openapi';
-import { EntityId } from './rooms.js';
+import { EntityId, RoomDelegation } from './rooms.js';
 import { ChecksNotRequired, DecisionCard, StoredBriefing, WorkItemCreate, WorkOutcome, WorkState, WorkUsage } from './dispatch.js';
 
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
@@ -110,6 +110,7 @@ export const WorkPlanItemView = z.strictObject({
   outcome: WorkOutcome.nullable().default(null),
 });
 export const WorkPlanView = z.strictObject({
+  delegation: RoomDelegation.optional(),
   id: EntityId, roomId: EntityId, title: z.string(), goal: z.string(), state: WorkPlanState,
   /** Why the plan waits for the owner, when it is paused. */
   pending: z.string().nullable(),

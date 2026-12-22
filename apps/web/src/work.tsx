@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
+import { DelegationField, delegationLabel, decisionDetail } from './delegation.js';
 import { NumberInput } from './number-input.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
@@ -401,7 +402,7 @@ function NewPlan({room, participants, cancel, created}: {room: Room; participant
     <label>Planner<select value={planner} onChange={e => setPlanner(e.target.value)}>
       <option value="">No planner: I add the items myself</option>
       {agents.map(p => <option key={p.id} value={p.id}>{p.displayName} (@{p.handle})</option>)}</select></label>
-    <AutonomyField value={autonomy} change={setAutonomy}/>
+    {room.delegation?.enabled ? <p>Room delegation applies. Edit the rules in the plan or room settings.</p> : <AutonomyField value={autonomy} change={setAutonomy}/>}
     <p className="muted">{planner ? 'The planner reads the goal and proposes the work items, with a briefing for you. You then edit, select and start them, or ask for a revision. Planning is a turn with the same limits as other work.' : 'Add work items to the plan next.'} Nothing starts until you select items and start them.</p>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="form-actions"><button type="button" onClick={cancel}>Cancel</button><button className="primary" disabled={busy}>Create plan</button></div>
@@ -459,7 +460,8 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
     <h2>{plan.title}</h2>
     <p className="muted"><OutcomeBadge outcome={plan.outcome}/> {PLAN_STATE[plan.state]} · {plan.items.filter(i => i.outcome === 'completed' && !i.replacedBy.length).length} of {plan.items.filter(i => i.selected && !i.replacedBy.length).length} selected items completed · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
     <p className="muted plan-measures">{planMeasures(plan)}</p>
-    {editable && <AutonomyField value={plan.autonomy} disabled={busy} change={autonomy => void act(() => api(`/v1/plans/${id}`, 'PATCH', {autonomy}))}/>}
+    <DelegationField value={plan.delegation} disabled={busy} change={delegation => void act(() => api(`/v1/rooms/${plan.roomId}`, 'PATCH', {delegation}))}/>
+    {editable && !plan.delegation?.enabled && <AutonomyField value={plan.autonomy} disabled={busy} change={autonomy => void act(() => api(`/v1/plans/${id}`, 'PATCH', {autonomy}))}/>}
     {editable && <NotRequiredField key={plan.checksNotRequired.join('\n')} names={plan.checksNotRequired} busy={busy} scope="this plan's items" save={checksNotRequired => act(() => api(`/v1/plans/${id}`, 'PATCH', {checksNotRequired}))}/>}
     {editable && <details className="work-brief" open={Boolean(plan.leadId)}><summary>Experimental: a lead for this plan</summary>
       <p className="muted">Off unless you choose one. Without a lead, rules and reviews decide what they can and you decide the rest. A lead takes over part of your judgment and holds the plan while it works.</p>
@@ -748,6 +750,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       <div className="form-actions"><button type="button" onClick={() => setExtend(null)}>Cancel</button><button className="primary" disabled={busy}>Extend</button></div>
     </form>;
   const pending = item.pending;
+  const decisions = events.filter(e => e.type === 'delegated' || e.type === 'delegation_undone');
   const notes = events.filter(e => e.type === 'note');
   // Reassigning needs an enabled agent in the room that holds no role yet.
   const free = participants.some(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id));
@@ -826,6 +829,13 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     {(item.outputs.length > 0 || !open) && item.playbook !== 'plan' && <div className="work-section"><strong>Outputs</strong>{item.outputs.length ? <Outputs outputs={item.outputs} checks={checks.byOutput}/> : <p className="muted">No output linked.</p>}
       {checks.earlier.outputs.length > 0 && <><small className="muted">Checks of outputs reported earlier:</small><Outputs outputs={checks.earlier.outputs} checks={checks.earlier.checks}/></>}
       {(item.externalChecksHidden ?? 0) > 0 && <p className="muted">{hiddenChecksText(item.externalChecksHidden, item.externalChecksHiddenCurrent ?? 0)}</p>}</div>}
+    {decisions.length > 0 && <div className="work-notes"><strong>Automatic decisions</strong>
+      {decisions.map(e => <p key={e.id}>{e.type === 'delegated' ? delegationLabel(e.detail.rule) : 'Undone by owner'} · {ago(e.createdAt)}
+        {e.detail.round != null && <> · round {String(e.detail.round)}</>}
+        <small className="muted">{decisionDetail(e.detail)}</small></p>)}
+      {decisions.at(-1)?.type === 'delegated' && <><button type="button" disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/undo-delegation`, 'POST', {eventId: decisions.at(-1)!.id}))}>Undo latest decision</button>
+        <small>Returns the last automatic step and its related rules to your Inbox if work has not moved on. External changes cannot be undone here.</small></>}
+    </div>}
     {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}</small></p>)}</div>}
     <ol className="work-timeline">{turns.slice().reverse().map(turn => <li key={turn.id} className={turn.state}>
       <div className="work-turn-head"><strong>{turn.stage} · round {turn.round}</strong><span>{name(turn.participantId)} ({turn.role})</span><span className="muted">{turn.state === 'open' ? 'in progress' : turn.state}{turn.reason ? `: ${turn.reason.replaceAll('_', ' ')}` : ''}{turn.finishedAt ? ` · ${minutes((Date.parse(turn.finishedAt) - Date.parse(turn.createdAt)) / 1000)}` : ''}</span></div>
