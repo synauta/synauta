@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2026-12-22
 
 ### Connecting computers
 
@@ -24,6 +24,9 @@
 
 ### Web app
 
+- **Select all** and **Unselect all** on a plan choose or clear every item the
+  planner proposed. Items you added or edited are chosen one by one, and
+  **Start selected** stays off while nothing is chosen.
 - Every decision card offers all of its ways out as buttons, in the Inbox as on the page: a work item's card can
   reassign its maker or reviewer, an agent step waiting for approval is answered on the item itself, and an item
   waiting for the plan's lead can be reassigned or stopped. Actions that looked like links (Full details, Full plan,
@@ -65,6 +68,25 @@
 
 ### Work in a room
 
+- A room can **delegate routine decisions** (**Room delegation**, off by
+  default): accepting reviewed work that meets every criterion and passes its
+  required checks, extending an item's limits within the plan's allowance,
+  retrying a failed turn once, continuing a repeated finding once, approving a
+  split that keeps the brief and criteria, and integrating into `next`. Each
+  rule can be turned off. Each decision is recorded in the item's history, and
+  can be undone until later work builds on it. Plans, milestones, questions,
+  sign-ins, production and irreversible actions stay with you.
+- An accepted item can be **integrated from the room**: a finish target names
+  a repository and its `next` branch, and after you accept, the maker's agent
+  integrates exactly the reviewed commit with its own tools and reports the
+  result and its checks. `main` and `master` are refused, and Synauta never
+  runs Git or holds a repository credential. Needs 0.4.2 connectors
+  (`finish-integration`); see
+  [integrating accepted work](docs/work-items.md#integrating-accepted-work).
+- A failed turn says why: the connector reports a code and a short reason, such
+  as an agent process that exited with code 37, without any of the turn's
+  content. Needs 0.4.2 connectors (`failure-reports`); see
+  [ACP agents](docs/acp.md).
 - **Extend** on a work item that waits for you opens in its decision card, and
   sends the note written there with the new limits, so the next turn carries
   it. Before, the form opened below the card, out of view, and left the note
