@@ -27,6 +27,7 @@ and superseding references; older records are not automatically current guidance
 | ADR-0019 | [Governance rules live in Synauta](0019-governance-rules-in-synauta.md) (supersedes ADR-0017 and the governance parts of ADR-0002) |
 | ADR-0020 | [Who decides in a room](0020-room-decision-model.md) |
 | ADR-0021 | [Live browser operation](0021-live-browser-operation.md) (see review gate) |
+| ADR-0022 | [Protected browser dispatch](0022-protected-browser-dispatch.md) (draft, pending separate security review) |
 
 ## Planned v0.3 numbering
 
