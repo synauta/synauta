@@ -92,12 +92,26 @@ not demonstrate these checks. Record only pass/fail and component versions.
    verify denial. Keep uncertain state quarantined. Never transfer cookies
    or make a successful probe authorize a live session.
 
-## Evidence still required
+## Item 17 integrated transport gate — open evidence from item 13
 
-The local unit tests use mocked file metadata, streams and browser replies.
-They cover policy denial, races, drain, stale capabilities, restart, discard
-and protocol errors. No protected supervisor or real isolated browser was
-provided for this run. The physical isolation checks, actual Chromium exchange
-and interruption tests above remain unverified. The probe cannot authorize
-owner handback or preserve site state. Authenticated owner control belongs to
-the later authority item and live use remains disabled.
+**All rows remain open.** No isolated Linux VM, protected supervisor or
+operator-provided Chromium was available. The tests in `packages/acp/test`
+use simulated file metadata (`broker-policy.test.ts`), in-memory Chromium
+replies (`broker-pipe.test.ts`) and a fake adapter (`profile.test.ts`).
+They check how the broker responds to supplied evidence and events. The
+supervisor must establish the facts behind the eight fields above and
+deliver revocation independently. The probe does not implement that supervisor.
+
+| Open check | What the external environment must demonstrate with synthetic content |
+| --- | --- |
+| Isolation and provenance | Verify every supervisor check above for both agent and connector. Try shared accounts, unverified history, an extra pipe holder, other automation, display and profile access. Show denial before use and on loss of isolation. Confirm both principals lack access to keys, enrollment, memory, runtime, policy, trust store and software. |
+| Operator control | Show that only the operator can provision or replace policy, evidence and decisions. Exercise missing, malformed, false, unreadable and writable settings on real files at acquisition and renewal. Verify stale evidence and a changed assignment fail closed. |
+| Exclusive browser access | Run the probe against the supplied Chromium. Observe the synthetic title and activation. Race separate processes, connections and instances against one profile. Verify a single winner, cancellation of queued work, completed drain before acknowledgement and rejection of old handles, reads and retries. |
+| Interruption and restart | During acquisition, use and disposal, revoke opt-in, signal local Stop, stop the supervisor, break the pipe and crash the broker. Measure detection and cessation separately. The 100 ms poll and evidence expiry cannot prove immediate Stop. Verify the supervisor signals revocation, no new command passes after detection, a late result cannot release the fence and restart cannot reclaim the guest. Include guest reboot or snapshot rollback, since a marker under /run alone cannot guarantee continuity. |
+| Authenticated disposal | Prove the console and decision file are operator-only. Withhold, replay and mismatch decisions, interrupt destruction and simulate uncertain completion. Verify continued quarantine. For a valid decision confirm the old context, documents, history, forms and subscriptions are gone before a fresh handle works. Verify local disposal of uncertain guests. |
+| Integrated handback | Test the authenticated owner decision bound to the exact lease over the independent control channel. The local discard exercise has no owner authentication or site-session preservation. Require clean handback or discard and prevent agent access until confirmed. |
+
+At item 17 record the reviewed revision, component versions, expected and
+observed outcomes and redacted timing for each case. Keep live use disabled
+while any evidence is missing or a case fails. A successful synthetic run
+alone cannot authorize live operation.
