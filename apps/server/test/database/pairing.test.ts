@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import {testSoftware} from './software.js';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, readFile, stat } from 'node:fs/promises';
@@ -135,7 +136,7 @@ it.each(['custom','hermes'] as const)('recovers lost responses and connects a %s
     expect((await stat(first.file!)).mode & 0o077).toBe(0);
     const config=loadAcpConfig(first.file!);expect(config.agents[0]).toMatchObject({command:process.execPath,args:[],cwd:root});
     const token=(await readFile(config.connection.credentialFile,'utf8')).trim();const id=await runners.authenticate(auth(token));
-    await runners.register(id,{protocol:'v1',features:['execution-timing'],instances:[{id:config.agents[0]!.instanceId,capabilities:chatCapabilities}],repositoryBindings:[]});
+    await runners.register(id,{protocol:'v1', software:testSoftware,features:['execution-timing'],instances:[{id:config.agents[0]!.instanceId,capabilities:chatCapabilities}],repositoryBindings:[]});
     expect((await store.listModels())[0]!.available).toBe(true);
     const room=await store.createRoom({title:'Paired agent room'});await store.addParticipant(room.id,{modelId:config.agents[0]!.instanceId,handle:'agent',displayName:'Existing agent',position:0});
     await store.postMessage(room.id,'@agent Hello','setup-test');const work=await runners.claim(id,randomUUID());expect(work.work?.instance.id).toBe(config.agents[0]!.instanceId);
@@ -209,7 +210,7 @@ it('keeps an agent added to the computer later when it reconnects, with its plac
   expect(models.filter(m=>m.executionTarget==='runner:'+runnerId).map(m=>[m.id,m.enabled]).sort()).toEqual([[claude!.id,true],[codex.id,true]].sort());
   // The room's Codex receives work through the reconnected computer.
   const id=await runners.authenticate(auth(again.token));
-  await runners.register(id,{protocol:'v1',features:['execution-timing'],instances:polled.registrations.map(r=>({id:r.id,capabilities:chatCapabilities})),repositoryBindings:[]});
+  await runners.register(id,{protocol:'v1', software:testSoftware,features:['execution-timing'],instances:polled.registrations.map(r=>({id:r.id,capabilities:chatCapabilities})),repositoryBindings:[]});
   await store.postMessage(room.id,'@codex Hello','reconnect-test');
   expect((await runners.claim(id,randomUUID())).work?.instance.id).toBe(codex.id);
 });

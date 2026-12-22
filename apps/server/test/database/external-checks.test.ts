@@ -2,6 +2,7 @@
 // Q2 External checks in outcomes: makers and reviewers report the status of their outputs' external checks;
 // the item shows the latest report of each with whether it is still current, the next agent learns about
 // them, and connectors without the feature neither send nor receive them.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -23,8 +24,8 @@ async function setup(features: {maker?: Feature[]; reviewer?: Feature[]} = {}) {
   const a = await store.createModel({name: 'Builder', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Checker', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'builder', displayName: 'Builder', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
-  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features: features.maker ?? CURRENT, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: features.reviewer ?? CURRENT, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: features.maker ?? CURRENT, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: features.reviewer ?? CURRENT, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Publish the fair page', brief: 'A page for the fair.', acceptance: ['The page builds'], makerId: maker.id, reviewerIds: [reviewer.id]}));
   return {room, a, b, maker, reviewer, item};
 }

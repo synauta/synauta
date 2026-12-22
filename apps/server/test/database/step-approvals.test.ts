@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
@@ -23,7 +24,7 @@ afterAll(async () => { await pool.end(); });
 async function claimed(features: ('execution-timing' | 'step-approvals')[] = ['execution-timing', 'step-approvals']) {
   const runner = await runners.create('Agent computer');
   const instance = await store.createModel({name: 'External agent', kind: 'agent', adapter: 'external-agent', providerRef: 'local', model: 'synthetic', executionTarget: 'runner:' + runner.runner.id});
-  await runners.register(runner.runner.id, {protocol: 'v1', features, instances: [{id: instance.id, capabilities: caps}], repositoryBindings: []});
+  await runners.register(runner.runner.id, {protocol: 'v1', software:testSoftware, features, instances: [{id: instance.id, capabilities: caps}], repositoryBindings: []});
   const room = await store.createRoom({title: 'Approval room'});
   await store.addParticipant(room.id, {modelId: instance.id, handle: 'remote', displayName: 'Remote', position: 0});
   await store.postMessage(room.id, '@remote Write the file', 'start');

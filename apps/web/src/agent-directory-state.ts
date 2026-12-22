@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {RUNNER_UPGRADE} from '@synauta/contracts';
 import type { Model, RunnerInfo } from '@synauta/contracts';
 
 export function agentConnection(agent: Model, connections: RunnerInfo[]) {
@@ -17,4 +18,9 @@ export function agentStatus(agent: Model, connections: RunnerInfo[]) {
 }
 export function connectionAgents(connection: RunnerInfo, agents: Model[]) {
   return agents.filter(agent => agent.adapter === 'external-agent' && agent.executionTarget === 'runner:' + connection.id);
+}
+
+export function connectorNotice(agent:Model|undefined, connections:RunnerInfo[]) {
+  const connection=agent?.enabled && agentConnection(agent,connections);
+  return connection && connection.status==='active' && connection.versionStatus?.status==='unsupported' ? RUNNER_UPGRADE : null;
 }

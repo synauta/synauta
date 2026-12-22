@@ -8,10 +8,17 @@ The Foundation provides shared adapter interfaces and candidate message schemas.
 
 Server source imports are checked in CI. SDK experiments are isolated in a development-only workspace and excluded from the server image. A future runner in another language can implement the same protocol without importing TypeScript implementation code.
 
-## 0.2.1 optional version telemetry
+## 0.4.2 connector admission
 
-The owner-approved version-visibility scope extends v1 with optional software metadata on registration and heartbeat. Software SemVer is distinct from the protocol range. Responses include new fields only when the registering connector advertises telemetry, so existing strict v1 response readers remain valid. New connectors retry a rejected optional extension without removing negotiated work features; a compatibility refusal never falls back to an unversioned registration.
+Software SemVer is separate from the protocol range. Registration and
+re-registration require a valid 0.4.x software report and protocol v1.
+A heartbeat may omit unchanged metadata only after successful registration.
+The server checks the stored version before claim replay and lease renewal.
+HTTP 409 `runner_unsupported` stops negotiation. Schema negotiation within
+0.4 always keeps software metadata and the baseline capabilities.
 
-An unversioned legacy connection is unknown, not presumed to be a particular release. Server 0.4.1 refuses connectors below 0.3.0 and warns connectors below 0.4.0; server 0.4.2 accepts only 0.4 connectors and refuses connectors that report no version. Before 1.0, support ends after one release of warning, which the changelog states. Public build information and public registry metadata helpers remain Apache-2.0 client/protocol utilities in contracts; no server or agent execution implementation moves into that package.
+This enforces the cutoff announced in 0.4.1. Before 1.0, support ends after
+one release of warning in the changelog. Public build and registry helpers
+remain Apache-2.0 utilities in contracts.
 
 The server stores only connector build identity, host label, installation method and protocol range in owner-scoped inventory. Agent credentials, repository paths, transcripts and models are excluded from telemetry and external release checks. Private hosting selects deployment/update policy; generic runtime behavior belongs to this public repository.

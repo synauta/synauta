@@ -2,6 +2,7 @@
 // P10 Waiting does not stop the plan, and a decision that can be undone takes its default when the owner does
 // not answer in the room's time. A plan that asks at every step, and a room where every decision waits for the
 // owner, keep the owner's gates.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -25,7 +26,7 @@ async function setup(decideAfterMinutes: number | null = 240) {
   const [a, b] = models as [typeof models[0], typeof models[0]];
   const organiser = await store.addParticipant(room.id, {modelId: a.id, handle: 'organiser', displayName: 'Organiser', position: 0});
   const checker = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
-  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, organiser, checker};
 }
 const claim = async (target: string) => (await runners.claim(target.slice(7), randomUUID())).work;
