@@ -3,6 +3,7 @@
 // allowance across its items that the owner can extend; the owner records how each agent is paid for, cost
 // is shown per item and plan with estimates for metered agents, and cost limits count metered agents only,
 // only when the owner sets one. The work here is not software: planning a neighbourhood food drive.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -66,7 +67,7 @@ it('lets the owner record billing; new agents are not metered unless priced, and
   expect(await store.updateModel(agent.id, {billing: 'subscription'})).toMatchObject({billing: 'subscription', estimatedHourlyUsd: null});
   expect(await store.updateModel(agent.id, {billing: 'own_hardware'})).toMatchObject({billing: 'own_hardware'});
   const runner = agent.executionTarget.slice(7);
-  const registered = await runners.register(runner, {protocol: 'v1', features: [...FEATURES], instances: [{id: agent.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  const registered = await runners.register(runner, {protocol: 'v1', software:testSoftware, features: [...FEATURES], instances: [{id: agent.id, capabilities: chatCapabilities}], repositoryBindings: []});
   expect(registered.instances[0]).not.toHaveProperty('billing');
   expect(registered.instances[0]).not.toHaveProperty('estimatedHourlyUsd');
 });
@@ -125,7 +126,7 @@ it.each(['metered', 'subscription'] as const)('holds only the metered reply afte
   await store.addParticipant(room.id, {modelId: flat.id, handle: 'beta', displayName: 'Beta', position: 1});
   await store.addParticipant(room.id, {modelId: metered.id, handle: 'gamma', displayName: 'Gamma', position: 2});
   const runnerOf = (m: typeof metered) => m.executionTarget.slice(7);
-  for (const m of [metered, flat]) await runners.register(runnerOf(m), {protocol: 'v1', features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [metered, flat]) await runners.register(runnerOf(m), {protocol: 'v1', software:testSoftware, features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   await store.postMessage(room.id, '@alpha Draft the flyer', `mixed-${first}`);
   // The metered agent reports $1.50 against the $1 limit and invites a metered and a subscription agent.
   const start = (await runners.claim(runnerOf(metered), randomUUID())).work!;
@@ -163,7 +164,7 @@ it.each([
   await store.addParticipant(room.id, {modelId: flat.id, handle: 'beta', displayName: 'Beta', position: 1});
   await store.addParticipant(room.id, {modelId: metered.id, handle: 'gamma', displayName: 'Gamma', position: 2});
   const runnerOf = (m: typeof metered) => m.executionTarget.slice(7);
-  for (const m of [metered, flat]) await runners.register(runnerOf(m), {protocol: 'v1', features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [metered, flat]) await runners.register(runnerOf(m), {protocol: 'v1', software:testSoftware, features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   await store.postMessage(room.id, '@alpha Draft the flyer', randomUUID());
   const start = (await runners.claim(runnerOf(metered), randomUUID())).work!;
   await runners.complete(runnerOf(metered), CompletePost.parse({runId: start.lease.runId, fencingToken: start.lease.fencingToken, status: 'succeeded', text: 'Synthetic reply', replyRequests: [followUp('gamma'), followUp('beta')], usage: {costUsd: spent}}));
@@ -195,7 +196,7 @@ it.each([
 it('sends connectors limits in the shape released connectors accept', async () => {
   const {room, agent} = await chatRoom({maxChainMinutes: 45});
   const runner = agent.executionTarget.slice(7);
-  await runners.register(runner, {protocol: 'v1', features: [...FEATURES], instances: [{id: agent.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(runner, {protocol: 'v1', software:testSoftware, features: [...FEATURES], instances: [{id: agent.id, capabilities: chatCapabilities}], repositoryBindings: []});
   await store.postMessage(room.id, '@alpha Draft the flyer', 'shape');
   const work = (await runners.claim(runner, randomUUID())).work!;
   expect(work.limits).not.toHaveProperty('maxChainMinutes');
@@ -210,7 +211,7 @@ async function workRoom() {
   const a = await store.createModel({name: 'Maker', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reviewer', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
-  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: [...FEATURES], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, maker, reviewer};
 }
 const spec = (makerId: string, reviewerId: string, title: string, limits = {}) => WorkItemCreate.parse({title, brief: `${title} for the food drive.`, acceptance: ['Volunteers can follow it'], makerId, reviewerIds: [reviewerId], limits});

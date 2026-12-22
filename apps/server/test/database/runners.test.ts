@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import { workStatus } from '../../src/work-status.js';
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -61,7 +62,7 @@ async function setup(fileOutput=false) {
     executionTarget: 'runner:' + runner.runner.id,
   });
   await runners.register(runner.runner.id, {
-    protocol: 'v1',
+    protocol: 'v1', software:testSoftware,
     features: ['execution-timing'],
     instances: [{ id: instance.id, capabilities: {...caps,fileOutput} }],
     repositoryBindings: [],
@@ -89,9 +90,7 @@ describe('runner protocol persisted ownership and replay protection', () => {
     const { runner, room } = await setup();
     const other = await runners.create('Other runner');
     expect(await store.claim()).toBeNull();
-    expect(
-      (await runners.claim(other.runner.id, randomUUID())).work,
-    ).toBeNull();
+    await expect(runners.claim(other.runner.id,randomUUID())).rejects.toMatchObject({code:'runner_unsupported'});
     const requestId = randomUUID();
     const a = (await runners.claim(runner.runner.id, requestId)).work!;
     const b = (await runners.claim(runner.runner.id, requestId)).work!;
@@ -201,13 +200,16 @@ describe('runner protocol persisted ownership and replay protection', () => {
     ).rejects.toMatchObject({ code: 'unauthorized' });
   });
   it('interrupts lost leases without replay and rejects their stale result', async () => {
-    const { runner, room } = await setup();
+    const { runner, room, instance } = await setup();
     const work = (await runners.claim(runner.runner.id, randomUUID())).work!;
+    const registration={protocol:'v1',instances:[{id:instance.id,capabilities:caps}],repositoryBindings:[]};
+    await expect(runners.register(runner.runner.id,{...registration,software:{...testSoftware,version:'0.3.9'}})).rejects.toMatchObject({code:'runner_unsupported'});
     await pool.query(
       "UPDATE runs SET lease_expires_at=now()-interval '1 second' WHERE id=$1",
       [work.lease.runId],
     );
     await store.recoverExpired();
+    await runners.register(runner.runner.id,{...registration,software:testSoftware});
     await expect(
       runners.complete(
         runner.runner.id,
@@ -267,7 +269,7 @@ describe('runner protocol persisted ownership and replay protection', () => {
             'content-type': 'application/json',
           },
           body: JSON.stringify({
-            protocol: 'v1',
+            protocol: 'v1', software:testSoftware,
             instances: [],
             repositoryBindings: [],
           }),
@@ -291,7 +293,7 @@ describe('runner protocol persisted ownership and replay protection', () => {
       providerRef: 'local',
       model: 'synthetic',
     });
-    await runners.register(second.runner.id,{protocol:'v1',instances:[{id:server.id,capabilities:caps}],repositoryBindings:[]});
+    await runners.register(second.runner.id,{protocol:'v1', software:testSoftware,instances:[{id:server.id,capabilities:caps}],repositoryBindings:[]});
     await store.addParticipant(room.id, {
       modelId: server.id,
       handle: 'server',
@@ -510,7 +512,7 @@ it('advances native cursors only on accepted completion and resets them after in
     executionTarget: 'runner:' + runner.runner.id,
   });
   await runners.register(runner.runner.id, {
-    protocol: 'v1',
+    protocol: 'v1', software:testSoftware,
     features: ['execution-timing','concurrent-execution'],
     capacity:{mappingRevision:randomUUID(),connector:6,agents:[{id:instance.id,maximum:3,verified:3,repositoryBindingIds:[binding]}]},
     instances: [
@@ -734,7 +736,7 @@ it('does not start an adapter when shutdown races a successful claim response', 
 it('allows chat without repository or tool access and rejects owned-agent registration', async () => {
   const {runner,room,instance} = await setup();
   const work=(await runners.claim(runner.runner.id,randomUUID())).work!;
-  // Released 0.3.0 connectors parse the agent with a strict schema: a new key breaks every claim.
+  // Released 0.4 connectors parse the agent with a strict schema: a new key breaks every claim.
   const released=['id','name','kind','adapter','executionTarget','available','providerRef','model','enabled','imageInput','fileInput','estimatedRunCostUsd'];
   expect(Object.keys(work.instance).every(key=>released.includes(key))).toBe(true);
   expect(work.repositoryBindingId).toBeNull();
@@ -803,7 +805,7 @@ it('runs a scheduled ACP task through progress, artifact publication, handoff an
  const files=new AttachmentService(pool,store.ownerId,new LocalAttachmentStorage(join(root,'files'))),app=createApp({ownerToken:'f'.repeat(64),store,attachments:files,ready:async()=>{}});
  let lostFile=false;const fetcher:typeof fetch=async(input,init)=>{const response=await app.request(String(input),init);if(String(input).endsWith('/files')&&!lostFile){lostFile=true;throw new Error('Lost upload response');}return response;};const client=new RunnerClient(connection,executor,fetcher);
  try {
-  await executor.start();await client.register();const room=await store.createRoom({title:'Complete 0.2 fixture',mode:'collaborative'});
+  await executor.start();await client.register();const room=await store.createRoom({title:'Complete connector fixture',mode:'collaborative'});
   const author=await store.addParticipant(room.id,{modelId:models[0]!.id,handle:'author',displayName:'Author',position:0});await store.addParticipant(room.id,{modelId:models[1]!.id,handle:'peer',displayName:'Reviewer',position:1});
   const schedule=await store.tasks.saveSchedule(room.id,null,ScheduleDefinition.parse({request:TaskRequest.parse({title:'Weekly proposal',instructions:'fixture:artifacts',participantId:author.id}),calendar:{kind:'daily',time:'09:00',timezone:'UTC'}}),randomUUID());
   // Advance only this synthetic schedule to a due instant; the real scheduler admits it.
@@ -843,4 +845,35 @@ it('enforces per-turn artifact count and total bytes before accepting another up
  const {runner}=await setup(true),root=await mkdtemp(join(tmpdir(),'synauta-artifact-limits-'));const files=new AttachmentService(pool,store.ownerId,new LocalAttachmentStorage(root));const app=createApp({ownerToken:'f'.repeat(64),store,attachments:files,ready:async()=>{}});const work=(await runners.claim(runner.runner.id,randomUUID())).work!;
  const send=(size='0')=>app.request(`/v1/runs/${work.lease.runId}/files`,{method:'POST',headers:{authorization:'Bearer '+runner.credential,'x-synauta-fence':String(work.lease.fencingToken),'x-synauta-file-key':randomUUID(),'x-synauta-filename':'empty.txt','x-synauta-file-size':size},body:''});
  try{expect((await send(String(21*1024*1024))).status).toBe(409);for(let i=0;i<8;i++)expect((await send()).status).toBe(200);expect((await send()).status).toBe(409);}finally{await rm(root,{recursive:true,force:true});}
+});
+
+it.each(['0.4.0','0.4.1','0.4.2','0.4.99'])('recovers one active claim on %s across a mixed rollout and rejected reconnects',async version=>{
+  const {runner,room,instance}=await setup();
+  const id=runner.runner.id,requestId=randomUUID();
+  const register=(version:string)=>runners.register(id,{protocol:'v1',software:{...testSoftware,version},
+    features:['execution-timing'],instances:[{id:instance.id,capabilities:caps}],repositoryBindings:[]});
+  await register(version);
+  const {lease}= (await runners.claim(id,requestId)).work!;
+  const fence={runId:lease.runId,fencingToken:lease.fencingToken};
+  const heartbeat=()=>runners.control(id,{runnerId:id,leases:[fence]});
+  const expiry=async()=> (await pool.query('SELECT lease_expires_at::text AS expiry FROM runs WHERE id=$1',[lease.runId])).rows[0].expiry;
+  const original=await expiry();
+  // A row left by the old server cannot keep working from the cached report.
+  await pool.query("UPDATE runners SET software=jsonb_set(software,'{version}','\"0.3.9\"') WHERE id=$1",[id]);
+  await expect(heartbeat()).rejects.toMatchObject({code:'runner_unsupported'});
+  await expect(runners.claim(id,requestId,true)).rejects.toMatchObject({code:'runner_unsupported'});
+  const peer=await setup();
+  expect((await runners.claim(peer.runner.runner.id,randomUUID())).work).not.toBeNull();
+  for(const bad of ['0.3.9','0.5.0']){
+    await expect(register(bad)).rejects.toMatchObject({code:'runner_unsupported'});
+    await expect(heartbeat()).rejects.toMatchObject({code:'runner_unsupported'});
+  }
+  expect(await expiry()).toBe(original);
+  await register(version);
+  expect((await heartbeat()).leases).toMatchObject([fence]);
+  expect((await runners.claim(id,requestId,true)).work?.lease).toMatchObject(fence);
+  const completion=CompletePost.parse({...fence,status:'succeeded',text:'Resumed once'});
+  await runners.complete(id,completion);
+  await runners.complete(id,completion);
+  expect((await store.history(room.id)).messages.filter(m=>m.body==='Resumed once')).toHaveLength(1);
 });

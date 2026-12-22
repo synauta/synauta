@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import {requireRegisteredSoftware} from './runner-policy.js';
 import { isSupportedAdapter, supportedSql } from './integrations.js';
 import { CouncilStore } from './council-store.js';
 import { ApprovalStore } from './approval-store.js';
@@ -462,18 +463,16 @@ export class RoomStore {
   async claim(leaseSeconds = 30, remote?: {runnerId: string; requestId: string; recover?: boolean}): Promise<ClaimedRun | null> {
     if (!remote) return null;
     return this.transaction(async client => {
-      if (remote) {
-        await admissionLock(client,this.ownerId);
-        const prior = (await client.query<Row>('SELECT * FROM runs WHERE runner_id=$1 AND claim_request_id=$2', [remote.runnerId, remote.requestId])).rows[0];
-        if (prior) return prior.status === 'running' && (prior.lease_expires_at as Date).getTime()>Date.now() ? this.claimed(client, prior) : null;
-        // A connector recovering an interrupted claim learns whether that claim got a run;
-        // it must not be handed work queued since, which it would only fail.
-        if (remote.recover) return null;
-
-      }
-      const visited=new Set<string>();
-      const runner=(await client.query<Row>("SELECT * FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'",[remote.runnerId,this.ownerId])).rows[0];
+      await admissionLock(client,this.ownerId);
+      const runner=(await client.query<Row>("SELECT * FROM runners WHERE id=$1 AND owner_id=$2 AND status='active' FOR SHARE",[remote.runnerId,this.ownerId])).rows[0];
       if(!runner)return null;
+      requireRegisteredSoftware(runner.software);
+      const prior = (await client.query<Row>('SELECT * FROM runs WHERE runner_id=$1 AND claim_request_id=$2', [remote.runnerId, remote.requestId])).rows[0];
+      if (prior) return prior.status === 'running' && (prior.lease_expires_at as Date).getTime()>Date.now() ? this.claimed(client, prior) : null;
+      // A connector recovering an interrupted claim learns whether that claim got a run;
+      // it must not be handed work queued since, which it would only fail.
+      if (remote.recover) return null;
+      const visited=new Set<string>();
       for(;;) {
       const candidate=await this.fairAdmission.next(client,remote.runnerId,visited);
       if(!candidate)return null;

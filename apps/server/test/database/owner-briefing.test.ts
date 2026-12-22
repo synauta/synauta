@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P6 Briefing the owner: every stop for the owner carries a briefing, written by the agent
 // or built by Synauta, in the room's briefing language. The work here is not software.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -22,8 +23,8 @@ async function setup(language = 'zh-CN', features: {maker?: Feature[]; reviewer?
   const a = await store.createModel({name: 'Organiser', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Checker', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'organiser', displayName: 'Organiser', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
-  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features: features.maker ?? MODERN, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: features.reviewer ?? MODERN, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: features.maker ?? MODERN, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: features.reviewer ?? MODERN, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, maker, reviewer};
 }
 // Not software: an event organised for a neighbourhood. No repository, no code.
@@ -196,7 +197,7 @@ it('shows every reviewer\'s risk when two reviewers disagree, also when the last
     const {room, a, b, reviewer} = await setup('en', {maker: MODERN, reviewer: MODERN});
     const c = await store.createModel({name: 'Second checker', providerRef: 'mock', model: 'c'});
     const second = await store.addParticipant(room.id, {modelId: c.id, handle: 'second', displayName: 'Second', position: 2});
-    await runners.register(c.executionTarget.slice(7), {protocol: 'v1', features: lastFeatures, instances: [{id: c.id, capabilities: chatCapabilities}], repositoryBindings: []});
+    await runners.register(c.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: lastFeatures, instances: [{id: c.id, capabilities: chatCapabilities}], repositoryBindings: []});
     const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Check the clean-up plan', brief: 'Check the clean-up day plan.', playbook: 'review', reviewerIds: [reviewer.id, second.id]}));
     await turn((await claim(b.executionTarget))!, {type: 'verdict', verdict: 'changes_requested', summary: 'Permit missing.', findings: [{severity: 'high', location: 'Permits', description: 'No park permit.', repeated: false}], outputs: [],
       briefing: {done: 'The route is safe.', problems: 'The park permit is missing.', decision: 'Send it back.', next: 'Wait for the permit approval before inviting anyone.'}});
@@ -241,7 +242,7 @@ it('marks a combined review from two older connectors in a French room as Englis
   const {room, b, reviewer} = await setup('fr', {maker: MODERN, reviewer: LEGACY});
   const c = await store.createModel({name: 'Second checker', providerRef: 'mock', model: 'c'});
   const second = await store.addParticipant(room.id, {modelId: c.id, handle: 'second', displayName: 'Second', position: 2});
-  await runners.register(c.executionTarget.slice(7), {protocol: 'v1', features: LEGACY, instances: [{id: c.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(c.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: LEGACY, instances: [{id: c.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Vérifier la fête', brief: 'Check the neighbourhood party plan.', playbook: 'review', reviewerIds: [reviewer.id, second.id]}));
   await turn((await claim(b.executionTarget))!, {type: 'verdict', verdict: 'changes_requested', summary: 'Permit missing.', findings: [{severity: 'high', location: 'Permits', description: 'No permit.', repeated: false}], outputs: []});
   await turn((await claim(c.executionTarget))!, {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: []});

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.1 work plans: proposed items, owner selection, and items running one after another.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -19,7 +20,7 @@ async function setup() {
   const a = await store.createModel({name: 'Maker', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reviewer', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
-  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, maker, reviewer};
 }
 // Not software: a plan for an event, as any owner might start.

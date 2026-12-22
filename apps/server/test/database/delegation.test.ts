@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -23,7 +24,7 @@ async function setup() {
   const a = await store.createModel({name: 'Builder', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Checker', providerRef: 'mock', model: 'b'});
   const makerSeat = await store.addParticipant(room.id, {modelId: a.id, handle: 'builder', displayName: 'Builder', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
-  const register = (target: string, id: string, features: Feature[]) => runners.register(target.slice(7), {protocol: 'v1', features, instances: [{id, capabilities: chatCapabilities}], repositoryBindings: []});
+  const register = (target: string, id: string, features: Feature[]) => runners.register(target.slice(7), {protocol: 'v1', software:testSoftware, features, instances: [{id, capabilities: chatCapabilities}], repositoryBindings: []});
   await register(a.executionTarget, a.id, CURRENT);
   await register(b.executionTarget, b.id, CURRENT);
   const spec = (extra: object = {}) => WorkItemCreate.parse({title: 'Publish the fair page', brief: 'A page for the fair.', acceptance: ['The page builds'], makerId: makerSeat.id, reviewerIds: [reviewer.id],  ...extra});

@@ -14,6 +14,7 @@ import {
   RunnerControl,
   RunnerCreate,
   RunnerFileHeaders,
+  RunnerSoftware, runnerCompatibility,
   RunnerRegister,
   RunnerRegistered,
   RunnerSecret,
@@ -62,6 +63,21 @@ export function isRunnerRoute(method: string, path: string) {
   );
 }
 export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
+  // Check the report before schema validation. Released clients negotiate
+  // optional features on 400, but must stop on a version refusal (409).
+  app.use('/v1/runners/*',async (c,next)=>{
+    const registration=c.req.path==='/v1/runners/register';
+    if(c.req.method==='POST' && (registration || c.req.path.endsWith('/heartbeat'))){
+      const id=await runners.authenticate(c.req.raw);
+      if(!registration && c.req.path!=='/v1/runners/'+id+'/heartbeat')throw new DomainError('runner_mismatch',403);
+      const input=await c.req.json<{software?:unknown}>();
+      if(registration || input?.software!==undefined){
+        const report=RunnerSoftware.safeParse(input?.software);
+        if(!report.success || runnerCompatibility(report.data).status==='unsupported')await runners.refuseVersion(id);
+      }
+    }
+    return next();
+  });
   const consumption=ApprovalConsumption.extend({fencingToken:z.number().int().positive()});
   app.openapi(createRoute({method:'post',path:'/v1/runs/{id}/consume-approval',security:machine,request:{params:IdParam,body:body(consumption)},responses:{...errors,200:json(ok)}}),async c=>{const input=consumption.parse(await c.req.json());return c.json(await runners.consumeApproval(await runners.authenticate(c.req.raw),c.req.valid('param').id,input.fencingToken,input.approvalId,input.payloadHash),200);});
   app.openapi(createRoute({method:'get',path:'/v1/repository-bindings',security:owner,responses:{...errors,200:json(z.array(RepositoryBinding))}}),async c=>c.json(await runners.store.admission.bindings(),200));

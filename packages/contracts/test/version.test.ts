@@ -9,17 +9,13 @@ describe('version and protocol compatibility',()=>{
     expect(compareVersions('0.2.1+build.1','0.2.1+build.2')).toBe(0);
     expect(compareVersions('0.10.0','0.9.9')).toBe(1);
   });
-  it('refuses connectors below 0.3.0, warns those below 0.4.0, and does not invent old versions',()=>{
-    expect(runnerCompatibility(null).status).toBe('unknown');
-    expect(runnerCompatibility(software('0.1.0')).status).toBe('unsupported');
-    expect(runnerCompatibility(software('0.1.0')).message).toContain('0.3.0 or later');
-    expect(runnerCompatibility(software('0.2.2')).status).toBe('unsupported');
-    expect(runnerCompatibility(software('0.3.0')).status).toBe('update_available');
-    expect(runnerCompatibility(software('0.3.0')).message).toContain('0.4.2');
-    expect(runnerCompatibility(software('0.0.0-stage')).status).toBe('unsupported');
-    expect(runnerCompatibility(software('0.0.0-stage')).message).toContain('npm install -g synauta@latest');
-    expect(runnerCompatibility(software(RUNNER_POLICY.recommendedVersion)).status).toBe('current');
-    expect(runnerCompatibility({...software('0.2.1'),protocol:{min:2,max:2}}).status).toBe('unsupported');
-    expect(runnerCompatibility({...software('0.4.0'),latestStable:'9.0.0'}).status).toBe('update_available');
+  it('requires a valid 0.4 runtime and a compatible protocol',()=>{
+    for(const value of [null,undefined,...['0.2.9','0.3.9','0.4.0-rc.1','0.5.0-rc.1','0.5.0','1.0.0'].map(software),
+      {...software('0.4.1'),protocol:{min:2,max:2}}]) {
+      expect(runnerCompatibility(value)).toMatchObject({status:'unsupported',message:expect.stringContaining('synauta@0.4')});
+    }
+    for(const version of ['0.4.0','0.4.1','0.4.2','0.4.99+build.1'])
+      expect(runnerCompatibility(software(version)).status).not.toBe('unsupported');
+    expect(runnerCompatibility({...software(RUNNER_POLICY.recommendedVersion),latestStable:'0.5.0'}).status).toBe('current');
   });
 });

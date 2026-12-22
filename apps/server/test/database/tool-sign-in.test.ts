@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // tool-sign-in: an agent ends its turn with a sign-in request for one of its own tools; the owner completes it on the
 // tool's own page and confirms on the item's card; the same work resumes. Synauta keeps no code once the request ends.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import pg from 'pg';
@@ -21,7 +22,7 @@ async function setup(features: readonly string[] = FEATURES) {
   const a = await store.createModel({name: 'Maker', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reviewer', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
-  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', features: [...features] as never, instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: [...features] as never, instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Publish the notes', brief: 'Publish the meeting notes with the gh tool.', acceptance: ['Notes are published'], makerId: maker.id, reviewerIds: [reviewer.id]}));
   return {room, a, b, maker, reviewer, item};
 }

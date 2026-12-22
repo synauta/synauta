@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import {randomUUID} from 'node:crypto';
 import {afterAll,beforeAll,beforeEach,expect,it} from 'vitest';
 import pg from 'pg';
@@ -18,7 +19,7 @@ beforeEach(async()=>{const owner=(await pool.query("INSERT INTO owners(display_n
 async function turnContext(roomId:string,features:Feature[]){
   const runners=new RunnerStore(store),id=(await runners.create('Fixture')).runner.id;
   const model=await store.createModel({name:'Fixture agent',providerRef:'external',model:'fixture',executionTarget:`runner:${id}`});
-  await runners.register(id,{protocol:'v1',features,instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]} as never);
+  await runners.register(id,{protocol:'v1', software:testSoftware,features,instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]} as never);
   const handle='agent'+randomUUID().slice(0,6);
   await store.addParticipant(roomId,{modelId:model.id,handle,displayName:'Agent',position:0});
   await store.postMessage(roomId,`@${handle} Status?`,randomUUID());

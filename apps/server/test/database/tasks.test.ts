@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll,beforeAll,beforeEach,describe,expect,it,vi } from 'vitest';
 import pg from 'pg';
@@ -114,7 +115,7 @@ it('delivers delayed and retried attachment requests through the unchanged 0.1 A
   const executor=new AcpExecutor({connection:{server:'http://127.0.0.1:18790',credentialFile:join(root,'unused'),stateDirectory:join(root,'state'),instances:[{id:a.id}]},agents:[{instanceId:a.id,command:process.execPath,args:[fileURLToPath(new URL('../../../../packages/acp/test/fixture.mjs',import.meta.url)),events],cwd:root}]},async()=>({outcome:{outcome:'cancelled'}}));
   try {
     await executor.start();const files=new AttachmentService(pool,store.ownerId,new LocalAttachmentStorage(join(root,'files')));const connections=new RunnerStore(store,new RunStreams(),files);
-    await connections.register(runnerId,{protocol:'v1',features:['execution-timing'],instances:[{id:a.id,capabilities:executor.capabilities(a.id)}],repositoryBindings:[]});
+    await connections.register(runnerId,{protocol:'v1', software:testSoftware,features:['execution-timing'],instances:[{id:a.id,capabilities:executor.capabilities(a.id)}],repositoryBindings:[]});
     const bytes=Buffer.from('Synthetic scheduled attachment');const file=await files.upload(room.id,'proposal.txt',bytes.length,new ReadableStream({start(c){c.enqueue(bytes);c.close();}}));
     await store.postMessage(room.id,'Shared attachment',randomUUID(),[file.id]);
     await store.postMessage(room.id,'@alpha An earlier ordinary request',randomUUID());
@@ -170,7 +171,7 @@ it.each([false,true])('does not let an unadvertised instance starve eligible tas
   const destination=crossRoom?await store.createRoom({title:'Second eligible room'}):room;
   const seat=await store.addParticipant(destination.id,{modelId:b.id,handle:'available',displayName:'Available B',position:2});
   const connections=new RunnerStore(store,new RunStreams());const {chatCapabilities}=await import('./fixtures.js');
-  await connections.register(runnerId,{protocol:'v1',features:['execution-timing'],instances:[{id:b.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+  await connections.register(runnerId,{protocol:'v1', software:testSoftware,features:['execution-timing'],instances:[{id:b.id,capabilities:chatCapabilities}],repositoryBindings:[]});
   const older=await store.tasks.create(room.id,{request},randomUUID());const eligible=await store.tasks.create(destination.id,{request:{...request,participantId:seat.id}},randomUUID());
   const claim=await store.claim(30,{runnerId,requestId:randomUUID()});expect(claim?.run.participantId).toBe(seat.id);expect((await detail(destination.id,eligible.id)).task.state).toBe('running');expect((await detail(room.id,older.id)).task.state).toBe('waiting');
 });

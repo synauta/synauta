@@ -2,6 +2,7 @@
 // P1 From a goal to work items: a planner proposes a plan's items, the owner revises and
 // starts them, dependencies decide what may start, and a maker can split its item.
 // The goal here is not software: a neighbourhood clean-up day.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -23,8 +24,8 @@ async function setup(features: {organiser?: Feature[]; checker?: Feature[]} = {}
   const a = await store.createModel({name: 'Organiser', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Checker', providerRef: 'mock', model: 'b'});
   const organiser = await store.addParticipant(room.id, {modelId: a.id, handle: 'organiser', displayName: 'Organiser', position: 0});
   const checker = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
-  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features: features.organiser ?? PLANNING, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: features.checker ?? PLANNING, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: features.organiser ?? PLANNING, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: features.checker ?? PLANNING, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, organiser, checker};
 }
 const claim = async (target: string) => (await runners.claim(target.slice(7), randomUUID())).work;
@@ -392,7 +393,7 @@ it('leaves out an item whose prerequisite is left out of a proposal', async () =
   // A third agent reviews the park, so only the permit loses a role.
   const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
   await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
-  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   const w = (await claim(a.executionTarget))!;
   await submit(w, {type: 'proposal', summary: '', briefing: briefing('Two steps.'),
@@ -416,7 +417,7 @@ it('keeps the prerequisites of an old item that stays because its replacement wa
   const {room, a, b, organiser} = await setup();
   const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
   await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
-  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing: briefing('Three steps.'),
     items: [item('permit', 'Get a permit', {reviewers: ['@helper']}), item('park', 'Book the park', {dependsOn: ['permit'], reviewers: ['@helper']}), item('day', 'Hold the day', {dependsOn: ['park'], reviewers: ['@helper']})]} as never);
@@ -437,7 +438,7 @@ it('keeps the prerequisites of an old item that stays because its replacement wa
 async function withHelper(room: {id: string}) {
   const h = await store.createModel({name: 'Helper', providerRef: 'mock', model: 'h'});
   const helper = await store.addParticipant(room.id, {modelId: h.id, handle: 'helper', displayName: 'Helper', position: 2});
-  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(h.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: PLANNING, instances: [{id: h.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return helper;
 }
 const titles = async (planId: string) => (await store.work.plans.get(planId)).items.map(i => i.spec.title);

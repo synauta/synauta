@@ -3,6 +3,7 @@
 // and reason; each item ends with an outcome shown in the item, the plan and the Inbox; a plan
 // completes only when every selected item is completed and the owner accepts it; results point
 // to their outputs. The work here is not software: printing flyers and booking a hall.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -24,8 +25,8 @@ async function setup(features: {maker?: Feature[]; reviewer?: Feature[]} = {}) {
   const a = await store.createModel({name: 'Organiser', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Checker', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'organiser', displayName: 'Organiser', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'checker', displayName: 'Checker', position: 1});
-  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features: features.maker ?? CURRENT, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features: features.reviewer ?? CURRENT, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: features.maker ?? CURRENT, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: features.reviewer ?? CURRENT, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, maker, reviewer};
 }
 const claim = async (target: string) => (await runners.claim(target.slice(7), randomUUID())).work!;

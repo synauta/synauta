@@ -4,11 +4,16 @@
 
 ### Connecting computers
 
+- Server 0.4.2 accepts only connectors reporting a valid 0.4.x version with
+  protocol v1. Finish active turns and upgrade incompatible computers before
+  the server rollout. For npm, run `npm install -g synauta@0.4` and restart
+  the connector. A version refusal stops retries until you restart.
+
 - A computer connects, and reconnects, only with `synauta connect URL` and your
   approval in a browser signed in to Synauta, on a computer or a phone. Setup
   codes are gone: the web app no longer creates setup commands, and
   `synauta acp setup --code` stops with a pointer to `synauta connect URL`.
-  Running connections are unaffected; see [Upgrading](docs/upgrading.md).
+  Supported connections keep their credentials; see [Upgrading](docs/upgrading.md).
 - The approval page shows the computer, its agents, the fingerprint and what
   approving does. It lists your disconnected computers, preselects the one the
   computer says it was, and **Approve and reconnect** keeps that computer's

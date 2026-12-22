@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {testSoftware} from './software.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -113,6 +114,8 @@ it('reconnects a disconnected computer through a connect request, only for its o
   // The old credential stays revoked and the old request never reactivates.
   expect((await app.request('/v1/runs/claim', post({runnerId: polled.runnerId, requestId: randomUUID()}, original.machine))).status).toBe(401);
   expect(await (await app.request('/v1/device-requests/poll', post({id: original.id}, original.machine))).json()).toMatchObject({status: 'disconnected'});
+  expect((await app.request('/v1/runs/claim', post({runnerId: polled.runnerId, requestId: randomUUID()}, again.machine))).status).toBe(409);
+  expect((await app.request('/v1/runners/register',post({protocol:'v1',software:testSoftware,instances:[],repositoryBindings:[]},again.machine))).status).toBe(200);
   expect((await app.request('/v1/runs/claim', post({runnerId: polled.runnerId, requestId: randomUUID()}, again.machine))).status).toBe(200);
 });
 
@@ -143,6 +146,8 @@ it('connects a computer that asks once a signed-in owner approves it (1a, 2b, 4a
   expect(polled.status).toBe('approved'); expect(polled.registrations.map(r => r.name)).toEqual(['new-computer-hermes']);
   expect((await (await app.request('/v1/runners', {headers: b})).json() as {name: string}[]).map(r => r.name)).toEqual(['New computer']);
   expect(await (await app.request('/v1/runners', {headers: a})).json()).toEqual([]);
+  expect((await app.request('/v1/runs/claim', post({runnerId: polled.runnerId, requestId: randomUUID()}, machine))).status).toBe(409);
+  expect((await app.request('/v1/runners/register',post({protocol:'v1',software:testSoftware,instances:[],repositoryBindings:[]},machine))).status).toBe(200);
   expect((await app.request('/v1/runs/claim', post({runnerId: polled.runnerId, requestId: randomUUID()}, machine))).status).toBe(200);
   // The same computer adds an agent to its connection instead of pairing again.
   const more = await app.request('/v1/runners/agent-requests', post({agents: [{localId: randomUUID(), name: 'new-computer-codex', kind: 'codex'}]}, machine));

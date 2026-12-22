@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.2: connector failure reports are kept with the run's lease, survive connector exit and lease
 // expiry, reach the room as reasons Synauta words itself, and are rejected when stale or malformed.
+import {testSoftware} from './software.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
@@ -32,7 +33,7 @@ type Report = {code: string; exitCode?: number; signal?: string; errno?: string}
 async function setup(features: string[] = ['execution-timing', 'failure-reports']) {
   const runner = await runners.create('Test runner');
   const instance = await store.createModel({name: 'External agent', kind: 'agent', adapter: 'external-agent', providerRef: 'local', model: 'synthetic', executionTarget: 'runner:' + runner.runner.id});
-  await runners.register(runner.runner.id, {protocol: 'v1', features: features as never, instances: [{id: instance.id, capabilities: caps}], repositoryBindings: []});
+  await runners.register(runner.runner.id, {protocol: 'v1', software:testSoftware, features: features as never, instances: [{id: instance.id, capabilities: caps}], repositoryBindings: []});
   const room = await store.createRoom({title: 'Failure room'});
   await store.addParticipant(room.id, {modelId: instance.id, handle: 'remote', displayName: 'Remote', position: 0});
   await store.postMessage(room.id, `@remote ${turnText}`, 'start');
@@ -167,7 +168,7 @@ describe('connector failure reports', () => {
   it('handles reconnect races: a replayed claim keeps reporting, and a report racing lease expiry is either kept or rejected whole', async () => {
     const {runner, room, work, requestId, report, instance} = await setup();
     // The connector lost the claim reply and reconnects: it re-registers and replays the claim, which keeps the same lease.
-    await runners.register(runner.runner.id, {protocol: 'v1', features: ['execution-timing', 'failure-reports'], instances: [{id: instance.id, capabilities: caps}], repositoryBindings: []});
+    await runners.register(runner.runner.id, {protocol: 'v1', software:testSoftware, features: ['execution-timing', 'failure-reports'], instances: [{id: instance.id, capabilities: caps}], repositoryBindings: []});
     const replay = (await runners.claim(runner.runner.id, requestId, true)).work!;
     expect(replay.lease).toMatchObject({runId: work.lease.runId, fencingToken: work.lease.fencingToken});
     await report({code: 'connector_stopping'});

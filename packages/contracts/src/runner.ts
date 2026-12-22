@@ -68,7 +68,7 @@ export const RunnerSecret = z.strictObject({
 export const RunnerRegister = z.strictObject({
   capacity: CapacityAdvertisement.optional(),
   protocol: z.string().regex(/^v[1-9][0-9]?$/),
-  software: RunnerSoftware.optional(),
+  software: RunnerSoftware,
   features: WorkFeatures.optional(),
   instances: z
     .array(z.strictObject({ id: EntityId, capabilities: Capabilities }))

@@ -2,6 +2,7 @@
 // P3 and P6 on the server: a work turn runs for the item's turn limit, the owner sees the time left and can
 // extend it; the room shows the agent's steps; the owner's guidance reaches the connector of a running turn.
 // The work here is not software: summarising a neighbourhood survey.
+import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -24,8 +25,8 @@ async function setup(features = CURRENT, limits: object = {}) {
   const a = await store.createModel({name: 'Writer', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reader', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'writer', displayName: 'Writer', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reader', displayName: 'Reader', position: 1});
-  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', features, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', features, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(a.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features, instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await runners.register(b.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features, instances: [{id: b.id, capabilities: chatCapabilities}], repositoryBindings: []});
   const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Summarise the survey', brief: 'Summarise the neighbourhood survey in three points.', acceptance: ['Three points'], makerId: maker.id, reviewerIds: [reviewer.id], limits}));
   const work = (await runners.claim(a.executionTarget.slice(7), randomUUID())).work!;
   return {room, a, item, work, runner: a.executionTarget.slice(7)};

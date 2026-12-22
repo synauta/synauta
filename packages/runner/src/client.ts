@@ -25,7 +25,7 @@ import type { Config } from './config.js';
 import {computerName} from './computer-name.js';
 import {classifyFailure} from './failures.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, SoftwareVersion, ProtocolRange, upgradeCommand, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput, type FailureReportInput, failureReason, parseFailureReport} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, RUNNER_UPGRADE, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput, type FailureReportInput, failureReason, parseFailureReport} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
@@ -99,7 +99,6 @@ export interface Executor {
 }
 export class RunnerClient {
   private runnerId = '';
-  private reportsSoftware = false;
   private software = RunnerSoftware.parse({version:BUILD_INFO.version,commit:BUILD_INFO.commit,buildTime:BUILD_INFO.buildTime,host:computerName().slice(0,253),protocol:RUNNER_POLICY.protocol,installMethod:currentInstallMethod()});
   private readonly updates = new UpdateChecker(join(userPaths().cache,'npm.json'),'npm');
   private nextUpdateCheck = 0;
@@ -197,8 +196,8 @@ export class RunnerClient {
     if (!response.ok) {
       const error=await response.json().catch(()=>null) as {error?:string;minimumVersion?:string;protocol?:{min:number;max:number}}|null;
       if(error?.error==='runner_unsupported' && response.status===409){
-        const minimum=SoftwareVersion.safeParse(error.minimumVersion),protocol=ProtocolRange.safeParse(error.protocol);
-        throw new ProtocolError(409,`This server requires Synauta ${minimum.success?minimum.data:'a newer version'} and runner protocol ${protocol.success?'v'+protocol.data.min+'–v'+protocol.data.max:'supported by this server'}. Upgrade: ${upgradeCommand(currentInstallMethod())}. Restart the connector afterward.`,true);
+        // Never display server-provided text or retry a policy refusal as a schema downgrade.
+        throw new ProtocolError(409,RUNNER_UPGRADE,true,'runner_unsupported');
       }
       throw new ProtocolError(response.status,'Runner request rejected',false,typeof error?.error==='string'?error.error.slice(0,100):undefined);
     }
@@ -240,36 +239,36 @@ export class RunnerClient {
         repositoryBindings: this.executor.repositoryBindings?.() ?? [],
     };
     let data:unknown;
-    const withFeatures={...registration,...(features.length?{features}:{})};
-    const modern={...registration,features:[...new Set([...features,'execution-timing'])],software:this.software};
-    const concurrent={...modern,features:[...new Set([...modern.features,'concurrent-execution'])],capacity:{...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),connector:this.config.maximum??6,agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]}))}};
-    // Negotiate only schema incompatibility. Never hide authentication or policy errors.
-    const variants=[...(this.executor.concurrency?[{...concurrent,features:[...new Set([...concurrent.features,'admission-readiness'])]},concurrent]:[]),modern,{...withFeatures,software:this.software},withFeatures,registration].flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('criteria-status')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='criteria-status')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('work-planning')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='work-planning')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('owner-briefing')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='owner-briefing')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('room-rules')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='room-rules')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('dispatch')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='dispatch')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('step-approvals')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='step-approvals')}]:[variant]).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('plan-lead')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='plan-lead')}]:[variant]).flatMap(variant=>{
-      if(!('features' in variant)||!Array.isArray(variant.features))return [variant];
-      const withoutApproval={...variant,features:variant.features.filter(feature=>feature!=='action-approvals')};
-      // A server older than this connector rejects features it does not know; retry without the newest ones.
-      if(variant.features.includes('contitext-project'))return [variant,...[{...variant,features:variant.features.filter(feature=>feature!=='contitext-project')}].flatMap(older=>{const without={...older,features:older.features.filter(feature=>feature!=='action-approvals')};return [older,...(older.features.includes('action-approvals')?[without]:[]),...(older.features.includes('governance-decisions')?[{...without,features:without.features.filter(feature=>feature!=='governance-decisions')}]:[])];})];
-      return [variant,...(variant.features.includes('action-approvals')?[withoutApproval]:[]),...(variant.features.includes('governance-decisions')?[{...withoutApproval,features:withoutApproval.features.filter(feature=>feature!=='governance-decisions')}]:[])];
-    // Newest feature (0.4.1): tried first, and dropped first against an older server.
-    }).flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('long-turns')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='long-turns')}]:[variant])
-    // P4: an agent's browser tool is a capability field that older servers reject, so it goes only with browser-tools.
-    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='browser-tools')}]:[variant])
-    // Newest feature (0.4.2): failure reports, dropped first against an older server.
-    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('failure-reports')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='failure-reports')}]:[variant])
-    // Q2: external checks in results, dropped first against a server that does not know them.
-    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('external-checks')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='external-checks')}]:[variant])
-    // Q2: check gates, dropped first against a server that does not know them.
-    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('check-gates')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='check-gates')}]:[variant])
-    // Q2: finish integrations, dropped first against a server that does not know them.
-    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('finish-integration')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='finish-integration')}]:[variant])
-    // Finish recovery (0.4.2), newer than finish integrations: dropped first, so a server that knows only finish-integration keeps it.
-    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('finish-recovery')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='finish-recovery')}]:[variant])
-    // Tool sign-in requests (0.4.2), the newest: dropped first against a server that does not know them.
-    .flatMap(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('tool-sign-in')?[variant,{...variant,features:variant.features.filter(feature=>feature!=='tool-sign-in')}]:[variant])
-    .map(variant=>'features' in variant&&Array.isArray(variant.features)&&variant.features.includes('browser-tools')?variant:{...variant,instances:variant.instances.map(instance=>{const {browser:_browser,...capabilities}=instance.capabilities;void _browser;return {...instance,capabilities};})});
-    for(let i=0;i<variants.length;i++) {
-      try {data=await this.retry('/v1/runners/register',variants[i]);break;}
-      catch(error) {if(!(error instanceof ProtocolError) || error.status!==400 || i===variants.length-1)throw error;}
+    // Keep the v0.4.0 baseline, including software and capacity. Drop only
+    // newer features in reverse release order, with one attempt per feature.
+    const advertised=new Set<Feature>([...features,'execution-timing']);
+    const capacity=this.executor.concurrency ? {
+      ...(this.executor.repositoryMappingRevision?{mappingRevision:this.executor.repositoryMappingRevision()}:{}),
+      connector:this.config.maximum??6,
+      agents:this.config.instances.map(i=>({id:i.id,maximum:i.maximum??3,verified:this.executor.concurrency?.(i.id)??1,repositoryBindingIds:this.executor.bindingIds?.(i.id)??[]})),
+    } : undefined;
+    if(capacity){
+      advertised.add('concurrent-execution');
+      advertised.add('admission-readiness');
+    }
+    const optional:Feature[]=[
+      'tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
+    ];
+    for(;;){
+      const instances=advertised.has('browser-tools') ? registration.instances : registration.instances.map(instance=>{
+        const capabilities={...instance.capabilities};
+        delete capabilities.browser;
+        return {...instance,capabilities};
+      });
+      try {
+        data=await this.retry('/v1/runners/register',{...registration,instances,features:[...advertised],software:this.software,capacity});
+        break;
+      } catch(error) {
+        const drop=optional.find(feature=>advertised.has(feature));
+        if(!(error instanceof ProtocolError) || error.status!==400 || !drop)throw error;
+        advertised.delete(drop);
+      }
     }
     const response=RunnerRegistered.parse(data);
     this.runnerId = response.runner.id;
@@ -281,7 +280,6 @@ export class RunnerClient {
     this.acceptingWork=undefined;
     if(registration.repositoryBindings.length&&!this.concurrent)throw new Error('Repository protection requires a server and connector supporting concurrent execution');
     this.capacity=this.concurrent?Math.min(this.config.maximum??6,response.runner.capacity?.connector??1):1;
-    this.reportsSoftware = Boolean(response.runner.software);
     if(response.compatibility?.status==='update_available')void this.updates.claimNotice().then(show=>{if(show)console.error(response.compatibility!.message);});
     void this.updateNotice();
     for (const instance of response.instances) {
@@ -418,7 +416,7 @@ export class RunnerClient {
       heartbeatBusy = true;
       void whileLeased(() => this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
         runnerId: this.runnerId,
-        ...(this.reportsSoftware?{software:this.software}:{}),
+        software:this.software,
         leases: [fences],
       }))
         .then(apply)
@@ -627,7 +625,7 @@ export class RunnerClient {
           if(pause){await activity(this.active.size||this.inFlight.size?'running':'paused',pause.token);await new Promise(resolve=>setTimeout(resolve,500));continue;}
           await activity('running');
           if(this.concurrent&&this.capacitySignature!==this.advertisedConcurrency())await this.register();
-          await this.request('/v1/runners/'+this.runnerId+'/heartbeat',{runnerId:this.runnerId,leases:[],...(this.reportsSoftware?{software:this.software}:{})},this.lifecycle.signal);
+          await this.request('/v1/runners/'+this.runnerId+'/heartbeat',{runnerId:this.runnerId,leases:[],software:this.software},this.lifecycle.signal);
           this.connected();
           void this.updateNotice();
           if(!this.stopping)await this.once(20);

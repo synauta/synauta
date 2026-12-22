@@ -25,8 +25,7 @@ Contitext connection can read and record context in the right project.
 
 Synauta never passes your Contitext token to agents and never writes to
 Contitext for them. Agents keep their own Contitext connections and permissions.
-The project reference reaches agents through connectors from Synauta 0.3.0 on;
-older connectors keep working without it.
+The project reference reaches agents through connectors that advertise `contitext-project`.
 
 ## Operators
 
