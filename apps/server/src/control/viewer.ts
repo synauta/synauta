@@ -5,10 +5,17 @@ import type { Authority } from './authority.js';
 
 // Isolated issuer listener. Not mounted by product startup. The viewer uses
 // a first message, never URL credentials, and receives no relay traffic here.
-export function viewerServer(identity: {key: Buffer; cert: Buffer}, origin: string, authority: Authority) {
+export function viewerServer(identity: {key: Buffer; cert: Buffer}, origin: string, authority: Authority,
+  asset?: (path: string, request: Request) => {headers: Record<string, string>; body: Buffer} | undefined) {
   const sockets = new WebSocketServer({noServer: true, perMessageDeflate: false, maxPayload: 8192});
   const server = createServer({...identity, minVersion: 'TLSv1.3'}, async (req, res) => {
     try {
+      if (req.method === 'GET' && req.headers.host === new URL(origin).host && req.url && asset) {
+        const file = asset(req.url, new Request(origin + req.url, {headers: req.headers as HeadersInit}));
+        if (!file) throw Error();
+        res.writeHead(200, {...file.headers, 'Cache-Control': 'no-store'}).end(file.body);
+        return;
+      }
       if (req.method !== 'POST' || req.url?.includes('?') || req.headers.host !== new URL(origin).host) throw Error();
       let size = 0;
       const chunks: Buffer[] = [];
@@ -27,16 +34,19 @@ export function viewerServer(identity: {key: Buffer; cert: Buffer}, origin: stri
     sweep.unref();
     server.once('close', () => clearInterval(sweep));
   });
+  sockets.on('headers', h => h.push('Cache-Control: no-store'));
   server.on('upgrade', (req, socket, head) => {
     if (req.headers.host !== new URL(origin).host || req.url !== '/control/viewer' ||
         req.method !== 'GET' || sockets.clients.size >= 128) return socket.destroy();
     let close = () => { socket.destroy(); };
+    let relay: (ticket: string) => void = () => { throw Error(); };
     let stop = () => {};
     try {
       const consume = authority.upgrade(new Request(origin + req.url, {headers: req.headers as HeadersInit}),
-        {close: () => close(), onClose: fn => { stop = fn; }});
+        {relay: ticket => relay(ticket), close: () => close(), onClose: fn => { stop = fn; }});
       sockets.handleUpgrade(req, socket, head, ws => {
         close = () => ws.terminate();
+        relay = ticket => { ws.send(JSON.stringify({relay: ticket})); };
         const timer = setTimeout(close, 3000);
         ws.on('close', () => { clearTimeout(timer); stop(); });
         ws.on('error', close);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { Routes } from './route.js';
 import type { Pool, PoolClient } from 'pg';
 import { z } from '@hono/zod-openapi';
 import { RateLimit, type BrowserAuth } from '../browser-auth.js';
@@ -17,7 +18,7 @@ const ok = z.literal(true);
 type Details = Awaited<ReturnType<typeof resolve>>;
 type Preview = {scope: Scope; session: Session; details: Details; viewer: string; confirmation: string; until: number};
 type Attempt = Preview & {peer: Peer; lease: string; binding: string; ids: Subject; deadline: number};
-type Socket = {close(): void; onClose(stop: () => void): void};
+type Socket = {relay?(ticket: string): void; close(): void; onClose(stop: () => void): void};
 const identity = (a: Preview) => ({owner: a.session.owner, label: a.details.label});
 const matches = (a: Preview, details: Details) => requireControl(JSON.stringify(details) === JSON.stringify(a.details));
 const subject = (s: Session, t: Scope): Subject =>
@@ -31,7 +32,7 @@ export class Authority {
   #watchers = new Map<string, () => void>();
   #live = new Map<string, Attempt>();
   constructor(private readonly pool: Pool, private readonly auth: BrowserAuth,
-    private readonly direct: Direct, private readonly audit: Audit) {}
+    private readonly direct: Direct, private readonly audit: Audit, private readonly routes?: Routes) {}
 
   #limit(owner: string, count = 20) {
     let limit = this.#limits.get(owner);
@@ -285,6 +286,20 @@ export class Authority {
         await this.#advance(a, 'pending', 'consumed', ticket);
         active = a;
         requireControl(!closed);
+        if (this.routes) {
+          const pending = this.#watchers.get(a.lease);
+          requireControl(pending && socket.relay);
+          const release = await this.routes.issue(a.scope.connection, a.details.generation, value => {
+            requireControl(!closed && this.#watchers.get(a.lease) === pending);
+            socket.relay!(value);
+          });
+          if (closed || this.#watchers.get(a.lease) !== pending) { release(); throw deny(); }
+          this.#watchers.set(a.lease, () => {
+            pending();
+            socket.close();
+            try { release(); } catch { /* Relay loss must not interrupt revocation. */ }
+          });
+        }
         await a.peer.ask({type: 'prove', lease: a.lease, binding}, ok);
         requireControl(!closed);
         await this.#advance(a, 'consumed', 'live', ticket);
@@ -311,7 +326,7 @@ export class Authority {
           this.#live.delete(a.lease);
           clearInterval(interval);
           stop();
-          socket.close();
+          if (!this.routes) socket.close();
         });
         await tick();
         requireControl(this.#watchers.has(a.lease));
