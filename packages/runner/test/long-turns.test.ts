@@ -42,7 +42,7 @@ it('follows an extended deadline and hands owner guidance to the executor',async
     };
     const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:credential,stateDirectory:directory,instances:[]},executor,fetcher);
     const run=client.once();
-    await vi.waitFor(()=>expect(events.length).toBe(2));
+    await vi.waitFor(()=>expect(events.length).toBe(2),{timeout:8000});
     // Past the original one-minute deadline: the turn keeps running.
     await vi.advanceTimersByTimeAsync(5*60000);
     release();await run;

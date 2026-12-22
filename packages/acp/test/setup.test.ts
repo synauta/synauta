@@ -257,7 +257,7 @@ it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on
   const child=spawn(process.execPath,['--input-type=module','-e',`import {setupAcp} from ${JSON.stringify(moduleUrl)}; process.stdin.isTTY=true;process.stdout.isTTY=true;try{await setupAcp({server:'https://example.invalid',code:'ABCD-1234-EF56'});}catch{process.exitCode=1;}`],{stdio:['pipe','pipe','pipe']});
   let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
   try{
-    await expect.poll(()=>output.includes('Working folder'),{timeout:5000}).toBe(true);
+    await expect.poll(()=>output.includes('Working folder')).toBe(true);
     const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));child.kill(signal);await exited;
     expect(child.exitCode).toBe(1);
   }finally{child.kill('SIGKILL');}
@@ -279,11 +279,11 @@ it('resumes a reconnect interrupted during the agent check, from the printed dir
   try{
     // The credential is saved before checkSetup installs its signal handlers.
     // Interrupt only once the agent has actually received initialize.
-    await expect.poll(()=>readFile(events,'utf8').catch(()=>''),{timeout:5000}).toContain('"type":"initialize"');
+    await expect.poll(()=>readFile(events,'utf8').catch(()=>'')).toContain('"type":"initialize"');
     expect((await readFile(join(dir,'credential'),'utf8')).trim()).toBe(token);
     const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));
     child.kill('SIGINT');
-    await expect.poll(()=>output.includes('Synthetic setup interrupted'),{timeout:5000}).toBe(true);
+    await expect.poll(()=>output.includes('Synthetic setup interrupted')).toBe(true);
     child.stdin.end();await exited;
   }finally{child.kill('SIGKILL');}
   expect(output).toContain(`--resume '${directory}'`);
@@ -305,7 +305,7 @@ it.each(['interrupt','end input'] as const)('cancels an in-flight approval poll 
     await expect.poll(()=>output.includes('Synthetic poll pending')).toBe(true);
     const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));
     if(action==='interrupt')child.stdin.write('\u0003');else child.stdin.end();
-    await expect.poll(()=>output.includes('Synthetic wizard cancelled'),{timeout:3000}).toBe(true);
+    await expect.poll(()=>output.includes('Synthetic wizard cancelled')).toBe(true);
     // The test emulates a TTY over a pipe; close that pipe after cancellation.
     child.stdin.end();await exited;expect(child.exitCode).toBe(1);
   }finally{child.kill('SIGKILL');}
