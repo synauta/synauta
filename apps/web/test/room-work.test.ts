@@ -3,7 +3,10 @@
 import { expect, it } from 'vitest';
 import type { WorkItem, WorkPlan } from '@synauta/contracts';
 import { itemStep, planProgress, roomWork, roomWorkBar } from '../src/room-work.js';
-import { planProgressText } from '../src/work.js';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { RUNNER_UPGRADE } from '@synauta/contracts';
+import { WorkRow, WorkItemDetail, planProgressText } from '../src/work.js';
 
 const spec = (title: string) => ({title, brief: title, acceptance: [], playbook: 'make_and_review', makerId: 'm', reviewerIds: ['r'], planFirst: false, finishInstruction: null, limits: {}, messageIds: [], attachmentIds: []});
 const entry = (id: string, position: number, extra: object = {}) => ({id, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, replacedBy: [], milestone: null, ...extra});
@@ -54,4 +57,18 @@ it('shows in the bar what waits for you, otherwise the running plans, and nothin
   expect([calm.waiting.length, calm.running.map(p => p.id)]).toEqual([0, ['p1']]);
   const quiet = roomWorkBar([item('solo')], [plan({state: 'completed'})]);
   expect([quiet.waiting.length, quiet.running.length]).toEqual([0, 0]);
+});
+
+it('shows the named connector and exact upgrade instructions on both the row and item until reconnect', () => {
+  for (const upgradeConnector of ['Studio', undefined]) {
+    const value = item('test', {state:'waiting_for_agent', upgradeConnector, used:{seconds:0, turns:1}, limits:{seconds:900, turns:2},
+      reviewerIds:[], acceptance:[], criteria:[], outputs:[], round:1});
+    const row = createElement(WorkRow, {item:value, names:new Map(), open:()=>{}});
+    const detail = createElement(WorkItemDetail, {id:value.id, initial:value, participants:[], back:()=>{}});
+    for (const view of [row, detail]) {
+      const html = renderToStaticMarkup(view);
+      expect(html.includes(RUNNER_UPGRADE)).toBe(Boolean(upgradeConnector));
+      expect(html.includes('Studio')).toBe(Boolean(upgradeConnector));
+    }
+  }
 });

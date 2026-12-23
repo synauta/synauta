@@ -11,6 +11,7 @@ import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
+import { upgradesFor } from './runner-policy.js';
 import { storedFailureReport } from './failure-reports.js';
 import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions, type ReportedTurn } from './external-checks.js';
 import type { RoomStore } from './store.js';
@@ -75,6 +76,10 @@ const delegates = (room: Row, item: Row, rule: DelegationRule) => {
   const settings = delegation(room);
   return settings.enabled && settings[rule] && !item.paused && !room.paused && room.status === 'active';
 };
+// Keep the report on the last run of this task, even when its reply lacked a work result.
+// An earlier failed attempt cannot explain a later silent exit.
+const turnReportSql = `SELECT q.failure_report,q.failure_reported_at FROM runs q
+  JOIN task_attempts a ON a.chain_id=q.chain_id WHERE a.task_id=w.task_id ORDER BY q.queue_seq DESC LIMIT 1`;
 const ACTIVE = ['queued', 'working', 'waiting_for_agent', 'finishing'];
 const OPEN = [...ACTIVE, 'waiting_for_you', 'ready_for_you'];
 /**
@@ -171,7 +176,10 @@ export class WorkStore {
   async view(c: PoolClient | null, row: Row) {
     const db = c ?? this.store.pool;
     const used = await this.usage(db as PoolClient, row.id);
-    const open = (await db.query<Row>("SELECT participant_id FROM work_turns WHERE work_item_id=$1 AND state='open'", [row.id])).rows[0];
+    const open = (await db.query<Row>(`SELECT w.participant_id, t.state AS task_state FROM work_turns w
+      JOIN tasks t ON t.id=w.task_id WHERE w.work_item_id=$1 AND w.state='open'`, [row.id])).rows[0];
+    const upgradeConnector = open?.task_state === 'waiting'
+      ? (await upgradesFor(db, this.store.ownerId, [String(open.participant_id)])).get(String(open.participant_id)) : undefined;
     const last = (await db.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL ORDER BY created_at DESC LIMIT 1", [row.id])).rows[0];
     const result = last?.result as TurnResultInput | undefined;
     const plan = (await db.query<{id: string; position: number | null}>('SELECT plan_id AS id, position FROM work_plan_items WHERE work_item_id=$1 UNION ALL SELECT id, NULL FROM work_plans WHERE planning_item_id=$1 LIMIT 1', [row.id])).rows[0];
@@ -191,7 +199,7 @@ export class WorkStore {
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn,
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
@@ -859,7 +867,10 @@ export class WorkStore {
       }
       // The task left execution: close the turn with its result, or as failed.
       const result = turn.result ? TurnResult.parse(turn.result) : null;
-      const reason = result ? null : turn.task_state === 'cancelled' ? String(turn.task_reason ?? 'cancelled') : turn.task_state === 'reply_received' ? 'no_result' : String(turn.task_reason ?? turn.task_state);
+      const report = result ? null : await this.lastFailureReport(c, String(turn.task_id));
+      const end = result ? null : turn.task_state === 'cancelled' ? String(turn.task_reason ?? 'cancelled') : turn.task_state === 'reply_received' ? 'no_result' : String(turn.task_reason ?? turn.task_state);
+      // Keep explicit cancellation, budget and deadline outcomes. A generic end must not hide a concrete failure.
+      const reason = report && ['no_result', 'adapter_failed', 'execution_stopped'].includes(String(end)) ? report.code : end;
       await c.query('UPDATE work_turns SET state=$2,reason=$3,finished_at=now() WHERE id=$1', [turn.id, result ? 'done' : 'failed', reason]);
       await this.event(c, item, result ? 'turn_result' : 'turn_failed', {turnId: turn.id, stage: turn.stage, round: turn.round, ...(result ? {result: result.type} : {reason})});
       // A lead turn run again keeps what it was handed, such as the owner's answer (P10).
@@ -895,8 +906,10 @@ export class WorkStore {
           await this.start(c, room, item, {...again, carry: String(turn.carry ?? '')});
           continue;
         }
-        await this.wait(c, item, {kind: 'turn_failed', detail: reason === 'no_result' ? 'The turn ended without a structured result. Answer to run it again, or stop the work.' : `The turn ended: ${reason}. Answer to run it again, or stop the work.`}, again,
-          await this.system(c, item, {reason: 'turn_failed', code: String(reason), role: turn.role as Role, report: await this.lastFailureReport(c, String(turn.task_id))}));
+        const explanation = report && reason === report.code ? report.reason
+          : reason === 'no_result' ? 'The turn ended without a structured result' : `The turn ended: ${reason}`;
+        await this.wait(c, item, {kind: 'turn_failed', detail: `${explanation}. Answer to run it again, or stop the work.`}, again,
+          await this.system(c, item, {reason: 'turn_failed', code: String(reason), role: turn.role as Role, report}));
         continue;
       }
       await this.afterResult(c, room, item, turn, result, again);
@@ -904,7 +917,7 @@ export class WorkStore {
   }
   /** The latest failure report of the turn's runs (v0.4.2), from the turn's task chains; null when none was reported. */
   private async lastFailureReport(c: PoolClient, taskId: string): Promise<{code: string; reason: string} | null> {
-    const rows = (await c.query<Row>("SELECT q.failure_report,q.failure_reported_at FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id WHERE a.task_id=$1 AND q.failure_report IS NOT NULL AND q.status<>'succeeded' ORDER BY q.failure_reported_at DESC LIMIT 1", [taskId])).rows;
+    const rows = (await c.query<Row>(`SELECT report.* FROM work_turns w CROSS JOIN LATERAL (${turnReportSql}) report WHERE w.task_id=$1`, [taskId])).rows;
     const report = rows[0] ? storedFailureReport(rows[0]) : null;
     return report ? {code: report.code, reason: report.reason} : null;
   }
@@ -1705,7 +1718,8 @@ export class WorkStore {
     const c = this.store.pool;
     const row = (await c.query<Row>('SELECT * FROM work_items WHERE id=$1 AND owner_id=$2', [id, this.store.ownerId])).rows[0];
     if (!row) throw new DomainError('work_item_not_found', 404);
-    const turns = (await c.query<Row>('SELECT * FROM work_turns WHERE work_item_id=$1 ORDER BY created_at', [id])).rows.map(t => WorkTurnView.parse({id: t.id, round: t.round, stage: t.stage, role: t.role, participantId: t.participant_id, taskId: t.task_id, state: t.state, result: t.result ?? null, reason: t.reason ?? null, createdAt: iso(t.created_at), finishedAt: t.finished_at ? iso(t.finished_at) : null}));
+    const turns = (await c.query<Row>(`SELECT w.*,report.* FROM work_turns w LEFT JOIN LATERAL (${turnReportSql}) report
+      ON w.state='failed' WHERE w.work_item_id=$1 ORDER BY w.created_at`, [id])).rows.map(t => WorkTurnView.parse({failureReport: storedFailureReport(t) ?? undefined, id: t.id, round: t.round, stage: t.stage, role: t.role, participantId: t.participant_id, taskId: t.task_id, state: t.state, result: t.result ?? null, reason: t.reason ?? null, createdAt: iso(t.created_at), finishedAt: t.finished_at ? iso(t.finished_at) : null}));
     const events = (await c.query<Row>(`SELECT * FROM (
       (SELECT * FROM work_events WHERE work_item_id=$1 AND type NOT IN ('delegated','delegation_undone') ORDER BY created_at,id LIMIT 500)
       UNION ALL SELECT * FROM work_events WHERE work_item_id=$1 AND type IN ('delegated','delegation_undone')

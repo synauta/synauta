@@ -118,6 +118,10 @@ export async function serveRoomTools() {
       return {content:[{type:'text',text:response.ok?'Result recorded. Finish your reply now.':`Result not recorded: ${reason}`}],isError:!response.ok};
     }catch{return {content:[{type:'text',text:'Room connection unavailable. Try once more before ending the turn.'}],isError:true};}
   });
+  if (features.includes('dispatch')) server.server.oninitialized = () => {
+    void fetch(url, {method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: {authorization: 'Bearer ' + token, 'x-synauta-mcp': 'initialized'}}).catch(() => {});
+  };
   await server.connect(new StdioServerTransport());
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

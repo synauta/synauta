@@ -92,9 +92,11 @@ function en(stop: SystemStop, title: string): Parts {
       next: 'If you extend, the next step starts at once. If you accept or stop, the work item ends.',
     };
     case 'turn_failed': return {
-      done: `A turn of ${EN.role(stop.role)} on "${title}" did not finish. ${EN.failure[failureKind(stop.code)]}`,
+      done: `A turn of ${EN.role(stop.role)} on "${title}" did not finish. ${stop.report && stop.report.code === stop.code ? stop.report.reason + '.' : EN.failure[failureKind(stop.code)]}`,
       problems: `Nothing from this turn was reviewed. Technical reason: ${stop.code}.${reported(stop, 'en')}`,
-      decision: failureKind(stop.code) === 'connector'
+      decision: stop.code === 'room_tools_start_failed' ? 'Check Node.js and MCP on the agent computer and restart the connector before running this turn again.'
+        : stop.code === 'unsupported_model' ? 'Select a supported model or reassign this role, then run the turn again.'
+        : failureKind(stop.code) === 'connector'
         ? 'Check that the agent\'s connector is running, then run the turn again. You can also give the role to another agent, or stop the work.'
         : 'Choose one: run the turn again, give the role to another agent, accept the work as it is, or stop it.',
       next: 'If you run it again, the same step starts over with the same instructions and your note.',
@@ -222,9 +224,11 @@ function zh(stop: SystemStop, title: string): Parts {
       next: '如果提高限额，下一步会立即开始；如果验收或停止，这个工作项就结束了。',
     };
     case 'turn_failed': return {
-      done: `"${title}" 中${ZH.role(stop.role)}的一个回合没有完成。${ZH.failure[failureKind(stop.code)]}`,
+      done: `"${title}" 中${ZH.role(stop.role)}的一个回合没有完成。${stop.code === 'room_tools_start_failed' ? '房间工具无法启动。' : stop.code === 'unsupported_model' ? '代理不支持所选模型。' : ZH.failure[failureKind(stop.code)]}`,
       problems: `这一回合的内容没有经过评审。技术原因：${stop.code}。${reported(stop, 'zh')}`,
-      decision: failureKind(stop.code) === 'connector'
+      decision: stop.code === 'room_tools_start_failed' ? '请检查代理所在电脑的 Node.js 和 MCP 配置，重启连接器后再运行这一回合。'
+        : stop.code === 'unsupported_model' ? '请选择受支持的模型或更换代理，然后重新运行这一回合。'
+        : failureKind(stop.code) === 'connector'
         ? '请先确认代理的连接器正在运行，然后重新运行这一回合。也可以把这个角色交给另一个代理，或者停止这项工作。'
         : '请选择：重新运行这一回合、把这个角色交给另一个代理、按现状验收，或者停止这项工作。',
       next: '如果重新运行，同一步骤会带着原来的指令和你的备注重新开始。',

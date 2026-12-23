@@ -252,7 +252,7 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){
@@ -572,7 +572,12 @@ export class RunnerClient {
       // logged nor sent.
       const classified = classifyFailure(error, controller.signal.aborted ? String(controller.signal.reason) : undefined);
       // Only a report that validates is logged or sent; anything else becomes the fixed code `other`.
-      const report = classified ? parseFailureReport(classified) ?? {code: 'other' as const} : null;
+      let report = classified ? parseFailureReport(classified) ?? {code: 'other' as const} : null;
+      // Older servers reject unknown codes on both the event and the terminal completion.
+      if (!work.features?.includes('work-failures')) {
+        if (report?.code === 'unsupported_model') report = {code: 'agent_unavailable'};
+        if (report?.code === 'room_tools_start_failed') report = {code: 'adapter_failed'};
+      }
       if (report && !controller.signal.aborted) console.error(`Reply ${work.lease.runId.slice(0, 8)} failed: ${report.code} (${failureReason(report)}).`);
       const reports = work.features?.includes('failure-reports') === true;
       // Sent as an event first, so the server keeps it even if this connector exits before completing.

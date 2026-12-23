@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useState } from 'react';
-import type { WorkStatus } from '@synauta/contracts';
+import { RUNNER_UPGRADE, type WorkStatus } from '@synauta/contracts';
 import { api, errorText } from './api.js';
+
+export function ConnectorUpgrade({name}: {name: string}) {
+  return <span className="notice" role="status"><strong>Connector “{name}” needs an upgrade.</strong> {RUNNER_UPGRADE}</span>;
+}
 
 /** Time left as words: "1 h 20 min", "12 min", "40 s". */
 export function timeLeft(ms: number) {
@@ -54,6 +58,7 @@ export function TurnSteps({activity, open = false}: {activity: WorkStatus['activ
 
 export function WorkProgress({status, changed}:{status:WorkStatus|undefined; changed?: () => unknown}) {
   if(!status)return <small className="work-progress muted">No work reported yet</small>;
+  if(status.upgradeConnector)return <ConnectorUpgrade name={status.upgradeConnector}/>;
   const running = <>{status.turn && status.workItemId && <RunningTurn status={status} {...changed ? {changed} : {}}/>}<TurnSteps activity={status.activity}/></>;
   if(!status.supported)return <>{running}<small className="work-progress muted">Detailed progress unavailable; update the connector</small></>;
   const report=status.report;

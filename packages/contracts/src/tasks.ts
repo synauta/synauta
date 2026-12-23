@@ -23,6 +23,7 @@ export const TaskState = z.enum(['waiting','running','awaiting_approval','reply_
 export const TaskView = TaskRequest.extend({
   parentTaskId: EntityId.nullable(), rootTaskId: EntityId, depth: z.number().int().min(0).max(4),
   id: EntityId, roomId: EntityId, scheduleId: EntityId.nullable(), revision: z.number().int().nullable(),
+  upgradeConnector: z.string().optional(),
   state: TaskState, reason: z.string().nullable(), active: z.boolean(), dueAt: z.iso.datetime(), startBy: z.iso.datetime(),
   triggerMessageId: EntityId, createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('Task');

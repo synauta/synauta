@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { upgradesFor } from './runner-policy.js';
 import { supportedSql } from './integrations.js';
 import { councilAgendaPages } from '@synauta/contracts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -19,7 +20,7 @@ import type { RoomStore } from './store.js';
 type Row = Record<string, unknown>;
 type Page = {cursor?: string | undefined; limit: number};
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
-const taskView = (r: Row) => TaskView.parse({...r.request as TaskInput,parentTaskId:r.parent_task_id ?? null,rootTaskId:r.root_task_id ?? r.id,depth:r.depth ?? 0,id:r.id,roomId:r.room_id,scheduleId:r.schedule_id,revision:r.revision,state:r.state,reason:r.reason,active:r.active,dueAt:iso(r.due_at),startBy:iso(r.start_by),triggerMessageId:r.trigger_message_id,createdAt:iso(r.created_at),updatedAt:iso(r.updated_at)});
+const taskView = (r: Row) => TaskView.parse({...r.request as TaskInput,parentTaskId:r.parent_task_id ?? null,rootTaskId:r.root_task_id ?? r.id,depth:r.depth ?? 0,id:r.id,roomId:r.room_id,scheduleId:r.schedule_id,revision:r.revision,state:r.state,...r.upgradeConnector ? {upgradeConnector:r.upgradeConnector} : {},reason:r.reason,active:r.active,dueAt:iso(r.due_at),startBy:iso(r.start_by),triggerMessageId:r.trigger_message_id,createdAt:iso(r.created_at),updatedAt:iso(r.updated_at)});
 const scheduleView = (r: Row) => ScheduleView.parse({id:r.id,roomId:r.room_id,revision:r.revision,definition:r.definition,council:r.council??null,status:r.status,reason:r.reason,nextDueAt:r.next_due_at ? iso(r.next_due_at) : null,createdAt:iso(r.created_at)});
 const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND (q.status='running' OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;
 const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND ${supportedSql('t')} AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
@@ -437,11 +438,16 @@ export class TaskStore {
       WHEN task.reason='waiting_for_fair_turn' THEN 'waiting_for_fair_turn' WHEN NOT (${idleSql}) THEN 'room_busy' WHEN task.reason IN ('waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
       FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target
       WHERE task.id=ANY($1::uuid[]) AND task.owner_id=$2`,[waiting,this.store.ownerId])).rows : [];
-    return rows.map(row=>taskView({...row,reason:reasons.find(r=>r.id===row.id)?.reason ?? row.reason}));
+    const targets = (row: Row) => row.state === 'waiting' ? taskParticipantIds(row.request as TaskInput) : [];
+    const upgrades = await upgradesFor(c, this.store.ownerId, rows.flatMap(targets));
+    return rows.map(row => {
+      const upgradeConnector = targets(row).map(id => upgrades.get(id)).find(Boolean);
+      return taskView({...row, upgradeConnector, reason: upgradeConnector ? 'runner_upgrade_required' : reasons.find(r => r.id === row.id)?.reason ?? row.reason});
+    });
   }
   async cards(roomId: string) {
     const page=await this.list(roomId,'tasks',{limit:100},{workTurns:true});
-    return page.items.map(item=>{const t=TaskView.parse(item);return {id:t.id,title:t.title,participantId:t.participantId,participantIds:t.participantIds,triggerMessageId:t.triggerMessageId,state:t.state,reason:t.reason,dueAt:t.dueAt,startBy:t.startBy,scheduleId:t.scheduleId};});
+    return page.items.map(item=>{const t=TaskView.parse(item);return {id:t.id,title:t.title,participantId:t.participantId,participantIds:t.participantIds,triggerMessageId:t.triggerMessageId,state:t.state,reason:t.reason,upgradeConnector:t.upgradeConnector,dueAt:t.dueAt,startBy:t.startBy,scheduleId:t.scheduleId};});
   }
   /**
    * A room's tasks or schedules, newest first. The room's task list leaves out the turns of work items and what they
