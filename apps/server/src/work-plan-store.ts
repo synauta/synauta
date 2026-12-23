@@ -162,7 +162,7 @@ export class WorkPlanStore {
     const items = await this.items(c, row.id);
     const {blocked} = this.scheduleOf(items);
     const status = (i: Row) => i.work_item_id ? String(i.item_state) : !i.selected ? 'proposed' : blocked.has(String(i.id)) ? 'blocked' : 'selected';
-    const planning = row.planning_item_id ? (await db.query<Row>('SELECT state,briefing FROM work_items WHERE id=$1', [row.planning_item_id])).rows[0] : undefined;
+    const planning = row.planning_item_id ? (await db.query<Row>('SELECT state,briefing,pending FROM work_items WHERE id=$1', [row.planning_item_id])).rows[0] : undefined;
     const splits = items.filter(i => i.work_item_id && i.item_state === 'waiting_for_you').length
       ? (await db.query('SELECT 1 FROM work_items WHERE id=ANY($1::uuid[]) AND state=\'waiting_for_you\' AND pending->>\'kind\'=\'approve_split\'', [items.map(i => i.work_item_id).filter(Boolean)])).rowCount ?? 0 : 0;
     const outcomes = this.outcomes(items, blocked), complete = this.complete(items, outcomes);
@@ -217,6 +217,7 @@ export class WorkPlanStore {
       leadItems: leadRows.slice(0, 10).map(r => ({id: r.id, title: r.title, state: r.state})), leadQuestionId: (row.lead_ask as LeadAsk | null)?.id ?? null,
       items: items.map(i => ({id: i.id, position: i.position, spec: i.spec, selected: i.selected, workItemId: i.work_item_id ?? null, status: status(i),
         dependsOn: i.depends_on ?? [], independent: i.independent, origin: i.origin, edited: i.edited, waived: i.waived, milestone: i.milestone ?? null, replacedBy: i.replaced_by ?? [], blockedBy: blocked.get(String(i.id)) ?? null, outcome: outcomes.get(String(i.id)) ?? null})),
+      proposalReady: waitingFor === 'proposal' && (planning?.pending as Row | null)?.kind === 'review_proposal',
       plannerId: row.planner_id ?? null, planningItemId: row.planning_item_id ?? null, totals, limits: WorkPlanLimits.parse(row.limits ?? {}), waitingFor, outcome,
       createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
@@ -290,7 +291,7 @@ export class WorkPlanStore {
     for (const id of ids) await this.work.restartHeld(c, room, id);
   }
   private async set(c: PoolClient, plan: Row, state: string, pending: string | null = null, briefing: StoredBriefingValue | null = null) {
-    if (plan.state === 'paused' || plan.state === 'done') await closeAdvice(c, plan.decision_id, state);
+    if (plan.state === 'paused' || plan.state === 'done') await closeAdvice(c, plan.decision_id, state, '', false);
     // A pause for the owner ends: its time counts as time the plan waited for the owner (P10).
     const row = (await c.query<Row>(`UPDATE work_plans SET decision_id=gen_random_uuid(),state=$2,pending=$3,briefing=$4,updated_at=now(),
       paused_seconds=paused_seconds+CASE WHEN paused_at IS NOT NULL AND $2<>'paused' THEN extract(epoch FROM now()-paused_at) ELSE 0 END,
@@ -539,7 +540,7 @@ export class WorkPlanStore {
       if (byDefault && !await this.milestoneDue(c, plan)) return;
       const minutes = byDefault && plan.paused_at ? Math.round((Date.now() - new Date(iso(plan.paused_at)).getTime()) / 60_000) : 0;
       this.open(plan);
-      await closeAdvice(c, plan.decision_id, byDefault ? 'automatic resume' : action);
+      await closeAdvice(c, plan.decision_id, byDefault ? 'automatic resume' : action, '', !byDefault);
       if (action === 'accept') {
         // A plan completes only when every selected item is completed and the owner accepts it (P2).
         const items = await this.items(c, plan.id);

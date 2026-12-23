@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Advisor } from './advisor.js';
 import { useEffect, useState } from 'react';
 import type { GovernanceState, GovernanceDecisionPage, GovernanceDecision, GoalProgressEntry, Room, RoomParticipant, CouncilSession } from '@synauta/contracts';
 import { api, errorText, ApiError } from './api.js';
@@ -57,7 +58,9 @@ function DecisionCard({decision,busy,decide,openRoom}:{decision:Decision;busy:bo
     {decision.question&&<div><strong>Owner question{decision.question.resolvedAt?' · Resolved':''}</strong><p>{decision.question.text}</p>{decision.question.resolution&&<p>Resolution: {decision.question.resolution}</p>}<p>{decision.answers.length} linked responses. Review their decision IDs and rationale in this Inbox.</p>{decision.answers.map(id=><p className="small-note" key={id}>Response: {id}</p>)}{!decision.question.resolvedAt&&<><label>Resolution note<textarea value={reason} maxLength={2000} onChange={event=>setReason(event.target.value)}/></label><button disabled={busy||!reason.trim()} onClick={()=>void decide('resolve',reason)}>Resolve question</button></>}</div>}
     {decision.classificationInput.answersAsk&&<p className="small-note">Answers owner question: {decision.classificationInput.answersAsk}</p>}
     <DecisionRecordPanel decision={decision}/>
-    {decision.status==='pending'&&<><label>Reason or question<textarea value={reason} maxLength={2000} onChange={event=>setReason(event.target.value)}/></label><div className="governance-actions"><button className="primary" disabled={busy||decision.malformed} onClick={()=>void decide('approve',reason)}>Approve decision</button><button disabled={busy} onClick={()=>void decide('reject',reason)}>Reject</button><button disabled={busy||!reason.trim()} onClick={()=>void decide('ask',reason)}>Ask for more</button></div></>}
+    <Advisor kind="council" roomId={decision.roomId} id={decision.id} history={decision.status!=='pending'}/>
+    {busy && <span role="status">Saving decision…</span>}
+    {decision.status==='pending'&&<><label>Reason or question<textarea value={reason} maxLength={2000} onChange={event=>setReason(event.target.value)}/></label><div className="governance-actions"><button className="primary" disabled={busy||decision.malformed} onClick={()=>void decide('approve',reason)}>Approve decision</button><button disabled={busy} onClick={()=>void decide('reject',reason)}>Reject</button><details><summary>More actions</summary>{!reason.trim()&&<small>Write a question first.</small>}<button disabled={busy||!reason.trim()} onClick={()=>void decide('ask',reason)}>Ask for more</button></details></div></>}
   </article>;
 }
 

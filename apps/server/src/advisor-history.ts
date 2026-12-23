@@ -2,8 +2,8 @@
 import type { PoolClient } from 'pg';
 
 // Called inside the same transaction as the decision. A late reply loses its job ID.
-export async function closeAdvice(c: PoolClient, id: unknown, action: string, note = '') {
+export async function closeAdvice(c: PoolClient, id: unknown, action: string, note = '', ownerDecision = true) {
   await c.query(`UPDATE advisor_threads SET closed=true,job_id=NULL,
-    events=events || jsonb_build_array(jsonb_build_object('type','decision','at',$2::text,'participantId',NULL,'text',$3::text))
-    WHERE decision_id=$1 AND NOT closed`, [id, new Date().toISOString(), note ? action + ': ' + note : action]);
+    events=events || jsonb_build_array(jsonb_build_object('type','decision','ownerDecision',$4::boolean,'at',$2::text,'participantId',NULL,'text',$3::text))
+    WHERE decision_id=$1 AND NOT closed`, [id, new Date().toISOString(), note ? action + ': ' + note : action, ownerDecision]);
 }

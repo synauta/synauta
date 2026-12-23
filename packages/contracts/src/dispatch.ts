@@ -1016,6 +1016,7 @@ export const WorkItemView = z.strictObject({
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: WorkUsage,
   upgradeConnector: z.string().optional(),
+  approvalId: EntityId.optional(),
   currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
   /** What the owner is asked to decide, as a decision card (P10); null when nothing. */
   decision: DecisionCard.nullable().default(null),

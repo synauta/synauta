@@ -292,3 +292,27 @@
 .delegation > label small {padding-inline-start:1.6rem;font-weight:400;line-height:1.4}
 .delegation input[type=checkbox] {vertical-align:middle;margin:0 .4rem 0 0}
 .owner-action{min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+
+/* Keep the room conversation reachable while a decision is expanded. */
+.room-decisions { display:block; max-height:45dvh; overflow:auto; flex:none; }
+.room-decisions:not(:has([open], [aria-expanded="true"])) { max-height:18dvh; }
+.room-decisions > details > summary, .advisor summary, .decision-card summary { cursor:pointer; padding:8px 0; font-weight:600; }
+.room-decisions, .work-gate, .advisor, .advisor-body, .advisor-thread, .decision-card, .decision-options li { min-width:0; overflow-wrap:anywhere; white-space:normal; }
+.work-gate, .advisor-body, .advisor-thread { grid-template-columns:minmax(0,1fr); }
+.advisor { color:#24434a; margin:6px 0; border-block:1px solid #cdddda; text-align:left; }
+.advisor > summary { color:#14665f; }
+.advisor-body, .advisor-thread, .advisor-body label { display:grid; gap:8px; }
+.advisor-body { padding:4px 0 12px; }
+.advisor-body p { margin:0; }
+.advisor-body select, .advisor-body textarea { box-sizing:border-box; width:100%; min-width:0; font:inherit; border:1px solid #b9ceca; border-radius:8px; padding:8px; background:white; color:inherit; }
+.advisor-event { background:#fff; padding:10px; border-left:3px solid #b8c7cc; border-radius:6px; }
+.advisor-event > div { white-space:pre-wrap; }
+.advisor-event time { font-size:.78rem; color:#52676a; }
+.advisor-event.event-advisor { background:#edf7f6; border-color:#38867d; margin:0; }
+.advisor-event.event-decision { background:#fff4d9; border-color:#ba7918; }
+.advisor-event.event-failure { color:#902f29; border-color:#bc4138; }
+.room-decisions button, .work-gate button, .step-approval button, .governance-decision button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+@media (max-width:600px) {
+  .advisor-body select, .advisor-body textarea { font-size:16px; }
+  .advisor button, .advisor summary, .decision-card summary { min-height:44px; }
+}

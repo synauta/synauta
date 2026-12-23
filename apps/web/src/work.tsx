@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
+import { Advisor } from './advisor.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
@@ -10,7 +11,7 @@ import { DecisionCardView } from './decision-card.js';
 import { SignInPanel, useCountdown } from './sign-in.js';
 import { costText } from './billing.js';
 import { ConnectorUpgrade, timeLeft } from './work-status.js';
-import { StepApprovalCard, usePendingSteps } from './step-approvals.js';
+import { WorkApproval } from './approval-inbox.js';
 import { itemStep, planProgress, roomWork, roomWorkBar, type PlanGroup, type WorkTarget } from './room-work.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; createdAt: string};
@@ -21,7 +22,7 @@ const STATE: Record<WorkItem['state'], string> = {
   ready_for_you: 'Ready for you', finishing: 'Finishing', accepted: 'Accepted', stopped: 'Stopped', failed: 'Failed',
 };
 const PENDING: Record<string, string> = {
-  approve_plan: 'Approve plan', ready: 'Ready for you', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
+  approve_plan: 'Approve item plan', ready: 'Ready for you', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
   review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate', finish_conflict: 'Finish stopped', sign_in: 'Sign-in needed',
 };
@@ -39,7 +40,7 @@ export function unmetCriteria(item: Pick<WorkItem, 'criteria'>) {
 const CRITERION: Record<WorkItem['criteria'][number]['status'], string> = {met: 'Met', not_met: 'Not met', not_checked: 'Not checked'};
 /** The server's work item limits when an item leaves them out (WORK_LIMIT_DEFAULTS). */
 const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600} as const;
-const waits = (item: WorkItem) => item.state === 'waiting_for_you' || item.state === 'ready_for_you';
+const waits = (item: Pick<WorkItem, 'state'>) => item.state === 'waiting_for_you' || item.state === 'ready_for_you';
 const minutes = (s: number) => s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 const ago = (iso: string) => { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 
@@ -131,23 +132,34 @@ export function RoomWork({room, participants, openRoomMessage, initial = null, o
       <section className="work-section"><h3>Single work items</h3>{work.single.length === 0 ? <p className="muted">No single work items.</p>
         : <div className="work-list">{work.single.map(item => <WorkRow key={item.id} item={item} names={names} open={() => setView({kind: 'item', id: item.id})}/>)}</div>}</section>
     </>}
+    <Advisor roomId={room.id} kind="history"/>
     {openTasks && <div className="work-panel-foot"><button className="text-button" onClick={openTasks}>One-off tasks and schedules</button><small className="muted">Ask one agent once, or on a schedule, without a reviewer.</small></div>}
   </div>;
 }
 
 /** What waits for you in this room, or how its running plans stand, above the conversation. */
 export function RoomWorkBar({room, open}: {room: Room; open: (target: WorkTarget) => void}) {
-  const [items] = useWork(`/v1/rooms/${room.id}/work`, 10000);
-  const [plans] = useRoomPlans(room.id, 10000);
+  const [items, reload] = useWork(`/v1/rooms/${room.id}/work`, 10000);
+  const [plans, reloadPlans] = useRoomPlans(room.id, 10000);
+  const [expanded, setExpanded] = useState<string | null>(null);
   if (!items || !plans) return null;
   const bar = roomWorkBar(items, plans);
-  if (!bar.waiting.length && !bar.running.length) return null;
-  return <div className={`notice work-bar ${bar.waiting.length ? 'waiting' : ''}`} role="status">{bar.waiting.length ? <>
-    <strong>Waiting for you</strong>
-    <span className="work-bar-entries">{bar.waiting.slice(0, 3).map(w => w.kind === 'plan'
-      ? <button key={w.plan.id} className="text-button" onClick={() => open({kind: 'plan', id: w.plan.id})}>Plan “{w.plan.title}”: {planNeeds(w.plan)}</button>
-      : <button key={w.item.id} className="text-button" onClick={() => open({kind: 'item', id: w.item.id})}>{w.item.planPosition ? `#${w.item.planPosition} ` : ''}“{w.item.title}”: {w.item.pending ? PENDING[w.item.pending.kind] : STATE[w.item.state]}</button>)}
-      {bar.waiting.length > 3 && <span className="muted">and {bar.waiting.length - 3} more in Work</span>}</span></>
+  const changed = () => { void reload().catch(() => {}); void reloadPlans().catch(() => {}); };
+  const waiting = bar.waiting.filter(w => w.kind === 'item' || !representedSplit(w.plan, items));
+  if (!waiting.length && !bar.running.length) return null;
+  return <div className={`notice work-bar ${waiting.length ? 'waiting room-decisions' : ''}`}>{waiting.length ? <>
+    <strong>Needs you</strong>
+    {waiting.map(w => {
+      const id = w.kind === 'plan' ? w.plan.id : w.item.id;
+      return <div key={id}>
+        <button type="button" className="text-button" aria-expanded={expanded === id} onClick={() => setExpanded(expanded === id ? null : id)}>
+          {w.kind === 'plan' ? `Plan “${w.plan.title}” · ${planNeeds(w.plan)}` : `${w.item.title} · ${w.item.pending ? PENDING[w.item.pending.kind] : STATE[w.item.state]}`}
+        </button>
+        {expanded === id && (w.kind === 'plan'
+          ? <PlanInboxItem plan={w.plan} changed={changed} openPlan={() => open({kind: 'plan', id})}/>
+          : <WorkInboxItem item={w.item} changed={changed} openWork={() => open({kind: 'item', id})}/>)}
+      </div>;
+    })}</>
     : <span className="work-bar-entries">{bar.running.slice(0, 2).map(plan => <button key={plan.id} className="text-button" onClick={() => open({kind: 'plan', id: plan.id})}>Plan “{plan.title}”: {planProgressText(plan, items)}</button>)}</span>}
   </div>;
 }
@@ -196,7 +208,7 @@ export function WorkInboxItem({item, room, openWork, changed}: {item: WorkItem; 
   const where = [room, itemStep(item)].filter(Boolean).join(' · ');
   return <div className="inbox-item inbox-act"><div className="inbox-act-head">{where && <div className="work-room">{where}</div>}<strong>{item.title}</strong> <OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{status}</span>
     <small className="muted"> · waiting since {ago(item.updatedAt)}</small> <button className="small-button" onClick={() => openWork(item.id)}>Full details</button></div>
-    {item.signIn?.deferred ? <button className="primary owner-action" onClick={() => openWork(item.id)}>Open sign-in for {item.signIn.tool}</button>
+    {item.signIn?.deferred ? <><Advisor kind="item" roomId={item.roomId} id={item.id}/><button className="primary owner-action" onClick={() => openWork(item.id)}>Open sign-in for {item.signIn.tool}</button></>
       : <WorkItemDetail id={item.id} initial={item} participants={participants} back={() => openWork(item.id)} gateOnly {...changed ? {changed} : {}}/>}</div>;
 }
 /** Work items and work plans waiting for the owner, for the Inbox. */
@@ -214,11 +226,12 @@ export function WorkInbox({openWork, openRoom, openPlan}: {openWork: (id: string
     return () => { alive = false; clearInterval(timer); };
   }, []);
   // A planning or lead item that waits is shown once, with its plan.
-  const waiting = (items ?? []).filter(i => waits(i) && i.playbook !== 'plan' && i.playbook !== 'lead');
-  if (!waiting.length && !plans.length) return null;
+  const waiting = (items ?? []).filter(inboxWait);
+  const visiblePlans = plans.filter(p => !representedSplit(p, waiting));
+  if (!waiting.length && !visiblePlans.length) return null;
   return <>
     {waiting.length > 0 && <section className="inbox-section"><h2>Work items</h2>{waiting.map(item => <WorkInboxItem key={item.id} item={item} {...rooms.has(item.roomId) ? {room: rooms.get(item.roomId)!} : {}} openWork={openWork} changed={changed}/>)}</section>}
-    {plans.length > 0 && <section className="inbox-section"><h2>Work plans</h2>{plans.map(plan => <PlanInboxItem key={plan.id} plan={plan} {...rooms.has(plan.roomId) ? {room: rooms.get(plan.roomId)!} : {}} changed={changed} {...openRoom ? {openRoom} : {}} {...openPlan ? {openPlan} : {}}/>)}</section>}
+    {visiblePlans.length > 0 && <section className="inbox-section"><h2>Work plans</h2>{visiblePlans.map(plan => <PlanInboxItem key={plan.id} plan={plan} {...rooms.has(plan.roomId) ? {room: rooms.get(plan.roomId)!} : {}} changed={changed} {...openRoom ? {openRoom} : {}} {...openPlan ? {openPlan} : {}}/>)}</section>}
   </>;
 }
 /**
@@ -233,22 +246,30 @@ export function PlanInboxItem({plan, room, changed, openRoom, openPlan}: {plan: 
   const participants = useParticipants(plan.roomId);
   return <div className="inbox-item inbox-act"><div className="inbox-act-head">{room && <div className="work-room">{room}</div>}<strong>{plan.title}</strong> <OutcomeBadge outcome={plan.outcome}/> <span className="work-state paused">{planNeeds(plan)}</span>
     <small className="muted"> · {plan.state === 'paused' ? 'paused' : 'updated'} {ago(plan.updatedAt)}</small> {(openPlan || openRoom) && <button className="small-button" onClick={open}>Full plan</button>}</div>
-    {plan.waitingFor === 'proposal' ? <div className="inbox-gate"><div className="work-gate">
+    {isProposal(plan) ? <div className="inbox-gate"><div className="work-gate">
       {plan.briefing && <BriefingCard briefing={plan.briefing}/>}
       {proposed.length > 0 && <ol className="inbox-proposed">{proposed.map(i => <li key={i.id} value={i.position}>{i.spec.title}</li>)}</ol>}
       {error && <p className="error" role="alert">{error}</p>}
+      {plan.planningItemId && <Advisor kind="item" id={plan.planningItemId} roomId={plan.roomId}/>}
       <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={6000} placeholder="What the planner should change (only to ask for a revision)"/>
+      {!note.trim() && <small>Write a note to request a revision.</small>}
+      {busy && <span role="status">Saving decision…</span>}
       <div className="form-actions">
         {proposed.length > 0 && <button className="primary" disabled={busy} onClick={() => void act(() => api(`/v1/plans/${plan.id}/start`, 'POST', {itemIds: proposed.map(i => i.id)}))}>Start all {proposed.length} items</button>}
         <button disabled={busy || !note.trim()} onClick={() => void act(() => api(`/v1/plans/${plan.id}/revise`, 'POST', {note}))}>Ask for a revision</button>
-        {(openPlan || openRoom) && <button disabled={busy} onClick={open}>Choose items in the plan</button>}
+        {(openPlan || openRoom) && <details><summary>More actions</summary><button disabled={busy} onClick={open}>Choose items in the plan</button></details>}
       </div></div></div>
       : <PlanDetail id={plan.id} initial={plan} participants={participants} back={open} openItem={open} gateOnly {...changed ? {changed} : {}}/>}</div>;
 }
+const inboxWait = (i: WorkItem) => waits(i) && i.playbook !== 'plan' && i.playbook !== 'lead' && i.pending?.kind !== 'approval_pending';
+const representedSplit = (plan: WorkPlan, items: WorkItem[]) =>
+  plan.waitingFor === 'split' && items.some(i => i.planId === plan.id && i.pending?.kind === 'approve_split');
+
 export async function workWaitingCount() {
   const [items, plans] = await Promise.all([api<WorkItem[]>('/v1/work').catch(() => []), api<WorkPlan[]>('/v1/plans/waiting').catch(() => [])]);
   // A planning item that waits is counted once, with its plan.
-  return items.filter(i => waits(i) && i.playbook !== 'plan').length + plans.length;
+  const waiting = items.filter(inboxWait);
+  return waiting.length + plans.filter(p => !representedSplit(p, waiting)).length;
 }
 
 function NewWork({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
@@ -331,15 +352,9 @@ function RerunItem({planId, item, participants, busy, act}: {planId: string; ite
     <div className="form-actions"><button type="button" onClick={() => setOpen(false)}>Cancel</button><button className="primary" disabled={busy || (!review && reviewers.includes(maker))}>Run again</button></div>
   </form>;
 }
-/** The agent steps waiting for the owner in a room, answered where the work item asks for them. */
-function RoomStepApprovals({roomId}: {roomId: string}) {
-  const [items, refresh] = usePendingSteps();
-  const mine = items.filter(i => i.roomId === roomId);
-  if (!mine.length) return <p className="muted">The approval was answered. The turn continues.</p>;
-  return <>{mine.map(i => <StepApprovalCard key={i.id} item={i} done={refresh}/>)}</>;
-}
 /** Why a plan is in the Inbox. */
 export function planNeeds(plan: WorkPlan) {
+  if (plan.waitingFor === 'proposal' && plan.proposalReady === false) return 'Planner needs you';
   return plan.waitingFor ? {paused: 'Paused', proposal: 'Proposal to review', split: 'Split to approve', lead: 'The lead needs you', blocked: 'Items blocked', acceptance: 'Ready to accept'}[plan.waitingFor] : PLAN_STATE[plan.state];
 }
 /** Turns, time and cost across a plan's work items. */
@@ -412,6 +427,9 @@ function NewPlan({room, participants, cancel, created}: {room: Room; participant
   </form>;
 }
 
+// A planner can also stop with a question or a sign-in before proposing anything.
+const isProposal = (plan: WorkPlan) => plan.waitingFor === 'proposal' && plan.proposalReady !== false;
+
 export function PlanDetail({id, participants, back, openItem, gateOnly = false, changed, initial}: {id: string; participants: RoomParticipant[]; back: () => void; openItem: (id: string) => void; gateOnly?: boolean; changed?: () => void; initial?: WorkPlan}) {
   const [plan, setPlan] = useState<WorkPlan | null>(initial ?? null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -435,7 +453,11 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
   // What the plan asks of the owner, and its allowance form: shown on the plan page and, alone, in the Inbox.
   // Items that ended without being accepted: the owner can run each again, with other agents if needed.
   const ended = plan.items.filter(i => (i.status === 'stopped' || i.status === 'failed') && !i.replacedBy.length);
-  const planGate = (plan.pending || plan.briefing) && <div className="work-gate"><strong>{plan.state === 'paused' ? 'Waiting for you' : plan.briefing?.reason === 'plan_status' ? 'Where the plan stands' : plan.state === 'draft' && plan.planningItemId ? 'Proposed items' : 'An item is waiting for you'}</strong>
+  const revisionNeeded = plan.decision?.options.some(o => o.action === 'revise');
+  const planGate = (plan.decision || plan.pending || plan.briefing || isProposal(plan)) && <div className="work-gate"><strong>{plan.state === 'paused' ? 'Waiting for you' : plan.briefing?.reason === 'plan_status' ? 'Where the plan stands' : plan.state === 'draft' && plan.planningItemId ? 'Proposed items' : 'An item is waiting for you'}</strong>
+      {plan.decision && <Advisor kind="plan" id={plan.id} roomId={plan.roomId}/>}
+      {isProposal(plan) && plan.planningItemId && <Advisor kind="item" id={plan.planningItemId} roomId={plan.roomId}/>}
+      {revisionNeeded && <textarea aria-label="Changes for the planner" value={revision} onChange={e => setRevision(e.target.value)} rows={2} maxLength={6000} placeholder="Write a note to ask for changes"/>}
       {plan.decision?.options.some(o => o.action === 'answer') && <textarea className="decision-note" value={answer} onChange={e => setAnswer(e.target.value)} rows={2} maxLength={6000} placeholder="Answer in your own words, then choose the option it is closest to"/>}
       {plan.decision && <DecisionCardView card={plan.decision} busy={busy} note={revision} choose={(action, label) => {
         if (action === 'answer') void act(() => api(`/v1/plans/${id}/answer`, 'POST', {note: answer.trim() ? `${label}: ${answer.trim()}` : label, ...plan.leadQuestionId ? {questionId: plan.leadQuestionId} : {}})).then(() => setAnswer(''));
@@ -456,7 +478,17 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
       <p className="small-note">The allowance covers every item of the plan, its planning and its lead. Only metered agents count against a cost limit.</p>
       <div className="form-actions"><button className="primary" disabled={busy}>Save allowance</button><button type="button" disabled={busy} onClick={() => setExtend(null)}>Cancel</button></div>
     </form>;
-  if (gateOnly) return <div className="inbox-gate">{error && <p className="error" role="alert">{error}</p>}{planGate || planExtend || <p className="muted">Done. The plan continues.</p>}{planGate && planExtend}</div>;
+  // Reuse the item's gate, including its advisor target. A summary has no separate vote.
+  const waitingItems = [
+    ...(plan.waitingFor === 'proposal' && !isProposal(plan) && plan.planningItemId ? [plan.planningItemId] : []),
+    ...(plan.leadItems ?? []).filter(i => waits(i)).map(i => i.id),
+    ...(!gateOnly || plan.waitingFor === 'split' ? plan.items.flatMap(i =>
+      i.workItemId && ['waiting_for_you', 'ready_for_you'].includes(i.status) ? [i.workItemId] : []) : []),
+  ];
+  const itemGates = waitingItems.map(itemId => <WorkItemDetail key={itemId} id={itemId} participants={participants}
+    gateOnly back={() => openItem(itemId)} changed={() => { void load().catch(e => setError(errorText(e))); changed?.(); }}/>);
+  const hasGate = Boolean(planGate || planExtend || waitingItems.length);
+  if (gateOnly) return <div className="inbox-gate">{error && <p className="error" role="alert">{error}</p>}{planGate}{planExtend}{itemGates}{!hasGate && <p className="muted">Done. The plan continues.</p>}</div>;
   const toggle = (itemId: string) => setChecked(prev => toggleChecked(prev, itemId));
   return <div className="work-detail">
     <div className="work-detail-head"><button className="text-button" onClick={back}>← Work</button></div>
@@ -472,22 +504,28 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
       <LeadField key={`${plan.leadId}:${plan.integration}`} plan={plan} participants={participants} busy={busy} save={lead => act(() => api(`/v1/plans/${id}`, 'PATCH', {lead}))}/></details>}
     {plan.leadItems.length > 0 && <p className="muted plan-lead-turns">Lead turns: {plan.leadItems.slice(0, 3).map((l, n) => <span key={l.id}>{n ? ', ' : ''}<button type="button" className="small-button" onClick={() => openItem(l.id)}>{ITEM_STATUS(l.state)}</button></span>)}</p>}
     {plan.goal && <details className="work-brief"><summary>Goal</summary><p className="pre">{plan.goal}</p></details>}
-    {planGate}{planExtend}
+    {planGate}{planExtend}{itemGates}
+    {!plan.decision && <Advisor kind="plan" roomId={plan.roomId} id={plan.id} history/>}
     {error && <p className="error" role="alert">{error}</p>}
-    {plan.plannerId && editable && <form className="work-note" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision})).then(() => setRevision('')); }}>
+    {plan.plannerId && editable && !revisionNeeded && <form className="work-note" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision})).then(() => setRevision('')); }}>
       <textarea value={revision} onChange={e => setRevision(e.target.value)} rows={2} maxLength={6000} placeholder="What the planner should change. Items you edited, selected or started are kept."/>
+      {!revision.trim() && <small>Write a note to request a revision.</small>}
       <button disabled={busy || !revision.trim()}>Ask for a revision</button>
       {plan.planningItemId && <button type="button" onClick={() => openItem(plan.planningItemId!)}>Open planning</button>}
     </form>}
     {editable && <PlanSelectionBar selection={selection} busy={busy} selectAll={() => setChecked(prev => checkAll(prev, selection))} unselectAll={() => setChecked(prev => uncheckAll(prev, selection))}/>}
     <div className="work-actions">
+      {busy && <span role="status">Saving plan…</span>}
+      {editable && !startable.length && <small>{selection.selectable.length ? 'Select an item to start it.' : 'Add an item to start more work.'}</small>}
       {editable && <button className="primary" disabled={busy || !startable.length} onClick={() => void act(async () => { await api(`/v1/plans/${id}/start`, 'POST', {itemIds: startable.map(i => i.id)}); setChecked(new Set()); })}>Start selected{startable.length ? ` (${startable.length})` : ''}</button>}
-      {editable && <button disabled={busy} onClick={() => setEditing('new')}>Add item</button>}
-      {editable && !extend && <button disabled={busy} onClick={() => setExtend(planExtension(plan))}>Allowance…</button>}
+      {editable && <details><summary>More actions</summary><div className="work-actions">
+      <button disabled={busy} onClick={() => setEditing('new')}>Add item</button>
+      {!extend && !plan.decision?.options.some(o => o.action === 'extend') && <button disabled={busy} onClick={() => setExtend(planExtension(plan))}>Allowance…</button>}
       {plan.state === 'running' && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'pause'}))}>Pause</button>}
       {plan.state === 'paused' && (!plan.decision || plan.decision.options.some(o => o.action === 'answer')) && <button disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'resume'}))}>{plan.decision ? 'Resume without answering' : 'Resume'}</button>}
       {plan.waitingFor === 'acceptance' && !plan.decision && <button className="primary" disabled={busy} onClick={() => void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'accept'}))}>Accept plan</button>}
-      {editable && plan.state !== 'draft' && <button className="danger-outline" disabled={busy} onClick={() => { if (window.confirm('Stop this plan? No further items start. An item already running continues until you accept or stop it.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop'})); }}>Stop plan</button>}
+      {plan.state !== 'draft' && !plan.decision?.options.some(o => o.action === 'stop') && <button className="danger-outline" disabled={busy} onClick={() => { if (window.confirm('Stop this plan? No further items start. An item already running continues until you accept or stop it.')) void act(() => api(`/v1/plans/${id}/control`, 'POST', {action: 'stop'})); }}>Stop plan</button>}
+      </div></details>}
     </div>
     <ol className="plan-items">{plan.items.map(i => <li key={i.id} className={`plan-item ${i.status}`}>
       <div className="plan-item-head">
@@ -810,14 +848,17 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const itemGate = (pending || item.state === 'ready_for_you') && <div className="work-gate">
       <strong>{pending ? PENDING[pending.kind] : 'Ready for you'}</strong>
       {item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
-      {pending && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
+      {pending && pending.kind !== 'approval_pending' && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
       {(pending?.kind === 'approve_split' || pending?.kind === 'review_proposal') && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
       {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && <BlockingChecks checks={blocking}/>}
       {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && unmetCriteria(item).length > 0 && <div className="work-unmet">
         <strong>If you accept now, you mark these criteria as met yourself:</strong>
         <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
-      {pending?.kind === 'approval_pending' ? <RoomStepApprovals roomId={item.roomId}/> : pending?.kind === 'with_lead' ? <><p className="muted">The plan's lead is settling the finding. The maker continues with its guidance, or the item comes to you.</p>
+      {pending?.kind === 'approval_pending' ? (item.approvalId
+        ? <WorkApproval key={item.approvalId} id={item.approvalId}/>
+        : <p role="status">Check the Approval Inbox for the latest action request.</p>) : pending?.kind === 'with_lead' ? <><p className="muted">The plan's lead is settling the finding. The maker continues with its guidance, or the item comes to you.</p>
         <div className="form-actions">{reassignButtons}<button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop</button></div></> : <>
+        <Advisor kind="item" id={id} roomId={item.roomId}/>
         {pending?.kind === 'question' && pending.options?.length && !item.signIn ? <div className="answer-options" role="group" aria-label="Answers the agent offers">
           <small className="muted">Pick an answer, add to it if you like, then send it with Answer:</small>
           {pending.options.map((o, i) => <button key={i} type="button" aria-pressed={note === o} className={note === o ? 'selected' : ''} onClick={() => setNote(o)}>{i + 1}. {o}</button>)}</div> : null}
@@ -826,7 +867,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
             : !error && <SignInPanel key={item.signIn.requestId} signIn={item.signIn} now={now}/>}
           {expired && !item.signIn.expired && <button className="primary owner-action" disabled={busy} onClick={renewSignIn}>Renew sign-in</button>}
         </> : <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>}
-        {extend ? extendForm : item.decision ? <DecisionCardView card={signIn && (error || expired) ? {...item.decision, options: item.decision.options.filter(o => o.action !== 'signed_in')} : item.decision} busy={busy} note={note} choose={action => {
+        {extend ? extendForm : item.decision ? <DecisionCardView card={signIn && (error || expired) ? {...item.decision, options: item.decision.options.filter(o => o.action !== 'signed_in')} : item.decision} busy={busy} note={note} requireAnswer={pending?.kind === 'question'} requireWaiver={waives('accept')} choose={action => {
           if (action === 'extend') setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)});
           else if (action === 'signed_in') void answerSignIn('completed');
           else if (action === 'decline_sign_in') void answerSignIn('declined');
@@ -854,15 +895,16 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     {error && <p className="error" role="alert">{error}</p>}
     {item.preparingSignIn && open && <p role="status">Waiting for the agent to start sign-in for {item.preparingSignIn}…</p>}
     {itemGate}
+    {!itemGate && <Advisor kind="item" id={id} roomId={item.roomId} history/>}
     {!open && item.briefing && <div className="work-gate done"><BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></div>}
     {extend && !gate && extendForm}
     {reassignForm}
-    {open && !extend && !reassign && <div className="work-actions">
+    {open && !extend && !reassign && <details open={!gate}><summary>More actions</summary><div className="work-actions">
       <button disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/control`, 'POST', {paused: !item.paused}))}>{item.paused ? 'Resume' : 'Pause'}</button>
-      <button disabled={busy} onClick={() => setExtend({rounds: item.limits.rounds, turns: item.limits.turns, hours: item.limits.seconds / 3600})}>Extend</button>
+      {!item.decision?.options.some(o => o.action === 'extend') && <button disabled={busy} onClick={() => setExtend({rounds: item.limits.rounds, turns: item.limits.turns, hours: item.limits.seconds / 3600})}>Extend</button>}
       {!gate && reassignButtons}
       {!(pending || item.state === 'ready_for_you') && <button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop</button>}
-    </div>}
+    </div></details>}
     {open && !(pending || item.state === 'ready_for_you') && <form className="work-note" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/notes`, 'POST', {note})); }}>
       <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={6000} placeholder="Add a note for the next turn"/><button disabled={busy || !note.trim()}>Add note</button>
     </form>}
