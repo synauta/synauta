@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import {connectorNotice} from './agent-directory-state.js';
-import { DelegationField } from './delegation.js';
+import { RoomPatch, type GrantSettings } from '@synauta/contracts';
+import { GrantField, DelegationField } from './delegation.js';
 import { NumberInput } from './number-input.js';
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { billingLabel } from './billing.js';
@@ -361,9 +362,12 @@ function DecideAfterField({value, onChange}: {value: number | null; onChange: (m
     {choices.map(([m, label]) => <option key={label} value={m === null ? 'wait' : String(m)}>{label}</option>)}</select>
     <small className="small-note">Unless you choose to always wait: while one item of a plan that asks at milestones waits for you, the items that do not depend on it go on, one at a time. After the time you choose, Synauta takes the default of a decision that can be undone: it runs a failed turn again once, approves a maker's plan, and continues after a milestone. Accepting work, extending limits, answering questions and approving actions always wait for you.</small></label>;
 }
-function RoomForm({room, save}: {room?: Room; save: (value: {checksNotRequired: string[]; delegation: Room['delegation']; title: string; mode: Room['mode']; limits: Limits; rules: string; rulesTemplate: RoomTemplateId | null; briefingLanguage: string; decideAfterMinutes: number | null; status?: Room['status']}) => Promise<void>}) {
+function RoomForm({room, save}: {room?: Room; save: (value: {standingGrants?: GrantSettings[]; checksNotRequired: string[]; delegation: Room['delegation']; title: string; mode: Room['mode']; limits: Limits; rules: string; rulesTemplate: RoomTemplateId | null; briefingLanguage: string; decideAfterMinutes: number | null; status?: Room['status']}) => Promise<void>}) {
   const [briefingLanguage, setBriefingLanguage] = useState(room?.briefingLanguage ?? 'en');
   const [checks, setChecks] = useState((room?.checksNotRequired ?? []).join('\n'));
+  const [grantsEdited, setGrantsEdited] = useState(false);
+  const [standingGrants, setGrants] = useState<GrantSettings[]>(() =>
+    (room?.standingGrants ?? []).map(({repository, base, actions}) => ({repository, base, actions})));
   const [delegation, setDelegation] = useState(room?.delegation);
   const [decideAfter, setDecideAfter] = useState<number | null>(room ? room.decideAfterMinutes : 240);
   const [rules, setRules] = useState(room ? room.rules : roomTemplate(NEW_ROOM_TEMPLATE).rules);
@@ -372,6 +376,10 @@ function RoomForm({room, save}: {room?: Room; save: (value: {checksNotRequired: 
   const [title, setTitle] = useState(room?.title ?? ''); const [mode, setMode] = useState<Room['mode']>(room?.mode ?? 'human_only'); const [limits, setLimits] = useState<Limits>(room?.limits ?? {...DEFAULT_ROOM_LIMITS}); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const fields: {key: Exclude<keyof Limits, 'maxChainCostUsd'>; name: string; min: number; max: number; step?: string; scale?: number}[] = [{key:'maxAttachmentMb',name:'Attachment size (MB)',min:1,max:20},{key:'maxRunSeconds',name:'Execution minutes per reply',min:1/60,max:1440,step:'any',scale:60},{key:'maxChainSeconds',name:'Execution hours per workflow allowance',min:1/3600,max:24,step:'any',scale:3600},{key:'maxFollowups',name:'Agent follow-ups',min:0,max:20},{key:'maxChainMinutes',name:'Follow-up window (minutes)',min:1,max:1440},{key:'maxInvocations',name:'Total reply requests',min:1,max:100},{key:'maxInputTokens',name:'Input token limit',min:4096,max:200000},{key:'maxOutputTokens',name:'Output token limit',min:1,max:16000}];
   async function submit(status?: Room['status']) {
+    if (grantsEdited && !RoomPatch.safeParse({standingGrants}).success) {
+      setError('Use a unique owner/repository name and select at least one action per repository.');
+      return;
+    }
     const lines = checks.split('\n').map(line => line.trim()).filter(Boolean);
     if (lines.length > 40 || lines.some(line => line.length > 200)) {
       setError('Enter up to 40 check names, each up to 200 characters.');
@@ -380,11 +388,12 @@ function RoomForm({room, save}: {room?: Room; save: (value: {checksNotRequired: 
     setBusy(true);
     setError('');
     try {
-      await save({checksNotRequired: checkNames(checks), delegation, title, mode, limits, rules,
+      await save({...(grantsEdited ? {standingGrants} : {}), checksNotRequired: checkNames(checks), delegation, title, mode, limits, rules,
         rulesTemplate: rules.trim() ? base : null, briefingLanguage, decideAfterMinutes: decideAfter, ...(status ? {status} : {})});
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
   return <form onSubmit={event => { event.preventDefault(); void submit(); }} className="settings-form"><label>Room name<input value={title} onChange={event => setTitle(event.target.value)} required maxLength={200} autoFocus placeholder="A question worth exploring"/></label><label>Conversation mode<select value={mode} onChange={event => setMode(event.target.value as Room['mode'])}><option value="human_only">Human-led — you choose who replies</option><option value="collaborative">Collaborative — bounded agent replies</option></select></label><p className="small-note">Each agent keeps its own tools, credentials and permissions. Repository access is not required to join the conversation.</p><RoomRulesField rules={rules} setRules={setRules} base={base} setBase={setBase} existing={Boolean(room)}/><BriefingLanguageField value={briefingLanguage} onChange={setBriefingLanguage}/><DelegationField value={delegation} change={setDelegation}/>
+    <GrantField value={standingGrants} change={grants => { setGrantsEdited(true); setGrants(grants); }} enabled={!!delegation?.enabled} integrate={!!delegation?.integrate}/>
     <label>External checks not required for this room
       <small>One name per line, up to 40. Applies to new and existing work, including work awaiting acceptance. Plans and items can add their own exemptions.</small>
       <textarea rows={3} maxLength={9000} value={checks} onChange={e => setChecks(e.target.value)}/>

@@ -883,7 +883,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {decisions.map(e => <p key={e.id}>{e.type === 'delegated' ? delegationLabel(e.detail.rule) : 'Undone by owner'} · {ago(e.createdAt)}
         {e.detail.round != null && <> · round {String(e.detail.round)}</>}
         <small className="muted">{decisionDetail(e.detail)}</small></p>)}
-      {decisions.at(-1)?.type === 'delegated' && <><button type="button" disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/undo-delegation`, 'POST', {eventId: decisions.at(-1)!.id}))}>Undo latest decision</button>
+      {decisions.at(-1)?.type === 'delegated' && !decisions.at(-1)?.detail.readOnly && decisions.at(-1)?.detail.rule !== 'standingApproval' && <><button type="button" disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/undo-delegation`, 'POST', {eventId: decisions.at(-1)!.id}))}>Undo latest decision</button>
         <small>Returns the last automatic step and its related rules to your Inbox if work has not moved on. External changes cannot be undone here.</small></>}
     </div>}
     {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}</small></p>)}</div>}

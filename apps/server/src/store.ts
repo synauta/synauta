@@ -6,7 +6,7 @@ import { CouncilStore } from './council-store.js';
 import { ApprovalStore } from './approval-store.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
-import { checkNameKey, publicText, DELEGATION_LABELS, RoomDelegation, MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView, RunDetail } from '@synauta/contracts';
+import { StandingGrants, GRANT_LABELS, type GrantSettings, checkNameKey, publicText, DELEGATION_LABELS, RoomDelegation, MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView, RunDetail } from '@synauta/contracts';
 import { activityView } from './turns.js';
 import type { RoomTemplateId, Limits, LimitsInput, Message, Model, Room, RoomParticipant, Run, Chain, Mode, RoomUpdate, SeatUpdate, ReplyRequest, Completion } from '@synauta/contracts';
 import { attachmentView, hydrateAttachments } from './attachments.js';
@@ -31,7 +31,7 @@ import type { z } from '@hono/zod-openapi';
 type Row = Record<string, unknown>;
 const iso = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
 export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, retired: r.adapter == null ? false : !isSupportedAdapter(r.adapter), providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, browser: r.browser ?? null, billing: r.billing ?? 'unknown', estimatedHourlyUsd: r.estimated_hourly_usd == null ? null : Number(r.estimated_hourly_usd), estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
-const roomView = (r: Row): Room => RoomView.parse({checksNotRequired: r.checks_not_required ?? [], delegation: r.delegation ?? {}, id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, rules: r.rules ?? '', rulesTemplate: r.rules_template ?? null, briefingLanguage: r.briefing_language ?? 'en', decideAfterMinutes: r.decide_after_minutes === undefined ? 240 : r.decide_after_minutes, status: r.status, paused: r.paused, pinned: r.pinned ?? false, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at), ...(r.last_activity_at ? {lastActivityAt: iso(r.last_activity_at)} : {})});
+const roomView = (r: Row): Room => RoomView.parse({standingGrants: r.standing_grants ?? [], checksNotRequired: r.checks_not_required ?? [], delegation: r.delegation ?? {}, id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, rules: r.rules ?? '', rulesTemplate: r.rules_template ?? null, briefingLanguage: r.briefing_language ?? 'en', decideAfterMinutes: r.decide_after_minutes === undefined ? 240 : r.decide_after_minutes, status: r.status, paused: r.paused, pinned: r.pinned ?? false, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at), ...(r.last_activity_at ? {lastActivityAt: iso(r.last_activity_at)} : {})});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true, retired: r.retired ?? false});
 export const messageView = (r: Row): Message => MessageView.parse({...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
 export const runView = (r: Row): Run => RunView.parse({...runTiming(r),id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd), failureReport: r.status === 'succeeded' ? null : storedFailureReport(r)});
@@ -110,7 +110,7 @@ export class RoomStore {
     });
   }
   async listModels(): Promise<Model[]> { return (await this.pool.query<Row>(`SELECT t.*, (t.enabled AND ${supportedSql('t')} AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM participant_templates t WHERE owner_id=$1 ORDER BY name,id`, [this.ownerId])).rows.map(modelView); }
-  async createRoom(input: {checksNotRequired?: string[] | undefined; delegation?: Room['delegation']; repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode; contitextProject?: string | null | undefined; rules?: string | undefined; rulesTemplate?: RoomTemplateId | null | undefined; briefingLanguage?: string | undefined; decideAfterMinutes?: number | null | undefined}): Promise<Room> {
+  async createRoom(input: {standingGrants?: GrantSettings[] | undefined; checksNotRequired?: string[] | undefined; delegation?: Room['delegation']; repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode; contitextProject?: string | null | undefined; rules?: string | undefined; rulesTemplate?: RoomTemplateId | null | undefined; briefingLanguage?: string | undefined; decideAfterMinutes?: number | null | undefined}): Promise<Room> {
     await this.admission.validateBinding(this.pool,input.repositoryBindingId);
     // Without an explicit choice a new room uses the workspace's default Contitext project, if any.
     return this.transaction(async client => {
@@ -118,14 +118,32 @@ export class RoomStore {
         CASE WHEN $6::boolean THEN $7 WHEN $8::boolean THEN (SELECT default_project FROM contitext_links WHERE owner_id=$1) END,$9,$10,$11,$12,$13) RETURNING *`, [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only', input.repositoryBindingId ?? null, input.contitextProject !== undefined, input.contitextProject ?? null, this.contitextDefaults, input.rules ?? '', input.rulesTemplate ?? null, input.briefingLanguage ?? 'en', input.delegation ?? null, JSON.stringify(input.checksNotRequired ?? [])]);
       if (input.decideAfterMinutes !== undefined) result.rows[0]!.decide_after_minutes = (await client.query<Row>('UPDATE rooms SET decide_after_minutes=$2 WHERE id=$1 RETURNING decide_after_minutes', [result.rows[0]!.id, input.decideAfterMinutes])).rows[0]!.decide_after_minutes;
       const created = result.rows[0]!;
+      if (input.standingGrants?.length) created.standing_grants = await this.saveGrants(client, created, input.standingGrants);
       await this.policyHistory(client, {}, created);
       return roomView(created);
     });
+  }
+  private async saveGrants(client: PoolClient, room: Row, scopes: GrantSettings[]) {
+    const previous = StandingGrants.parse(room.standing_grants ?? []);
+    const grants = scopes.map(scope => {
+      const same = previous.find(g => g.repository === scope.repository && g.base === scope.base &&
+        g.actions.length === scope.actions.length && g.actions.every(a => scope.actions.includes(a)));
+      return same ?? {...scope, revision: randomUUID()};
+    });
+    await client.query('UPDATE rooms SET standing_grants=$2 WHERE id=$1', [room.id, JSON.stringify(grants)]);
+    return grants;
   }
   private async policyHistory(client: PoolClient, prior: Row, current: Row) {
     const before = RoomDelegation.parse(prior.delegation ?? {}), after = RoomDelegation.parse(current.delegation ?? {});
     const changes = (Object.keys(after) as (keyof typeof after)[]).filter(key => before[key] !== after[key])
       .map(key => `${DELEGATION_LABELS[key]} switched ${after[key] ? 'on' : 'off'}.`);
+    const oldGrants = StandingGrants.parse(prior.standing_grants ?? []), grants = StandingGrants.parse(current.standing_grants ?? []);
+    for (const [verb, list, other] of [['Revoked', oldGrants, grants], ['Granted', grants, oldGrants]] as const) {
+      for (const grant of list) {
+        const actions = grant.actions.filter(a => !other.some(g => g.repository === grant.repository && g.actions.includes(a)));
+        if (actions.length) changes.push(`${verb} standing approval for ${grant.repository} → next: ${actions.map(a => GRANT_LABELS[a]).join(', ')}.`);
+      }
+    }
     const oldNames = (prior.checks_not_required ?? []) as string[], names = (current.checks_not_required ?? []) as string[];
     const difference = (a: string[], b: string[]) => a.filter(n => !b.some(other => checkNameKey(other) === checkNameKey(n)))
       .map(n => publicText(n, 200)).join(', ');
@@ -166,11 +184,12 @@ export class RoomStore {
       if (patch.rulesTemplate !== undefined) await client.query('UPDATE rooms SET rules_template=$2 WHERE id=$1', [id, patch.rulesTemplate]);
       if (patch.briefingLanguage !== undefined) await client.query('UPDATE rooms SET briefing_language=$2 WHERE id=$1', [id, patch.briefingLanguage]);
       if (patch.checksNotRequired !== undefined) await client.query('UPDATE rooms SET checks_not_required=$2 WHERE id=$1', [id, JSON.stringify(patch.checksNotRequired)]);
+      if (patch.standingGrants) await this.saveGrants(client, current, patch.standingGrants);
       if (patch.delegation !== undefined) await client.query('UPDATE rooms SET delegation=$2 WHERE id=$1', [id, patch.delegation]);
       if (patch.decideAfterMinutes !== undefined) await client.query('UPDATE rooms SET decide_after_minutes=$2 WHERE id=$1', [id, patch.decideAfterMinutes]);
       const result = await client.query<Row>('UPDATE rooms SET title=$2,mode=$3,limits=$4,paused=$5,status=$6,repository_binding_id=$7 WHERE id=$1 RETURNING *',
         [id, patch.title ?? current.title, patch.mode ?? current.mode, JSON.stringify(patch.limits ?? current.limits), patch.paused ?? current.paused, patch.status ?? current.status, patch.repositoryBindingId === undefined ? current.repository_binding_id : patch.repositoryBindingId]);
-      if (patch.delegation || patch.checksNotRequired) await this.policyHistory(client, current, result.rows[0]!);
+      if (patch.standingGrants || patch.delegation || patch.checksNotRequired) await this.policyHistory(client, current, result.rows[0]!);
       if (patch.repositoryBindingId !== undefined && patch.repositoryBindingId !== current.repository_binding_id) {
         const active = await client.query("SELECT id FROM runs WHERE room_id=$1 AND status IN ('running','queued')", [id]);
         if (active.rowCount || (await client.query('SELECT 1 FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL',[id])).rowCount || (await client.query("SELECT 1 FROM tasks WHERE room_id=$1 AND active AND state IN ('waiting','running','awaiting_approval')",[id])).rowCount) throw new DomainError('room_busy', 409);

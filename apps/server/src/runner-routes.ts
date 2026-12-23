@@ -20,7 +20,7 @@ import {
   RunnerSecret,
   RunnerView,
   ConnectionRename,
-  CapacityPolicy, RepositoryBinding, ExecutionHold, ResolveHold, ApprovalConsumption,
+  CapacityPolicy, RepositoryBinding, ExecutionHold, ResolveHold, ApprovalConsumption, GrantUse,
 } from '@synauta/contracts';
 import { DomainError } from './errors.js';
 import type { RunnerStore } from './runner-store.js';
@@ -78,8 +78,15 @@ export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
     }
     return next();
   });
-  const consumption=ApprovalConsumption.extend({fencingToken:z.number().int().positive()});
-  app.openapi(createRoute({method:'post',path:'/v1/runs/{id}/consume-approval',security:machine,request:{params:IdParam,body:body(consumption)},responses:{...errors,200:json(ok)}}),async c=>{const input=consumption.parse(await c.req.json());return c.json(await runners.consumeApproval(await runners.authenticate(c.req.raw),c.req.valid('param').id,input.fencingToken,input.approvalId,input.payloadHash),200);});
+  const fence = {fencingToken: z.number().int().positive()};
+  const consumption = z.union([ApprovalConsumption.extend(fence), z.strictObject({...fence, grant: GrantUse})]);
+  app.openapi(createRoute({method:'post',path:'/v1/runs/{id}/consume-approval',security:machine,request:{params:IdParam,body:body(consumption)},responses:{...errors,200:json(ok)}}),async c=>{
+    const input = consumption.parse(c.req.valid('json'));
+    const runner = await runners.authenticate(c.req.raw), run = c.req.valid('param').id;
+    return c.json('grant' in input
+      ? await runners.consumeApproval(runner, run, input.fencingToken, input.grant)
+      : await runners.consumeApproval(runner, run, input.fencingToken, input.approvalId, input.payloadHash), 200);
+  });
   app.openapi(createRoute({method:'get',path:'/v1/repository-bindings',security:owner,responses:{...errors,200:json(z.array(RepositoryBinding))}}),async c=>c.json(await runners.store.admission.bindings(),200));
   app.openapi(createRoute({method:'post',path:'/v1/repository-bindings',security:owner,request:{body:body(RepositoryBinding.omit({id:true}))},responses:{...errors,200:json(RepositoryBinding)}}),async c=>c.json(await runners.store.admission.createBinding(RepositoryBinding.omit({id:true}).parse(await c.req.json()).name),200));
   app.openapi(createRoute({method:'patch',path:'/v1/runners/{id}',security:owner,request:{params:IdParam,body:body(ConnectionRename)},responses:{...errors,200:json(RunnerView)}}),async c=>c.json(await runners.rename(c.req.valid('param').id,ConnectionRename.parse(await c.req.json()).name),200));

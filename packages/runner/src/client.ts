@@ -25,7 +25,7 @@ import type { Config } from './config.js';
 import {computerName} from './computer-name.js';
 import {classifyFailure} from './failures.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, RUNNER_UPGRADE, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput, type FailureReportInput, failureReason, parseFailureReport} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, RUNNER_UPGRADE, StepApprovalState, type StepApprovalOptionInput, type GrantUseInput, type TurnResultInput, type FailureReportInput, failureReason, parseFailureReport} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
@@ -95,6 +95,7 @@ export interface Executor {
     submitResult?: (result:TurnResultInput)=>Promise<string|null>,
     /** Present only when the server negotiated `long-turns`. */
     turn?: TurnChannel,
+    useGrant?: (grant: GrantUseInput) => Promise<boolean>,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -252,7 +253,7 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){
@@ -525,6 +526,14 @@ export class RunnerClient {
           await next;return outcome;
         },
         channel,
+        async grant => {
+          if (!work.features?.includes('standing-grants') || controller.signal.aborted) return false;
+          try {
+            const response = await this.request('/v1/runs/'+work.lease.runId+'/consume-approval',
+              {grant, fencingToken: work.lease.fencingToken}, controller.signal);
+            return (response as {ok?: unknown})?.ok === true && !controller.signal.aborted;
+          } catch { return false; }
+        },
       );
       finished=true;
       if(!result.text)throw new Error('Agent returned no public reply');

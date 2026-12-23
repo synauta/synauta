@@ -3,7 +3,7 @@ import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, EventPost, FinishTarget, RoomDelegation, WorkItemCreate, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { CompletePost, EventPost, FinishTarget, RoomDelegation, WorkItemCreate, type GrantUseInput, type GrantSettings, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
@@ -14,7 +14,7 @@ const pool = new pg.Pool({connectionString: url, max: 8}); let store: ProtocolRo
 beforeAll(() => applyMigrations(pool)); afterAll(() => pool.end());
 beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Delegation test',$1) RETURNING id", [randomUUID()]); store = new ProtocolRoomStore(pool, o.rows[0]!.id); runners = new RunnerStore(store); });
 
-const CURRENT: Feature[] = ['tool-sign-in', 'task-handoff', 'execution-timing', 'dispatch', 'work-planning', 'criteria-status', 'external-checks', 'check-gates', 'finish-integration'];
+const CURRENT: Feature[] = ['standing-grants', 'tool-sign-in', 'task-handoff', 'execution-timing', 'dispatch', 'work-planning', 'criteria-status', 'external-checks', 'check-gates', 'finish-integration'];
 
 const REPO = 'example/fair';
 const TARGET = {kind: 'repository', repository: REPO, branch: 'next'} as const;
@@ -72,6 +72,7 @@ it.each([{enabled: false}, {acceptReview: false}, {optionalChecks: false}, {inte
   } else {
     expect((await detail()).item).toMatchObject({stage: 'finish', pending: null});
     expect(await rules()).toEqual(['acceptReview', 'integrate', 'optionalChecks']);
+    for (const event of await events()) expect(event.detail.description).toEqual(expect.any(String));
     const finish = await make();
     expect(finish.task?.work?.carry).toContain('non-production');
     await expect(store.work.undoDelegation(id, (await events())[0]!.id)).rejects.toMatchObject({code: 'delegation_already_advanced'});
@@ -264,4 +265,90 @@ it('records only changed policy names and redacts private text in room history',
   expect(messages[1]).toContain('Spelling');
   expect(messages[1]).toContain('Room exemptions removed: Preview');
   expect(messages[1]).not.toMatch(/examplevalue|Unrelated private text|Retry a failed turn/);
+});
+
+const scope: GrantSettings = {repository: REPO, base: 'next', actions: ['createBranch', 'pushBranch', 'openReview', 'integrate']};
+const use = (w: RemoteWork, grant: GrantUseInput) => runners.consumeApproval(w.instance.executionTarget.slice(7), w.lease.runId, w.lease.fencingToken, grant);
+const destination = {finishInstruction: FINISH, finishTarget: TARGET};
+
+it('delivers exact maker and accepted finish grants and records use only for that turn', async () => {
+  const {room, id, make, review, events} = await start({}, destination);
+  await store.updateRoom(room.id, {standingGrants: [scope]});
+  const revision = (await store.getRoom(room.id)).standingGrants![0]!.revision;
+  const maker = await make(), branch = 'work/' + id;
+  const grants = maker.task!.work!.standingGrants!;
+  expect(grants).toEqual(scope.actions.slice(0, 3).map(action => ({action, branch, base: 'next', repository: REPO, revision})));
+  expect(await events()).toEqual([]);
+  for (const grant of grants) await use(maker, grant);
+  await use(maker, grants[0]!);
+  expect(await events()).toHaveLength(3);
+  for (const patch of [{branch: 'main'}, {repository: 'example/other'}, {revision: randomUUID()}, {action: 'integrate'}] as const)
+    await expect(use(maker, {...grants[0]!, ...patch})).rejects.toMatchObject({code: 'standing_grant_unavailable'});
+  const outputs = [PR, {...ON_A, branch}];
+  await turn(maker, {...ready, outputs});
+  const reviewer = await review();
+  expect(reviewer.task!.work!.standingGrants).toEqual([]);
+  await expect(use(reviewer, grants[0]!)).rejects.toMatchObject({code: 'standing_grant_unavailable'});
+  await turn(reviewer, {...approve, outputs});
+  const finish = await make();
+  const integration = {...grants[0]!, action: 'integrate' as const, commit: A};
+  expect(finish.task!.work!.standingGrants).toEqual([integration]);
+  await expect(use(finish, {...integration, commit: 'b'.repeat(40)})).rejects.toMatchObject({code: 'standing_grant_unavailable'});
+  await use(finish, integration);
+  expect((await events()).map(e => e.detail)).toContainEqual(expect.objectContaining({
+    rule: 'standingApproval', grant: integration, description: expect.stringContaining('accepted revision'),
+  }));
+});
+
+it('rejects stale use, narrows the next retry and preserves the original decision after revocation', async () => {
+  const {room, make, review, events} = await start({}, destination);
+  await store.updateRoom(room.id, {standingGrants: [scope]});
+  const first = await make(), grant = first.task!.work!.standingGrants![0]!;
+  await use(first, grant);
+  const original = (await events())[0]!;
+  await store.updateRoom(room.id, {standingGrants: [{...scope, actions: ['createBranch']}]});
+  await expect(use(first, grant)).rejects.toMatchObject({code: 'standing_grant_unavailable'});
+  await fail(first);
+  const retry = await make(), grants = retry.task!.work!.standingGrants!;
+  expect(grants).toEqual([{...grant, revision: expect.not.stringMatching(grant.revision)}]);
+  await store.updateRoom(room.id, {standingGrants: []});
+  await expect(use(retry, grants[0]!)).rejects.toMatchObject({code: 'standing_grant_unavailable'});
+  await turn(retry, ready);
+  await turn(await review(), approve);
+  expect((await make()).task!.work!.standingGrants).toEqual([]);
+  expect(await events()).toContainEqual(original);
+  expect((await store.history(room.id)).messages.filter(m => m.body.includes('standing approval')).map(m => m.body))
+    .toEqual([expect.stringContaining('Granted'), expect.stringContaining('Revoked'), expect.stringContaining('Revoked')]);
+});
+
+it('confines approvals to the owner, room and exact destination', async () => {
+  const first = await start({}, destination);
+  await store.updateRoom(first.room.id, {standingGrants: [scope]});
+  const grant = (await first.make()).task!.work!.standingGrants![0]!;
+  const second = await start({}, destination);
+  const other = await second.make();
+  expect(other.task!.work!.standingGrants).toEqual([]);
+  await expect(use(other, grant)).rejects.toMatchObject({code: 'standing_grant_unavailable'});
+  await expect(new ProtocolRoomStore(pool, randomUUID()).updateRoom(first.room.id, {standingGrants: []})).rejects.toMatchObject({code: 'room_not_found'});
+  await store.updateRoom(second.room.id, {standingGrants: [{...scope, repository: 'example/other'}]});
+  await fail(other);
+  expect((await second.make()).task!.work!.standingGrants).toEqual([]);
+});
+
+it('asks the owner when a plain review link cannot identify a revision or destination', async () => {
+  const {make, review, detail, rules} = await start({}, {finishInstruction: 'Integrate into a non-production destination.'});
+  const evidence = {outputs: [{kind: 'link', url: PR.url}], externalChecks: []};
+  await turn(await make(), {...ready, ...evidence});
+  await turn(await review(), {...approve, ...evidence});
+  expect((await detail()).item.state).toBe('ready_for_you');
+  expect(await rules()).toEqual([]);
+});
+
+it('hides sensitive plan check names in history just like room policy changes', async () => {
+  const {room, plan} = await start();
+  await store.work.plans.update(plan.id, {checksNotRequired: ['Preview', 'token=examplevalue']});
+  const message = (await store.history(room.id)).messages.at(-1)!.body;
+  expect(message).toContain('Preview');
+  expect(message).toContain('[redacted]');
+  expect(message).not.toContain('examplevalue');
 });

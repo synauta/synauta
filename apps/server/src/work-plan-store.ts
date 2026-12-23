@@ -10,7 +10,7 @@
 // accounting are the work item's own; planning runs as a work item too.
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { RoomDelegation, LEAD_MAX_ITEMS, StoredBriefing, WORK_PLAN_MAX_ITEMS, type WorkOutcome, WorkItemCreate, WorkPlanCreate, type WorkPlanExtend, WorkPlanLimits, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
+import { publicText, RoomDelegation, LEAD_MAX_ITEMS, StoredBriefing, WORK_PLAN_MAX_ITEMS, type WorkOutcome, WorkItemCreate, WorkPlanCreate, type WorkPlanExtend, WorkPlanLimits, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import type { WorkStore } from './work-store.js';
@@ -388,7 +388,7 @@ export class WorkPlanStore {
       // Q2: check names the plan's items do not require; an item already waiting for the owner shows the change when it is read.
       if (change.checksNotRequired !== undefined) {
         await c.query('UPDATE work_plans SET checks_not_required=$2::jsonb,updated_at=now() WHERE id=$1', [plan.id, JSON.stringify(change.checksNotRequired)]);
-        await this.say(c, plan, change.checksNotRequired.length ? `the owner set these external checks as not required for its items: ${change.checksNotRequired.join(', ')}.` : 'the owner cleared the plan’s optional checks. Room and item settings still apply.');
+        await this.say(c, plan, change.checksNotRequired.length ? `the owner set these external checks as not required for its items: ${change.checksNotRequired.map(n => publicText(n, 200)).join(', ')}.` : 'the owner cleared the plan’s optional checks. Room and item settings still apply.');
       }
       if (!change.autonomy || change.autonomy === plan.autonomy) return;
       await c.query('UPDATE work_plans SET autonomy=$2,updated_at=now() WHERE id=$1', [plan.id, change.autonomy]);
