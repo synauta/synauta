@@ -774,10 +774,12 @@ it('connects two ACP harnesses through room routing with a real scoped invitatio
   const first=await store.createModel({name:'First ACP harness',kind:'agent',adapter:'external-agent',providerRef:'external',model:'user-owned',executionTarget:'runner:'+registration.runner.id});
   const second=await store.createModel({name:'Second ACP harness',kind:'agent',adapter:'external-agent',providerRef:'external',model:'user-owned',executionTarget:'runner:'+registration.runner.id});
   const connection={server:'http://localhost',credentialFile,stateDirectory:join(root,'state'),instances:[{id:first.id},{id:second.id}]};
-  const executor=new AcpExecutor({connection,agents:[first,second].map(instance=>({instanceId:instance.id,command:process.execPath,args:[fileURLToPath(new URL('../../../../packages/acp/test/fixture.mjs',import.meta.url))],cwd:root}))},async()=>({outcome:{outcome:'cancelled'}}));
+  const marker=randomUUID(),folder=join(root,randomUUID());
+  const executor=new AcpExecutor({connection,agents:[first,second].map(instance=>({instanceId:instance.id,env:{CODEX_HOME:join(folder,instance.id),LOCAL_MARKER:marker},command:process.execPath,args:[fileURLToPath(new URL('../../../../packages/acp/test/fixture.mjs',import.meta.url))],cwd:root}))},async()=>({outcome:{outcome:'cancelled'}}));
   const files=new AttachmentService(pool,store.ownerId,new LocalAttachmentStorage(join(root,'files')));
   const app=createApp({ownerToken:'f'.repeat(64),store,attachments:files,ready:async()=>{}});
-  const fetcher:typeof fetch=async(input,init)=>app.request(String(input),init);
+  const bodies:string[]=[];
+  const fetcher:typeof fetch=async(input,init)=>{if(typeof init?.body==='string')bodies.push(init.body);return app.request(String(input),init);};
   const client=new RunnerClient(connection,executor,fetcher);
   try {
     await executor.start();await client.register();
@@ -794,6 +796,9 @@ it('connects two ACP harnesses through room routing with a real scoped invitatio
     expect(history[0]!.attachments[0]!.id).toBe(file.id);
     expect(JSON.stringify(replies)).not.toContain('PRIVATE_');
     expect((await store.listRuns(room.id)).slice(0,2).every(run=>run.status==='succeeded')).toBe(true);
+    expect(bodies.length).toBeGreaterThan(0);
+    const publicData=JSON.stringify([bodies,executor.reports(),await store.listModels(),await store.exportSnapshot(room.id)]);
+    for(const value of [marker,folder,'CODEX_HOME','LOCAL_MARKER'])expect(publicData.includes(value)).toBe(false);
   } finally {client.stop();await executor.close();await rm(root,{recursive:true,force:true});}
 });
 

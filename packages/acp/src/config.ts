@@ -2,11 +2,13 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { agentEnvironment } from './environment.js';
 import { z } from 'zod';
 import { loadConfig, readSecret, type Config } from '@synauta/runner';
 
 export const agentConfigSchema = z.strictObject({
   instanceId: z.uuid(), command: z.string().min(1).max(4096),
+  env: agentEnvironment.optional(),
   args: z.array(z.string().max(4096)).max(64).default([]),
   cwd: z.string().min(1).max(4096),
   // Parsed for compatibility only. Only the isolated broker can authorize access.

@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID, createHash} from 'node:crypto';
-import {ActionApprovalRequest, canonicalActionJson, RunnerInstance, RoomLimits, connectorLimits, type RemoteWork} from '@synauta/contracts';
+import {ActionApprovalRequest, canonicalActionJson, RunnerWork, RunnerInstance, RoomLimits, connectorLimits, type RemoteWork} from '@synauta/contracts';
+import {RunnerClient} from '@synauta/runner';
 import {AcpExecutor, agentErrorReply, captureReplyContent} from '../dist/adapter.js';
 import {agentFix, checkReplies} from '../dist/setup.js';
 import {describeUnavailable, loadAcpConfig, type AcpConfig} from '../dist/config.js';
@@ -105,11 +106,11 @@ it('passes images without importing external credentials or unshared files',asyn
   await executor.execute(value,new AbortController().signal,async()=>{},async id=>{expect(id).toBe(value.context.messages[0]!.attachments[0]!.id);return bytes;});
   expect((await events()).find(e=>e.type==='prompt')?.image).toBe(true);
 });
-it('accepts only local operator commands and rejects model, credential and environment overrides',async()=>{
+it('accepts only local operator commands and rejects model, credential and permission overrides',async()=>{
   const connection=join(root,'connection.json');await writeFile(connection,JSON.stringify(config.connection),{mode:0o600});
   const input={connectionFile:connection,agents:config.agents};const file=join(root,'acp.json');
   await writeFile(file,JSON.stringify(input),{mode:0o600});expect(loadAcpConfig(file).agents[0]?.cwd).toBe(root);
-  for(const forbidden of [{model:'replacement'},{authFile:'/must/not/read'},{env:{API_KEY:'must-not-load'}},{permissionMode:'bypassPermissions'}]) {
+  for(const forbidden of [{model:'replacement'},{authFile:'/must/not/read'},{permissionMode:'bypassPermissions'}]) {
     await writeFile(file,JSON.stringify({...input,agents:[{...config.agents[0],...forbidden}]}));
     expect(()=>loadAcpConfig(file)).toThrow('Invalid ACP connection configuration');
   }
@@ -414,4 +415,106 @@ it('opens fresh advisory sessions without room tools and refuses permission even
 it('reports a failed advisory process without falling back to a room session',async()=>{
   await expect(executor.advise(instance.id,'fixture:exit-advisor',AbortSignal.timeout(10000)))
     .rejects.toMatchObject({report:{code:'agent_exited',exitCode:7}});
+});
+
+it.each([
+  ['CODEX_HOME','codex','CODEX_PATH'],
+  ['CLAUDE_CONFIG_DIR','claude','CLAUDE_CODE_EXECUTABLE']
+] as const)('isolates concurrent instances by %s and preserves the shared default across restarts',async(key,kind,binary)=>{
+  await executor.close();
+  const dirs=['a','b','shared'].map(name=>join(root,name));
+  for(const dir of dirs){
+    await mkdir(dir);
+    await writeFile(join(dir,'memory'),'initial');
+    await writeFile(join(dir,'identity'),randomUUID());
+  }
+  await writeFile(join(dirs[0]!,kind==='codex'?'config.toml':'.claude.json'),kind==='codex'
+    ? '[mcp_servers.playwright]\ncommand = "playwright-mcp"'
+    : JSON.stringify({mcpServers:{playwright:{command:'playwright-mcp'}}}));
+  vi.stubEnv(key,dirs[2]!);
+  try {
+    const base=config.agents[0]!;
+    config.agents=[0,1,2,3].map(index=>({...base,instanceId:randomUUID(),args:[...base.args,'state',key,binary],
+      harness:{kind,executable:process.execPath},
+      ...index<2?{env:{[key]:dirs[index]!,[binary]:'ignored'}}:index===2?{env:{}}:{}}));
+    config.connection.instances=config.agents.map(agent=>({id:agent.instanceId}));
+    for(let round=0;round<2;round++){
+      await writeFile(join(root,'events.jsonl'),'');
+      const before=await Promise.all(dirs.map(dir=>readFile(join(dir,'memory'),'utf8')));
+      executor=new AcpExecutor(config,deny);
+      await executor.start();
+      expect(executor.capabilities(config.agents[0]!.instanceId).browser?.tool).toBe('playwright');
+      expect(executor.capabilities(config.agents[1]!.instanceId).browser).toBeNull();
+      const reads=(await events()).filter(event=>event.type==='state');
+      expect(reads).toHaveLength(4);
+      expect(new Set(reads.map(r=>r.pid)).size).toBe(4);
+      for(const [index,event] of reads.entries()){
+        process.kill(Number(event.pid),0);
+        const i=Math.min(index,2);
+        expect(event).toMatchObject({previous:before[i],signedIn:await readFile(join(dirs[i]!,'identity'),'utf8'),harness:true});
+        before[i]+='+'+event.pid;
+      }
+      expect(await Promise.all(dirs.map(dir=>readFile(join(dir,'memory'),'utf8')))).toEqual(before);
+      expect(process.env[key]).toBe(dirs[2]);
+      await executor.close();
+    }
+  } finally {vi.unstubAllEnvs();}
+});
+
+it('validates local names and UTF-8 limits before launch and rejects environment fields in dispatch',async()=>{
+  const message=work('CODEX_HOME=ordinary room text');
+  expect(RunnerWork.parse(message).context.messages[0]!.body).toBe('CODEX_HOME=ordinary room text');
+  await executor.close();
+  await writeFile(join(root,'events.jsonl'),'');
+  const connection=join(root,'connection.json'),file=join(root,'acp.json');
+  await writeFile(connection,JSON.stringify(config.connection),{mode:0o600});
+  const load=async(env:unknown)=>{
+    await writeFile(file,JSON.stringify({connectionFile:connection,agents:[{...config.agents[0],env}]}),{mode:0o600});
+    return loadAcpConfig(file);
+  };
+  const count=Object.fromEntries(Array.from({length:32},(_,i)=>['VAR_'+i,'']));
+  const full='é'.repeat(2048),total={A:full,B:full,C:full,D:'x'.repeat(4092)};
+  for(const env of [count,total,{['_'.repeat(128)]:'$HOME = "literal"'}])expect((await load(env)).agents[0]!.env).toEqual(env);
+  for(const env of [null,[],true,'x',{A:1},{A:null},{'':'x'},{'9abc':'x'},{'a=b':'x'},{'a-b':'x'},{'a\n':'x'},
+    {['A'.repeat(129)]:'x'},...['\0','\n','\r','\t','\x7f','\u0085'].map(c=>({A:randomUUID()+c})),
+    {A:full+'x'},{...total,D:total.D+'x'},{...count,EXTRA:''}]){
+    await expect(load(env)).rejects.toThrow(/^Invalid ACP connection configuration$/);
+  }
+  const env={CODEX_HOME:randomUUID()};
+  await writeFile(config.connection.credentialFile,randomUUID(),{mode:0o600});
+  const execute=vi.spyOn(executor,'execute');
+  for(const payload of [{...message,env},{...message,instance:{...message.instance,env}},{...message,context:{...message.context,env}}]){
+    const client=new RunnerClient(config.connection,executor,async()=>Response.json({work:payload,cancellations:[]}));
+    try {await expect(client.once()).rejects.toThrow('env');} finally {client.stop();}
+  }
+  expect(execute).not.toHaveBeenCalled();
+  config.agents[0]!.env={'bad name':randomUUID()};
+  executor=new AcpExecutor(config,deny);
+  await expect(executor.start()).rejects.toThrow('ACP connection failed');
+  expect(await readFile(join(root,'events.jsonl'),'utf8')).toBe('');
+});
+
+it('keeps local values out of diagnostics, setup failures, streamed and final replies',async()=>{
+  await executor.close();
+  const agent=config.agents[0]!;
+  const env={CODEX_HOME:join(root,randomUUID()),LOCAL_MARKER:randomUUID()};
+  agent.env=env;
+  agent.args.push('echo-local');
+  executor=new AcpExecutor(config,deny);
+  const output:string[]=[];
+  const info=vi.spyOn(console,'info').mockImplementation(line=>output.push(String(line)));
+  const error=vi.spyOn(console,'error').mockImplementation(line=>output.push(String(line)));
+  try {
+    await executor.start();
+    output.push(JSON.stringify(executor.reports()));
+    expect(await checkReplies(config,executor,AbortSignal.timeout(30000))).toBe(1);
+    const result=await executor.execute(work('CODEX_HOME=ordinary room text'),AbortSignal.timeout(30000),async text=>{output.push(text);},noFiles);
+    expect(result.text).toBe('Echo [private] [private]');
+    await executor.close();
+    agent.command=join(root,'absent');
+    executor=new AcpExecutor(config,deny);
+    await expect(executor.start()).rejects.toThrow('ACP connection failed');
+    expect(await checkReplies(config,executor,AbortSignal.timeout(30000))).toBe(1);
+    for(const value of Object.values(env))expect(output.join('').includes(value)).toBe(false);
+  } finally {info.mockRestore();error.mockRestore();}
 });

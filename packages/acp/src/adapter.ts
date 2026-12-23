@@ -4,7 +4,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { once } from 'node:events';
 import { mkdir, lstat, readFile, writeFile, rename } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {realpathSync} from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,7 @@ import { browserCapability, configuredBrowsers, detectBrowser, profileExclusions
 import { attachScope } from './attach.js';
 import { SIGN_IN } from './work-prompt.js';
 import type { AcpConfig, AgentConfig } from './config.js';
+import { containsPrivate, launchEnvironment, privateValues, redactPrivate, stateEnvironment } from './environment.js';
 import { RoomTools } from './room-tools.js';
 import { printable, type PermissionHandler } from './permissions.js';
 
@@ -111,8 +112,8 @@ export class AcpExecutor implements Executor {
     if (existing && !existing.connection.signal.aborted) return existing;
     if (existing) await this.disconnect(key);
     // No shell, injected model options, credential readers or permission overrides.
-    const env = {...process.env};
-    if (agent.harness) env[agent.harness.kind === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'] = agent.harness.executable;
+    const env = launchEnvironment(agent);
+    const values = privateValues(agent);
     const child = spawn(agent.command, agent.args, {cwd: agent.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
     this.connecting.add(child);
     child.stderr.resume();
@@ -124,6 +125,8 @@ export class AcpExecutor implements Executor {
       .onRequest('session/request_permission', async ({params}) => {
         const active = state?.active;
         if (!active || active.advisor || active.sessionId !== params.sessionId || active.signal.aborted) return {outcome: {outcome: 'cancelled'}};
+        // Decline rather than showing an incomplete or misleading approval.
+        if (containsPrivate(values, params)) return {outcome: {outcome: 'cancelled'}};
         if (this.config.approvals === 'synauta') return this.askOwner(active, params, () => state?.active === active);
         // A background service has no terminal to ask in: say so plainly instead of
         // pointing to a terminal that does not exist. Tool details stay private.
@@ -144,6 +147,7 @@ export class AcpExecutor implements Executor {
         if (!active || params.sessionId !== active.sessionId || active.signal.aborted) return;
         const update = params.update;
         // Steps go to the room by kind, title and status only (P6).
+        if (active.activity && ['tool_call','tool_call_update','plan'].includes(update.sessionUpdate) && containsPrivate(values, update)) return;
         if (active.activity?.update(update)) return;
         // Thoughts, tool inputs/results and private traces are never relayed to the room.
         if (update.sessionUpdate !== 'agent_message_chunk') return;
@@ -156,12 +160,13 @@ export class AcpExecutor implements Executor {
       const info = await connection.agent.request('initialize', {protocolVersion: acp.PROTOCOL_VERSION, clientInfo: {name: 'synauta', version: ROOMS_VERSION}, clientCapabilities: {}}, cancelOptions(AbortSignal.any([this.lifecycle.signal, AbortSignal.timeout(30000)])));
       if (this.stopping) throw new Error('ACP connection is stopping');
       if (info.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error('Unsupported ACP protocol');
-      state = {child, connection, info, sessions: new Map()};
+      // Never print agent-supplied diagnostic metadata that echoes a local setting.
+      state = {child, connection, info: info.agentInfo && containsPrivate(values, info.agentInfo) ? {...info, agentInfo: null} : info, sessions: new Map()};
       this.processes.set(key, state);
       const verified=agent.verifiedAgent&&agent.verifiedAgent.name===info.agentInfo?.name&&agent.verifiedAgent.version===info.agentInfo.version?(agent.verifiedParallelRuns??1):1;
       this.verified.set(agent.instanceId,Math.min(this.verified.get(agent.instanceId)??verified,verified));
       // The agent's own browser tool, from its settings (P4). Custom agents are not checked.
-      const browser = await detectBrowser(agent.harness?.kind, agent.cwd);
+      const browser = await detectBrowser(agent.harness?.kind, agent.cwd, stateEnvironment(agent));
       this.advertised.set(agent.instanceId, {...browser !== undefined ? {browser: browserCapability(browser)} : {}, imageInput: info.agentCapabilities?.promptCapabilities?.image === true, fileInput: true,
         fileOutput: true, tools: true, nativeSessions: reopens(info) !== null, streaming: true, cancellation: true, usage: false, readOnlyEnforced: false});
       return state;
@@ -219,7 +224,7 @@ export class AcpExecutor implements Executor {
     const open = [...state.sessions].filter(([k]) => k.startsWith('item:')).sort((a, b) => a[1].used - b[1].used);
     if (item && open.length >= OPEN_ITEM_SESSIONS) { const [oldest, session] = open[0]!; state.sessions.delete(oldest); await session.tools.close(); }
     if (state.sessions.size >= 64) throw new Error('ACP room limit reached; restart the connection');
-    const tools = new RoomTools();
+    const tools = new RoomTools(privateValues(agent));
     try { await tools.start(); }
     catch (cause) { await tools.close(); throw new ReportedFailure({code: 'room_tools_start_failed'}, {cause}); }
     // A work turn cannot submit without the room tool. Wait for the actual MCP handshake before prompting.
@@ -287,7 +292,7 @@ export class AcpExecutor implements Executor {
         const refusal = agentErrorReply(turn.text);
         if (refusal) throw new Error('The agent returned an error instead of a reply', {cause: new Error(refusal)});
         if (!turn.text.trim()) throw new Error('The agent replied with no text');
-        return turn.text.trim().slice(0, 80);
+        return redactPrivate(privateValues(agent), turn.text.trim()).slice(0, 80);
       } finally { delete state.active; session.tools.end(); }
     } finally { await this.disconnect(key); }
   }
@@ -311,7 +316,7 @@ export class AcpExecutor implements Executor {
       const refusal = agentErrorReply(turn.text);
       if (refusal) throw new Error(refusal);
       if (turn.failed || signal.aborted || response.stopReason!=='end_turn' || !turn.text.trim()) throw new Error('No advisor reply');
-      return turn.text.trim();
+      return redactPrivate(privateValues(agent), turn.text.trim());
     } catch (error) {
       const state = this.processes.get(key);
       const exited = state && await this.naturalExit(state,signal);
@@ -354,8 +359,10 @@ export class AcpExecutor implements Executor {
     const takeGuidance = (take = true) => { const pending = channel?.guidance() ?? []; if (take && pending.length) void channel!.delivered(pending.map(g => g.id)); return pending.map(g => g.text); };
     // Files the agent may share by path (P4): its working folder and the folders its local operator allowed.
     // Never the connection's state or credential, or any browser profile its settings configure for this folder.
-    const browsers = await configuredBrowsers(agent.harness?.kind, agent.cwd).catch(() => []);
-    session.tools.attach = attachScope(agent, this.config.connection, profileExclusions(browsers));
+    const browsers = await configuredBrowsers(agent.harness?.kind, agent.cwd, stateEnvironment(agent)).catch(() => []);
+    const privateRoots = this.config.agents.flatMap(a => [a.env?.CODEX_HOME, a.env?.CLAUDE_CONFIG_DIR]
+      .flatMap(dir => dir ? [resolve(a.cwd, dir)] : []));
+    session.tools.attach = attachScope(agent, this.config.connection, [...profileExclusions(browsers), ...privateRoots]);
     // An exiting agent can give its only explanation on stderr. Keep just the recognized
     // code for this turn and never forward the diagnostic or use it to fail a good reply.
     let unsupportedModel = false, promptStart = 0;
