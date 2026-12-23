@@ -20,3 +20,21 @@ it('opens a fresh Work page on every visit so the sidebar always returns to the 
   // After an item, the sidebar's Work goes back to the list.
   expect(nextWorkVisit(third).id).toBeNull();
 });
+
+import { destination } from '../src/work-navigation.js';
+
+it('restores exact room destinations without accepting action parameters', () => {
+  const room = '11111111-1111-4111-8111-111111111111';
+  const id = '22222222-2222-4222-8222-222222222222';
+  for (const kind of ['plan','item','turn','task','schedule']) {
+    expect(destination(`#room=${room}&${kind}=${id}`)).toEqual({room, kind, id});
+  }
+  for (const kind of ['approval','digest','decision','work']) {
+    expect(destination(`#${kind}=${id}`)).toEqual({kind,id});
+  }
+  expect(destination('#room='+room)).toEqual({kind:'room',room});
+  expect(destination('#room='+room+'&schedules')).toEqual({kind:'schedules',room});
+  expect(destination('#room='+room+'&settings')).toEqual({kind:'settings',room});
+  expect(destination('#approval='+id+'&action=approve')).toBeNull();
+  expect(destination('#message-12')).toBeNull();
+});

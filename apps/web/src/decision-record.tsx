@@ -19,6 +19,7 @@ export function DecisionRecordPanel({decision}:{decision:GovernanceDecision}) {
     {record&&<>
       <h4>Linked peer reviews</h4>{record.reviews.length?record.reviews.map(review=><article key={review.id}><strong>{review.statement}</strong><p className="preserve-lines">{review.rationale}</p>{review.dissent.map((text,index)=><p key={index}>Dissent: {text}</p>)}<p className="small-note">Decision {review.id} · Run {review.runId}</p></article>):<p>No linked peer review yet. Selecting a reviewer for Council does not count as a review of this decision.</p>}
       <p className="small-note">Export freezes a final decision and its current evidence once. Later reviews remain available here; repeated downloads preserve the original bytes.</p>
+      {decision.status==='pending'&&<small>Decide first to download the final record.</small>}
       <div className="governance-actions"><button disabled={busy||decision.status==='pending'} onClick={()=>void download()}>Download Markdown record</button><button disabled={busy} onClick={()=>void action()}>Refresh evidence</button></div>
       {record.export&&<p className="small-note">Exported {new Date(record.export.createdAt).toLocaleString()} · SHA-256 <code>{record.export.sha256}</code></p>}
     </>}

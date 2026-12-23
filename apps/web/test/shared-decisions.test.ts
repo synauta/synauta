@@ -107,3 +107,25 @@ it('keeps passive lead work out of the count while preserving item recovery cont
   expect(html).toMatch(/With the lead.*Reassign maker.*Reassign reviewer.*Stop/);
   expect(html).not.toContain('Ask advisor');
 });
+
+import { inboxCount, pendingPages } from '../src/inbox.js';
+
+it('uses unique live requests across pages and keeps the same title in two rooms separate', async () => {
+  const read = vi.fn()
+    .mockResolvedValueOnce({items:[{id:'a'},{id:'b'}],nextCursor:'b'})
+    .mockResolvedValueOnce({items:[{id:'b'},{id:'c'}],nextCursor:null});
+  const actions = await pendingPages<Approval>('/approvals?history=false', read);
+  expect(read).toHaveBeenLastCalledWith('/approvals?history=false&cursor=b');
+  expect(actions.map(a => a.id)).toEqual(['a','b','c']);
+  const items = [split, {...split,id:'two',roomId:'second',planId:null},
+    {...split,id:'approval',approvalId:'a',pending:{kind:'approval_pending' as const,detail:''}}];
+  expect(inboxCount({items,plans:[plan],actions,steps:[],decisions:[]})).toBe(5);
+  expect(inboxCount({items,plans:[{...plan,state:'paused'}],actions,steps:[],decisions:[]})).toBe(6);
+});
+
+it('keeps required room settings, the plan and running turn controls reachable from the work item', () => {
+  const item = {...split, planTitle:'Spring', decision:{...split.decision!,byDefault:{at:updatedAt,label:'Split it'}},
+    turn:{runId:'run',participantId:'maker',startedAt:updatedAt,deadlineAt:updatedAt,controls:true}} as WorkItem;
+  const html = render(h(WorkItemDetail,{id:item.id,participants:[],back:noop,initial:item}));
+  expect(html).toMatch(/Open plan · Spring.*Work item · Festival.*Open running turn.*Room settings/);
+});

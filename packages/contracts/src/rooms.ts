@@ -133,7 +133,9 @@ export type Attachment = z.infer<typeof AttachmentView>;
 export const MessagePost = z.strictObject({body: z.string().trim().max(16000), attachmentIds: z.array(EntityId).max(8).default([])})
   .refine(value => value.body.length > 0 || value.attachmentIds.length > 0, 'Message or attachment required')
   .refine(value => new Set(value.attachmentIds).size === value.attachmentIds.length, 'Duplicate attachments');
-export const MessageView = z.strictObject({taskId: EntityId.optional(), taskTitle: z.string().optional(), id: EntityId, roomId: EntityId, seq: z.number().int().positive(), authorKind: z.enum(['human', 'participant', 'system']), author: z.string(), body: z.string(), replyTo: EntityId.nullable(), runId: EntityId.nullable(), late: z.boolean(), attachments: z.array(AttachmentView).default([]), createdAt: z.iso.datetime()}).openapi('Message');
+export const MessageView = z.strictObject({
+  destination: z.strictObject({kind: z.enum(['item', 'plan', 'approval']), id: EntityId}).optional(),
+  taskId: EntityId.optional(), taskTitle: z.string().optional(), id: EntityId, roomId: EntityId, seq: z.number().int().positive(), authorKind: z.enum(['human', 'participant', 'system']), author: z.string(), body: z.string(), replyTo: EntityId.nullable(), runId: EntityId.nullable(), late: z.boolean(), attachments: z.array(AttachmentView).default([]), createdAt: z.iso.datetime()}).openapi('Message');
 export const ModelRunStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted']);
 export const ModelUsage = z.strictObject({inputTokens: z.number().int().nonnegative().nullable(), outputTokens: z.number().int().nonnegative().nullable(), costUsd: z.number().nonnegative().nullable()});
 export const RunView = z.strictObject({

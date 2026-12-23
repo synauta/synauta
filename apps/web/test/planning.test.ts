@@ -55,7 +55,7 @@ it('answers the planning item in the Inbox, including selecting fewer items with
   expect(html).toContain('Ask advisor');
   expect(html).toContain('Start all 2 items');
   expect(html).toContain('Ask for a revision');
-  expect(html).toContain('Full plan');
+  expect(html).toContain('Open plan');
   expect(html).toMatch(/Select an item first.*Start selected.*More actions.*Accept the proposal.*Write a note first.*Stop work item/);
   expect(html.indexOf('Step 1')).toBeGreaterThan(0);
 });
@@ -65,7 +65,7 @@ it('offers to run an ended item again right in the Inbox, as a button', () => {
   const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: paused, openPlan: () => {}}));
   expect(html).toMatch(/<button class="primary"[^>]*>Run #1 again…<\/button>/);
   expect(html).not.toContain('Run #2 again');
-  expect(html).toMatch(/<button class="small-button"[^>]*>Full plan<\/button>/);
+  expect(html).toMatch(/<button class="small-button"[^>]*>Open plan<\/button>/);
 });
 
 it('lets the owner consult an advisor and enter a revision before a milestone choice in Inbox', () => {

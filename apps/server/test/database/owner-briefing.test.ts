@@ -46,6 +46,8 @@ it('carries agent briefings in the briefing language through plan, review and fi
   expect(plan.task?.work?.briefingLanguage).toEqual({tag: 'zh-CN', name: expect.stringContaining('Chinese')});
   await expect(submit(plan, {type: 'plan', plan: 'Date: 12 April. Recruit through the school newsletter.'})).rejects.toMatchObject({code: 'briefing_required'});
   await turn(plan, {type: 'plan', plan: 'Date: 12 April. Recruit through the school newsletter.', briefing: zh('定好了日期和招募方式。')});
+  const announcements = (await store.history(room.id)).messages.filter(m => m.author === 'Work item');
+  expect(announcements.map(m => m.destination)).toEqual([{kind: 'item', id: item.id}, {kind: 'item', id: item.id}]);
   let view = (await store.work.get(item.id)).item;
   expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'approve_plan'}, briefing: {source: 'agent', participantId: maker.id, language: 'zh-CN', done: '定好了日期和招募方式。'}});
   const posted = (await messages(room.id)).at(-1)!;
@@ -162,6 +164,9 @@ it('briefs the owner when a plan pauses, and shows a waiting item\'s briefing in
   await turn((await claim(b.executionTarget))!, {type: 'verdict', verdict: 'approve', summary: 'Booked.', findings: [], outputs: [], briefing: {done: 'The park is booked.', problems: 'None.', decision: 'Accept.', next: 'Volunteers are recruited next.'}});
   view = await store.work.plans.get(plan.id);
   expect(view).toMatchObject({state: 'running', briefing: {source: 'agent', done: 'The park is booked.'}});
+  expect((await store.work.get(view.items[0]!.workItemId!)).item).toMatchObject({
+    planId:plan.id, planTitle:plan.title, lastParticipantId:reviewer.id, turnAgent:reviewer.displayName,
+  });
   // Owner pauses: a plan briefing, listed for the Inbox.
   view = await store.work.plans.control(plan.id, 'pause');
   expect(view).toMatchObject({state: 'paused', briefing: {source: 'system', reason: 'plan_paused'}});
@@ -174,7 +179,8 @@ it('briefs the owner when a plan pauses, and shows a waiting item\'s briefing in
   expect(view).toMatchObject({state: 'paused', briefing: {source: 'system', reason: 'plan_blocked'}});
   expect(view.briefing!.problems).toContain('"Recruit volunteers"');
   expect(view.briefing!.done).toContain('"Book the park" ended as stopped');
-  expect((await messages(room.id)).at(-1)!.body.startsWith('Work plan "Clean-up day" is paused for you. (built by Synauta from what is known)')).toBe(true);
+  expect((await messages(room.id)).at(-1)!.body.startsWith('Plan "Clean-up day" is paused for you. (built by Synauta from what is known)')).toBe(true);
+  expect((await store.history(room.id)).messages.at(-1)?.destination).toEqual({kind:'plan', id:plan.id});
   // Item 2 cannot start: its reviewer was disabled.
   await store.updateParticipant(room.id, reviewer.id, {enabled: false});
   view = await store.work.plans.control(plan.id, 'resume');

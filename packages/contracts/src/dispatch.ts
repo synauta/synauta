@@ -1019,7 +1019,7 @@ export const WorkItemView = z.strictObject({
   used: WorkUsage,
   upgradeConnector: z.string().optional(),
   approvalId: EntityId.optional(),
-  currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
+  currentParticipantId: EntityId.nullable(), lastParticipantId: EntityId.optional(), turnAgent: z.string().optional(), planTitle: z.string().optional(), lastResult: z.string().nullable(),
   /** What the owner is asked to decide, as a decision card (P10); null when nothing. */
   decision: DecisionCard.nullable().default(null),
   /** The latest briefing for the owner, shown above the technical detail. */

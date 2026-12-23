@@ -3,6 +3,7 @@
 import { browserLabel } from './format.js';
 import { BillingField } from './billing.js';
 import { useEffect, useRef, useState } from 'react';
+import { CopyCommand } from './connector-install.js';
 import {RUNNER_UPGRADE, runnerCompatibility, UPGRADE_GUIDE} from '@synauta/contracts';
 import type { Model, RunnerInfo } from '@synauta/contracts';
 import { api, errorText } from './api.js';
@@ -76,10 +77,10 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     const members = connectionAgents(connection, agents);
     const compatibility=connection.versionStatus ?? runnerCompatibility(connection.software);
     return <section className="runner-card" key={connection.id} aria-label={connection.name}>
-      <div className="connection-heading"><RenameField value={connection.name} label="Computer name" save={async name => {await api(`/v1/runners/${connection.id}`,'PATCH',{name});await refresh();}}/><span className={`agent-state ${connection.status==='active' && connection.online?'ready':''}`}>{connection.status === 'revoked' ? 'Disconnected' : connection.online ? connection.acceptingWork===false ? 'Finishing work before upgrade' : 'Online' : 'Offline'}</span></div>
+      <div className="connection-heading"><RenameField value={connection.name} label="Connection name" save={async name => {await api(`/v1/runners/${connection.id}`,'PATCH',{name});await refresh();}}/><span className={`agent-state ${connection.status==='active' && connection.online?'ready':''}`}>{connection.status === 'revoked' ? 'Disconnected' : connection.online ? connection.acceptingWork===false ? 'Finishing work before upgrade' : 'Online' : 'Offline'}</span></div>
       {members.length ? <ul className="connection-agent-list">{members.map(agent=><li key={agent.id} className={agent.enabled?'':'retired'}><RenameField value={agent.name} label="Agent name" save={async name => {await api(`/v1/models/${agent.id}`,'PATCH',{name});await refresh();await changed();}}/><span>{agent.enabled ? agentStatus(agent,connections) : 'Not used by this connection'}</span>{agent.enabled && <small className="agent-browser">{browserLabel(agent.browser)}</small>}{agent.enabled && <BillingField model={agent} save={async patch => {await api(`/v1/models/${agent.id}`,'PATCH',patch);await refresh();await changed();}}/>}</li>)}</ul> : <p>No agents through this connection yet.</p>}
-      {connection.status==='active' && compatibility.status==='unsupported' && <p className="notice" role="status">{RUNNER_UPGRADE}</p>}
-      {connection.status === 'active' && compatibility.status!=='unsupported' && !connection.online && !staleToken(connection) && <p className="notice">Offline. On that computer, run <code>{command} acp start</code>. No new approval is needed.</p>}
+      {connection.status==='active' && compatibility.status==='unsupported' && <div className="notice" role="status">{RUNNER_UPGRADE}<CopyCommand command="npm install -g synauta@0.4" label="Copy upgrade command"/></div>}
+      {connection.status === 'active' && compatibility.status!=='unsupported' && !connection.online && !staleToken(connection) && <div className="notice">Offline. On that computer, run <CopyCommand command={command+' acp start'} label="Copy start command"/>No new approval is needed.</div>}
       {connection.status === 'revoked' && <div className="connection-actions">
         <button className="primary" onClick={() => connect({id:connection.id,name:connection.name})}>Reconnect</button>
         <button disabled={busy} onClick={() => { if (window.confirm('Remove '+connection.name+' from this list? Its agents stay in past conversations but can no longer be added to rooms.')) void action(async () => { await api(`/v1/runners/${connection.id}`, 'DELETE'); }); }}>Remove</button>
@@ -92,10 +93,11 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
             ? <>This connection's token was rotated at {new Date(connection.rotatedAt).toLocaleString()}, after its connector last reported, so the connector still has the old token and Synauta will reject it.</>
             : <>If you rotated this connection's token at {new Date(connection.rotatedAt).toLocaleString()}, the connector stopped when the old token expired two minutes later.</>} Save the new token in the connection's <code>credential</code> file on that computer (the connector picks it up without a restart), or disconnect this connection and reconnect the computer with the connect command.</p>
           : null)}
-        {connection.status === 'active' && connection.approvals && <p className="small-note">Approvals: {connection.approvals === 'synauta' ? 'answered in Synauta' : 'only in a terminal on that computer; in the background they are declined'}. To change it, on that computer run <code>{command} acp approvals {connection.approvals === 'synauta' ? 'terminal' : 'synauta'} --config …/acp.json</code>, then restart the connection.</p>}
+        {connection.status === 'active' && connection.approvals && <div className="small-note">Approvals: {connection.approvals === 'synauta' ? 'answered in Synauta' : 'only in a terminal on that computer; in the background they are declined'}. Replace the example path with your configuration path on that computer, then restart the connector.
+          <CopyCommand command={`${command} acp approvals ${connection.approvals === 'synauta' ? 'terminal' : 'synauta'} --config …/acp.json`} label="Copy approvals command template"/></div>}
         <details className="connection-manage"><summary>Manage</summary>
       <div className={`connector-version ${compatibility.status}`}><strong>{connection.software?.host ?? 'Host unknown'}</strong> · {connection.software?.version ?? 'Version unknown'} {compatibility.status!=='unknown' && <>· {compatibility.status.replaceAll('_',' ')}</>}
-        <p>{compatibility.message}</p><a href={UPGRADE_GUIDE} target="_blank" rel="noreferrer">Upgrade instructions</a>
+        <p>{compatibility.message}</p><a className="button" href={UPGRADE_GUIDE} target="_blank" rel="noreferrer">Upgrade instructions</a>
         <p className="small-note">{connection.lastHeartbeat ? `${connection.software ? 'Last reported' : 'Last seen'}: ${new Date(connection.lastHeartbeat).toLocaleString()}` : 'No version heartbeat received.'} This is the running connector, not just the installed package.</p>
       </div>
       <CapacitySettings connection={connection} save={async policy=>{await api(`/v1/runners/${connection.id}/capacity`,'PATCH',policy);await refresh();}}/>
