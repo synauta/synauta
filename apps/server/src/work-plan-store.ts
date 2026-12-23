@@ -491,7 +491,7 @@ export class WorkPlanStore {
    * plan keeps its pause: the items are selected and start when the owner resumes.
    */
   async start(id: string, itemIds: string[]) {
-    const result = await this.locked(id, async (c, room, plan) => {
+    return this.locked(id, async (c, room, plan) => {
       this.open(plan);
       for (const itemId of itemIds) {
         const item = await this.item(c, plan, itemId);
@@ -505,12 +505,14 @@ export class WorkPlanStore {
       await this.say(c, plan, `the owner selected ${selected} item${selected === 1 ? '' : 's'} to run. Each starts when the owner accepts the one before, or as soon as its dependencies are accepted when it can run independently.`);
       await this.set(c, plan, 'running');
       await this.advance(c, room, plan);
+      // Record the owner's proposal decision before releasing the room lock or returning the plan.
+      if (plan.state === 'running' && plan.planning_item_id) {
+        const planning = await this.work.item(c, String(plan.planning_item_id));
+        if (planning.state === 'waiting_for_you' && (planning.pending as Row | null)?.kind === 'review_proposal') {
+          await this.work.decideIn(c, room, planning, 'accept', '');
+        }
+      }
     });
-    // Starting the proposed items is the owner's answer to the proposal: planning ends, so it no longer waits in the Inbox.
-    const planning = (await this.store.pool.query<{id: string}>(`SELECT w.id FROM work_plans p JOIN work_items w ON w.id=p.planning_item_id
-      WHERE p.id=$1 AND p.state='running' AND w.state='waiting_for_you' AND w.pending->>'kind'='review_proposal'`, [id])).rows[0];
-    if (planning) await this.work.decide(planning.id, 'accept', '');
-    return result;
   }
   /**
    * Whether a milestone pause is due for its default, checked again under the lock: still the same kind of pause,

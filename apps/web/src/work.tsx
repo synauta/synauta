@@ -844,6 +844,13 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
       <select value={reassign.participantId} onChange={e => setReassign({...reassign, participantId: e.target.value})}>{participants.filter(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id)).map(p => <option key={p.id} value={p.id}>{p.displayName} (@{p.handle})</option>)}</select>
       <div className="form-actions"><button type="button" onClick={() => setReassign(null)}>Cancel</button><button className="primary" disabled={busy || !reassign.participantId}>Reassign</button></div>
     </form>;
+  const sharedDecision = gate && item.decision && pending?.kind !== 'approval_pending' && pending?.kind !== 'with_lead';
+  const itemActions = !gateOnly && open && !extend && !reassign && <div className="work-actions">
+      <button disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/control`, 'POST', {paused: !item.paused}))}>{item.paused ? 'Resume' : 'Pause'}</button>
+      {!item.decision?.options.some(o => o.action === 'extend') && <button disabled={busy} onClick={() => setExtend({rounds: item.limits.rounds, turns: item.limits.turns, hours: item.limits.seconds / 3600})}>Extend</button>}
+      {!gate && reassignButtons}
+      {!(pending || item.state === 'ready_for_you') && <button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop</button>}
+    </div>;
   // The owner's decision for this item: shown on the item page and, alone, in the Inbox.
   const itemGate = (pending || item.state === 'ready_for_you') && <div className="work-gate">
       <strong>{pending ? PENDING[pending.kind] : 'Ready for you'}</strong>
@@ -867,7 +874,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
             : !error && <SignInPanel key={item.signIn.requestId} signIn={item.signIn} now={now}/>}
           {expired && !item.signIn.expired && <button className="primary owner-action" disabled={busy} onClick={renewSignIn}>Renew sign-in</button>}
         </> : <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>}
-        {extend ? extendForm : item.decision ? <DecisionCardView card={signIn && (error || expired) ? {...item.decision, options: item.decision.options.filter(o => o.action !== 'signed_in')} : item.decision} busy={busy} note={note} requireAnswer={pending?.kind === 'question'} requireWaiver={waives('accept')} choose={action => {
+        {extend ? extendForm : item.decision ? <DecisionCardView secondaryActions={itemActions} card={signIn && (error || expired) ? {...item.decision, options: item.decision.options.filter(o => o.action !== 'signed_in')} : item.decision} busy={busy} note={note} requireAnswer={pending?.kind === 'question'} requireWaiver={waives('accept')} choose={action => {
           if (action === 'extend') setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)});
           else if (action === 'signed_in') void answerSignIn('completed');
           else if (action === 'decline_sign_in') void answerSignIn('declined');
@@ -899,12 +906,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
     {!open && item.briefing && <div className="work-gate done"><BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></div>}
     {extend && !gate && extendForm}
     {reassignForm}
-    {open && !extend && !reassign && <details open={!gate}><summary>More actions</summary><div className="work-actions">
-      <button disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/control`, 'POST', {paused: !item.paused}))}>{item.paused ? 'Resume' : 'Pause'}</button>
-      {!item.decision?.options.some(o => o.action === 'extend') && <button disabled={busy} onClick={() => setExtend({rounds: item.limits.rounds, turns: item.limits.turns, hours: item.limits.seconds / 3600})}>Extend</button>}
-      {!gate && reassignButtons}
-      {!(pending || item.state === 'ready_for_you') && <button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop</button>}
-    </div></details>}
+    {!sharedDecision && itemActions && <details open={!gate}><summary>More actions</summary>{itemActions}</details>}
     {open && !(pending || item.state === 'ready_for_you') && <form className="work-note" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/notes`, 'POST', {note})); }}>
       <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={6000} placeholder="Add a note for the next turn"/><button disabled={busy || !note.trim()}>Add note</button>
     </form>}
