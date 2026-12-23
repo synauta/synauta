@@ -5,6 +5,7 @@ import type { PoolClient } from 'pg';
 import { PairingAgents, PairingPolled, DeviceRequestView } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import type { RunnerStore } from './runner-store.js';
+import { recordRequestPoll, reserveRequestSlot } from './device-requests.js';
 import { DomainError } from './errors.js';
 
 type Row = Record<string, unknown>;
@@ -107,7 +108,7 @@ export class PairingStore {
       await this.lock(client);
       const runner = (await client.query<{name: string}>("SELECT name FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'", [runnerId, this.store.ownerId])).rows[0];
       if (!runner) throw new DomainError('unauthorized', 401);
-      if (Number((await client.query("SELECT count(*) FROM device_requests WHERE runner_id=$1 AND status='waiting' AND expires_at>now()", [runnerId])).rows[0].count) >= 5) throw new DomainError('rate_limited', 429);
+      await reserveRequestSlot(client, runnerId);
       // The request has its own random fingerprint so the terminal and the browser can be compared.
       const hash = digest(randomBytes(32).toString('hex'));
       const row = (await client.query<Row>("INSERT INTO device_requests(credential_hash,device_name,agents,owner_id,runner_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '24 hours') RETURNING *", [hash, runner.name, JSON.stringify(agents), this.store.ownerId, runnerId])).rows[0]!;
@@ -119,6 +120,7 @@ export class PairingStore {
     if (!row) throw new DomainError('device_request_not_found', 404);
     const expired = row.status === 'waiting' && (row.expires_at as Date).getTime() <= Date.now();
     const status = expired ? 'expired' : row.status as 'waiting' | 'approved' | 'rejected';
+    if (status === 'waiting') await recordRequestPoll(this.store.pool, id);
     return PairingPolled.parse({status, runnerId: status === 'approved' ? runnerId : null, registrations: status === 'approved' ? row.registrations : []});
   }
   async rejectDevice(id: string) {

@@ -6,22 +6,24 @@ import {evaluateCla, auditPullRequest, validatePolicy, CLA_CONTEXT} from '../scr
 const policy=JSON.parse(readFileSync(new URL('../.github/cla-policy.json',import.meta.url),'utf8'));
 const owner=policy.owner;
 const head='a'.repeat(40);
-const fixture=()=>({pull:{user:{...owner},base:{ref:'main',repo:{full_name:policy.repository}},head:{sha:head},commits:1},commits:[{sha:head,author:{...owner},committer:{...owner},commit:{message:'Owner change',verification:{verified:false}}}]});
-test('owner-only success does not claim a signed CLA',()=>{const f=fixture();const r=evaluateCla(policy,f.pull,f.commits);assert.equal(r.state,'success');assert.match(r.description,/no external CLA signature claimed/);});
-for(const [name,change] of [
- ['external PR author',f=>{f.pull.user.id=123;}],
- ['owner name spoof with different immutable ID',f=>{f.commits[0].author.id=123;}],
- ['unattributed commit',f=>{f.commits[0].author=null;}],
- ['external committer',f=>{f.commits[0].committer.id=123;}],
- ['unverified platform committer',f=>{f.commits[0].committer={id:19864447,login:'web-flow'};}],
- ['co-authored contribution',f=>{f.commits[0].commit.message+='\n\n Co-authored-by: Contributor <example@example.invalid>';}],
- ['truncated commit list',f=>{f.pull.commits=2;}],
- ['commit API limit exceeded',f=>{f.pull.commits=251;}],
- ['wrong head',f=>{f.pull.head.sha='b'.repeat(40);}],
- ['duplicate commits',f=>{f.commits.push(f.commits[0]);f.pull.commits=2;}],
- ['wrong repository',f=>{f.pull.base.repo.full_name='example/other';}],
- ['wrong target branch',f=>{f.pull.base.ref='other';}],
-])test(`blocks ${name}`,()=>{const f=fixture();change(f);assert.equal(evaluateCla(policy,f.pull,f.commits).state,'failure');});
+const fixture=(ref='main')=>({pull:{user:{...owner},base:{ref,repo:{full_name:policy.repository}},head:{sha:head},commits:1},commits:[{sha:head,author:{...owner},committer:{...owner},commit:{message:'Owner change',verification:{verified:false}}}]});
+for (const base of ['main', 'next']) {
+  test(base + ' owner-only success does not claim a signed CLA',()=>{const f=fixture(base);const r=evaluateCla(policy,f.pull,f.commits);assert.equal(r.state,'success');assert.match(r.description,/no external CLA signature claimed/);});
+  for(const [name,change] of [
+   ['external PR author',f=>{f.pull.user.id=123;}],
+   ['owner name spoof with different immutable ID',f=>{f.commits[0].author.id=123;}],
+   ['unattributed commit',f=>{f.commits[0].author=null;}],
+   ['external committer',f=>{f.commits[0].committer.id=123;}],
+   ['unverified platform committer',f=>{f.commits[0].committer={id:19864447,login:'web-flow'};}],
+   ['co-authored contribution',f=>{f.commits[0].commit.message+='\n\n Co-authored-by: Contributor <example@example.invalid>';}],
+   ['truncated commit list',f=>{f.pull.commits=2;}],
+   ['commit API limit exceeded',f=>{f.pull.commits=251;}],
+   ['wrong head',f=>{f.pull.head.sha='b'.repeat(40);}],
+   ['duplicate commits',f=>{f.commits.push(f.commits[0]);f.pull.commits=2;}],
+   ['wrong repository',f=>{f.pull.base.repo.full_name='example/other';}],
+   ['wrong target branch',f=>{f.pull.base.ref='other';}],
+  ])test(`${base} blocks ${name}`,()=>{const f=fixture(base);change(f);assert.equal(evaluateCla(policy,f.pull,f.commits).state,'failure');});
+}
 test('verified platform committer is allowed only with the owner as author',()=>{const f=fixture();f.commits[0].committer={id:19864447,login:'web-flow'};f.commits[0].commit.verification.verified=true;assert.equal(evaluateCla(policy,f.pull,f.commits).state,'success');f.commits[0].author={id:19864447,login:'web-flow'};assert.equal(evaluateCla(policy,f.pull,f.commits).state,'failure');});
 test('a policy flag cannot pretend external signing is enabled',()=>assert.throws(()=>validatePolicy({...policy,mode:'signatures-enabled'}),/Unsupported CLA policy/));
 test('reports pending and success only on the exact checked revision',async()=>{const f=fixture();const writes=[];const api=async(path,method,body)=>{if(method==='POST'){writes.push({path,body});return {};}return path.includes('/commits?')?f.commits:f.pull;};const r=await auditPullRequest(api,policy,18,head,true);assert.equal(r.state,'success');assert.deepEqual(writes.map(w=>w.body.state),['pending','success']);for(const w of writes){assert.ok(w.path.endsWith('/'+head));assert.equal(w.body.context,CLA_CONTEXT);}});

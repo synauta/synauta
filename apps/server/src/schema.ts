@@ -231,6 +231,7 @@ export const deviceRequests = pgTable('device_requests', {
   // Set when an existing connection asks to add agents; approval registers them on it.
   runnerId: uuid('runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
   previousAgent: uuid('previous_agent'),
+  lastPolledAt: timestamp('last_polled_at', {withTimezone: true}),
   approvalExpiresAt: timestamp('approval_expires_at', {withTimezone: true}),
   expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [index('device_requests_expiry').on(t.expiresAt),

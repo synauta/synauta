@@ -28,3 +28,16 @@ test('release guard rejects version drift, stale public inventory and accidental
     assert.match(checkProductInventory(root).join('\n'),/Runtime version mismatch/);
   } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+test('published versions point to live channels independently of the source inventory',()=>{
+  const doc=readFileSync(join(source,'docs/packages-and-releases.md'),'utf8');
+  const channels=doc.split('## Published artifacts and release channels')[1].split('\n## ')[0];
+  for(const url of [
+    'https://registry.npmjs.org/synauta',
+    'https://github.com/synauta/homebrew-tap',
+    'https://github.com/synauta/synauta/pkgs/container/synauta',
+    'https://github.com/synauta/synauta/releases',
+    'https://pypi.org/project/synauta/'
+  ]) assert.ok(channels.includes(']('+url+')'),url);
+  assert.doesNotMatch(channels,/\b\d+\.\d+\.\d+\b/);
+});

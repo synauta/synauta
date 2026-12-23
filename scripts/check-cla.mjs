@@ -16,7 +16,7 @@ export function evaluateCla(policy, pull, commits) {
   validatePolicy(policy);
   const blocked = description => ({state: 'failure', description});
   const isOwner = account => account?.id === policy.owner.id && account?.login === policy.owner.login;
-  if (pull?.base?.repo?.full_name !== policy.repository || pull.base.ref !== 'main')
+  if (pull?.base?.repo?.full_name !== policy.repository || !['main', 'next'].includes(pull.base.ref))
     return blocked('CLA gate: repository or base branch mismatch');
   if (!isOwner(pull.user)) return blocked('External contributions blocked: CLA agreement review is pending');
   if (!Number.isSafeInteger(pull.commits) || pull.commits < 1 || pull.commits > 250 ||
