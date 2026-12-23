@@ -47,7 +47,7 @@ it('waits with a sign-in card naming the tool and the computer, and resumes the 
   const waiting = (await store.work.get(item.id)).item;
   expect(waiting).toMatchObject({state: 'waiting_for_you', pending: {kind: 'sign_in'}, stage: 'make', round: 1, outcome: 'needs_you'});
   expect(waiting.signIn).toMatchObject({tool: 'gh', flow: 'device', url: 'https://github.com/login/device', code: 'WXYZ-1234', computer: 'Synthetic external connection', expired: false});
-  expect(waiting.decision?.options.map(o => o.action)).toEqual(['signed_in', 'decline_sign_in', 'renew_sign_in', 'stop']);
+  expect(waiting.decision?.options.map(o => o.action)).toEqual(['signed_in', 'decline_sign_in', 'stop']);
   expect(waiting.decision?.recommendation).toContain('Never post passwords or verification codes in the room.');
   // The code reaches the card only: not the pending detail, the room's messages or the item's events.
   expect(waiting.pending?.detail).not.toContain('WXYZ-1234');
@@ -222,4 +222,59 @@ it('ends and clears a request recorded by a turn that is stopped before it compl
   const events = await pool.query("SELECT detail FROM work_events WHERE work_item_id=$1 AND type='sign_in_ended'", [item.id]);
   expect(events.rows.map(r => r.detail)).toEqual([{requestId, tool: 'gh', outcome: 'cancelled'}]);
   await expect(store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'completed'})).rejects.toMatchObject({code: 'sign_in_ended'});
+});
+
+it.each(['device','browser'] as const)('issues %s material only after opening and renews once per expiry', async flow => {
+  const {a,item} = await setup([...FEATURES,'sign-in-on-open']);
+  const first = (await claim(a.executionTarget))!;
+  const deferred = {type:'sign_in',signIn:{tool:'gh',flow,deferred:true,instructions:''}} as const;
+  await expect(submit(first,device())).rejects.toMatchObject({code:'sign_in_invalid'});
+  await turn(first,deferred);
+  const read = async () => (await store.work.get(item.id)).item.signIn!;
+  const card = await read();
+  expect(card).toMatchObject({deferred:true, url:null, code:null, expiresAt:null});
+  expect(await claim(a.executionTarget)).toBeNull();
+  const open = (requestId:string) => store.work.decide(item.id,'answer','',[],{requestId,outcome:'renew'});
+  await expect(store.work.decide(item.id,'answer','',[],{requestId:card.requestId,outcome:'completed'})).rejects.toMatchObject({code:'sign_in_not_started'});
+  const announcements = async () => (await pool.query("SELECT count(*) FROM messages WHERE room_id=$1 AND author='Work item'", [item.roomId])).rows[0].count;
+  const before = await announcements();
+  await Promise.all([open(card.requestId),open(card.requestId)]);
+  const issuance = (await claim(a.executionTarget))!;
+  expect(issuance.task?.work?.issueSignIn).toBe('gh');
+  await expect(submit(issuance,deferred)).rejects.toMatchObject({code:'sign_in_invalid'});
+  await turn(issuance,device({flow,code:flow==='device'?'ABCD-1234':undefined}));
+  const live = await read();
+  expect(live.url).toBeTruthy();
+  await open(live.requestId);
+  expect(await read()).toEqual(live);
+  expect(await claim(a.executionTarget)).toBeNull();
+  await pool.query("UPDATE work_turns SET result=jsonb_set(result,'{signIn,expiresAt}',to_jsonb($2::text)) WHERE id=$1",[live.requestId,inMinutes(-1)]);
+  expect(await read()).toMatchObject({expired:true,url:null,code:null});
+  await Promise.all([open(live.requestId),open(live.requestId)]);
+  const renewal = (await claim(a.executionTarget))!;
+  expect(renewal.task?.work?.issueSignIn).toBe('gh');
+  await turn(renewal,device({flow,url:'https://example.com/fresh',code:flow==='device'?'NEWC-5678':undefined}));
+  expect(await read()).toMatchObject({expired:false,url:'https://example.com/fresh'});
+  expect((await store.work.get(item.id)).turns).toHaveLength(3);
+  expect(await announcements()).toEqual(before);
+});
+
+it('refuses another owner and reports a failed renewal without the old material', async () => {
+  const {a,item} = await setup([...FEATURES,'sign-in-on-open']);
+  await turn((await claim(a.executionTarget))!,{type:'sign_in',signIn:{tool:'gh',flow:'device',deferred:true,instructions:''}});
+  const requestId = (await store.work.get(item.id)).item.signIn!.requestId;
+  const answer = {requestId,outcome:'renew' as const};
+  const other = new ProtocolRoomStore(pool,randomUUID());
+  await expect(other.work.decide(item.id,'answer','',[],answer)).rejects.toMatchObject({code:'work_item_not_found'});
+  await store.work.decide(item.id,'answer','',[],answer);
+  expect((await store.work.get(item.id)).item.preparingSignIn).toBe('gh');
+  await turn((await claim(a.executionTarget))!,device());
+  const live = (await store.work.get(item.id)).item.signIn!;
+  await pool.query("UPDATE work_turns SET result=jsonb_set(result,'{signIn,expiresAt}',to_jsonb($2::text)) WHERE id=$1",[live.requestId,inMinutes(-1)]);
+  await store.work.decide(item.id,'answer','',[],{...answer,requestId:live.requestId});
+  await turn((await claim(a.executionTarget))!,{type:'blocked',reason:'Provider unavailable',needed:'Try later'});
+  const failed = await store.work.get(item.id);
+  expect(failed.item.pending?.detail).toContain('Provider unavailable');
+  expect(failed.item.signIn).toBeNull();
+  expect(JSON.stringify(failed)).not.toMatch(/WXYZ-1234|github.com\/login\/device/);
 });

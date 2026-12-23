@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A computer asks to connect with `synauta connect URL`. Until a signed-in owner
-// approves it, the request belongs to no workspace, so these two calls run before
+// opens it, the request belongs to no workspace, so these two calls run before
 // any workspace is chosen. Approval happens in the owner's workspace (PairingStore).
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
@@ -28,7 +28,7 @@ export async function createDeviceRequest(pool: Pool, input: z.infer<typeof Devi
     }
     const reused = await client.query('SELECT 1 FROM runners WHERE credential_hash=$1 OR previous_hash=$1 UNION ALL SELECT 1 FROM agent_pairings WHERE credential_hash=$1 UNION ALL SELECT 1 FROM device_requests WHERE credential_hash=$1', [input.credentialHash]);
     if (reused.rowCount) throw new DomainError('credential_already_used', 409);
-    const row = (await client.query<{id: string; expires_at: Date}>("INSERT INTO device_requests(credential_hash,device_name,agents,previous_agent,expires_at) VALUES($1,$2,$3,$4,now()+interval '10 minutes') RETURNING id,expires_at",
+    const row = (await client.query<{id: string; expires_at: Date}>("INSERT INTO device_requests(credential_hash,device_name,agents,previous_agent,expires_at) VALUES($1,$2,$3,$4,now()+interval '24 hours') RETURNING id,expires_at",
       [input.credentialHash, input.deviceName, JSON.stringify(input.agents), input.previousAgent])).rows[0]!;
     await client.query('COMMIT');
     return DeviceRequestCreated.parse({id: row.id, expiresAt: row.expires_at.toISOString(), fingerprint: fingerprint(input.credentialHash)});

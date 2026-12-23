@@ -14,7 +14,7 @@ export const ConnectorInfo=z.strictObject({command:z.string().regex(/^synauta(-[
 export const ConnectionRename=z.strictObject({name:Name});
 const Fingerprint=z.string().regex(/^[A-F0-9]{4}(?:-[A-F0-9]{4}){3}$/);
 // reconnects: a disconnected computer of the approving owner that this request takes over, keeping its agents.
-export const PairingApprove=z.strictObject({fingerprint:Fingerprint,reconnects:EntityId.nullable().default(null)});
+export const PairingApprove=z.strictObject({fingerprint:Fingerprint,approvalExpiresAt:z.iso.datetime().optional(),reconnects:EntityId.nullable().default(null)});
 export const PairingPoll=z.strictObject({id:EntityId});
 export const PairingPolled=z.strictObject({status:PairingState,runnerId:EntityId.nullable(),registrations:z.array(PairingRegistration)});
 // A computer asks to connect; the owner approves it in a signed-in browser. Only
@@ -24,7 +24,7 @@ export const PairingPolled=z.strictObject({status:PairingState,runnerId:EntityId
 export const DeviceRequestCreate=z.strictObject({credentialHash:CredentialHash,deviceName:Name,agents:PairingAgents,previousAgent:EntityId.nullable().default(null)});
 const ConnectionRef=z.strictObject({id:EntityId,name:z.string()});
 export const DeviceRequestCreated=z.strictObject({id:EntityId,expiresAt:z.iso.datetime(),fingerprint:z.string()});
-export const DeviceRequestView=z.strictObject({id:EntityId,status:z.enum(['waiting','approved','rejected','expired']),expiresAt:z.iso.datetime(),deviceName:Name,agents:z.array(PairingAgent),fingerprint:z.string(),pairingId:EntityId.nullable(),connectionId:EntityId.nullable().default(null),
+export const DeviceRequestView=z.strictObject({id:EntityId,approvalExpiresAt:z.iso.datetime().nullable().optional(),status:z.enum(['waiting','approved','rejected','expired']),expiresAt:z.iso.datetime(),deviceName:Name,agents:z.array(PairingAgent),fingerprint:z.string(),pairingId:EntityId.nullable(),connectionId:EntityId.nullable().default(null),
   // The disconnected computer this request reconnects (suggested while waiting, chosen once approved), and the ones it could.
   reconnects:ConnectionRef.nullable().default(null),reconnectable:z.array(ConnectionRef).default([])});
 // An existing connection asking to add agents; it authenticates with its own credential.

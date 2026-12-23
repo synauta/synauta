@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import { DelegationField, delegationLabel, decisionDetail } from './delegation.js';
 import { NumberInput } from './number-input.js';
 import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
-import { SignInPanel } from './sign-in.js';
+import { SignInPanel, useCountdown } from './sign-in.js';
 import { costText } from './billing.js';
 import { ConnectorUpgrade, timeLeft } from './work-status.js';
 import { StepApprovalCard, usePendingSteps } from './step-approvals.js';
@@ -196,7 +196,8 @@ export function WorkInboxItem({item, room, openWork, changed}: {item: WorkItem; 
   const where = [room, itemStep(item)].filter(Boolean).join(' · ');
   return <div className="inbox-item inbox-act"><div className="inbox-act-head">{where && <div className="work-room">{where}</div>}<strong>{item.title}</strong> <OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{status}</span>
     <small className="muted"> · waiting since {ago(item.updatedAt)}</small> <button className="small-button" onClick={() => openWork(item.id)}>Full details</button></div>
-    <WorkItemDetail id={item.id} initial={item} participants={participants} back={() => openWork(item.id)} gateOnly {...changed ? {changed} : {}}/></div>;
+    {item.signIn?.deferred ? <button className="primary owner-action" onClick={() => openWork(item.id)}>Open sign-in for {item.signIn.tool}</button>
+      : <WorkItemDetail id={item.id} initial={item} participants={participants} back={() => openWork(item.id)} gateOnly {...changed ? {changed} : {}}/>}</div>;
 }
 /** Work items and work plans waiting for the owner, for the Inbox. */
 export function WorkInbox({openWork, openRoom, openPlan}: {openWork: (id: string) => void; openRoom?: (id: string) => void; openPlan?: (roomId: string, planId: string) => void}) {
@@ -725,11 +726,51 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const [extend, setExtend] = useState<{rounds: number; turns: number; hours: number; turnHours?: number} | null>(null);
   const [reassign, setReassign] = useState<{role: 'maker' | 'reviewer' | 'planner' | 'lead'; participantId: string; previousId?: string} | null>(null);
   const [plan, setPlan] = useState<WorkPlan | null>(null);
-  const load = useCallback(async () => { const value = await api<Detail>(`/v1/work/${id}`); setDetail(value); if (value.item.planId) setPlan(await api<WorkPlan>(`/v1/plans/${value.item.planId}`).catch(() => null)); }, [id]);
-  useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load]);
+  const [refreshError, setRefreshError] = useState('');
+  // A slow poll started before renewal must not put the previous card back.
+  const reading = useRef(0);
+  const load = useCallback(async () => {
+    const version = ++reading.current;
+    const value = await api<Detail>(`/v1/work/${id}`);
+    if (version !== reading.current) return;
+    setRefreshError('');
+    setDetail(value);
+    if (value.item.planId) setPlan(await api<WorkPlan>(`/v1/plans/${value.item.planId}`).catch(() => null));
+  }, [id]);
+  useEffect(() => {
+    let active = true;
+    let timer: number;
+    async function refresh() {
+      try { await load(); }
+      catch (e) { if (active) setRefreshError(errorText(e)); }
+      if (active) timer = window.setTimeout(() => void refresh(), 4000);
+    }
+    void refresh();
+    return () => { active = false; clearTimeout(timer); };
+  }, [load]);
   const act = async (fn: () => Promise<unknown>) => { setBusy(true); setError(''); try { await fn(); setNote(''); await load(); changed?.(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
-  if (!detail) return gateOnly ? <p className="muted">{error || 'Loading…'}</p> : <div className="work-detail"><button className="text-button" onClick={back}>{backLabel}</button>{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
+  const signIn = detail?.item.id === id ? detail.item.signIn : null;
+  const now = useCountdown(signIn?.expiresAt);
+  const deferredId = !gateOnly && signIn?.deferred ? signIn.requestId : null;
+  const prepare = useCallback(async (requestId: string) => {
+    setBusy(true); setError('');
+    try {
+      await api(`/v1/work/${id}/decision`, 'POST', {decision: 'answer', signIn: {requestId, outcome: 'renew'}});
+      await load();
+      return true;
+    } catch (e) { setError(errorText(e)); return false; }
+    finally { setBusy(false); }
+  }, [id, load]);
+  useEffect(() => { if (deferredId) void prepare(deferredId); }, [deferredId, prepare]);
+  if (!detail || detail.item.id !== id || (refreshError && (signIn || detail.item.preparingSignIn))) return <div className={gateOnly ? 'inbox-gate' : 'work-detail'}>
+    {!gateOnly && <button className="text-button" onClick={back}>{backLabel}</button>}
+    {refreshError ? <p role="alert" className="error">{refreshError}</p> : <p className="muted">Loading…</p>}
+  </div>;
   const {item, turns, events} = detail;
+  const renewSignIn = () => {
+    if (signIn) void prepare(signIn.requestId).then(ok => { if (ok && gateOnly) back(); });
+  };
+  const expired = signIn && (signIn.expired || (signIn.expiresAt && Date.parse(signIn.expiresAt) <= now));
   const checks = itemChecks(item);
   const name = (pid: string | null) => pid ? participants.find(p => p.id === pid)?.displayName ?? 'Agent' : '';
   const open = !['accepted', 'stopped', 'failed'].includes(item.state);
@@ -740,7 +781,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     ? setError('Add a note saying why you accept with the blocking checks: it is recorded with each waiver.')
     : act(() => api(`/v1/work/${id}/decision`, 'POST', {decision, note, ...waives(decision) ? {waiveChecks: blocking.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {}}));
   // tool-sign-in: the owner answers the request they saw; a newer or ended request is refused by the server.
-  const answerSignIn = (outcome: 'completed' | 'declined' | 'renew') => item.signIn && act(() => api(`/v1/work/${id}/decision`, 'POST', {decision: 'answer', signIn: {requestId: item.signIn!.requestId, outcome}}));
+  const answerSignIn = (outcome: 'completed' | 'declined') => item.signIn && act(() => api(`/v1/work/${id}/decision`, 'POST', {decision: 'answer', signIn: {requestId: item.signIn!.requestId, outcome}}));
   // The owner's decision gate: a question, a limit, a review to accept. Extend opens in it, with the gate's note.
   const gate = item.pending != null || item.state === 'ready_for_you';
   const extendForm = extend && <form className={gate ? 'work-extend' : 'work-gate'} onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/extend`, 'POST', {rounds: extend.rounds, turns: extend.turns, seconds: Math.round(extend.hours * 3600), turnSeconds: Math.round((extend.turnHours ?? item.limits.turnSeconds / 3600) * 3600), ...note.trim() ? {note: note.trim()} : {}})).then(() => setExtend(null)); }}>
@@ -779,12 +820,16 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
         {pending?.kind === 'question' && pending.options?.length && !item.signIn ? <div className="answer-options" role="group" aria-label="Answers the agent offers">
           <small className="muted">Pick an answer, add to it if you like, then send it with Answer:</small>
           {pending.options.map((o, i) => <button key={i} type="button" aria-pressed={note === o} className={note === o ? 'selected' : ''} onClick={() => setNote(o)}>{i + 1}. {o}</button>)}</div> : null}
-        {item.signIn ? <SignInPanel signIn={item.signIn}/> : <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>}
-        {extend ? extendForm : item.decision ? <DecisionCardView card={item.decision} busy={busy} note={note} choose={action => {
+        {item.signIn ? <>
+          {item.signIn.deferred ? <button className="primary owner-action" disabled={busy} onClick={() => gateOnly ? back() : void prepare(item.signIn!.requestId)}>Open sign-in</button>
+            : !error && <SignInPanel key={item.signIn.requestId} signIn={item.signIn} now={now}/>}
+          {expired && !item.signIn.expired && <button className="primary owner-action" disabled={busy} onClick={renewSignIn}>Renew sign-in</button>}
+        </> : <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>}
+        {extend ? extendForm : item.decision ? <DecisionCardView card={signIn && (error || expired) ? {...item.decision, options: item.decision.options.filter(o => o.action !== 'signed_in')} : item.decision} busy={busy} note={note} choose={action => {
           if (action === 'extend') setExtend({rounds: item.limits.rounds + 2, turns: Math.min(40, item.limits.turns + 6), hours: Math.min(24, item.limits.seconds / 3600 + 1)});
           else if (action === 'signed_in') void answerSignIn('completed');
           else if (action === 'decline_sign_in') void answerSignIn('declined');
-          else if (action === 'renew_sign_in') void answerSignIn('renew');
+          else if (action === 'renew_sign_in') renewSignIn();
           else if (action === 'accept' || action === 'send_back' || action === 'answer' || action === 'stop') void decide(action);
         }}/> : <div className="form-actions">
           {pending?.kind === 'approve_plan' ? <><button className="primary" disabled={busy} onClick={() => void decide('accept')}>Approve plan</button><button disabled={busy || !note.trim()} onClick={() => void decide('send_back')}>Send back</button></>
@@ -806,6 +851,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : `Maker ${name(item.makerId) || '—'} · Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>
     {item.turn && <p className="muted">Turn running · {timeLeft(Date.parse(item.turn.deadlineAt) - Date.now())} (until {new Date(item.turn.deadlineAt).toLocaleTimeString()}; up to {minutes(item.limits.turnSeconds)} per turn){item.turn.controls ? ' · Extend it or add guidance on the agent\'s card in the room.' : ''}</p>}
     {error && <p className="error" role="alert">{error}</p>}
+    {item.preparingSignIn && open && <p role="status">Waiting for the agent to start sign-in for {item.preparingSignIn}…</p>}
     {itemGate}
     {!open && item.briefing && <div className="work-gate done"><BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></div>}
     {extend && !gate && extendForm}

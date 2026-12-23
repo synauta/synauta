@@ -15,14 +15,25 @@ export function timeLeftText(at: string, now: number): string | null {
   return m ? `${m} min ${String(s % 60).padStart(2, '0')} s` : `${s} s`;
 }
 
+export function useCountdown(at?: string | null) {
+  const [now, setNow] = useState(Date.now);
+  const live = Boolean(at && Date.parse(at) > now);
+  useEffect(() => {
+    if (!live) return;
+    const tick = () => setNow(Date.now());
+    const timer = setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
+  }, [live]);
+  return Math.max(now, Date.now());
+}
+
 function Copy({value, label}: {value: string; label: string}) {
   const [done, setDone] = useState(false);
   return <button type="button" className="sign-in-copy" aria-label={label} onClick={() => { void navigator.clipboard?.writeText(value).then(() => setDone(true), () => setDone(false)); }}>{done ? 'Copied' : 'Copy'}</button>;
 }
 
-export function SignInPanel({signIn, now: fixed}: {signIn: SignIn; now?: number}) {
-  const [now, setNow] = useState(() => fixed ?? Date.now());
-  useEffect(() => { if (fixed !== undefined || !signIn.expiresAt) return; const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, [fixed, signIn.expiresAt]);
+export function SignInPanel({signIn, now}: {signIn: SignIn; now: number}) {
   const left = signIn.expiresAt ? timeLeftText(signIn.expiresAt, now) : null;
   const expired = signIn.expired || Boolean(signIn.expiresAt && !left);
   return <section className="sign-in" aria-label={`Sign in ${signIn.tool}`}>
@@ -33,9 +44,10 @@ export function SignInPanel({signIn, now: fixed}: {signIn: SignIn; now?: number}
     </> : <>
       {signIn.url && !expired && <a className="sign-in-open button primary" href={signIn.url} target="_blank" rel="noopener noreferrer">Open sign-in page</a>}
       {signIn.code && !expired && <div className="sign-in-value"><span className="muted">Code</span><code className="sign-in-code">{signIn.code}</code><Copy value={signIn.code} label="Copy the code"/></div>}
-      {signIn.expiresAt && <p className={expired ? 'sign-in-expiry expired' : 'sign-in-expiry muted'}>{expired ? 'Expired: ask for a new code.' : `Expires in ${left}`}</p>}
+      {signIn.expiresAt && (expired ? <p role="status" className="sign-in-expiry expired">Sign-in expired.</p>
+        : <p role="timer" aria-label="Sign-in time remaining" className="sign-in-expiry muted">Expires in {left}</p>)}
     </>}
-    {signIn.instructions && <p className="sign-in-instructions">{signIn.instructions}</p>}
+    {!expired && signIn.instructions && <p className="sign-in-instructions">{signIn.instructions}</p>}
     <p className="sign-in-warning" role="note">{SIGN_IN_WARNING}</p>
   </section>;
 }
