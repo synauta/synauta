@@ -8,6 +8,7 @@
 // can propose to split its item; once the owner approves, the new items take its
 // place. Each started item is an ordinary work item, so turns, gates, limits and
 // accounting are the work item's own; planning runs as a work item too.
+import { closeAdvice } from './advisor-history.js';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { publicText, RoomDelegation, LEAD_MAX_ITEMS, StoredBriefing, WORK_PLAN_MAX_ITEMS, type WorkOutcome, WorkItemCreate, WorkPlanCreate, type WorkPlanExtend, WorkPlanLimits, WorkPlanView, proposalProblem, type ProposedItem, type TurnResultInput, type WorkItemInput } from '@synauta/contracts';
@@ -156,7 +157,7 @@ export class WorkPlanStore {
   private async checkCycle(c: PoolClient, plan: Row) {
     if (scheduleCycle((await this.items(c, plan.id)).map(asSchedule))) throw new DomainError('work_plan_dependency_cycle', 409);
   }
-  private async view(c: PoolClient | null, row: Row) {
+  async view(c: PoolClient | null, row: Row) {
     const db = (c ?? this.store.pool) as PoolClient;
     const items = await this.items(c, row.id);
     const {blocked} = this.scheduleOf(items);
@@ -277,7 +278,10 @@ export class WorkPlanStore {
       await this.say(c, plan, changes.length ? `the owner changed the plan's allowance: ${changes.join(', ')}.` : 'the owner kept the plan\'s allowance as it was.');
       // A plan that paused for its allowance continues once it has time left. A cost limit still used up holds
       // only the turns of metered agents, which pause the plan again when they would start.
-      if (plan.state === 'paused' && (plan.briefing as {reason?: string} | null)?.reason === 'plan_limit' && !(await this.left(c, plan)).timeStop) await this.continueRunning(c, room, plan);
+      if (plan.state === 'paused' && (plan.briefing as {reason?: string} | null)?.reason === 'plan_limit' && !(await this.left(c, plan)).timeStop) {
+        await closeAdvice(c, plan.decision_id, 'extend');
+        await this.continueRunning(c, room, plan);
+      }
     });
   }
   /** Turns of the plan's items that waited for its allowance start again (P5). */
@@ -286,10 +290,11 @@ export class WorkPlanStore {
     for (const id of ids) await this.work.restartHeld(c, room, id);
   }
   private async set(c: PoolClient, plan: Row, state: string, pending: string | null = null, briefing: StoredBriefingValue | null = null) {
+    if (plan.state === 'paused' || plan.state === 'done') await closeAdvice(c, plan.decision_id, state);
     // A pause for the owner ends: its time counts as time the plan waited for the owner (P10).
-    const row = (await c.query<Row>(`UPDATE work_plans SET state=$2,pending=$3,briefing=$4,updated_at=now(),
+    const row = (await c.query<Row>(`UPDATE work_plans SET decision_id=gen_random_uuid(),state=$2,pending=$3,briefing=$4,updated_at=now(),
       paused_seconds=paused_seconds+CASE WHEN paused_at IS NOT NULL AND $2<>'paused' THEN extract(epoch FROM now()-paused_at) ELSE 0 END,
-      paused_at=CASE WHEN $2='paused' THEN paused_at END WHERE id=$1 RETURNING paused_at,paused_seconds`, [plan.id, state, pending, briefing ? JSON.stringify(briefing) : null])).rows[0]!;
+      paused_at=CASE WHEN $2='paused' THEN paused_at END WHERE id=$1 RETURNING decision_id,paused_at,paused_seconds`, [plan.id, state, pending, briefing ? JSON.stringify(briefing) : null])).rows[0]!;
     Object.assign(plan, {state, pending, briefing, ...row});
   }
   /**
@@ -534,6 +539,7 @@ export class WorkPlanStore {
       if (byDefault && !await this.milestoneDue(c, plan)) return;
       const minutes = byDefault && plan.paused_at ? Math.round((Date.now() - new Date(iso(plan.paused_at)).getTime()) / 60_000) : 0;
       this.open(plan);
+      await closeAdvice(c, plan.decision_id, byDefault ? 'automatic resume' : action);
       if (action === 'accept') {
         // A plan completes only when every selected item is completed and the owner accepts it (P2).
         const items = await this.items(c, plan.id);
@@ -572,7 +578,7 @@ export class WorkPlanStore {
     await this.set(c, plan, 'running');
     await this.restartHeld(c, room, plan);
     // A held turn that still may not start pauses the plan again, through its own copy of the row.
-    Object.assign(plan, (await c.query<Row>('SELECT state,pending,briefing,paused_at,pauses FROM work_plans WHERE id=$1', [plan.id])).rows[0]);
+    Object.assign(plan, (await c.query<Row>('SELECT decision_id,state,pending,briefing,paused_at,pauses FROM work_plans WHERE id=$1', [plan.id])).rows[0]);
     if (plan.state !== 'running') return;
     // Work accepted while the plan was paused goes to the lead; a milestone reached meanwhile is shown now.
     if (await this.nextLead(c, room, String(plan.id))) return;
@@ -590,6 +596,7 @@ export class WorkPlanStore {
         await this.work.decideIn(c, room, planning, 'send_back', note);
         return;
       }
+      await closeAdvice(c, plan.decision_id, 'revise', note);
       await this.startPlanning(c, room, plan, note);
     });
   }
@@ -878,6 +885,7 @@ export class WorkPlanStore {
       if (!ask || plan.state !== 'paused') throw new DomainError('work_plan_no_question', 409);
       // An answer given to an earlier question does not answer this one.
       if (questionId && ask.id && questionId !== ask.id) throw new DomainError('work_plan_question_changed', 409);
+      await closeAdvice(c, plan.decision_id, 'answer', note);
       const refs = {...(plan.references ?? {}) as References, answer: {carry: `The lead asked: ${ask.question}\n\nThe owner answered: ${note}`.slice(0, 8000), itemId: ask.itemId ?? null, itemTitle: ask.itemTitle ?? ''}};
       await c.query('UPDATE work_plans SET lead_ask=NULL,"references"=$2 WHERE id=$1', [plan.id, JSON.stringify(refs)]);
       Object.assign(plan, {lead_ask: null, references: refs});

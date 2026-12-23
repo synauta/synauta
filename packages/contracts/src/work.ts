@@ -7,7 +7,7 @@ import { ApprovalContinuation } from './approvals.js';
 import { WorkTurnContext } from './dispatch.js';
 import { GuidanceView, RunningTurnView, TurnActivity } from './turns.js';
 
-export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','work-failures','sign-in-on-open']);
+export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','work-failures','sign-in-on-open','advisor']);
 // Servers before 0.4.1 take at most 16 features; against them the connector drops the newest until they fit.
 export const WorkFeatures = z.array(WorkFeature).max(32).refine(v => new Set(v).size === v.length, 'Duplicate feature');
 export const HandoffRequest = TaskRequest.omit({participantId: true}).extend({requestId: EntityId, target: Handle});

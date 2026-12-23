@@ -134,6 +134,7 @@ export const participantTemplates = pgTable('participant_templates', {
   providerRef: text('provider_ref').notNull(), model: text('model').notNull(), enabled: boolean('enabled').default(true).notNull(), estimatedRunCostUsd: numeric('estimated_run_cost_usd', {precision: 18, scale: 8})
 }, t => [check('template_billing', sql`${t.billing} IN ('subscription','metered','own_hardware','unknown')`), check('template_adapter_kind', sql`(${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible') OR (${t.kind} = 'agent' AND ${t.adapter} IN ('claude-agent','codex','external-agent') AND ${t.executionTarget} <> 'server')`)]);
 export const rooms = pgTable('rooms', {
+  advisorId: uuid('advisor_id'),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
   status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), pinned: boolean('pinned').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
@@ -336,6 +337,7 @@ export const notificationDeliveries = pgTable('notification_deliveries', {
 // v0.4 Dispatch. A work item carries one brief between roles by a built-in
 // playbook; each turn is one room task for one participant.
 export const workItems = pgTable('work_items', {
+  decisionId: uuid('decision_id').defaultRandom().notNull(),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), brief: text('brief').notNull(),
   acceptance: jsonb('acceptance').default([]).notNull(), playbook: text('playbook').notNull(), playbookSnapshot: jsonb('playbook_snapshot').notNull(),
@@ -377,6 +379,7 @@ export const workTurns = pgTable('work_turns', {
 // v0.4.1 work plans: a goal with proposed work items the owner selects and starts.
 // Selected items run one after another; each becomes an ordinary work item when it starts.
 export const workPlans = pgTable('work_plans', {
+  decisionId: uuid('decision_id').defaultRandom().notNull(),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), goal: text('goal').default('').notNull(),
   state: text('state').default('draft').notNull(), pending: text('pending'), briefing: jsonb('briefing'),
@@ -455,3 +458,14 @@ export const browserReservations = pgTable('browser_reservations', {
   correlation: uuid('correlation').notNull(), binding: text('binding').notNull(),
   phase: text('phase').notNull(), expires: timestamp('expires', {withTimezone: true}).notNull()
 }, t => [check('reservation_phase', sql`${t.phase} IN ('pending','consumed','live')`)]);
+
+// One conversation per occurrence, even when the same item asks the same question again.
+export const advisorThreads = pgTable('advisor_threads', {
+  decisionId: uuid('decision_id').primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id),
+  kind: text('kind').notNull(), targetId: uuid('target_id').notNull(), question: text('question').notNull(),
+  overrideId: uuid('override_id'), events: jsonb('events').default([]).notNull(), closed: boolean('closed').default(false).notNull(),
+  createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+  jobId: uuid('job_id'), runnerId: uuid('runner_id'), participantId: uuid('participant_id'),
+  claimed: boolean('claimed').default(false).notNull(), deadline: timestamp('deadline',{withTimezone:true}),
+}, t => [index('advisor_target').on(t.roomId,t.kind,t.targetId), uniqueIndex('advisor_job').on(t.jobId),
+  index('advisor_queue').on(t.runnerId).where(sql`${t.jobId} IS NOT NULL`)]);

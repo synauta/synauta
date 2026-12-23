@@ -4,6 +4,8 @@
 // offline waiting, leases, cancellation and accounting are the task pipeline's.
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
+import { randomUUID } from 'node:crypto';
+import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
 import { GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
@@ -158,6 +160,10 @@ export class WorkStore {
     if (input.pending) fields = {...fields, pending: fitPending(input.pending)};
     // The outcome follows the state and what the item waits for (P2).
     if (input.state || input.pending !== undefined) fields = {...fields, outcome: itemOutcome(String(input.state ?? item.state), (input.pending !== undefined ? input.pending : item.pending) as Pending | null)};
+    if (input.state && ['waiting_for_you','ready_for_you'].includes(String(item.state))) {
+      await closeAdvice(c, item.decision_id, input.state);
+      fields.decision_id = randomUUID();
+    }
     const entries = Object.entries(fields);
     if (!entries.length) return;
     // A sign-in request ends when the item stops waiting for it, however that happens (tool-sign-in).
@@ -1235,6 +1241,7 @@ export class WorkStore {
   /** An owner decision. Caller holds the room lock and the item row. */
   async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
     {
+      if (!signIn) await closeAdvice(c, item.decision_id, decision, note);
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
       if (signIn || (item.pending as Pending | null)?.kind === 'sign_in') { await this.answerSignIn(c, room, item, decision, signIn); return; }
       const pending = item.pending as Pending | null;
@@ -1332,6 +1339,7 @@ export class WorkStore {
     const r = latest.request, expired = Boolean(r.expiresAt && Date.parse(r.expiresAt) <= Date.now());
     if (answer.outcome === 'completed' && r.deferred) throw new DomainError('sign_in_not_started', 409);
     if (answer.outcome === 'renew' && !expired && !r.deferred && r.flow !== 'command') return;
+    await closeAdvice(c, item.decision_id, answer.outcome);
     if (answer.outcome === 'completed' && expired) throw new DomainError('sign_in_expired', 409);
     const next = item.next_turn as NextTurn | null;
     if (!next) throw new DomainError('work_decision_not_allowed', 409);
@@ -1667,7 +1675,10 @@ export class WorkStore {
       await this.set(c, item, {limits: after});
       await this.event(c, item, 'extended', {by: 'owner', before, after});
       // A limit that stopped the item continues once the new allowance covers it.
-      if (item.state === 'waiting_for_you' && (item.pending as Pending | null)?.kind === 'limit' && item.next_turn) await this.start(c, room, item, item.next_turn as NextTurn);
+      if (item.state === 'waiting_for_you' && (item.pending as Pending | null)?.kind === 'limit' && item.next_turn) {
+        await closeAdvice(c, item.decision_id, 'extend');
+        await this.start(c, room, item, item.next_turn as NextTurn);
+      }
     });
   }
   /**

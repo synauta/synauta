@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { closeAdvice } from './advisor-history.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { ActionApprovalRequest, ApprovalView, ApprovalPage, GovernanceBundle, canonicalActionJson, canonicalApprovalJson, type ApprovalRequest } from '@synauta/contracts';
@@ -72,6 +73,7 @@ export class ApprovalStore {
       if(action==='approve' && source?.active_revision_id!==row.revision_id)throw new DomainError('governance_revision_changed',409);
       const task=(await c.query<Row>('SELECT active,state FROM tasks WHERE id=$1 AND owner_id=$2',[row.task_id,this.store.ownerId])).rows[0];
       if(!task?.active || task.state==='cancelled')throw new DomainError('approval_task_unavailable',409);
+      await closeAdvice(c, id, action, reason);
       const updated=(await c.query<Row>('UPDATE approval_requests SET status=$3,reason=$4,decided_at=clock_timestamp() WHERE id=$1 AND owner_id=$2 RETURNING *',[id,this.store.ownerId,action==='approve'?'approved':'rejected',reason])).rows[0]!;
       await this.audit(c,updated,action==='approve'?'approved':'rejected','owner',this.store.ownerId,'web',{reason});return {approval:view(updated)} as const;
     });
