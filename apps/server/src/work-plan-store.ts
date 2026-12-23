@@ -206,13 +206,13 @@ export class WorkPlanStore {
       limit: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_limit',
       milestone: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_milestone' ? String(row.pending) : null};
     // P10: after a milestone the plan continues by itself once the room's time passes without an answer.
-    const settings = (await db.query<{decide_after_minutes: number | null; delegation: unknown}>('SELECT decide_after_minutes,delegation FROM rooms WHERE id=$1', [row.room_id])).rows[0];
+    const settings = (await db.query<{decide_after_minutes: number | null; delegation: unknown; checks_not_required: string[]}>('SELECT decide_after_minutes,delegation,checks_not_required FROM rooms WHERE id=$1', [row.room_id])).rows[0];
     const delegation = RoomDelegation.parse(settings?.delegation ?? {});
     const after = delegation.enabled ? null : settings?.decide_after_minutes ?? null;
     const by = after !== null && row.autonomy === 'milestones' && row.paused_at && !await this.revising(db as PoolClient, row) ? new Date(new Date(iso(row.paused_at)).getTime() + after * 60_000) : null;
     const decision = withDefault(planCard(facts, language), planDefault(facts), by);
     return WorkPlanView.parse({id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null, briefing: briefing ? StoredBriefing.parse(briefing) : null,
-      delegation, autonomy: row.autonomy ?? 'every_step', decision, measures, leadId: row.lead_id ?? null, integration: row.integration ?? '', checksNotRequired: row.checks_not_required ?? [],
+      delegation, roomChecksNotRequired: settings?.checks_not_required ?? [], autonomy: row.autonomy ?? 'every_step', decision, measures, leadId: row.lead_id ?? null, integration: row.integration ?? '', checksNotRequired: row.checks_not_required ?? [],
       leadItems: leadRows.slice(0, 10).map(r => ({id: r.id, title: r.title, state: r.state})), leadQuestionId: (row.lead_ask as LeadAsk | null)?.id ?? null,
       items: items.map(i => ({id: i.id, position: i.position, spec: i.spec, selected: i.selected, workItemId: i.work_item_id ?? null, status: status(i),
         dependsOn: i.depends_on ?? [], independent: i.independent, origin: i.origin, edited: i.edited, waived: i.waived, milestone: i.milestone ?? null, replacedBy: i.replaced_by ?? [], blockedBy: blocked.get(String(i.id)) ?? null, outcome: outcomes.get(String(i.id)) ?? null})),
@@ -388,7 +388,7 @@ export class WorkPlanStore {
       // Q2: check names the plan's items do not require; an item already waiting for the owner shows the change when it is read.
       if (change.checksNotRequired !== undefined) {
         await c.query('UPDATE work_plans SET checks_not_required=$2::jsonb,updated_at=now() WHERE id=$1', [plan.id, JSON.stringify(change.checksNotRequired)]);
-        await this.say(c, plan, change.checksNotRequired.length ? `the owner set these external checks as not required for its items: ${change.checksNotRequired.join(', ')}.` : 'the owner set every external check as required for its items.');
+        await this.say(c, plan, change.checksNotRequired.length ? `the owner set these external checks as not required for its items: ${change.checksNotRequired.join(', ')}.` : 'the owner cleared the plan’s optional checks. Room and item settings still apply.');
       }
       if (!change.autonomy || change.autonomy === plan.autonomy) return;
       await c.query('UPDATE work_plans SET autonomy=$2,updated_at=now() WHERE id=$1', [plan.id, change.autonomy]);

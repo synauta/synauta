@@ -180,12 +180,18 @@ Checks decide whether an item completes. Only a check's status counts: a
 result's prose (for example "the tests pass locally") never makes a check pass.
 
 **Required checks.** Every check reported on the item's outputs is required,
-unless the owner marked its name as not required: for all items of a plan (the
+unless the owner marked its name as not required in room settings
+(`PATCH /v1/rooms/{id}` with `checksNotRequired`), for all items of a plan (the
 plan's "External checks not required" setting, `PATCH /v1/plans/{id}` with
 `checksNotRequired`) or for one item (`PUT /v1/work/{id}/checks-not-required`).
 The page takes one name per line, so names can contain commas. Names match as
 the room compares them: cleaned, on one line, in any case. A check that is not
 required is still shown, marked **Not required**.
+
+Each list holds up to 40 names. All three lists apply together, even when
+delegation is off. Removing a room exemption restores the requirement for
+work awaiting acceptance unless the plan or item still exempts it. Room
+history shows changes to exemptions and delegation rules.
 
 **Blocking.** A required check of an output the latest results list blocks
 normal completion unless its latest report is **passing** and current. These
@@ -278,6 +284,15 @@ accepted on the review only when every criterion is met and no required check
 blocks. The gate needs a 0.4.2 server; connectors with the `check-gates`
 feature also tell reviewers within their turn. Older reviewers' approvals are
 still checked by the server.
+
+## Delegating routine integration
+
+In room settings, enable delegation and **Integrate into a non-production
+destination**. Identify the reversible destination in the owner's instructions,
+for example a draft booklet. Use “Integrate the reviewed work into the
+non-production destination and report checks.” The maker must stop if the
+destination is unclear, protected or live. Production, publishing and irreversible
+actions stay with the owner. Repository work still needs the target below.
 
 ## Integrating accepted work
 

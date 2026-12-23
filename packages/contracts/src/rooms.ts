@@ -3,6 +3,7 @@ import { z } from '@hono/zod-openapi';
 import { DEFAULT_ROOM_LIMITS as defaults } from './defaults.js';
 import { ROOM_RULES_MAX_LENGTH, ROOM_TEMPLATE_IDS } from './room-templates.js';
 import { BRIEFING_LANGUAGE_PATTERN, DEFAULT_BRIEFING_LANGUAGE } from './briefing-language.js';
+import { publicText } from './public-text.js';
 import { FailureReportView } from './failures.js';
 
 export const EntityId = z.uuid();
@@ -60,6 +61,15 @@ export const RoomRules = z.string().trim().max(ROOM_RULES_MAX_LENGTH);
 export const RoomRulesTemplate = z.enum(ROOM_TEMPLATE_IDS);
 /** The language of briefings for the owner (P6), as a BCP 47 tag. Code, commits, docs and agent handoffs keep the project's language. */
 export const BriefingLanguage = z.string().trim().regex(BRIEFING_LANGUAGE_PATTERN, 'Use a language tag such as en or zh-CN');
+/** A check's name as the room compares it: cleaned for the room, whitespace collapsed, in lower case. */
+export function checkNameKey(name: string): string {
+  return publicText(name, 200).replace(/\s+/g, ' ').toLowerCase();
+}
+/** At most this many check names the owner marks as not required, in a room, plan or item (Q2). */
+export const CHECKS_NOT_REQUIRED_MAX = 40;
+/** Check names the owner does not require: cleaned, each at most 200 characters, each once. */
+export const ChecksNotRequired = z.array(z.string().trim().min(1).max(200)).max(CHECKS_NOT_REQUIRED_MAX)
+  .refine(v => new Set(v.map(checkNameKey)).size === v.length, 'Duplicate check name');
 /** Absent on older rooms. The master switch preserves each individual preference. */
 export const RoomDelegation = z.strictObject({
   enabled: z.boolean().default(false),
@@ -73,11 +83,21 @@ export const RoomDelegation = z.strictObject({
 });
 export type Delegation = z.infer<typeof RoomDelegation>;
 export type DelegationRule = Exclude<keyof Delegation, 'enabled'>;
-export const RoomCreate = z.strictObject({delegation: RoomDelegation.optional(), decideAfterMinutes: DecideAfter.optional(), contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only'), rules: RoomRules.default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: BriefingLanguage.default(DEFAULT_BRIEFING_LANGUAGE)});
+export const DELEGATION_LABELS: Record<keyof Delegation, string> = {
+  enabled: 'Room delegation',
+  acceptReview: 'Accept reviewed work',
+  extendLimits: 'Extend item limits',
+  retryFailure: 'Retry a failed turn',
+  repeatFinding: 'Continue a repeated finding',
+  scopedSplit: 'Approve a split',
+  optionalChecks: 'Honor optional checks',
+  integrate: 'Integrate into a non-production destination',
+};
+export const RoomCreate = z.strictObject({checksNotRequired: ChecksNotRequired.optional(), delegation: RoomDelegation.optional(), decideAfterMinutes: DecideAfter.optional(), contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only'), rules: RoomRules.default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: BriefingLanguage.default(DEFAULT_BRIEFING_LANGUAGE)});
 /** A Contitext project reference: NAME for your own project, OWNER/NAME for a shared one. */
 export const ContitextProjectRef = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/);
-export const RoomPatch = z.strictObject({delegation: RoomDelegation.optional(), decideAfterMinutes: DecideAfter.optional(), contitextProject: ContitextProjectRef.nullable().optional(), rules: RoomRules.optional(), rulesTemplate: RoomRulesTemplate.nullable().optional(), briefingLanguage: BriefingLanguage.optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
-export const RoomView = z.strictObject({id: EntityId, title: z.string(), delegation: RoomDelegation.optional(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), rules: z.string().default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: z.string().default(DEFAULT_BRIEFING_LANGUAGE), decideAfterMinutes: DecideAfter.default(DECIDE_AFTER_DEFAULT), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
+export const RoomPatch = z.strictObject({checksNotRequired: ChecksNotRequired.optional(), delegation: RoomDelegation.optional(), decideAfterMinutes: DecideAfter.optional(), contitextProject: ContitextProjectRef.nullable().optional(), rules: RoomRules.optional(), rulesTemplate: RoomRulesTemplate.nullable().optional(), briefingLanguage: BriefingLanguage.optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
+export const RoomView = z.strictObject({id: EntityId, title: z.string(), checksNotRequired: ChecksNotRequired.optional(), delegation: RoomDelegation.optional(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), rules: z.string().default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: z.string().default(DEFAULT_BRIEFING_LANGUAGE), decideAfterMinutes: DecideAfter.default(DECIDE_AFTER_DEFAULT), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
 export const ParticipantAdd = z.strictObject({modelId: EntityId, handle: Handle, displayName: z.string().trim().min(1).max(100), position: z.number().int().min(0).max(1000).default(0)});
 export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('RoomParticipant');
 export const ParticipantPatch = z.strictObject({displayName: z.string().trim().min(1).max(100).optional(), position: z.number().int().min(0).max(1000).optional(), enabled: z.boolean().optional()});

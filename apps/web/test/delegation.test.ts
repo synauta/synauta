@@ -12,6 +12,9 @@ it('shows all effective room rules and keeps individual choices across the maste
   expect(render(false).match(/· Off/g)).toHaveLength(8);
   expect(render(true).match(/· On/g)).toHaveLength(7);
   expect(render(true)).toContain('Retry a failed turn · Off');
+  expect(render(true)).toContain('Integrate into a non-production destination');
+  expect(render(true)).not.toMatch(/branch|pull request|merge|commit|into next/i);
+  expect(render(true)).toContain('production and irreversible actions');
   expect(render(true)).toContain('You still decide plans, milestones');
   expect(RoomPatch.safeParse({delegation: {publish: true}}).success).toBe(false);
 });

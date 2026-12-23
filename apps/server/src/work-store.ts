@@ -5,7 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import type { PoolClient } from 'pg';
-import { RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -126,15 +126,16 @@ const STAGE_GUIDE: Record<Stage, string> = {
   finish: 'The work was accepted. Carry out the finish instruction below, then end with submit_turn_result type "ready_for_review" summarizing what you did.',
   planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: the plan pauses there for the owner, and otherwise runs on.',
 };
-/** Connector features a role needs: every role needs `dispatch`; a planner also proposes items with a briefing. */
-// A structured target never authorizes extra instructions. Unknown wording goes to the owner.
-const routineIntegration = /^(?:after acceptance,? )?(?:integrate|merge)(?: (?:the )?(?:(?:accepted|reviewed|item|work) )?(?:branch|commit|result|work|it))? (?:in)?to [\x60]?next[\x60]?(?: from the room)?(?: and report (?:the )?(?:security and )?(?:required )?checks)?\.?$/i;
-const integrationPermission = (target: FinishTargetInput) => `Room delegation allows only integrating the reviewed commit into ${target.repository} on the non-production branch ${target.branch} and reporting checks. Stop for the owner if protected, production, irreversible or requiring new resources. No other action is authorized.`;
+// Only an explicit integration instruction qualifies. Keep the old wording for validated repository targets.
+const repositoryIntegration = /^(?:after acceptance,? )?(?:integrate|merge)(?: (?:the )?(?:(?:accepted|reviewed|item|work) )?(?:branch|commit|result|work|it))? (?:in)?to [\x60]?next[\x60]?(?: from the room)?(?: and report (?:the )?(?:security and )?(?:required )?checks)?\.?$/i;
+const routineIntegration = /^(?:after acceptance,? )?integrate(?: (?:the )?(?:accepted |reviewed )?(?:result|work))? into (?:a|the) non-production destination(?: and report (?:the )?(?:required )?checks)?\.?$/i;
+const integrationPermission = (target: FinishTargetInput | null) => `Room delegation allows only integrating the reviewed work into the owner's non-production destination${target ? ` (${target.repository} → ${target.branch})` : ''} and reporting checks. Stop for the owner if the destination is unclear, protected or production, or if the action is irreversible or requires new resources. No other action is authorized.`;
 /**
  * Told to the maker in every make and finish turn of a plan that asks at milestones, so the agents do not do
  * what only the owner may decide: their plans and acceptances are not the owner's (P10).
  */
 const OWNER_ONLY = 'This plan runs at milestones: plans and acceptances in it may come from the reviewers, not the owner. Unless the owner\'s notes approve it, do not publish, deploy to production, merge into a protected branch, delete data, spend beyond the plan, or send messages to other people: end with submit_turn_result type "blocked" saying what the owner must approve.';
+/** Connector features a role needs: every role needs `dispatch`; a planner also proposes items with a briefing. */
 const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning'], lead: ['dispatch', 'owner-briefing', 'work-planning', 'plan-lead']};
 
 export class WorkStore {
@@ -362,11 +363,18 @@ export class WorkStore {
       for (const o of prospective.result.outputs) if (!outputs.some(x => JSON.stringify(x) === JSON.stringify(o))) outputs.push(o);
     return this.externalChecks(c, item, outputs, prospective);
   }
-  /** The check names the owner does not require for an item: its own, then its plan's (Q2). */
+  /** Read all three scopes at decision time. Never copy inherited names into a narrower setting. */
   private async notRequired(c: PoolClient, item: Row) {
     const own = (item.checks_not_required as string[] | undefined) ?? [];
-    const plan = (await c.query<{names: string[]}>('SELECT p.checks_not_required AS names FROM work_plan_items pi JOIN work_plans p ON p.id=pi.plan_id WHERE pi.work_item_id=$1', [item.id])).rows[0]?.names ?? [];
-    return {own, all: [...own, ...plan.filter(n => !own.some(o => checkNameKey(o) === checkNameKey(n)))]};
+    const inherited = (await c.query<{plan: string[] | null; room: string[]}>(`SELECT p.checks_not_required AS plan, r.checks_not_required AS room
+      FROM rooms r LEFT JOIN work_plan_items pi ON pi.work_item_id=$1 LEFT JOIN work_plans p ON p.id=pi.plan_id
+      WHERE r.id=$2`, [item.id, item.room_id])).rows[0]!;
+    const names = new Map<string, string>();
+    for (const name of [...own, ...(inherited.plan ?? []), ...inherited.room]) {
+      const key = checkNameKey(name);
+      if (!names.has(key)) names.set(key, publicText(name, 200));
+    }
+    return {own, all: [...names.values()]};
   }
   private async externalChecks(c: PoolClient, item: Row, outputs: z.infer<typeof OutputReference>[], prospective?: ReportedTurn) {
     const id = item.id;
@@ -736,8 +744,10 @@ export class WorkStore {
       .map(r => ({stage: r.stage, role: r.role, round: r.round, result: withoutBriefing(integrations(features, features.includes('criteria-status') ? features.includes('external-checks') ? r.result as TurnResultInput : withoutExternalChecks(TurnResult.parse(r.result)) : withoutOutcomes(TurnResult.parse(r.result))))}));
     const language = String(turn.briefing_language ?? turn.room_briefing_language ?? 'en');
     // What only the owner may decide stays with the owner in a plan that runs at milestones, on every try of a turn (P10).
-    const guard = delegation(turn).enabled
-      ? 'Room delegation never authorizes production or irreversible actions, publishing, new external resources, spending beyond the plan, messages to others or owner-only actions. Stop and ask the owner. For a routine split, copy the original brief and roles, partition the exact acceptance criteria, and keep any finish only on the last part.'
+    const policy = delegation(turn);
+    const rules = (Object.keys(policy) as (keyof typeof policy)[]).filter(key => key !== 'enabled' && policy[key]);
+    const guard = policy.enabled
+      ? `Automatic room decisions (no extra agent permissions): ${rules.map(key => DELEGATION_LABELS[key]).join(', ') || 'none'}. Room delegation never authorizes production or irreversible actions, publishing, new external resources, spending beyond the plan, messages to others or owner-only actions. Stop and ask the owner. For a routine split, copy the original brief and roles, partition the exact acceptance criteria, and keep any finish only on the last part.`
       : ['make', 'finish'].includes(String(turn.stage)) && await this.plans.autonomyOf(db as unknown as PoolClient, turn.work_item_id) === 'milestones' ? OWNER_ONLY : '';
     // A maker of a plan item may propose a split, through a connector that knows splits (P1).
     const splits = planning && turn.stage === 'make' && await this.plans.planOf(db as unknown as PoolClient, turn.work_item_id);
@@ -746,7 +756,11 @@ export class WorkStore {
     const lead = leading ? await this.plans.leadContext(db as unknown as PoolClient, String(turn.work_item_id)) : undefined;
     // Q2: what the gate holds, so the connector can tell a reviewer within its turn why an approval is refused.
     const gate = features.includes('check-gates') ? await this.checkGate(db as unknown as PoolClient, await this.item(db as unknown as PoolClient, String(turn.work_item_id), false)) : null;
-    const checks = gate ? {notRequired: gate.checksNotRequired.slice(0, 80), failing: knownFailing(gate.blocking, gate.deliveredRevisions).slice(0, 80)} : undefined;
+    // Earlier connectors reject contexts with more than two lists' worth of names.
+    const checks = gate ? {
+      notRequired: features.includes('room-checks') ? gate.checksNotRequired : gate.checksNotRequired.slice(0, CHECKS_NOT_REQUIRED_MAX * 2),
+      failing: knownFailing(gate.blocking, gate.deliveredRevisions).slice(0, 80),
+    } : undefined;
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       ...features.includes('sign-in-on-open') && turn.issue_sign_in ? {issueSignIn: turn.issue_sign_in} : {},
       allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
@@ -1510,15 +1524,21 @@ export class WorkStore {
     let carry = '';
     if (enabled) {
       const target = FinishTarget.safeParse(item.finish_target);
-      if (item.finish_instruction && (!delegates(room, item, 'integrate') || !target.success || !routineIntegration.test(String(item.finish_instruction)))) return false;
+      if (item.finish_instruction) {
+        const instruction = String(item.finish_instruction);
+        if (!delegates(room, item, 'integrate') || (item.finish_target && !target.success)) return false;
+        if (!routineIntegration.test(instruction) && !(target.success && repositoryIntegration.test(instruction))) return false;
+        // General wording cannot bypass the source pin and verification for repository work.
+        if (!target.success && (await this.outputs(c, item.id)).some(o => ['commit', 'branch', 'pull_request'].includes(o.kind))) return false;
+      }
       const excluded = gate.checksNotRequired.filter(name => gate.externalChecksHidden > 0 ||
         gate.externalChecks.some(check => !check.required && checkNameKey(check.name) === checkNameKey(name)));
       if (excluded.length && !delegates(room, item, 'optionalChecks')) return false;
       if (excluded.length) await this.delegated(c, item, 'optionalChecks', {names: excluded});
       await this.delegated(c, item, 'acceptReview');
-      if (item.finish_instruction && target.success) {
-        await this.delegated(c, item, 'integrate', {target: target.data});
-        carry = integrationPermission(target.data);
+      if (item.finish_instruction) {
+        await this.delegated(c, item, 'integrate', target.success ? {target: target.data} : {});
+        carry = integrationPermission(target.data ?? null);
       }
     } else {
       const who = item.playbook === 'review' ? "reviewers'" : "reviewer's";
