@@ -1597,12 +1597,10 @@ export class WorkStore {
     if (gate.blocking.length || approvals.some(a => unevaluated(gate.requiredChecks, a).length)) return false;
     let carry = '';
     const target = FinishTarget.safeParse(item.finish_target);
-    if (item.finish_instruction) {
+    if (item.finish_instruction && enabled) {
       // An opaque link cannot establish that a finish is safe without a pinned source.
       if (target.success ? !await this.verifiableSource(c, item, target.data)
         : (await this.outputs(c, item.id)).some(o => ['commit', 'branch', 'pull_request', 'link'].includes(o.kind))) return false;
-    }
-    if (item.finish_instruction && enabled) {
       const instruction = String(item.finish_instruction);
       if (!delegates(room, item, 'integrate') || (item.finish_target && !target.success)) return false;
       if (!routineIntegration.test(instruction) && !(target.success && repositoryIntegration.test(instruction))) return false;
