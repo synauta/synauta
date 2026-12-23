@@ -18,7 +18,7 @@ it('lists blocking checks with what blocks, and says accepting waives them', () 
   const html = renderToStaticMarkup(createElement(BlockingChecks, {checks}));
   expect(html).toContain('2 required checks block completion. If you accept now, you waive them with your note:');
   expect(html.indexOf('CI / test')).toBeLessThan(html.indexOf('lint'));
-  expect(html).toContain('<a href="https://example.com/runs/3" target="_blank" rel="noopener noreferrer">CI / test</a>');
+  expect(html).toContain('<a href="https://example.com/runs/3" target="_blank" rel="noopener noreferrer" class="button">Open check · CI / test</a>');
   expect(html).toContain('Failing: Two tests failed.');
   expect(html).toContain('<span class="check-status passing">Stale</span>');
   expect(renderToStaticMarkup(createElement(BlockingChecks, {checks: []}))).toBe('');

@@ -16,7 +16,7 @@ it('shows each of the five statuses with its name, link, commit and when it was 
     row('test (linux)', 'failing', {system: 'GitHub Actions', url: 'https://example.com/runs/3', revision: 'abcdef1234', summary: 'Two tests failed.', reportedBy: 'reviewer', current: true}),
     row('test (macos)', 'pending'), row('deploy', 'cancelled'), row('CLA', 'unavailable', {summary: 'No access to the check.'}), row('lint', 'passing')]}));
   for (const s of Object.keys(CHECK_STATUS)) expect(html).toContain(`<span class="check-status ${s}">${CHECK_STATUS[s as CheckRow['status']]}</span>`);
-  expect(html).toContain('<a href="https://example.com/runs/3" target="_blank" rel="noopener noreferrer">test (linux)</a>');
+  expect(html).toContain('<a href="https://example.com/runs/3" target="_blank" rel="noopener noreferrer" class="button">Open check · test (linux)</a>');
   expect(html).toContain('<code>abcdef1234</code>');
   expect(html).toContain('GitHub Actions');
   expect(html).toContain('by the reviewer');
@@ -55,8 +55,8 @@ it('puts checks under their outputs, from a result and from the item', () => {
   expect(grouped.earlier).toEqual({outputs: [old], checks: [[view('build', old)]]});
 });
 
-it('shows outputs without checks as before', () => {
-  expect(renderToStaticMarkup(createElement(Outputs, {outputs: [PR]}))).toBe('<ul class="outputs"><li><a href="https://example.com/fair/pull/7" target="_blank" rel="noopener noreferrer">Pull request https://example.com/fair/pull/7</a></li></ul>');
+it('labels the open action on outputs without checks', () => {
+  expect(renderToStaticMarkup(createElement(Outputs, {outputs: [PR]}))).toBe('<ul class="outputs"><li><a href="https://example.com/fair/pull/7" target="_blank" rel="noopener noreferrer" class="button">Open Pull request https://example.com/fair/pull/7</a></li></ul>');
   expect(resultChecks({type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: [PR]})).toEqual([[]]);
   expect(itemChecks({outputs: [PR], externalChecks: []})).toEqual({byOutput: [[]], earlier: {outputs: [], checks: []}});
   // A server before 0.4.2 sends no external checks at all.

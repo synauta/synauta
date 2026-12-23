@@ -308,10 +308,10 @@ export class WorkPlanStore {
     const briefing = systemBriefing(stop, String(plan.title), await this.work.language(c, plan.room_id));
     await this.set(c, plan, 'paused', pending, briefing);
     if (stop.reason !== 'plan_paused') Object.assign(plan, (await c.query<Row>('UPDATE work_plans SET paused_at=now(),pauses=pauses+1 WHERE id=$1 RETURNING paused_at,pauses', [plan.id])).rows[0]);
-    await this.store.append(c, String(plan.room_id), 'system', 'Work plan', briefingMessage('plan', String(plan.title), briefing));
+    await this.store.append(c, String(plan.room_id), 'system', 'Plan', briefingMessage('plan', String(plan.title), briefing), {destination: {kind: 'plan', id: String(plan.id)}});
   }
   private async say(c: PoolClient, plan: Row, text: string) {
-    await this.store.append(c, String(plan.room_id), 'system', 'Work plan', `Work plan "${plan.title}": ${text}`);
+    await this.store.append(c, String(plan.room_id), 'system', 'Plan', `Plan "${plan.title}": ${text}`, {destination: {kind: 'plan', id: String(plan.id)}});
   }
   /** Runs fn under the room lock, after settling what already happened in the room. */
   private async locked(id: string, fn: (c: PoolClient, room: Row, plan: Row) => Promise<void>) {

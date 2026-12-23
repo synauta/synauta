@@ -55,7 +55,7 @@ export class ApprovalStore {
     await this.audit(c,row,'requested','agent',String(context.template_id),'runner',{runId:run.id,payloadHash:row.payload_hash});
     await c.query("UPDATE tasks SET state='awaiting_approval',reason='approval_pending',approval_id=$2,updated_at=now() WHERE id=$1",[context.task_id,row.id]);
     await c.query("INSERT INTO task_events(task_id,type,detail) VALUES ($1,'awaiting_approval',$2)",[context.task_id,JSON.stringify({approvalId:row.id,sourceRunId:run.id})]);
-    await this.store.append(c,String(run.room_id),'system','Approval',`Approval requested\n${request.decision.statement.slice(0,300)}\n[Review this action](#approval=${row.id}) in the Approval Inbox. No action is authorized while waiting.`,{runId:String(run.id)});
+    await this.store.append(c,String(run.room_id),'system','Approval',`Approval requested\n${request.decision.statement.slice(0,300)}\n[Review this action](#approval=${row.id}) in the Inbox. No action is authorized while waiting.`,{runId:String(run.id), destination:{kind:'approval', id:String(row.id)}});
     return view(row);
   }
   async detail(id:string) {return view(await this.get(this.store.pool,id));}

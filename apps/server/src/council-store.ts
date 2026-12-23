@@ -160,10 +160,10 @@ export class CouncilStore {
       if(row)await this.store.append(c,String(session.room_id),'system','Council',`Decision ${row.id} · ${result.level} · ${row.status}\n${row.statement}\nReview in Goals & governance.`,{runId:String(run.id)});
     }
   }
-  async decisions(cursor?:string) {
+  async decisions(cursor?:string,pending=false) {
     let before:Row|undefined;
     if(cursor){before=(await this.store.pool.query<Row>('SELECT id,created_at FROM governance_decisions WHERE id=$1 AND owner_id=$2',[cursor,this.store.ownerId])).rows[0];if(!before)throw new DomainError('invalid_cursor');}
-    const rows=(await this.store.pool.query<Row>(`SELECT d.*,(SELECT jsonb_build_object('text',a.reason,'resolvedAt',q.created_at,'resolution',q.reason) FROM decision_actions a LEFT JOIN decision_question_resolutions q ON q.decision_id=a.decision_id WHERE a.decision_id=d.id AND a.action='ask') AS question, ARRAY(SELECT x.id FROM governance_decisions x WHERE x.owner_id=d.owner_id AND x.classification_input->>'answersAsk'=d.id::text ORDER BY x.created_at,x.id LIMIT 100) AS answers FROM governance_decisions d WHERE d.owner_id=$1 AND ($2::timestamptz IS NULL OR (d.created_at,d.id)<($2::timestamptz,$3::uuid)) ORDER BY d.created_at DESC,d.id DESC LIMIT 51`,[this.store.ownerId,before?.created_at??null,before?.id??null])).rows;
+    const rows=(await this.store.pool.query<Row>(`SELECT d.*,(SELECT jsonb_build_object('text',a.reason,'resolvedAt',q.created_at,'resolution',q.reason) FROM decision_actions a LEFT JOIN decision_question_resolutions q ON q.decision_id=a.decision_id WHERE a.decision_id=d.id AND a.action='ask') AS question, ARRAY(SELECT x.id FROM governance_decisions x WHERE x.owner_id=d.owner_id AND x.classification_input->>'answersAsk'=d.id::text ORDER BY x.created_at,x.id LIMIT 100) AS answers FROM governance_decisions d WHERE d.owner_id=$1 AND (NOT $4::boolean OR d.status='pending') AND ($2::timestamptz IS NULL OR (d.created_at,d.id)<($2::timestamptz,$3::uuid)) ORDER BY d.created_at DESC,d.id DESC LIMIT 51`,[this.store.ownerId,before?.created_at??null,before?.id??null,pending])).rows;
     return DecisionPage.parse({items:rows.slice(0,50).map(decisionView),nextCursor:rows.length>50?rows[49]!.id:null});
   }
   async decide(id:string,action:'approve'|'reject'|'ask',reason:string) {

@@ -52,8 +52,10 @@ it('creates one revision-bound task atomically and delivers decisions from the e
   expect((await pool.query('SELECT id FROM tasks WHERE owner_id=$1',[store.ownerId])).rowCount).toBe(1);
   const run=await reply();expect(run.limits.maxRunSeconds).toBeLessThanOrEqual(1200);
   const decisions=await council.decisions();expect(decisions.items).toHaveLength(1);expect(decisions.items[0]).toMatchObject({level:'L2',goal:'next-release',status:'pending',classificationInput:proposal,revisionId:sessions[0]!.revisionId,runId:run.run.id});
+  expect((await council.decisions(undefined,true)).items).toEqual(decisions.items);
   const outcomes=await Promise.allSettled([council.decide(decisions.items[0]!.id,'approve','Accepted'),council.decide(decisions.items[0]!.id,'reject','Declined')]);
   expect(outcomes.filter(row=>row.status==='fulfilled')).toHaveLength(1);
+  expect((await council.decisions(undefined,true)).items).toEqual([]);
   expect((await pool.query('SELECT id FROM decision_actions WHERE owner_id=$1',[store.ownerId])).rowCount).toBe(1);
 });
 it('keeps a rejected L3 decision immutable and returns Ask in the next agenda',async()=>{

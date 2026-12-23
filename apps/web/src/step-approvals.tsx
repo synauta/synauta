@@ -38,21 +38,21 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
 }
 
 /** Every pending agent step, across rooms, refreshed every few seconds. */
-export function usePendingSteps(interval = 5000) {
+export function usePendingSteps(enabled: boolean, interval = 5000) {
   const [items, setItems] = useState<StepApproval[]>([]);
   const revision = useDecisionRevision();
   const [version, setVersion] = useState(0);
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     const read = () => void api<StepApproval[]>('/v1/step-approvals').then(value => { if (alive) setItems(value); }, () => {});
     read(); const timer = setInterval(read, interval);
     return () => { alive = false; clearInterval(timer); };
-  }, [interval, version, revision]);
+  }, [enabled, interval, version, revision]);
   return [items, () => setVersion(v => v + 1)] as const;
 }
 
-export function StepApprovalList({openRoom}: {openRoom: (id: string) => void}) {
-  const [items, reload] = usePendingSteps();
+export function StepApprovalList({items, reload, openRoom}: {items: StepApproval[]; reload: () => void; openRoom: (id: string) => void}) {
   return <section className="governance-card" aria-label="Agent steps waiting for approval">
     <h2>Agent steps</h2>
     <p>Steps your agents asked you to approve while they work. Your choice is passed to the agent; it keeps its own tools and permissions.</p>
@@ -70,8 +70,7 @@ export function openStep(id: string) {
   }
 }
 
-export function StepApprovalBanner({roomId, openRoom}: {roomId: string; openRoom: (id: string) => void}) {
-  const [items, reload] = usePendingSteps();
+export function StepApprovalBanner({items, reload, roomId, openRoom}: {items: StepApproval[]; reload: () => void; roomId: string; openRoom: (id: string) => void}) {
   const other = items.find(item => item.roomId !== roomId);
   if (!items.length) return null;
   return <div className="notice step-approval-banner room-decisions">

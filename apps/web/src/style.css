@@ -321,3 +321,33 @@
 .owner-decision > * { min-width:0; }
 .owner-decision textarea { width:100%; }
 .participants-panel section[aria-label="Needs you"] { display:grid; gap:8px; overflow-wrap:anywhere; padding:8px 0; }
+
+.room-present { display:grid; gap:10px; margin:1rem 0; font-size:.85rem; }
+.room-present h3 { margin:0; font-size:.9rem; }
+.room-present section { border-top:1px solid var(--line); padding-top:.5rem; min-width:0; }
+.present-link { display:block; width:100%; min-width:0; text-align:left; white-space:normal; overflow-wrap:anywhere; margin:.35rem 0; padding:.45rem; font-size:.82rem; }
+.present-link small { display:block; margin-top:.2rem; }
+.announcement-action { display:flex; align-items:center; gap:.5rem; flex-wrap:wrap; margin-top:.5rem; }
+.room-present button, .seat button, .work-detail a.button { white-space:normal; overflow-wrap:anywhere; max-width:100%; }
+.room-present > *, .seat > div { min-width:0; }
+.work-bar-entries { max-height:25vh; overflow:auto; }
+@media (max-width:650px) {
+  .room-header .header-actions { padding-left:0; flex-wrap:wrap; }
+  .room-header .header-actions button { padding:.45rem .5rem; }
+  .modal > header h2 { min-width:0; overflow-wrap:anywhere; }
+  .work-panel-head, .work-panel-actions { flex-wrap:wrap; max-width:100%; }
+  .work-panel-actions button { white-space:normal; }
+}
+/* When both work and step decisions expand, keep the toolbar out of the header
+   and leave the transcript reachable even on a short screen. */
+.room-main:not(.governance-shell) { overflow-y:auto; }
+.room-header, .room-toolbar, .work-bar { flex-shrink:0; }
+.room-toolbar { flex-wrap:wrap; }
+.room-main .transcript { min-height:8rem; }
+a.button:not(.sign-in-open) { display:inline-block; max-width:100%; border:1px solid var(--line); border-radius:8px; padding:.45rem .65rem; background:white; color:#165d60; font-weight:600; text-decoration:none; overflow-wrap:anywhere; }
+a.button:not(.sign-in-open):hover { background:#edf7f6; }
+@media (max-width:650px) {
+  .settings-form label select { max-width:100%; text-overflow:ellipsis; overflow:hidden; }
+  .settings-form > label, .settings-form > form > label { grid-template-columns:minmax(0,1fr); }
+  .room-rules-template label { flex-basis:100%; }
+}

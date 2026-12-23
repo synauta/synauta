@@ -356,8 +356,8 @@ export function briefingMarkdown(b: Pick<StoredBriefingValue, 'done' | 'problems
   return [`**${h.done}**${sep}${b.done}`, `**${h.problems}**${sep}${b.problems}`, `**${h.decision}**${sep}${b.decision}`, `**${h.next}**${sep}${b.next}`].join('\n\n');
 }
 const MESSAGE = {
-  en: {item: (t: string) => `Work item "${t}" needs you.`, done: (t: string) => `Work item "${t}" is complete.`, plan: (t: string) => `Work plan "${t}" is paused for you.`,
-    detail: 'Technical detail (results, files, checks) is in the work item.', planDetail: 'Technical detail is in the work plan and its items.'},
+  en: {item: (t: string) => `Work item "${t}" needs you.`, done: (t: string) => `Work item "${t}" is complete.`, plan: (t: string) => `Plan "${t}" is paused for you.`,
+    detail: 'Technical detail (results, files, checks) is in the work item.', planDetail: 'Technical detail is in the plan and its work items.'},
   zh: {item: (t: string) => `工作项 "${t}" 需要你处理。`, done: (t: string) => `工作项 "${t}" 已完成。`, plan: (t: string) => `工作计划 "${t}" 已暂停，等你处理。`,
     detail: '技术细节（结果、文件、检查）在工作项里。', planDetail: '技术细节在工作计划及其各项里。'},
 };

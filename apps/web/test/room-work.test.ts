@@ -79,5 +79,29 @@ it('groups secondary decision options and item controls in one More actions sect
     decision: {question: 'Choose a hall', options: ['Answer', 'Accept', 'Stop'].map(label => ({label, action: label.toLowerCase(), leadsTo: 'Continue'}))}});
   const html = renderToStaticMarkup(createElement(WorkItemDetail, {id: value.id, initial: value, participants: [], back: () => {}}));
   expect(html.match(/<summary>More actions<\/summary>/g)).toHaveLength(1);
-  expect(html).toMatch(/>Answer<.*>Accept<.*<summary>More actions<\/summary>.*>Stop<.*>Pause<.*>Extend item limits<.*<\/details>/);
+  expect(html).toMatch(/>Answer<.*>Accept<.*<summary>More actions<\/summary>.*>Stop<.*>Pause work item<.*>Extend item limits<.*<\/details>/);
+});
+
+import { RoomPresent, AnnouncementAction, activityFor } from '../src/room-present.js';
+import type { Message } from '@synauta/contracts';
+
+it('shows concurrent plans, standalone work, the next milestone and distinct waits in this room', () => {
+  const waiting = item('waiting', {state:'waiting_for_you', lastParticipantId:'maker', pending:{kind:'question', detail:'Choose a venue'}});
+  const live = [...items, waiting];
+  const html = renderToStaticMarkup(createElement(RoomPresent, {items:live, plans:[plan(), plan({id:'p2',title:'Second',items:[]})],
+    waiting:roomWork(live, [plan()]).waiting, open:()=>{}, actions:[], decisions:[]}));
+  for (const label of ['Clean-up day','1 of 3','next milestone #3','Second','w2','solo','Choose a venue','Open decision']) expect(html).toContain(label);
+  expect(html).not.toContain('w1');
+  expect(activityFor(live,'maker')).toEqual([waiting]);
+  expect(activityFor([{...waiting,state:'accepted'}],'maker')).toEqual([]);
+});
+
+it('uses only structured system references and labels current status separately from historical text', () => {
+  const message = {authorKind:'system',body:'[Open](#room=other)',destination:{kind:'item',id:'solo-waits'}} as Message;
+  const render = (m: Message, live = items) => renderToStaticMarkup(createElement(AnnouncementAction, {message:m,items:live,plans:[]}));
+  expect(render(message)).toMatch(/Needs you.*Open work item/);
+  expect(render(message,[item('solo-waits',{state:'accepted'})])).toContain('Accepted');
+  expect(render({...message,authorKind:'participant'})).toBe('');
+  expect(render({body:message.body,authorKind:'system'} as Message)).toBe('');
+  expect(render({...message,destination:{kind:'approval',id:'action'}})).toContain('Review action');
 });

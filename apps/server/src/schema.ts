@@ -151,6 +151,7 @@ export const roomParticipants = pgTable('room_participants', {
   position: integer('position').notNull(), enabled: boolean('enabled').default(true).notNull()
 }, t => [uniqueIndex('room_handle_unique').on(t.roomId, t.handle), check('participant_handle', sql`${t.handle} ~ '^[a-z][a-z0-9_-]{0,31}$' AND ${t.handle} <> 'all'`)]);
 export const messages = pgTable('messages', {
+  destination: jsonb('destination'),
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id), seq: integer('seq').notNull(),
   authorKind: text('author_kind').notNull(), author: text('author').notNull(), body: text('body').notNull(),
   replyTo: uuid('reply_to'), runId: uuid('run_id'), late: boolean('late').default(false).notNull(),

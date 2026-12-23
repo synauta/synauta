@@ -41,6 +41,8 @@ it('parks without a lease or repository hold, refuses Continue, then requeues on
   const f=await setup();await pool.query("UPDATE runs SET started_at=now()-interval '40 seconds' WHERE id=$1",[f.work.lease.runId]);
   const input=request();await f.finish(f.work,input);await f.finish(f.work,input);
   const a=(await store.approvals.list()).items[0]!;expect(a).toMatchObject({status:'pending',requesterName:'planner',taskId:f.session.taskId,category:'governance',estimatedCostUsd:0,changesGovernance:true,dissent:[]});
+  const notice = (await store.history(f.room.id)).messages.find(m => m.destination?.kind === 'approval');
+  expect(notice?.destination).toEqual({kind:'approval',id:a.id});
   expect((await pool.query('SELECT state,active FROM tasks WHERE id=$1',[a.taskId])).rows[0]).toEqual({state:'awaiting_approval',active:true});
   expect((await pool.query('SELECT lease_expires_at FROM runs WHERE id=$1',[f.work.lease.runId])).rows[0].lease_expires_at).toBeNull();expect(await store.admission.holds()).toHaveLength(0);
   await expect(store.continueChain(f.room.id,(await store.getRun(f.work.lease.runId)).chainId,randomUUID())).rejects.toMatchObject({code:'use_approval_inbox'});

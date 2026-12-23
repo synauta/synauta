@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // P10 decision cards: what to decide, the options with what each leads to, and a recommendation.
+import { navigate } from './work-navigation.js';
 import type { ReactNode } from 'react';
 import { Advisor } from './advisor.js';
 import type { AdvisorInput, WorkItem } from '@synauta/contracts';
@@ -9,8 +10,8 @@ type Action = DecisionCard['options'][number]['action'];
 /** Options that need a note from the owner. */
 export const NEEDS_NOTE: Action[] = ['send_back', 'revise'];
 
-export function DecisionCardView({card, busy, note, choose, requireAnswer, requireWaiver, secondaryActions, selected}: {
-  selected?: number; secondaryActions?: ReactNode; requireAnswer?: boolean; requireWaiver?: boolean;
+export function DecisionCardView({roomId, card, busy, note, choose, requireAnswer, requireWaiver, secondaryActions, selected}: {
+  roomId?: string; selected?: number; secondaryActions?: ReactNode; requireAnswer?: boolean; requireWaiver?: boolean;
   card: DecisionCard; busy: boolean; note: string; choose: (action: Action, label: string) => void;
 }) {
   const options = card.options.map((o, i) => {
@@ -26,7 +27,7 @@ export function DecisionCardView({card, busy, note, choose, requireAnswer, requi
   return <div className="decision-card">
     <p className="decision-question"><strong>{card.question}</strong></p>
     {card.recommendation && <p className="decision-recommendation">Recommended: {card.recommendation}</p>}
-    {card.byDefault && <p className="decision-default small-note">If you do not answer by {new Date(card.byDefault.at).toLocaleString()}, Synauta chooses "{card.byDefault.label}". Change this in Room settings.</p>}
+    {card.byDefault && <p className="decision-default small-note">If you do not answer by {new Date(card.byDefault.at).toLocaleString()}, Synauta chooses "{card.byDefault.label}". {roomId && <button type="button" onClick={() => navigate('#room='+roomId+'&settings')}>Room settings</button>}</p>}
     {options.length > 0 && <ul className="decision-options">{options.slice(0, 2)}</ul>}
     {(options.length > 2 || secondaryActions) && <details><summary>More actions</summary>
       {options.length > 2 && <ul className="decision-options">{options.slice(2)}</ul>}

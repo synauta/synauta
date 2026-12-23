@@ -7,8 +7,8 @@ export function CopyCommand({command, label}: {command: string; label: string}) 
   return <div className="copy-command">
     <pre className="setup-command"><code>{command}</code></pre>
     <button type="button" onClick={() => {
-      if (!navigator.clipboard) {setError('Could not copy. Select and copy the command above.');return;}
-      void navigator.clipboard.writeText(command).then(() => {setCopied(true);setError('');}).catch(() => setError('Could not copy. Select and copy the command above.'));
+      if (!navigator.clipboard) {setError('Could not copy. Select and copy the text above.');return;}
+      void navigator.clipboard.writeText(command).then(() => {setCopied(true);setError('');}).catch(() => setError('Could not copy. Select and copy the text above.'));
     }}>{copied ? 'Copied' : label}</button>
     {error && <p role="alert" className="error">{error}</p>}
   </div>;
