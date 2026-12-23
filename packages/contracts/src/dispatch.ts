@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // v0.4 Dispatch: work items carried between agents by a built-in playbook.
 import { z } from '@hono/zod-openapi';
-import { CHECKS_NOT_REQUIRED_MAX, ChecksNotRequired, checkNameKey, EntityId, Handle } from './rooms.js';
+import { GrantUse, CHECKS_NOT_REQUIRED_MAX, ChecksNotRequired, checkNameKey, EntityId, Handle } from './rooms.js';
 import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
 import { publicText } from './public-text.js';
@@ -837,6 +837,7 @@ export const StoredBriefing = Briefing.extend({
 /** Which results a turn may return at each stage. */
 /** What a connector that negotiated `dispatch` receives with a work item turn, in full. */
 export const WorkTurnContext = z.strictObject({
+  standingGrants: z.array(GrantUse).max(4).optional(),
   issueSignIn: text(100).optional(),
   itemId: EntityId, turnId: EntityId, title: z.string().max(200), playbook: z.string().max(40),
   stage: WorkStage, role: WorkRole, round: z.number().int().min(1).max(100),

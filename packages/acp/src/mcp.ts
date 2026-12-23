@@ -3,7 +3,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, ArtifactRequest, CouncilDecisionRequest, HandoffRequest, TurnResult, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
+import { GrantUse, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, ArtifactRequest, CouncilDecisionRequest, HandoffRequest, TurnResult, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
 import { fileURLToPath } from 'node:url';
 import { guidancePrompt } from './work-prompt.js';
 
@@ -108,6 +108,17 @@ export async function serveRoomTools() {
       const reason=response.ok?'':((await response.json().catch(()=>({}))) as {error?:string}).error ?? 'check the turn, path and file size';
       return {content:[{type:'text',text:response.ok?'File queued as an attachment with your successful reply.':`File not attached: ${reason}.`}],isError:!response.ok};
     }catch{return {content:[{type:'text',text:'Room connection unavailable.'}],isError:true};}
+  });
+  if (features.includes('standing-grants')) server.registerTool('use_standing_approval', {
+    description: 'Immediately before using a standing approval, copy one exact grant from this turn. Stop for the owner unless confirmed. This records permission only and never changes tool permissions.',
+    inputSchema: {turnId: z.uuid(), grant: GrantUse},
+  }, async input => {
+    let ok = false;
+    try {
+      ok = (await call(url, {method:'POST', redirect:'error', signal:AbortSignal.timeout(35000),
+        headers:{authorization:'Bearer '+token,'content-type':'application/json'}, body:JSON.stringify({...input,type:'use_standing_approval'})})).ok;
+    } catch { /* An uncertain answer grants nothing. */ }
+    return {content:[{type:'text', text:ok ? 'Standing approval confirmed for this exact action.' : 'No confirmation. Stop for the owner.'}], isError:!ok};
   });
   if(features.includes('dispatch'))server.registerTool('submit_turn_result',{
     description:'End a work item turn with its structured result: plan, ready_for_review, verdict, blocked, question, proposal, split or lead, as the turn instructions allow. Call it once, at the end of the turn. When the turn instructions ask for a briefing, include "briefing" with its four parts, written for the owner. List every output of the work in "outputs".'+(features.includes('criteria-status')?' A verdict gives every acceptance criterion, by number, a status and reason in "criteria".':'')+(features.includes('external-checks')?' Report the outputs\' external checks, such as remote CI, in "externalChecks", each with its output number and the status its system shows.':'')+(features.includes('finish-integration')?' A finish with a target reports what it integrated where in "integration".':'')+(features.includes('sign-in-on-open')?' For sign_in follow the turn instructions: defer remote sign-in until the owner opens the card.':features.includes('tool-sign-in')?' When one of your own tools needs a sign-in, end with "sign_in": the tool\'s public sign-in page, code and expiry, or for a tool with no remote sign-in the exact command to run.':'')+' An error explains what to correct; call it again with the corrected result. Never include secrets or credentials.',

@@ -64,3 +64,25 @@ it('tells the planner within its turn what is wrong with a proposal', async () =
     expect(submitted[0]).toMatchObject({type: 'proposal', items: [{key: 'a', dependsOn: ['kept-1']}, {key: 'b', maker: null, reviewers: ['checker', 'organiser']}]});
   } finally { await tools.close(); }
 });
+
+it('confirms only an exact current grant without ending the work turn', async () => {
+  const tools = new RoomTools(); await tools.start();
+  const grant = {revision: randomUUID(), action: 'pushBranch' as const, repository: 'example/app', base: 'next' as const, branch: 'work/item'};
+  const turn = {...context('make', ['ready_for_review']), standingGrants: [grant]};
+  const w = work(turn);
+  w.features!.push('standing-grants');
+  const prompt = workTurnPrompt(turn, w.features!);
+  expect(prompt).toContain('use_standing_approval');
+  expect(prompt).toContain(JSON.stringify(grant));
+  const send = (value: object) => fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'},
+    body: JSON.stringify({type: 'use_standing_approval', turnId: w.lease.runId, grant: value})});
+  try {
+    const calls: object[] = [];
+    tools.begin(w, undefined, undefined, undefined, undefined, async g => { calls.push(g); return calls.length === 1; });
+    expect((await send({...grant, branch: 'main'})).ok).toBe(false);
+    expect((await send(grant)).ok).toBe(true);
+    expect((await send(grant)).ok).toBe(false);
+    expect(calls).toEqual([grant, grant]);
+    expect(tools.submitted()).toBe(false);
+  } finally { await tools.close(); }
+});
