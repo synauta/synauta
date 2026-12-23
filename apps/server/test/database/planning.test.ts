@@ -84,7 +84,13 @@ it('records Start all as the owner decision on the planning proposal discussion'
   await advice.request(room.id, {op: 'select', target, decisionId: decisionId!, participantId: checker.id});
   await advice.request(room.id, {op: 'ask', target, decisionId: decisionId!, participantId: checker.id, question: 'Start every item?'});
 
-  const started = await store.work.plans.start(plan.id, proposal.items.map(i => i.id));
+  expect(proposal.planningWait).toBe(target.id);
+  const card = (await store.work.get(target.id)).item.decision!;
+  expect(card.decisionId).toBe(decisionId);
+  expect(card.options.map(o => o.action)).toEqual(['start_all', 'start_selected', 'accept', 'send_back', 'stop']);
+  const start = () => store.work.plans.start(plan.id, proposal.items.map(i => i.id), decisionId!);
+  const started = await start();
+  await expect(start()).rejects.toMatchObject({code: 'decision_closed_or_changed'});
   expect(started.waitingFor).not.toBe('proposal');
   const history = await advice.request(room.id, {op: 'history', offset: 0});
   const thread = history.conversations.find(t => t.decisionId === decisionId);

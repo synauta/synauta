@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Advisor } from './advisor.js';
+import { DecisionFrame } from './decision-card.js';
+import { useDecisionRevision, submitDecision } from './decision-state.js';
 import { useEffect, useState } from 'react';
 import type { StepApproval } from '@synauta/contracts';
 import { api, ApiError, errorText } from './api.js';
@@ -9,7 +10,7 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   async function choose(optionId: string) {
     setBusy(true); setError('');
-    try { await api(`/v1/step-approvals/${item.id}/decide`, 'POST', {optionId}); await done(); }
+    try { await submitDecision(item.id, () => api(`/v1/step-approvals/${item.id}/decide`, 'POST', {optionId})); await done(); }
     catch (e) {
       // The run ended, the time ran out or the agent moved on: nothing left to answer.
       if (e instanceof ApiError && e.code === 'step_approval_closed') { window.alert('This request already ended, so the agent did not use your answer.'); await done(); }
@@ -18,32 +19,35 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
   }
   // Keep one-off choices visible ahead of standing permissions.
   const options = [...item.options].sort((a, b) => Number(a.kind.endsWith('_always')) - Number(b.kind.endsWith('_always')))
-    .map(option => <button key={option.optionId} className={option.kind.startsWith('allow') ? 'primary' : ''}
-      disabled={busy} onClick={() => void choose(option.optionId)}>{option.name}</button>);
+    .map((option, i) => <button key={option.optionId} className={option.kind.startsWith('allow') ? 'primary' : ''}
+      disabled={busy} onClick={() => void choose(option.optionId)}>
+        {item.options.some(o => o.optionId !== option.optionId && o.name === option.name) ? `${i + 1}. ${option.name}` : option.name}
+      </button>);
   return <section className="step-approval" aria-label={`Approval for ${item.agentName}`}>
     <strong>{item.agentName} asks for approval</strong>
     {showRoom && <p className="small-note">Room: {item.roomTitle}{openRoom && <> <button className="small-button" onClick={() => openRoom(item.roomId)}>Open room</button></>}</p>}
     <p className="step-approval-title">{item.title}</p>
     {item.detail && <details open={item.detail.length <= 400}><summary>Details</summary><pre className="step-approval-detail">{item.detail}</pre></details>}
-    <Advisor kind="step" id={item.id} roomId={item.roomId}/>
-    {busy && <span role="status">Saving decision…</span>}
+    <DecisionFrame kind="step" id={item.id} roomId={item.roomId} step="Choose whether to allow this step" busy={busy}>
     <div className="step-approval-actions">{options.slice(0, 2)}
       {options.length > 2 && <details><summary>More actions</summary>{options.slice(2)}</details>}</div>
     <p className="small-note">Only this step waits; other agents keep working. Unanswered by {new Date(item.expiresAt).toLocaleString()}, the step is declined.</p>
     {error && <p role="alert" className="error">{error}</p>}
+    </DecisionFrame>
   </section>;
 }
 
 /** Every pending agent step, across rooms, refreshed every few seconds. */
 export function usePendingSteps(interval = 5000) {
   const [items, setItems] = useState<StepApproval[]>([]);
+  const revision = useDecisionRevision();
   const [version, setVersion] = useState(0);
   useEffect(() => {
     let alive = true;
     const read = () => void api<StepApproval[]>('/v1/step-approvals').then(value => { if (alive) setItems(value); }, () => {});
     read(); const timer = setInterval(read, interval);
     return () => { alive = false; clearInterval(timer); };
-  }, [interval, version]);
+  }, [interval, version, revision]);
   return [items, () => setVersion(v => v + 1)] as const;
 }
 

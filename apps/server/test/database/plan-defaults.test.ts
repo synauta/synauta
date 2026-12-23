@@ -187,8 +187,10 @@ it('continues the plan after a milestone the owner has not answered in time', as
   expect(view).toMatchObject({state: 'paused', decision: {byDefault: {action: 'resume'}}});
   await store.work.plans.takeDefaults();
   expect((await store.work.plans.get(plan.id)).state).toBe('paused');
+  const decisionId = view.decision!.decisionId!;
   await age('work_plans', plan.id, 31);
   await store.work.plans.takeDefaults();
+  await expect(store.work.plans.control(plan.id, 'stop', false, decisionId)).rejects.toMatchObject({code: 'decision_closed_or_changed'});
   view = await store.work.plans.get(plan.id);
   expect(view.state).toBe('running');
   expect(view.items.map(i => i.status)).toEqual(['accepted', 'queued']);

@@ -18,7 +18,7 @@ import { storedFailureReport } from './failure-reports.js';
 import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions, type ReportedTurn } from './external-checks.js';
 import type { RoomStore } from './store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
-import { HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
+import { checkDecision, identifyDecision, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
@@ -207,14 +207,19 @@ export class WorkStore {
     const status = row.finish_target ? await this.finishStatus(db as PoolClient, row, checks.blockingChecks, integration) : null;
     const {unresolved = 0, held = false, ...finishStatus} = status ?? {};
     const signIn = await this.signInView(db as PoolClient, row);
+    const proposalCount = plan && (row.pending as Pending | null)?.kind === 'review_proposal'
+      ? Number((await db.query(`SELECT count(*) FROM work_plan_items i JOIN work_plans p ON p.id=i.plan_id
+          WHERE p.id=$1 AND p.state NOT IN ('paused','stopped') AND i.work_item_id IS NULL AND NOT i.selected
+          AND i.replaced_by='[]'`, [plan.id])).rows[0]?.count) : 0;
     const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
+      ...result?.type === 'question' ? {question: result.question} : {},
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn, proposalCount}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision: identifyDecision(decision, row.decision_id), ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       ...open?.task_state === 'awaiting_approval' && open.approval_id ? {approvalId: open.approval_id} : {},
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn, ...preparingSignIn && !row.pending ? {preparingSignIn} : {},
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
@@ -1237,8 +1242,11 @@ export class WorkStore {
   }
 
   /** Owner decisions at a gate or while the item waits for them. */
-  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
-    return this.locked(id, (c, room, item) => this.decideIn(c, room, item, decision, note, waivers, signIn));
+  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer, decisionId?: string) {
+    return this.locked(id, (c, room, item) => {
+      checkDecision(item, decisionId);
+      return this.decideIn(c, room, item, decision, note, waivers, signIn);
+    });
   }
   /** An owner decision. Caller holds the room lock and the item row. */
   async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
@@ -1668,8 +1676,9 @@ export class WorkStore {
       await this.postNote(c, item, note);
     });
   }
-  async extend(id: string, {note, ...change}: z.infer<typeof WorkExtend>) {
+  async extend(id: string, {decisionId, note, ...change}: z.infer<typeof WorkExtend>) {
     return this.locked(id, async (c, room, item) => {
+      checkDecision(item, decisionId);
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
       // The note is saved first, so the turn that continues the item carries it.
       if (note) await this.postNote(c, item, note);
@@ -1792,8 +1801,9 @@ export class WorkStore {
     await this.event(c, item, 'released', {});
     await this.start(c, room, item, item.next_turn as NextTurn);
   }
-  async control(id: string, paused: boolean) {
+  async control(id: string, paused: boolean, decisionId?: string) {
     return this.locked(id, async (c, room, item) => {
+      checkDecision(item, decisionId);
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
       await this.set(c, item, {paused});
       await this.event(c, item, paused ? 'paused' : 'resumed');
@@ -1808,8 +1818,9 @@ export class WorkStore {
       }
     });
   }
-  async reassign(id: string, role: Role, participantId: string, previousId?: string) {
+  async reassign(id: string, role: Role, participantId: string, previousId?: string, decisionId?: string) {
     return this.locked(id, async (c, room, item) => {
+      checkDecision(item, decisionId);
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
       await this.participant(c, String(item.room_id), participantId, role);
       const reviewers = item.reviewer_ids as string[];

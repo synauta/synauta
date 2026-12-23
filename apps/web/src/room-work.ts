@@ -31,14 +31,15 @@ export interface RoomWorkList {
 
 export function roomWork(items: readonly WorkItem[], plans: readonly WorkPlan[]): RoomWorkList {
   const own = items.filter(ownWork), ids = new Set(plans.map(p => p.id));
-  const waitingItems = own.filter(itemWaits), waits = new Set(waitingItems.map(i => i.id));
+  const {waitingItems, waitingPlans} = pendingWork(items, plans, 'room');
+  const waits = new Set(waitingItems.map(i => i.id));
   const group = (plan: WorkPlan): PlanGroup => {
     const position = new Map(plan.items.filter(i => i.workItemId).map(i => [i.workItemId!, i.position]));
     return {plan, items: own.filter(i => i.planId === plan.id && UNDER_WAY.has(i.state) && !waits.has(i.id)).sort((a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0))};
   };
   return {
-    waiting: [...plans.filter(planWaits).map(plan => ({kind: 'plan' as const, ...group(plan)})), ...waitingItems.map(item => ({kind: 'item' as const, item}))],
-    plans: plans.filter(p => !planWaits(p)).map(group),
+    waiting: [...waitingPlans.map(plan => ({kind: 'plan' as const, ...group(plan)})), ...waitingItems.map(item => ({kind: 'item' as const, item}))],
+    plans: plans.filter(p => !waitingPlans.includes(p)).map(group),
     single: own.filter(i => (!i.planId || !ids.has(i.planId)) && !waits.has(i.id)),
   };
 }
@@ -65,4 +66,22 @@ export function planProgress(plan: WorkPlan): PlanProgress {
 export function roomWorkBar(items: readonly WorkItem[], plans: readonly WorkPlan[]) {
   const list = roomWork(items, plans);
   return {waiting: list.waiting, running: list.waiting.length ? [] : plans.filter(p => p.state === 'running')};
+}
+
+
+/** A plan summarizing a child wait is a route to that item. A separate pause still counts.
+ * Action approvals have their own Inbox entry. A lead working alone needs no owner vote. */
+export function pendingWork(items: readonly WorkItem[], plans: readonly WorkPlan[], surface: 'room' | 'inbox' = 'inbox') {
+  const waitingItems = items.filter(i => itemWaits(i) && (ownWork(i) || i.pending || i.decision)
+    && (surface === 'room' || i.pending?.kind !== 'approval_pending') && i.pending?.kind !== 'with_lead');
+  const waitingPlans = plans.filter(p => {
+    if (p.decision || p.state === 'paused' || p.waitingFor === 'acceptance') return true;
+    if (p.waitingFor === 'blocked') return p.items.some(i => ['failed','stopped'].includes(i.status) && !i.replacedBy.length);
+    // Older list responses may have only the plan reference. Detail resolves it to the item.
+    if (p.waitingFor === 'proposal') return !items.some(i => i.id === p.planningItemId);
+    if (p.waitingFor === 'lead') return !items.some(i => p.leadItems?.some(l => l.id === i.id && itemWaits(l)));
+    if (p.waitingFor === 'split') return !items.some(i => i.planId === p.id && i.pending?.kind === 'approve_split');
+    return false;
+  });
+  return {waitingItems, waitingPlans};
 }

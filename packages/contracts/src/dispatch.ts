@@ -903,10 +903,12 @@ export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof Tur
  * A decision for the owner (P10): what to decide, the options with what each leads to, and a
  * recommendation. Item options name a work decision; plan options name a plan action.
  */
-export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in']);
+export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in', 'start_all', 'start_selected']);
 export const DecisionCard = z.strictObject({
+  /** Version of the wait, also used for advisor history and conditional owner actions. */
+  decisionId: EntityId.optional(),
   question: z.string(),
-  options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(4),
+  options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(5),
   recommendation: z.string().nullable(),
   /** P10: what Synauta does when the owner has not answered by `at`; null when the decision waits for the owner. */
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
@@ -1059,7 +1061,7 @@ export const WorkDetail = z.strictObject({item: WorkItemView, turns: z.array(Wor
 export const CheckWaiver = z.strictObject({outputKey: z.string().max(2400), name: z.string().trim().min(1).max(200),
   /** The reading the owner saw, as the item listed it: a decision made on an older list is refused, not applied to newer readings. */
   status: ExternalCheckStatus, observedAt: z.iso.datetime({offset: true}), revision: z.string().max(64).nullable()});
-export const WorkDecision = z.strictObject({
+export const WorkDecision = z.strictObject({decisionId: EntityId.optional(),
   decision: z.enum(['accept', 'send_back', 'answer', 'stop']),
   note: z.string().trim().max(6000).default(''),
   /** Accepting while checks block (Q2): every blocking check, waived by the owner's judgement. Needs a note. */
@@ -1077,12 +1079,12 @@ export const WorkDecision = z.strictObject({
 /** The check names the owner does not require for one item (Q2). */
 export const WorkChecksUpdate = z.strictObject({notRequired: ChecksNotRequired});
 export const WorkNote = z.strictObject({note: text(6000)});
-export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional(),
+export const WorkExtend = z.strictObject({decisionId: EntityId.optional(), rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional(),
   /** The owner's note for the agents, saved with the new limits so the next turn carries it. */
   note: text(6000).optional()})
-  .refine(v => Object.keys(v).some(k => k !== 'note'), 'Extend at least one limit');
-export const WorkReassign = z.strictObject({role: WorkRole, participantId: EntityId, previousId: EntityId.optional()});
-export const WorkControl = z.strictObject({paused: z.boolean()});
+  .refine(v => Object.keys(v).some(k => k !== 'note' && k !== 'decisionId'), 'Extend at least one limit');
+export const WorkReassign = z.strictObject({decisionId: EntityId.optional(), role: WorkRole, participantId: EntityId, previousId: EntityId.optional()});
+export const WorkControl = z.strictObject({decisionId: EntityId.optional(), paused: z.boolean()});
 
 export type WorkItem = z.infer<typeof WorkItemView>;
 export type WorkTurn = z.infer<typeof WorkTurnView>;

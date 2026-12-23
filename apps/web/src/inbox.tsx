@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useState } from 'react';
+import { useDecisionRevision } from './decision-state.js';
 import { api } from './api.js';
 import { ApprovalInbox } from './approval-inbox.js';
 import { DecisionInbox } from './governance.js';
@@ -20,6 +21,7 @@ export function InboxPanel({approvalId, close, openRoom, openWork, openPlan}: {a
 
 /** How many things wait for the owner, refreshed in the background. */
 export function useInboxCount(enabled: boolean) {
+  const revision = useDecisionRevision();
   const [count, setCount] = useState(0);
   useEffect(() => {
     if (!enabled) return;
@@ -35,6 +37,6 @@ export function useInboxCount(enabled: boolean) {
     };
     void read(); const timer = setInterval(() => void read(), 15000);
     return () => { alive = false; clearInterval(timer); };
-  }, [enabled]);
+  }, [enabled, revision]);
   return count;
 }
