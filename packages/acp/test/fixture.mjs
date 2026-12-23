@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 // A deterministic ACP harness. It has no model client or external credentials.
+import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline';
 import {readFile, appendFile} from 'node:fs/promises';
@@ -18,6 +19,17 @@ async function handle(message) {
   if(method==='initialize') {
     await record({type:'initialize',pid:process.pid,capabilities:params.clientCapabilities});
     if(process.argv.includes('--delay-initialize')) return;
+    if(process.argv[3]==='state') {
+      const dir=process.env[process.argv[4]];
+      const memory=join(dir,'memory');
+      const previous=await readFile(memory,'utf8');
+      const signedIn=await readFile(join(dir,'identity'),'utf8');
+      await appendFile(memory,'+'+process.pid);
+      await record({type:'state',previous,signedIn,pid:process.pid,harness:process.env[process.argv[5]]===process.execPath});
+    }
+    if(process.argv[3]==='echo-local'){
+      write({id,result:{protocolVersion:1,agentInfo:{name:process.env.LOCAL_MARKER,version:'1'},agentCapabilities:{}}});return;
+    }
     write({id,result:{protocolVersion:1,agentInfo:{name:'synthetic-harness',version:process.argv.includes('--next-version')?'2':'1'},agentCapabilities:{promptCapabilities:{image:true,embeddedContext:true},...(process.argv.includes('--resume')?{sessionCapabilities:{resume:{}}}:{}),...(process.argv.includes('--load')?{loadSession:true}:{})}}});
   } else if(method==='session/new'||method==='session/resume'||method==='session/load') {
     // A reopened conversation keeps its id; load replays it first (P6).
@@ -57,6 +69,10 @@ async function handle(message) {
     // A setup check has no room context: answer as the third argument says.
     if(!input.includes('Shared room context follows as JSON:')){
       const mode=process.argv[3]??'ok';
+      if(mode==='echo-local'){
+        process.stderr.write(process.env.LOCAL_MARKER);
+        write({id,error:{code:-32000,message:process.env.LOCAL_MARKER+' '+process.env.CODEX_HOME}});return;
+      }
       if(mode==='refuse'){write({id,error:{code:-32000,message:'Authentication required'}});return;}
       text(params.sessionId,mode==='error'?JSON.stringify({type:'error',status:400,error:{type:'invalid_request_error',message:"The 'x' model is not supported."}}):'ok');
       write({id,result:{stopReason:'end_turn'}});return;
@@ -66,6 +82,11 @@ async function handle(message) {
     await record({type:'prompt',sessionId:params.sessionId,input,image:params.prompt.some(c=>c.type==='image')});
     update(params.sessionId,{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'PRIVATE_REASONING_SENTINEL'}});
     update(params.sessionId,{sessionUpdate:'tool_call',toolCallId:'private',title:'Private tool',kind:'read',status:'completed',rawOutput:'PRIVATE_TOOL_SENTINEL'});
+    if(process.argv[3]==='echo-local'){
+      text(params.sessionId,'Echo '+process.env.LOCAL_MARKER.slice(0,5));
+      text(params.sessionId,process.env.LOCAL_MARKER.slice(5)+' '+process.env.CODEX_HOME);
+      write({id,result:{stopReason:'end_turn'}});return;
+    }
     if(requested.includes('fixture:model-error')) {
       text(params.sessionId,'{"type":"error","error":');
       text(params.sessionId,'{"message":"The selected model is not supported. PRIVATE_DIAGNOSTIC"}}');

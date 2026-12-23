@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput } from '@synauta/contracts';
 import { userPaths, computerName, commandName, failureText } from '@synauta/runner';
+import { privateValues, stateEnvironment } from './environment.js';
 import { ApprovalMode, agentConfigSchema, loadAcpConfig, type AcpConfig, type AgentConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
@@ -266,12 +267,13 @@ export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor
     try {
       await executor.probe(agent.instanceId, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
       print(`  ✓ ${label} replied.`);
-      const found = await browser(agent.harness?.kind, agent.cwd).catch(() => undefined);
+      const found = await browser(agent.harness?.kind, agent.cwd, stateEnvironment(agent)).catch(() => undefined);
       print(`    ${describeBrowser(found)[0]!.toUpperCase()}${describeBrowser(found).slice(1)}.${browserHint(found)}`);
     } catch (error) {
       failed++;
       const reason = failureText(error);
-      print(`  ✗ ${label} did not reply: ${reason}`);
+      // Agent errors can echo even a truncated value. Keep only the known fix.
+      print(`  ✗ ${label} did not reply: ${privateValues(agent).length ? 'Check the agent and its local settings.' : reason}`);
       const fix = agentFix(agent.harness?.kind, agent.harness?.executable ?? agent.command, reason);
       if (fix) print(`    Fix: ${fix}`);
     }

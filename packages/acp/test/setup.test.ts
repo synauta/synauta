@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {startSetup,loadSetup,claimSetup,pollSetup,retireSetups,chooseWorkingFolder,existingConnections,otherInstallation,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
+import {setApprovals,startSetup,loadSetup,claimSetup,pollSetup,retireSetups,chooseWorkingFolder,existingConnections,otherInstallation,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
 import {loadAcpConfig} from '../dist/config.js';
 let root:string;
 beforeEach(async()=>{root=await mkdtemp(join(tmpdir(),'synauta-setup-'));});
@@ -309,4 +309,25 @@ it.each(['interrupt','end input'] as const)('cancels an in-flight approval poll 
     // The test emulates a TTY over a pipe; close that pipe after cancellation.
     child.stdin.end();await exited;expect(child.exitCode).toBe(1);
   }finally{child.kill('SIGKILL');}
+});
+
+it('keeps the local environment through pairing and approval changes and rejects remote overrides',async()=>{
+  const env={CODEX_HOME:join(root,randomUUID()),LOCAL_MARKER:randomUUID()};
+  const [local]=agents();
+  const directory=await startSetup('https://example.invalid','Computer',[{...local!,config:{...local!.config,env}}],root);
+  const {pending}=await loadSetup(directory);
+  const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+  await claimSetup(directory,async(_,init)=>{
+    expect(JSON.parse(String(init?.body)).agents).toEqual([{name:local!.name,kind:local!.kind,localId:local!.config.instanceId}]);
+    return Response.json({id:randomUUID(),expiresAt:new Date().toISOString(),fingerprint});
+  });
+  const registration={...pending.claim.agents[0],id:randomUUID()};
+  const response={status:'approved',runnerId:randomUUID(),registrations:[registration]};
+  await expect(pollSetup(directory,async()=>Response.json({...response,registrations:[{...registration,env}]}))).rejects.toThrow();
+  await expect(readFile(join(directory,'acp.json'))).rejects.toMatchObject({code:'ENOENT'});
+  const {file}=await pollSetup(directory,async()=>Response.json(response));
+  await setApprovals(file!,'terminal');
+  expect(loadAcpConfig(file!).agents[0]!.env).toEqual(env);
+  const connection=await readFile(join(directory,'connection.json'),'utf8');
+  for(const value of Object.values(env))expect(connection.includes(value)).toBe(false);
 });

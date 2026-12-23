@@ -2,6 +2,7 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { EventEmitter, once } from 'node:events';
 import { createServer, type Server } from 'node:http';
+import { containsPrivate, redactPrivate } from './environment.js';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -9,6 +10,7 @@ import { GrantUse, type GrantUseInput, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalR
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
+  constructor(private readonly privateValues: string[] = []) {}
   // The harness can accept a session even if its MCP child failed to start.
   private readonly startup = new EventEmitter();
   initialized = false;
@@ -33,19 +35,20 @@ export class RoomTools {
   /** Reply text not yet relayed because it may be the start of a submitted code (tool-sign-in). */
   private heldReply = '';
   /**
-   * Streamed reply text without the submitted sign-in codes, also when a code is split across chunks: the end of a chunk
+   * Streamed replies omit local values and submitted sign-in codes, including across chunks. The end of a chunk
    * that could begin a code is held until the next chunk shows whether it does, or until `final` releases it.
    */
   redactReply(text: string, final = false) {
-    const all = this.redactSignIn(this.heldReply + text);
+    const all = redactPrivate(this.privateValues, this.redactSignIn(this.heldReply + text));
     let keep = 0;
-    if (!final) for (const code of this.signInCodes) for (let n = Math.min(code.length - 1, all.length); n > keep; n--) if (all.endsWith(code.slice(0, n))) { keep = n; break; }
+    if (!final) for (const code of [...this.signInCodes, ...this.privateValues]) for (let n = Math.min(code.length - 1, all.length); n > keep; n--) if (all.endsWith(code.slice(0, n))) { keep = n; break; }
     this.heldReply = all.slice(all.length - keep);
     return all.slice(0, all.length - keep);
   }
   finish() {const result={...(this.active?.approval?{approval:this.active.approval}:{}),decisions:this.active?.decisions ?? [],replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
   async reportProgress(report:WorkReportInput) {
     const active=this.active;if(!active||!active.work.features?.includes('work-status')||active.reportCount>=120)return false;
+    if (this.privateValues.some(value => report.summary.includes(value))) return false;
     active.reportCount++;
     try {await active.report({state:report.state,summary:publicWorkSummary(this.redactSignIn(report.summary.replaceAll(this.token,'[redacted]')))});return true;}catch{return false;}
   }
@@ -81,6 +84,8 @@ export class RoomTools {
         const value=z.union([z.strictObject({type:z.literal('use_standing_approval'),turnId:EntityId,grant:GrantUse}),z.strictObject({type:z.literal('submit_turn_result'),turnId:EntityId,result:TurnResult}),z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId}),z.strictObject({type:z.literal('attach_file'),turnId:EntityId,requestId:EntityId,path:z.string().min(1).max(4096),filename:ArtifactRequest.shape.filename.optional()})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         kind=('type' in value?String(value.type):'request_reply');
         if(this.active!==active || value.turnId!==active.work.lease.runId)throw new Error();
+        // Never silently change a structured decision, handoff or work result.
+        if (containsPrivate(this.privateValues, value)) throw new Error();
         if (value.type === 'use_standing_approval') {
           if (active.submitted || !active.work.features?.includes('standing-grants') || active.guidance?.(false).length ||
             !active.work.task?.work?.standingGrants?.some(g => JSON.stringify(GrantUse.parse(g)) === JSON.stringify(value.grant))) throw new Error();

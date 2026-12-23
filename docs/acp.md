@@ -60,7 +60,30 @@ Create a private directory outside a public checkout, then save these two files 
 }
 ```
 
-Use mode `0700` for the private directory and `0600` for both JSON files and the token. The local mapping must contain exactly the registered instance IDs. Commands execute directly, without a shell. Room content and server responses cannot change commands, arguments or working directories. The schema rejects model, provider credential, environment and permission-mode fields.
+Use mode `0700` for the private directory and `0600` for both JSON files and the token. The local mapping must contain exactly the registered instance IDs. Commands execute directly, without a shell. Room content and server responses cannot change commands, arguments, working directories or environment. The schema rejects model, provider credential and permission-mode fields.
+
+### Separate or shared program state
+
+Register the same program twice with distinct instance IDs. With no `env` entry
+both processes inherit the connector's environment and use the program's usual
+memory and sign-in. To give each its own settings and memory, add an `env` object
+to each agent in the private `acp.json`. For example, use
+`"env": {"CODEX_HOME": "/workspace/state/first"}` for one Codex agent and
+`"env": {"CODEX_HOME": "/workspace/state/second"}` for the other. For Claude
+Code use `CLAUDE_CONFIG_DIR`. Use separate private absolute folders outside
+the working tree, sign in with each folder selected and restart the connector.
+Account limits can still be shared. This relies on the program honoring its
+setting and does not restrict filesystem access.
+
+Only the local operator should choose these settings. They can change how a
+program runs. Values are literal strings, with no shell expansion. An explicitly
+selected harness executable takes precedence. Use at most 32 names matching
+`[A-Za-z_][A-Za-z0-9_]{0,127}`. Values cannot contain control characters.
+Each value can use up to 4096 UTF-8 bytes, with 16384 bytes total for names
+and values. Keep credentials in the program's own sign-in system. The connector
+filters literal echoes in replies, so a common value may also hide ordinary
+text. An agent can still disclose data it can read, for example in a file
+it chooses to publish.
 
 ## Check and connect
 
