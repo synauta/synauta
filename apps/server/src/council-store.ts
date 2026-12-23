@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { closeAdvice } from './advisor-history.js';
 import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { z } from '@hono/zod-openapi';
@@ -176,6 +177,7 @@ export class CouncilStore {
       if(action==='approve' && current?.active_revision_id!==row.revision_id)throw new DomainError('governance_revision_changed',409);
       if(row.malformed && action==='approve')throw new DomainError('corrected_decision_required',409);
       await c.query('INSERT INTO decision_actions(owner_id,decision_id,action,reason) VALUES ($1,$2,$3,$4)',[this.store.ownerId,id,action,reason]);
+      await closeAdvice(c, id, action, reason);
       const updated=(await c.query<Row>('UPDATE governance_decisions SET status=$3 WHERE id=$1 AND owner_id=$2 RETURNING *',[id,this.store.ownerId,action==='approve'?'approved':action==='reject'?'rejected':'asked'])).rows[0]!;
       if(action==='approve')await this.applyProgress(c,updated);
       return decisionView(updated);

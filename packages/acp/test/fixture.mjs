@@ -24,6 +24,11 @@ async function handle(message) {
     const sessionId=method==='session/new'?'fixture-'+process.pid+'-'+(sessions.size+1):params.sessionId;
     if(method==='session/load')text(sessionId,'REPLAYED_HISTORY_SENTINEL');
     if(process.argv.includes('--skip-mcp')) {await record({type:'skipped'});write({id,result:{sessionId}});return;}
+    if (!params.mcpServers.length) {
+      sessions.set(sessionId,{advisor:true});
+      await record({type:'advisor',sessionId,tools:params.mcpServers});
+      write({id,result:{sessionId}});return;
+    }
     const tool=params.mcpServers[0];
     const client=new Client({name:'fixture-agent',version:'1'});
     const transport=new StdioClientTransport({command:tool.command,args:tool.args,env:Object.fromEntries(tool.env.map(({name,value})=>[name,value]))});
@@ -35,6 +40,13 @@ async function handle(message) {
     if(process.argv.includes('--skip-mcp')) {await record({type:'unexpected-prompt'});return;}
     const session=sessions.get(params.sessionId);session.prompt=id;
     const input=params.prompt.filter(c=>c.type==='text').map(c=>c.text).join('\n');
+    if(session.advisor){
+      if(input.includes('fixture:exit-advisor'))process.exit(7);
+      const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]});
+      await record({type:'advice',input,decision});
+      text(params.sessionId,'Compare cost and timing. I recommend option A.');
+      write({id,result:{stopReason:'end_turn'}});return;
+    }
     // Prompts that continue a work turn in the same conversation (P6).
     if(input.startsWith('You ended your reply without submitting')||input.startsWith('Guidance from the room owner')){
       await record({type:'followup',sessionId:params.sessionId,input});
@@ -171,4 +183,4 @@ async function handle(message) {
   } else if(id!==undefined)write({id,error:{code:-32601,message:'Unsupported'}});
 }
 createInterface({input:process.stdin}).on('line',line=>{void handle(JSON.parse(line)).catch(()=>process.exit(2));});
-process.on('SIGTERM',()=>{void Promise.all([...sessions.values()].map(s=>s.client.close())).finally(()=>process.exit());});
+process.on('SIGTERM',()=>{void Promise.all([...sessions.values()].map(s=>s.client?.close())).finally(()=>process.exit());});

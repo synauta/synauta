@@ -152,3 +152,37 @@ the room can say so even when the connector exits or loses its lease before it c
 | `server_unreachable` | The connector could not reach Synauta during the turn. | Check the computer's network. |
 | `resource_exhausted` | The agent's computer ran out of memory or disk space. | Free memory or disk space. |
 | `other` | Any other connector failure. | See the connector's log on its computer. |
+
+## Read-only advice on a decision
+
+A connector advertising `advisor` accepts questions on the owner's existing agents.
+It opens a fresh ACP process and session for each question with no MCP servers,
+declines permission requests, and returns text or a classified failure. The connector
+sends no room transcript, standing approvals, sign-in material, or repository mapping.
+The external agent retains its own environment and native capabilities under
+[ADR-0008](adr/0008-external-agent-ownership.md). Synauta grants no additional
+permissions and cannot sandbox tools already installed in that harness.
+
+The owner uses `POST /v1/rooms/{id}/advisor` with an `AdvisorRequest`:
+
+- `read` without a target returns the room setting and candidates. Use `room` with
+  a room participant ID in `participantId` to set it, or null to restore automatic selection.
+- `read` with `target: {kind, id}` returns the current decision ID, eligible choices
+  and conversation history. Use the underlying `item` for questions, splits and
+  proposals, even in a plan summary. Use `plan` for its own pause or acceptance,
+  `action` for the exact approval request, `step` for a step approval and `council`
+  for a Council decision. All views of a decision use the same target.
+- `select` takes that target, `decisionId` and `participantId`. Null clears the
+  override. Card choice takes precedence over room choice, then the planner or
+  independent reviewer. A missing selection requires an owner choice.
+- `ask` takes the same target and decision ID, the selected participant ID and a
+  `question`. Read again while pending. Each question carries the card, briefing,
+  plan, item history, declared output references and this discussion. Links and
+  file references are evidence only. Synauta does not fetch their contents.
+
+The authenticated connector polls `/v1/runners/advisor/claim` and posts to
+`/v1/runners/advisor/reply`. Only the selected connection can return the single
+reply. The job ID has no run lease or action authority. A queued question and
+a claimed question each have a five-minute timeout. The owner may decide through
+the usual controls at any time. Resolving the decision retires the job and keeps
+the conversation with the outcome.

@@ -120,3 +120,29 @@ it('advertises upgrade drain while every worker is busy and resumes after an aba
     await expect.poll(()=>readiness,{timeout:7000}).toEqual([true,false,true]);
   }finally{finish();await running;}
 }),20000);
+
+it('negotiates advice and sends only text or a safe failure code without invoking work',async()=>fixture(async(_root,config)=>{
+  const id=randomUUID(), instanceId=randomUUID();
+  let calls=0;
+  const executor:Executor={capabilities:()=>caps,features:()=>['advisor'],
+    execute:async()=>{throw new Error('Unexpected work');},
+    advise:async(agent,context)=>{
+      expect(agent).toBe(instanceId);
+      expect(context).toBe('Compare');
+      if(calls++)throw new Error('Rate limit PRIVATE_DETAIL');
+      return 'Choose A';
+    }};
+  const replies:unknown[]=[];
+  const fetcher:typeof fetch=async(url,init)=>{
+    if(String(url).endsWith('/register'))return Response.json({features:['advisor'],runner:{id:randomUUID(),name:'Fixture',
+      status:'active',online:true,lastHeartbeat:null,rotatedAt:new Date().toISOString()},instances:[]});
+    if(String(url).endsWith('/advisor/claim'))return Response.json({id,instanceId,context:'Compare'});
+    if(String(url).endsWith('/advisor/reply')){replies.push(JSON.parse(String(init?.body)));return Response.json({accepted:true});}
+    throw new Error('Unexpected request');
+  };
+  const client=new RunnerClient(config,executor,fetcher);
+  await client.register();
+  await client.once();
+  await client.once();
+  expect(replies).toEqual([{id,text:'Choose A'},{id,failure:{code:'agent_rate_limited'}}]);
+}));

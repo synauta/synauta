@@ -64,9 +64,15 @@ export class AdmissionStore {
       if((await c.query('SELECT 1 FROM execution_allocations WHERE owner_id=$1 AND repository_binding_id=$2 AND released_at IS NULL',[this.store.ownerId,room.repository_binding_id])).rowCount)return 'waiting_for_repository';
     }
     if((await c.query('SELECT 1 FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL',[room.id])).rowCount)return 'waiting_for_room';
+    return this.capacityBlock(c,runner,instanceId);
+  }
+  async capacityBlock(c:PoolClient,runner:Row,instanceId:string) {
+    const cap=effectiveCapacity(runner,instanceId);
     const counts=(await c.query(`SELECT count(*)::int AS connector,count(*) FILTER(WHERE instance_id=$2)::int AS agent FROM (
       SELECT instance_id FROM execution_allocations WHERE runner_id=$1 AND released_at IS NULL
       UNION ALL SELECT p.template_id FROM runs q JOIN room_participants p ON p.id=q.participant_id WHERE q.runner_id=$1 AND q.status='running' AND NOT EXISTS (SELECT 1 FROM execution_allocations a WHERE a.run_id=q.id)
+      UNION ALL SELECT p.template_id FROM advisor_threads t JOIN room_participants p ON p.id=t.participant_id
+        WHERE t.runner_id=$1 AND t.job_id IS NOT NULL AND t.claimed AND t.deadline>now()
     ) occupied`,[runner.id,instanceId])).rows[0];
     if(counts.agent>=cap.agent)return 'waiting_for_agent';
     if(counts.connector>=cap.connector)return 'waiting_for_connector';

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { userPaths } from './home.js';
 import { randomUUID, createHash } from 'node:crypto';
 import {
-  ClaimResponse,
+  AdvisorJob, ClaimResponse,
   RunnerWork,
   AttachmentView,
   RunnerRegistered,
@@ -75,6 +75,7 @@ export type TurnChannel = {
 export type StepQuestion = {requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
 export type StepAnswer = {status:'selected'|'expired'|'cancelled';optionId:string|null};
 export interface Executor {
+  advise?(instanceId:string, context:string, signal:AbortSignal):Promise<string>;
   concurrency?(instanceId:string):number;
   repositoryMappingRevision?():string;
   repositoryBindings?():{id:string;name:string}[];
@@ -112,6 +113,7 @@ export class RunnerClient {
   private readonly active=new Map<string,AbortController>();
   private readonly inFlight=new Set<string>();
   private recovery=Promise.resolve();
+  private advice=false;
   private concurrent=false;
   private reportsReadiness=false;
   private recoversClaims=false;
@@ -253,7 +255,7 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'advisor','standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){
@@ -273,6 +275,7 @@ export class RunnerClient {
     }
     const response=RunnerRegistered.parse(data);
     this.runnerId = response.runner.id;
+    this.advice=response.features?.includes('advisor')===true;
     this.capacitySignature=signature;
     this.concurrent=response.features?.includes('concurrent-execution')===true;
     this.reportsReadiness=response.features?.includes('admission-readiness')===true;
@@ -347,7 +350,32 @@ export class RunnerClient {
     });
     this.recovery=operation.catch(()=>{});return operation;
   }
+  private async advisorOnce() {
+    if (!this.advice || !this.executor.advise) return false;
+    const job = AdvisorJob.nullable().parse(await this.request('/v1/runners/advisor/claim',{},this.lifecycle.signal));
+    if (!job) return false;
+    const signal = AbortSignal.any([this.lifecycle.signal,AbortSignal.timeout(270000)]);
+    this.inFlight.add(job.id);
+    const pulse = setInterval(()=>{
+      void this.request('/v1/runners/'+this.runnerId+'/heartbeat',{runnerId:this.runnerId,leases:[]},signal).catch(()=>{});
+    },15000);
+    try {
+      let result: {text:string} | {failure:FailureReportInput|'timeout'};
+      try {
+        const text = await this.executor.advise(job.instanceId,job.context,signal);
+        const secret = readSecret(this.config.credentialFile);
+        result = {text:(secret ? text.replaceAll(secret,'[redacted]') : text).slice(0,12000)};
+      } catch (error) {
+        const report = classifyFailure(error);
+        result = {failure:signal.aborted ? 'timeout' : report ?? {code:'other'}};
+      }
+      await this.retry('/v1/runners/advisor/reply',{id:job.id,...result},this.lifecycle.signal);
+      return true;
+    } finally { clearInterval(pulse); this.inFlight.delete(job.id); }
+  }
+
   async once(waitSeconds = 0) {
+    if (await this.advisorOnce()) return true;
     const requestId=randomUUID(),path=join(this.config.stateDirectory,`run-${requestId}.json`);
     this.inFlight.add(path);
     try {

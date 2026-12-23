@@ -3,6 +3,8 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import { EntityId, ErrorResponse, IdParam, WorkChecksUpdate, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanExtend, WorkPlanItemRerun, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanAnswer, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
+import { AdvisorRequest, AdvisorView } from '@synauta/contracts';
+import { AdvisorStore } from './advisor-store.js';
 import type { RoomStore } from './store.js';
 
 const security = [{ownerBearer: []}, {browserSession: []}];
@@ -12,6 +14,10 @@ const UndoDelegation = z.strictObject({eventId: EntityId});
 const ItemParam = z.object({id: EntityId, itemId: EntityId});
 const errors = {400: json(ErrorResponse, 'Invalid request'), 401: json(ErrorResponse, 'Authentication required'), 404: json(ErrorResponse, 'Not found'), 409: json(ErrorResponse, 'Conflict')};
 export function registerWork(app: OpenAPIHono, store: RoomStore) {
+  const advisor = new AdvisorStore(store);
+  app.openapi(createRoute({method:'post',path:'/v1/rooms/{id}/advisor',security,
+    request:{params:IdParam,body:body(AdvisorRequest)},responses:{...errors,200:json(AdvisorView,'Advisor and decision history')}}),
+    async c=>c.json(await advisor.request(c.req.valid('param').id,AdvisorRequest.parse(await c.req.json())),200));
   const work = store.work;
   app.openapi(createRoute({method: 'post', path: '/v1/rooms/{id}/work', security, request: {params: IdParam, body: body(WorkItemCreate)}, responses: {...errors, 200: json(WorkItemView)}}),
     async c => c.json(await work.create(c.req.valid('param').id, WorkItemCreate.parse(await c.req.json())), 200));

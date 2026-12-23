@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { closeAdvice } from './advisor-history.js';
 import { createRoute, z, type OpenAPIHono } from '@hono/zod-openapi';
 import type { PoolClient } from 'pg';
 import { StepApprovalDecision, StepApprovalRequest, StepApprovalState, StepApprovalView, StepApprovalWait, type StepApproval } from '@synauta/contracts';
@@ -66,6 +67,7 @@ export class StepApprovals {
       if (!(row.options as {optionId: string}[]).some(option => option.optionId === optionId)) throw new DomainError('step_approval_option_unknown', 400);
       const updated = (await c.query<Row>("UPDATE step_approvals SET status='selected',option_id=$2,decided_at=clock_timestamp() WHERE id=$1 RETURNING decided_at", [id, optionId])).rows[0]!;
       const option = (row.options as {optionId: string; name: string}[]).find(item => item.optionId === optionId)!;
+      await closeAdvice(c, id, option.name);
       // The room keeps a plain record of who decided what; the step's details stay private.
       await this.runners.store.append(c, String(row.room_id), 'system', 'Approval', `${String(row.agent_name)} asked: ${String(row.title).slice(0, 200)}. You answered: ${option.name}.`, {runId: String(row.run_id)});
       return view({...row, status: 'selected', option_id: optionId, decided_at: updated.decided_at});

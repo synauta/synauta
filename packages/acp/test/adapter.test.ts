@@ -394,3 +394,24 @@ it('recognises a provider error passed on as a reply', () => {
   expect(agentFix('claude', '/opt/tools/bin/claude', 'too old')).toBe('claude update');
   expect(agentFix(undefined, '/bin/x', 'something else')).toBeNull();
 });
+
+it('opens fresh advisory sessions without room tools and refuses permission even with a willing operator',async()=>{
+  await executor.close();
+  const permission = vi.fn<PermissionHandler>(async()=>({outcome:{outcome:'selected',optionId:'yes'}}));
+  executor = new AcpExecutor(config,permission);
+  await executor.start();
+  for (const question of ['Compare the options','Which would you recommend?']) {
+    expect(await executor.advise(instance.id,question,AbortSignal.timeout(10000))).toContain('recommend option A');
+  }
+  expect(permission).not.toHaveBeenCalled();
+  const log=await events();
+  const sessions=log.filter(e=>e.type==='advisor');
+  expect(new Set(sessions.map(e=>e.sessionId)).size).toBe(2);
+  expect(sessions.map(e=>e.tools)).toEqual([[],[]]);
+  expect(log.filter(e=>e.type==='advice').map(e=>e.decision)).toEqual(Array(2).fill({outcome:{outcome:'cancelled'}}));
+});
+
+it('reports a failed advisory process without falling back to a room session',async()=>{
+  await expect(executor.advise(instance.id,'fixture:exit-advisor',AbortSignal.timeout(10000)))
+    .rejects.toMatchObject({report:{code:'agent_exited',exitCode:7}});
+});
