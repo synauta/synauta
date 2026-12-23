@@ -252,7 +252,7 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){

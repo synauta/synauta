@@ -18,7 +18,7 @@ const pool = new pg.Pool({connectionString: url, max: 8}); let store: ProtocolRo
 beforeAll(() => applyMigrations(pool)); afterAll(() => pool.end());
 beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Check gates test',$1) RETURNING id", [randomUUID()]); store = new ProtocolRoomStore(pool, o.rows[0]!.id); runners = new RunnerStore(store); });
 
-const CURRENT: Feature[] = ['task-handoff', 'execution-timing', 'dispatch', 'work-planning', 'criteria-status', 'external-checks', 'check-gates'];
+const CURRENT: Feature[] = ['task-handoff', 'execution-timing', 'dispatch', 'work-planning', 'criteria-status', 'external-checks', 'check-gates', 'room-checks'];
 const OLDER: Feature[] = ['task-handoff', 'execution-timing', 'dispatch', 'work-planning', 'criteria-status'];
 async function setup(features: {reviewer?: Feature[]} = {}) {
   const room = await store.createRoom({title: 'Fair website', mode: 'collaborative', limits: {}});
@@ -398,4 +398,48 @@ it('refuses an approval that would leave a failure without a commit while the de
   // Control: a pass on B resolves it.
   await turn(review, approve([check('CI / test', 'passing', 5, {revision: B}), check('lint', 'passing', 5, {revision: B})]));
   expect((await item(id)).state).toBe('accepted');
+});
+
+it('combines live room, plan and item exemptions and restores only room-only checks at acceptance', async () => {
+  const s = await setup();
+  const plan = await store.work.plans.create(s.room.id, {title: 'Drafts', autonomy: 'every_step', items: [s.spec()]});
+  const id = (await store.work.plans.start(plan.id, [plan.items[0]!.id])).items[0]!.workItemId!;
+  await store.updateRoom(s.room.id, {checksNotRequired: ['Preview', 'docs', 'Layout']});
+  expect(await store.work.plans.update(plan.id, {checksNotRequired: ['Docs', 'Spelling']}))
+    .toMatchObject({roomChecksNotRequired: ['Preview', 'docs', 'Layout'], checksNotRequired: ['Docs', 'Spelling']});
+  await store.work.setChecksNotRequired(id, ['layout', 'Index']);
+  const names = ['layout', 'Index', 'Docs', 'Spelling', 'Preview'];
+  const make = await claim(s.a.executionTarget);
+  expect(make.task?.work?.checks?.notRequired).toEqual(names);
+  await turn(make, ready(names.map(n => check(n, 'failing', 1))));
+  const review = await claim(s.b.executionTarget);
+  expect(review.task?.work?.checks).toEqual({notRequired: names, failing: []});
+  await turn(review, approve(names.map(n => check(n, 'failing', 2))));
+  expect(await item(id)).toMatchObject({state: 'ready_for_you', blockingChecks: []});
+  await store.updateRoom(s.room.id, {checksNotRequired: []});
+  const waiting = await item(id);
+  expect(waiting.checksNotRequired).toEqual(names.slice(0, 4));
+  expect(waiting.blockingChecks.map(c => c.name)).toEqual(['Preview']);
+  expect(waiting.decision?.recommendation).toMatch(/^1 required check blocks completion/);
+  await expect(store.work.decide(id, 'accept', '')).rejects.toMatchObject({code: 'work_checks_blocking'});
+  await store.updateRoom(s.room.id, {checksNotRequired: ['PREVIEW']});
+  await store.work.decide(id, 'accept', '');
+  expect((await item(id)).state).toBe('accepted');
+});
+
+it('inherits room settings on new standalone and planned work, including all three full lists', async () => {
+  const s = await setup();
+  const names = (scope: string) => Array.from({length: 40}, (_, i) => scope + i);
+  await store.updateRoom(s.room.id, {checksNotRequired: names('Room')});
+  const {plan, id} = await inPlan(s);
+  expect(plan.roomChecksNotRequired).toEqual(names('Room'));
+  await store.work.plans.update(plan.id, {checksNotRequired: names('Plan')});
+  await store.work.setChecksNotRequired(id, names('Item'));
+  const make = await claim(s.a.executionTarget);
+  expect(make.task?.work?.checks?.notRequired).toEqual([...names('Item'), ...names('Plan'), ...names('Room')]);
+  await turn(make, ready([check('Room39', 'failing', 1)]));
+  await turn(await claim(s.b.executionTarget), approve([check('Room39', 'failing', 2)]));
+  expect((await item(id)).state).toBe('accepted');
+  const standalone = await store.work.create(s.room.id, s.spec());
+  expect(standalone.checksNotRequired).toEqual(names('Room'));
 });

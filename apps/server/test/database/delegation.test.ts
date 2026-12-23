@@ -219,3 +219,49 @@ it('withdraws an unclaimed retry and keeps the prior failure available', async (
   expect(restored.pending?.kind).toBe('turn_failed');
   expect(await make()).toBeNull();
 });
+
+it('delegates a routine non-production finish without a repository and tells the maker when to stop', async () => {
+  const {make, review, rules, detail} = await start({}, {
+    finishInstruction: 'Integrate the reviewed work into the non-production destination and report checks.',
+    brief: 'Add the reviewed text to the draft booklet.', acceptance: ['The caption is present.'],
+  });
+  await turn(await make(), {type: 'ready_for_review', summary: 'Caption ready.', checks: 'Proofread.', outputs: [{kind: 'file', path: 'caption.txt', label: 'Caption'}]});
+  await turn(await review(), {...approve, outputs: [], externalChecks: [], criteria: [{criterion: 1, status: 'met', reason: 'Caption present.'}]});
+  expect(await rules()).toEqual(['acceptReview', 'integrate']);
+  const finish = await make();
+  expect(finish.task?.work?.carry).toContain('Integrate into a non-production destination');
+  expect(finish.task?.work?.carry).toContain('destination is unclear');
+  expect(finish.task?.work?.carry).toContain('irreversible');
+  await turn(finish, {type: 'ready_for_review', summary: 'Updated draft.', checks: 'Read back.', outputs: [{kind: 'file', path: 'draft.txt', label: 'Draft'}]});
+  expect((await detail()).item.state).toBe('accepted');
+});
+
+it.each([
+  ['Integrate into production.', false],
+  ['Integrate into a non-production destination and delete the source.', false],
+  ['Integrate into a non-production destination.', true],
+] as const)('leaves unsafe or unpinned work with the owner for %s', async (finishInstruction, repository) => {
+  const {make, review, detail, rules} = await start({}, {finishInstruction});
+  const evidence = repository ? {} : {outputs: [{kind: 'file', path: 'draft.txt', label: 'Draft'}], externalChecks: []};
+  await turn(await make(), {...ready, ...evidence});
+  await turn(await review(), {...approve, ...evidence});
+  expect((await detail()).item.state).toBe('ready_for_you');
+  expect(await rules()).toEqual([]);
+});
+
+it('records only changed policy names and redacts private text in room history', async () => {
+  const room = await store.createRoom({title: 'Drafts', checksNotRequired: ['Preview']});
+  const delegation = RoomDelegation.parse({enabled: true, integrate: false});
+  const checksNotRequired = ['Spelling', 'token=examplevalue'];
+  await store.updateRoom(room.id, {delegation, checksNotRequired, rules: 'Unrelated private text'});
+  await store.updateRoom(room.id, {delegation, checksNotRequired});
+  expect(await store.getRoom(room.id)).toMatchObject({delegation, checksNotRequired});
+  const messages = (await store.history(room.id)).messages.map(m => m.body);
+  expect(messages).toHaveLength(2);
+  expect(messages[0]).toContain('Preview');
+  expect(messages[1]).toContain('Room delegation switched on');
+  expect(messages[1]).toContain('Integrate into a non-production destination switched off');
+  expect(messages[1]).toContain('Spelling');
+  expect(messages[1]).toContain('Room exemptions removed: Preview');
+  expect(messages[1]).not.toMatch(/examplevalue|Unrelated private text|Retry a failed turn/);
+});

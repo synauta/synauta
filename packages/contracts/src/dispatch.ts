@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // v0.4 Dispatch: work items carried between agents by a built-in playbook.
 import { z } from '@hono/zod-openapi';
-import { EntityId, Handle } from './rooms.js';
+import { CHECKS_NOT_REQUIRED_MAX, ChecksNotRequired, checkNameKey, EntityId, Handle } from './rooms.js';
 import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
 import { publicText } from './public-text.js';
@@ -411,10 +411,6 @@ export function externalChecksProblem(outputs: z.infer<typeof OutputReference>[]
   }
   return null;
 }
-/** A check's name as the room compares it: cleaned for the room, whitespace collapsed, in lower case. */
-export function checkNameKey(name: string): string {
-  return publicText(name, 200).replace(/\s+/g, ' ').toLowerCase();
-}
 /** Query or fragment parameter names that carry credentials in links. */
 const CREDENTIAL_PARAM = /token|secret|passw|pwd|credential|signature|api[-_]?key|apikey|auth(?!or)|session|jwt|^key$|^sig$|^code$|^access[-_]?key/i;
 /**
@@ -442,11 +438,6 @@ export function checkCommit(output: z.infer<typeof OutputReference>, check: {rev
   if (!revision || (own && revision !== own)) return {ran: null, unknown: true};
   return {ran: revision, unknown: false};
 }
-/** At most this many check names the owner marks as not required, on a plan or an item (Q2). */
-export const CHECKS_NOT_REQUIRED_MAX = 40;
-/** Check names the owner does not require: cleaned, each at most 200 characters, each once. */
-export const ChecksNotRequired = z.array(z.string().trim().min(1).max(200)).max(CHECKS_NOT_REQUIRED_MAX)
-  .refine(v => new Set(v.map(checkNameKey)).size === v.length, 'Duplicate check name');
 /** Whether a check is required (Q2): every check is, unless the owner named it as not required. */
 export function checkRequired(name: string, notRequired: readonly string[]): boolean {
   const key = checkNameKey(name);
@@ -880,7 +871,7 @@ export const WorkTurnContext = z.strictObject({
    * For connectors that negotiated `check-gates` (Q2): the check names the owner does not require, and the
    * required checks reported failing on the item's outputs, which an approval must report again.
    */
-  checks: z.strictObject({notRequired: z.array(z.string().max(200)).max(CHECKS_NOT_REQUIRED_MAX * 2), failing: z.array(KnownFailingCheck).max(80)}).optional(),
+  checks: z.strictObject({notRequired: z.array(z.string().max(200)).max(CHECKS_NOT_REQUIRED_MAX * 3), failing: z.array(KnownFailingCheck).max(80)}).optional(),
   /**
    * For a finish turn with a target, through connectors that negotiated `finish-integration` (Q2): where to
    * integrate, and the accepted commit of the reviewed branch, when one is known.
@@ -1049,7 +1040,7 @@ export const WorkItemView = z.strictObject({
   externalChecksHiddenCurrent: z.number().int().min(0).default(0),
   /** Every check that stops the item from completing normally, in the order the owner sees them: failing first (Q2). */
   blockingChecks: z.array(ExternalCheckView).default([]),
-  /** Check names that are not required for this item: its own and its plan's (Q2). */
+  /** Check names that are not required for this item: the combined item, plan and room settings. */
   checksNotRequired: z.array(z.string()).default([]),
   /** Check names the owner marked as not required on this item itself (Q2). */
   itemChecksNotRequired: z.array(z.string()).default([]),

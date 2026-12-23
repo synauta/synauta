@@ -63,6 +63,7 @@ export function workTurnPrompt(work: WorkTurnContextInput, features: readonly st
     GUIDE[work.stage],
     ...(outcomes && (work.stage === 'make' || work.stage === 'finish') ? [OUTCOME_OUTPUTS] : []),
     ...(checks ? [EXTERNAL_CHECKS] : []),
+    ...(work.checks?.notRequired.length && !work.allowedResults.includes('verdict') ? [`Not required here: ${work.checks.notRequired.join(', ')}.`] : []),
     ...(checks && features.includes('check-gates') && work.allowedResults.includes('verdict') ? [checkGatePrompt(work)] : []),
     ...(work.finish && features.includes('finish-integration') ? [finishPrompt(work.finish)] : []),
     ...(work.planning ? [planningPrompt(work)] : []),

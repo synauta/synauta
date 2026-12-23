@@ -384,7 +384,7 @@ function NotRequiredField({names, busy, save, scope}: {names: string[]; busy: bo
   const [value, setValue] = useState(names.join('\n'));
   const changed = checkNames(value).join('\n') !== names.join('\n');
   return <form className="plan-milestone" onSubmit={e => { e.preventDefault(); void save(checkNames(value)); }}>
-    <label>External checks not required for {scope} <small>(one name per line; every other reported check must pass before the work completes)</small><textarea rows={2} maxLength={9000} value={value} onChange={e => setValue(e.target.value)} placeholder="For example: license/cla"/></label>
+    <label>External checks not required for {scope} <small>(one name per line, in addition to inherited exemptions)</small><textarea rows={2} maxLength={9000} value={value} onChange={e => setValue(e.target.value)} placeholder="For example: license/cla"/></label>
     <button disabled={busy || !changed}>Save checks</button></form>;
 }
 function MilestoneField({item, busy, save}: {item: WorkPlan['items'][number]; busy: boolean; save: (milestone: string | null) => Promise<void>}) {
@@ -465,6 +465,7 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
     <p className="muted plan-measures">{planMeasures(plan)}</p>
     <DelegationField value={plan.delegation} disabled={busy} change={delegation => void act(() => api(`/v1/rooms/${plan.roomId}`, 'PATCH', {delegation}))}/>
     {editable && !plan.delegation?.enabled && <AutonomyField value={plan.autonomy} disabled={busy} change={autonomy => void act(() => api(`/v1/plans/${id}`, 'PATCH', {autonomy}))}/>}
+    {Boolean(plan.roomChecksNotRequired?.length) && <p className="muted">Room checks not required: {plan.roomChecksNotRequired?.join(', ')}.</p>}
     {editable && <NotRequiredField key={plan.checksNotRequired.join('\n')} names={plan.checksNotRequired} busy={busy} scope="this plan's items" save={checksNotRequired => act(() => api(`/v1/plans/${id}`, 'PATCH', {checksNotRequired}))}/>}
     {editable && <details className="work-brief" open={Boolean(plan.leadId)}><summary>Experimental: a lead for this plan</summary>
       <p className="muted">Off unless you choose one. Without a lead, rules and reviews decide what they can and you decide the rest. A lead takes over part of your judgment and holds the plan while it works.</p>
@@ -874,7 +875,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
     {item.criteria.length > 0 && <div className="work-section"><strong>Acceptance criteria</strong><Criteria criteria={item.criteria}/></div>}
     {open && item.playbook !== 'plan' && (item.externalChecks?.length ?? 0) > 0 && <details className="work-brief"><summary>Checks not required for this item{item.itemChecksNotRequired?.length ? ` (${item.itemChecksNotRequired.length})` : ''}</summary>
       <NotRequiredField key={(item.itemChecksNotRequired ?? []).join('\n')} names={item.itemChecksNotRequired ?? []} busy={busy} scope="this item" save={notRequired => act(() => api(`/v1/work/${id}/checks-not-required`, 'PUT', {notRequired}))}/>
-      {(item.checksNotRequired?.length ?? 0) > (item.itemChecksNotRequired?.length ?? 0) && <p className="muted">The plan also does not require: {item.checksNotRequired.filter(n => !(item.itemChecksNotRequired ?? []).includes(n)).join(', ')}.</p>}</details>}
+      {(item.checksNotRequired?.length ?? 0) > (item.itemChecksNotRequired?.length ?? 0) && <p className="muted">The room or plan also exempts: {item.checksNotRequired.filter(n => !(item.itemChecksNotRequired ?? []).includes(n)).join(', ')}.</p>}</details>}
     {(item.outputs.length > 0 || !open) && item.playbook !== 'plan' && <div className="work-section"><strong>Outputs</strong>{item.outputs.length ? <Outputs outputs={item.outputs} checks={checks.byOutput}/> : <p className="muted">No output linked.</p>}
       {checks.earlier.outputs.length > 0 && <><small className="muted">Checks of outputs reported earlier:</small><Outputs outputs={checks.earlier.outputs} checks={checks.earlier.checks}/></>}
       {(item.externalChecksHidden ?? 0) > 0 && <p className="muted">{hiddenChecksText(item.externalChecksHidden, item.externalChecksHiddenCurrent ?? 0)}</p>}</div>}
