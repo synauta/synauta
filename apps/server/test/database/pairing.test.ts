@@ -63,12 +63,49 @@ it('creates an expiring request bound to the computer credential, without the cr
   // A connected credential cannot start another request.
   await expect(createDeviceRequest(pool,{...input,deviceName:'Copy'})).rejects.toMatchObject({code:'credential_already_used'});
 });
-it('limits waiting requests across the server (1b)',async()=>{
-  const waiting=Number((await pool.query("SELECT count(*) FROM device_requests WHERE status='waiting' AND expires_at>now()")).rows[0].count);
-  await pool.query("INSERT INTO device_requests(credential_hash,device_name,agents,expires_at) SELECT md5(random()::text)||md5(random()::text),'Flood','[{\"localId\":\"00000000-0000-4000-8000-000000000000\",\"name\":\"x\",\"kind\":\"custom\"}]',now()+interval '10 minutes' FROM generate_series(1,$1)",[Math.max(0,DEVICE_REQUEST_LIMIT-waiting)]);
-  await expect(ask()).rejects.toMatchObject({code:'rate_limited',status:429});
-  await pool.query("DELETE FROM device_requests WHERE device_name='Flood'");
-  await expect(ask()).resolves.toBeTruthy();
+it('admits new computers at capacity while keeping active polls, approvals and retries (1b)',async()=>{
+  const active=await ask(), opened=await ask();
+  await pool.query("UPDATE device_requests SET created_at=now()-interval '2 hours' WHERE id IN ($1,$2)",[active.created.id,opened.created.id]);
+  await pollDeviceRequest(pool,active.created.id,active.token);
+  await pairings.openDevice(opened.created.id,false);
+  const count=async()=>Number((await pool.query("SELECT count(*) FROM device_requests WHERE runner_id IS NULL AND status='waiting' AND expires_at>now()")).rows[0].count);
+  await pool.query(`INSERT INTO device_requests(credential_hash,device_name,agents,expires_at)
+    SELECT md5(random()::text)||md5(random()::text),'Flood',$1::jsonb,now()+interval '24 hours'
+    FROM generate_series(1,$2)`,[JSON.stringify(active.input.agents),DEVICE_REQUEST_LIMIT-await count()]);
+  try {
+    expect(await createDeviceRequest(pool,active.input)).toEqual(active.created);
+    const arrivals=await Promise.all([ask(),ask()]);
+    expect(await count()).toBe(DEVICE_REQUEST_LIMIT);
+    for(const {created} of [active,opened,...arrivals])
+      expect((await pairings.getDevice(created.id)).status).toBe('waiting');
+    await pairings.openDevice(active.created.id,false);
+  } finally {
+    await pool.query("DELETE FROM device_requests WHERE device_name='Flood'");
+  }
+});
+it('replaces abandoned add-agent requests and keeps all five when actively polled',async()=>{
+  const computer=await ask();
+  await approve(computer.created.id,computer.created.fingerprint);
+  const {runnerId}=await pollDeviceRequest(pool,computer.created.id,computer.token);
+  const add=()=>pairings.requestAgents(runnerId!,[{localId:randomUUID(),name:'Extra',kind:'custom'}]);
+  const abandoned=await Promise.all(Array.from({length:5},add));
+  const active=await add();
+  await pairings.pollAgents(runnerId!,active.id);
+  const arrivals=[];
+  for(let i=0;i<4;i++){
+    const request=await add();
+    await pairings.pollAgents(runnerId!,request.id);
+    arrivals.push(request);
+  }
+  const stored=async()=>Number((await pool.query('SELECT count(*) FROM device_requests WHERE runner_id=$1',[runnerId])).rows[0].count);
+  expect(await stored()).toBe(5);
+  for(const request of abandoned)
+    await expect(pairings.getDevice(request.id)).rejects.toMatchObject({code:'device_request_not_found'});
+  await expect(add()).rejects.toMatchObject({code:'rate_limited',status:429});
+  await pool.query("UPDATE device_requests SET last_polled_at=now()-interval '2 minutes' WHERE id=$1",[arrivals[0]!.id]);
+  await add();
+  expect(await stored()).toBe(5);
+  expect((await pairings.openDevice(active.id,false)).status).toBe('waiting');
 });
 it('registers exactly once under concurrent and repeated approvals, bound to the fingerprint (4a, 4c)',async()=>{
   const {created,token,input}=await ask();

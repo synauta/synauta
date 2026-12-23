@@ -2,6 +2,8 @@
 
 External contributions are currently blocked. The CLA recipient and agreement have not completed review, and no external signature is treated as verified. The gate does not substitute a checklist, GitHub account or comment for a signed agreement.
 
+Only pull requests targeting `main` or `next` in `synauta/synauta` are eligible. Both branches use the same contributor policy.
+
 The only current exemption is the recorded project owner's own contribution. The gate checks the immutable GitHub account ID and login for the PR author and every commit author, rejects unattributed authors and co-author trailers, and checks committers. GitHub's verified web-flow committer is allowed only as a platform committer, never as a substitute author. A pass states "Owner-only contribution verified; no external CLA signature claimed".
 
 The complete PR commit list must be available (up to GitHub's 250-commit endpoint limit); missing/truncated attribution, lookup failures or a changed head fail closed. The PR-head SHA is rechecked before the result is reported.

@@ -53,25 +53,22 @@ The table below describes **this source checkout**, publication is recorded sepa
 | `src/synauta` | `synauta (Python)` | `0.1.0a1` | `Apache-2.0` | Separate legacy PyPI utility; no Rooms or ACP |
 <!-- source-packages:end -->
 
-Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI. There is no license change in v0.2.2.
-
-The source checkout and published product use **0.2.2**, adding bounded concurrency, execution-only budgets, fair admission, the short `synauta upgrade` command and an optional platform console for trial approval. See the [publication ledger](verification/v0.2.2-release.md) and [owner trial checklist](verification/v0.2.2-release-checklist.md). Publication does not mean every installed connector has upgraded or a real integration has been verified for parallel execution.
+Generated with `pnpm inventory:write` from package metadata and the authoritative [ADR-0007 license map](adr/0007-licensing.md). `pnpm check:inventory` fails when the table or product versions drift. `pnpm check:licenses` separately checks the map, per-package licenses, dependency boundaries and source SPDX headers. Both checks run in build and CI.
 
 ## Published artifacts and release channels
 
-The stable server **0.2.2**, npm **0.2.2** on `latest`, and Homebrew **0.2.2** are published and verified. This maintenance release adds concurrency controls and execution-only timing to the accepted M1–M4 scope. Hosted activation, original-data preservation and public build checks passed. See the [0.2.2 publication ledger](verification/v0.2.2-release.md).
+Check each channel directly before installing. The source inventory above can
+include changes that have yet to ship.
 
-Snapshot checked on **2026-12-05**; check the linked registry/release before installation.
+| Artifact | Where to check the published version |
+| --- | --- |
+| npm connector `synauta` | [npm registry](https://registry.npmjs.org/synauta) under `dist-tags.latest` for stable or `dist-tags.next` for preview |
+| Homebrew `synauta/tap/synauta` | [Synauta tap](https://github.com/synauta/homebrew-tap) for the packaged connector |
+| Server image `ghcr.io/synauta/synauta` | [Container registry](https://github.com/synauta/synauta/pkgs/container/synauta) for image tags and digests and [GitHub releases](https://github.com/synauta/synauta/releases) for release notes |
+| Legacy configuration utility `synauta` | [PyPI](https://pypi.org/project/synauta/) for the Python utility only |
 
-| Artifact | Last verified published version | Status |
-| --- | --- | --- |
-| npm connector | `0.2.2` (`latest`); `0.2.0-rc.1` (`next`) | Published and clean installation verified; Node 24.22.1+ in 24.x and Node 26.x supported |
-| Homebrew `synauta/tap/synauta` | `0.2.2` | Verified stable npm artifact; reviewed formula merged after macOS/Linux installation CI |
-| Server image / release tag | `server-v0.2.2` | Immutable image and hosted activation verified; GitHub Release creation follows all artifact/deployment gates |
-| PyPI configuration utility | `0.1.0a1` | Unchanged legacy alpha; not the current connector |
-| Stable product scope | `0.2.2` | Accepted M1–M4 plus concurrency, execution budgets and fair admission |
-
-Sources: [npm registry](https://registry.npmjs.org/synauta), [GitHub releases](https://github.com/synauta/synauta/releases), [PyPI](https://pypi.org/project/synauta/). Operators record the actually deployed image digest privately; a published release is not proof that every installation has upgraded.
+Operators record the deployed image digest privately. A published release does
+not establish which version an installation runs.
 
 The **0.2 scope** includes M1 schedules, M2 structured handoffs, M3 explicit work reports and M4 agent-published artifacts. A compatible 0.2 connector and restarted process are required for M2–M4 tools; existing connections need no re-pairing. Older 0.1 connectors retain chat and M1 task delivery. Follow the [task guide](tasks-and-collaboration.md) and [accepted trial evidence](verification/v0.2-acceptance.md).
 
@@ -83,7 +80,7 @@ All six product workspace packages, the root connector version, CLI `--version`,
 
 These prefixes identify artifacts, not different products. The external connection API remains `v1`; an API protocol version is independent of the product release version. The private operations repository records deployments by commit and public artifact digest, without its own product SemVer. The Homebrew tap records the packaged connector version and checksum; it does not introduce another runner version. The legacy Python utility stays at `0.1.0a1` until it receives a separately reviewed change.
 
-Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [roadmap](roadmap.md) and [stable release record](verification/v0.2.2-release.md) distinguish accepted capabilities from published artifacts.
+Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [roadmap](roadmap.md) and [release history](https://github.com/synauta/synauta/releases) distinguish accepted capabilities from published artifacts.
 
 ## Historical npm licensing
 
