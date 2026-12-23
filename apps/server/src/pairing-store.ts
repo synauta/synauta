@@ -142,9 +142,11 @@ export class PairingStore {
     const existing = takeover ? await this.previousAgents(client, takeover) : [];
     const registrations = [];
     for (const agent of PairingAgents.parse(row.agents)) {
-      // Match by kind, preferring the same name. Registrations echo the
+      // Saved setups reuse instance IDs within this owner-approved takeover.
+      // Older setups match by kind and name. Registrations echo the
       // claimed names, which connectors verify; the agent keeps its own.
-      const match = existing.find(old => !old.used && old.kind === agent.kind && old.name === agent.name) ?? existing.find(old => !old.used && old.kind === agent.kind);
+      const match = existing.find(old => !old.used && old.kind === agent.kind && old.id === agent.localId)
+        ?? existing.find(old => !old.used && old.kind === agent.kind && old.name === agent.name) ?? existing.find(old => !old.used && old.kind === agent.kind);
       if (match) { match.used = true; await client.query('UPDATE participant_templates SET enabled=true WHERE id=$1', [match.id]); registrations.push({...agent, id: match.id}); continue; }
       const instance = (await client.query<{id: string}>("INSERT INTO participant_templates(owner_id,name,kind,adapter,execution_target,provider_ref,model) VALUES($1,$2,'agent','external-agent',$3,'external','user-owned') RETURNING id", [this.store.ownerId, agent.name, 'runner:' + runner.id])).rows[0]!;
       registrations.push({...agent, id: instance.id});

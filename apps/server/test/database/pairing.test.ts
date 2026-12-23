@@ -238,3 +238,15 @@ it('starts one ten-minute window on open, keeps polling across expiry and fences
   await pairings.approveDevice(id,fingerprint,null,fresh.approvalExpiresAt!);
   await expect(open(true)).rejects.toMatchObject({code:'device_request_not_pending'});
 });
+
+it('keeps each saved Hermes profile on its room identity after display names change',async()=>{
+  const first = await ask({agents:['studio-hermes','studio-hermes-2'].map(name=>({name,kind:'hermes',localId:randomUUID()}))});
+  await approve(first.created.id,first.created.fingerprint);
+  const {runnerId,registrations} = await pollDeviceRequest(pool,first.created.id,first.token);
+  const ids = registrations.map(agent=>agent.id);
+  await pool.query("UPDATE participant_templates SET name=CASE WHEN id=$1 THEN 'Writer' ELSE 'Editor' END WHERE id=ANY($2::uuid[])",[ids[0],ids]);
+  await runners.revoke(runnerId!);
+  const again = await ask({previousAgent:ids[0]!,agents:registrations.map(({name,kind,id})=>({name,kind,localId:id}))});
+  await approve(again.created.id,again.created.fingerprint,runnerId);
+  expect((await pollDeviceRequest(pool,again.created.id,again.token)).registrations.map(agent=>agent.id)).toEqual(ids);
+});

@@ -30,3 +30,17 @@ GPT-6.1 Sol performed read-only review independently of the implementation model
 The guided wizard supports interactive macOS/Linux terminals. Adapters are installed explicitly by the user. Web status is based on the existing heartbeat; login failures and permission requests remain in the terminal. There is no background service, auto-installation of vendor agents, durable cross-harness session resume, or automatic reactivation of revoked connections. The published configuration alpha lacks the wizard; source and local-candidate instructions are explicit.
 
 CI, merge, hosted deployment and registry publication are tracked as separate release actions in the PR. This document alone does not declare v0.1 complete.
+
+## 0.4.3 profile and memory verification
+
+- The setup tests use a temporary Hermes directory and a synthetic ACP executable.
+  Two selected profiles load different fixture settings, have distinct registrations
+  and keep local names and paths out of pairing. Empty and deleted profiles are skipped.
+- The memory test mixes shared Codex duplicates with private Codex, Claude Code
+  and custom state. It checks folder permissions, sign-in guidance and saved settings
+  after extension and reconnect. Invalid custom variable names fail before pairing.
+- A PostgreSQL pairing test changes two Hermes display names before reconnect.
+  Each registration keeps its original room identity.
+- A local static render of the connection card showed the shared account and
+  usage limit notice. No paid model calls or live account sign-ins were tested.
+  Folder separation depends on each program honoring its state variable.

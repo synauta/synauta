@@ -52,6 +52,7 @@ it('adds agents and reconnects with the same connect command, with no setup code
   const html = renderToStaticMarkup(createElement(ConnectComputer, {replaces: studio, origin: 'https://example.com'}));
   expect(html).toContain('Connect <strong>Studio Mac</strong> again. The agents you choose again keep their places in your rooms; the ones you leave out stop working in rooms.');
   expect(html).toContain("synauta connect &#x27;https://example.com&#x27;");
+  expect(html).toContain('Choose <strong>reconnect</strong> to reuse');
   expect(html).toContain('Choose <strong>Reconnects Studio Mac</strong> there.');
   expect(html).not.toMatch(/--code|setup command|pairing code/i);
 });

@@ -8,7 +8,7 @@ The npm connector is available from `npm install -g synauta@latest`. The earlier
 
 Install an ACP entry point supported by your agent and authenticate with the agent's own tools. Use a version compatible with your installed harness. Synauta does not install vendor agents or choose an agent account for you. See the upstream [Codex ACP](https://github.com/agentclientprotocol/codex-acp) and [Claude Code ACP](https://github.com/agentclientprotocol/claude-agent-acp) adapters.
 
-Hermes has a native ACP entry point: `hermes acp`. In the 0.1.0-rc.3 candidate, choose `hermes` in the wizard, confirm its executable, and optionally name an existing profile. See [Hermes setup and acceptance](agent-setup.md#hermes). No separate Hermes adapter is bundled or installed by Synauta.
+Hermes has a native ACP entry point: `hermes acp`. Choose one or more discovered profiles in setup. See [Hermes setup and acceptance](agent-setup.md#hermes). No separate Hermes adapter is bundled or installed by Synauta.
 
 Some adapters bundle a default harness. Select your existing binary when required by that adapter: Codex ACP supports `CODEX_PATH`; Claude Code ACP supports `CLAUDE_CODE_EXECUTABLE`. The setup wizard saves your selected executable in its local `harness` field. For manual configuration, set these variables in the terminal that runs the connection. Do not substitute API keys, disable permission checks, or grant additional tools to make the handshake pass. The process inherits your normal terminal environment; adapter and harness configuration remain yours to manage.
 
@@ -64,7 +64,7 @@ Use mode `0700` for the private directory and `0600` for both JSON files and the
 
 ### Separate or shared program state
 
-Register the same program twice with distinct instance IDs. With no `env` entry
+Use [guided setup](agent-setup.md#several-agents-from-one-program) or register the same program twice with distinct instance IDs. With no `env` entry
 both processes inherit the connector's environment and use the program's usual
 memory and sign-in. To give each its own settings and memory, add an `env` object
 to each agent in the private `acp.json`. For example, use
