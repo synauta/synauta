@@ -44,3 +44,10 @@ it('links outputs of any kind', () => {
   expect(html).toContain('Pull request https://example.com/pr/1');
   expect(html).toContain('example/fair @ abcdef123456');
 });
+
+it('leaves a deferred sign-in unopened in the Inbox', () => {
+  const signIn = {requestId:'r', tool:'cloud-cli', flow:'device' as const, deferred:true, url:null, code:null, expiresAt:null, computer:null, command:null, instructions:'', expired:false};
+  const html = renderToStaticMarkup(createElement(WorkInboxItem, {item:{...item, pending:{kind:'sign_in', detail:'Sign in'}, signIn}, openWork:()=>{}}));
+  expect(html).toContain('Open sign-in for cloud-cli');
+  expect(html).not.toMatch(/Expires in|signed in|Copy the code/);
+});

@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, signInResultProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
@@ -113,7 +113,7 @@ export class RoomTools {
           // An approval cannot stand while a required check is known to fail (Q2); the server checks again.
           const gate=result.type==='verdict'&&turn.checks?approvalChecksProblem(result,turn.checks.failing,turn.checks.notRequired):null;
           // A sign-in request carries only what the tool shows in public (tool-sign-in); the server checks again.
-          const signIn=result.type==='sign_in'?signInResultProblem(result):null;
+          const signIn=result.type==='sign_in'?signInStageProblem(result.signIn,turn.issueSignIn,Boolean(active.work.features?.includes('sign-in-on-open')))??signInResultProblem(result):null;
           const error=!turn.allowedResults.includes(result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`
             :briefings&&!result.briefing&&briefingRequired(turn.stage,result.type)?`briefing_required: add "briefing" with done, problems, decision and next, written for the owner in ${turn.briefingLanguage!.name}, then submit again`
             :proposal?`proposal_invalid: ${proposal}. Correct the items and submit again`

@@ -17,7 +17,7 @@ export class PairingStore {
     await client.query('SELECT id FROM owners WHERE id=$1 FOR UPDATE', [this.store.ownerId]);
   }
   // A computer that asked to connect. Any signed-in owner may see a waiting
-  // request by its id; once approved it belongs to that owner.
+  // request by its id; opening the approval binds it to that owner.
   private async device(client: PoolClient, id: string) {
     const row = (await client.query<Row>('SELECT * FROM device_requests WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!row || row.owner_id && row.owner_id !== this.store.ownerId) throw new DomainError('device_request_not_found', 404);
@@ -25,7 +25,9 @@ export class PairingStore {
   }
   private async deviceView(client: PoolClient, row: Row) {
     const expired = row.status === 'waiting' && (row.expires_at as Date).getTime() <= Date.now();
-    const status = expired ? 'expired' : row.status;
+    const approval = row.approval_expires_at as Date | null;
+    const approvalExpired = approval && approval.getTime() <= Date.now();
+    const status = expired || (row.status === 'waiting' && approvalExpired) ? 'expired' : row.status;
     let reconnects: {id: string; name: string} | null = null, reconnectable: {id: string; name: string}[] = [];
     if (!row.runner_id && status === 'approved') {
       reconnects = (await client.query<{id: string; name: string}>('SELECT r.id,r.name FROM agent_pairings p JOIN runners r ON r.id=p.replaces_runner_id WHERE p.id=$1 AND p.owner_id=$2', [row.id, this.store.ownerId])).rows[0] ?? null;
@@ -37,23 +39,46 @@ export class PairingStore {
         reconnects = reconnectable.find(item => item.id === hinted) ?? null;
       }
     }
-    return DeviceRequestView.parse({id: row.id, status, expiresAt: (row.expires_at as Date).toISOString(), deviceName: row.device_name,
-      agents: row.agents, fingerprint: fingerprint(String(row.credential_hash)), pairingId: status === 'approved' && !row.runner_id ? row.id : null, connectionId: row.runner_id ?? null,
+    return DeviceRequestView.parse({id: row.id, status, approvalExpiresAt: approval?.toISOString() ?? null, expiresAt: (row.expires_at as Date).toISOString(), deviceName: row.device_name,
+      agents: row.agents, fingerprint: status === 'expired' ? '' : fingerprint(String(row.credential_hash)), pairingId: status === 'approved' && !row.runner_id ? row.id : null, connectionId: row.runner_id ?? null,
       reconnects, reconnectable: reconnectable.map(({id, name}) => ({id: String(id), name}))});
   }
   async getDevice(id: string) { return this.runners.transaction(async client => this.deviceView(client, await this.device(client, id))); }
+  // The terminal polls the durable request. Only an authenticated POST starts its
+  // approval window. A second tab sees the same window, even after it expires.
+  async openDevice(id: string, renew: boolean) {
+    return this.runners.transaction(async client => {
+      const row = await this.device(client, id);
+      if (row.status !== 'waiting') {
+        if (renew) throw new DomainError('device_request_not_pending', 409);
+        return this.deviceView(client, row);
+      }
+      if ((row.expires_at as Date).getTime() <= Date.now()) throw new DomainError('connection_request_expired_run_connect_again', 409);
+      if (row.runner_id && !(await client.query("SELECT 1 FROM runners WHERE id=$1 AND owner_id=$2 AND status='active'", [row.runner_id, this.store.ownerId])).rowCount)
+        throw new DomainError('connection_not_active', 409);
+      const approval = row.approval_expires_at as Date | null;
+      if (!approval || (renew && approval.getTime() <= Date.now())) {
+        const updated = await client.query<Row>(`UPDATE device_requests SET owner_id=$2,
+          approval_expires_at=clock_timestamp()+interval '10 minutes',
+          expires_at=greatest(expires_at,clock_timestamp()+interval '10 minutes') WHERE id=$1 RETURNING *`, [id, this.store.ownerId]);
+        return this.deviceView(client, updated.rows[0]!);
+      }
+      return this.deviceView(client, row);
+    });
+  }
   /**
    * Approves a computer's request, bound to the fingerprint of the credential it
    * generated. `reconnects` names a disconnected computer of this owner that the
    * request takes over, keeping its identity and agents. Approving again is idempotent.
    */
-  async approveDevice(id: string, expected: string, reconnects: string | null = null) {
+  async approveDevice(id: string, expected: string, reconnects: string | null = null, approvalExpiresAt?: string) {
     return this.runners.transaction(async client => {
       await this.lock(client);
       const row = await this.device(client, id), current = await this.deviceView(client, row);
+      if (current.status !== 'waiting' && current.status !== 'approved') throw new DomainError('device_request_not_pending', 409);
       if (current.fingerprint !== expected) throw new DomainError('fingerprint_mismatch', 409);
       if (current.status === 'approved') return current;
-      if (current.status !== 'waiting') throw new DomainError('device_request_not_pending', 409);
+      if (!current.approvalExpiresAt || current.approvalExpiresAt !== approvalExpiresAt) throw new DomainError('open_current_approval', 409);
       if (row.runner_id) {
         // An existing connection adds agents: register them on it, nothing else changes.
         if (reconnects) throw new DomainError('invalid_request', 400);
@@ -85,7 +110,7 @@ export class PairingStore {
       if (Number((await client.query("SELECT count(*) FROM device_requests WHERE runner_id=$1 AND status='waiting' AND expires_at>now()", [runnerId])).rows[0].count) >= 5) throw new DomainError('rate_limited', 429);
       // The request has its own random fingerprint so the terminal and the browser can be compared.
       const hash = digest(randomBytes(32).toString('hex'));
-      const row = (await client.query<Row>("INSERT INTO device_requests(credential_hash,device_name,agents,owner_id,runner_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes') RETURNING *", [hash, runner.name, JSON.stringify(agents), this.store.ownerId, runnerId])).rows[0]!;
+      const row = (await client.query<Row>("INSERT INTO device_requests(credential_hash,device_name,agents,owner_id,runner_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '24 hours') RETURNING *", [hash, runner.name, JSON.stringify(agents), this.store.ownerId, runnerId])).rows[0]!;
       return {id: String(row.id), expiresAt: (row.expires_at as Date).toISOString(), fingerprint: fingerprint(hash)};
     });
   }

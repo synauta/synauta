@@ -89,24 +89,25 @@ it('reconnects a disconnected computer through a connect request, only for its o
   const connect = async (previousAgent: string | null = null) => {
     const token = randomBytes(32).toString('hex');
     const created = await (await app.request('/v1/device-requests', post({credentialHash: createHash('sha256').update(token).digest('hex'), deviceName: 'Studio', agents: [{localId: randomUUID(), name: 'studio-claude', kind: 'claude'}], previousAgent}, json))).json() as {id: string; fingerprint: string};
-    return {...created, machine: {authorization: 'Bearer ' + token, ...json}};
+    const opened = await (await app.request(`/v1/device-requests/${created.id}/open`, post({}, b))).json() as {approvalExpiresAt: string};
+    return {...created, ...opened, machine: {authorization: 'Bearer ' + token, ...json}};
   };
   const original = await connect();
-  expect((await app.request(`/v1/device-requests/${original.id}/approve`, post({fingerprint: original.fingerprint}, b))).status).toBe(200);
+  expect((await app.request(`/v1/device-requests/${original.id}/approve`, post({fingerprint: original.fingerprint, approvalExpiresAt: original.approvalExpiresAt}, b))).status).toBe(200);
   const polled = await (await app.request('/v1/device-requests/poll', post({id: original.id}, original.machine))).json() as {runnerId: string; registrations: {id: string}[]};
   const agent = polled.registrations[0]!.id;
   // Still connected: it cannot be taken over.
   const early = await connect(agent);
   expect(await (await app.request(`/v1/device-requests/${early.id}`, {headers: b})).json()).toMatchObject({reconnects: null, reconnectable: []});
-  expect(await (await app.request(`/v1/device-requests/${early.id}/approve`, post({fingerprint: early.fingerprint, reconnects: polled.runnerId}, b))).json()).toMatchObject({error: 'connection_not_disconnected'});
+  expect(await (await app.request(`/v1/device-requests/${early.id}/approve`, post({fingerprint: early.fingerprint, approvalExpiresAt: early.approvalExpiresAt, reconnects: polled.runnerId}, b))).json()).toMatchObject({error: 'connection_not_disconnected'});
   expect((await app.request(`/v1/runners/${polled.runnerId}/revoke`, post({}, b))).status).toBe(200);
   expect(await (await app.request('/v1/device-requests/poll', post({id: original.id}, original.machine))).json()).toMatchObject({status: 'disconnected', runnerId: null});
   const again = await connect(agent);
   // Another owner sees no hint and cannot name this computer.
-  expect(await (await app.request(`/v1/device-requests/${again.id}`, {headers: a})).json()).toMatchObject({reconnects: null, reconnectable: []});
-  expect(await (await app.request(`/v1/device-requests/${again.id}/approve`, post({fingerprint: again.fingerprint, reconnects: polled.runnerId}, a))).json()).toMatchObject({error: 'connection_not_disconnected'});
+  expect((await app.request(`/v1/device-requests/${again.id}`, {headers: a})).status).toBe(404);
+  expect(await (await app.request(`/v1/device-requests/${again.id}/approve`, post({fingerprint: again.fingerprint, approvalExpiresAt: again.approvalExpiresAt, reconnects: polled.runnerId}, a))).json()).toMatchObject({error: 'device_request_not_found'});
   expect(await (await app.request(`/v1/device-requests/${again.id}`, {headers: b})).json()).toMatchObject({status: 'waiting', reconnects: {id: polled.runnerId, name: 'Studio'}, reconnectable: [{id: polled.runnerId, name: 'Studio'}]});
-  const approved = await (await app.request(`/v1/device-requests/${again.id}/approve`, post({fingerprint: again.fingerprint, reconnects: polled.runnerId}, b))).json();
+  const approved = await (await app.request(`/v1/device-requests/${again.id}/approve`, post({fingerprint: again.fingerprint, approvalExpiresAt: again.approvalExpiresAt, reconnects: polled.runnerId}, b))).json();
   expect(approved).toMatchObject({status: 'approved', reconnects: {id: polled.runnerId, name: 'Studio'}});
   const back = await (await app.request('/v1/device-requests/poll', post({id: again.id}, again.machine))).json() as {status: string; runnerId: string; registrations: {id: string}[]};
   expect(back).toMatchObject({status: 'approved', runnerId: polled.runnerId}); expect(back.registrations[0]!.id).toBe(agent);
@@ -136,7 +137,13 @@ it('connects a computer that asks once a signed-in owner approves it (1a, 2b, 4a
   expect(seen).toMatchObject({deviceName: 'New computer', fingerprint: request.fingerprint, status: 'waiting'});
   expect((await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: '0000-0000-0000-0000'}, b))).status).toBe(409);
   expect((await app.request(`/v1/device-requests/${request.id}/approve`, {method: 'POST', headers: {cookie: b.cookie, origin, 'content-type': 'application/json'}, body: JSON.stringify({fingerprint: request.fingerprint})})).status).toBe(403);
-  const approved = await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: request.fingerprint}, b));
+  const path = `/v1/device-requests/${request.id}`;
+  expect((await app.request(path+'/open',post({},json))).status).toBe(401);
+  expect((await app.request(path+'/approve',post({fingerprint:request.fingerprint},b))).status).toBe(409);
+  const {approvalExpiresAt} = await (await app.request(path+'/open',post({},b))).json() as {approvalExpiresAt:string};
+  expect((await app.request(path+'/renew',post({},a))).status).toBe(404);
+  expect(await (await app.request(path+'/renew',post({},b))).json()).toMatchObject({approvalExpiresAt});
+  const approved = await app.request(path+'/approve', post({fingerprint: request.fingerprint, approvalExpiresAt}, b));
   expect(approved.status).toBe(200); expect(await approved.json()).toMatchObject({status: 'approved', pairingId: request.id, reconnects: null});
   // Approving again is idempotent and creates no second connection.
   expect((await app.request(`/v1/device-requests/${request.id}/approve`, post({fingerprint: request.fingerprint}, b))).status).toBe(200);
@@ -157,7 +164,8 @@ it('connects a computer that asks once a signed-in owner approves it (1a, 2b, 4a
   expect((await app.request(`/v1/device-requests/${extension.id}`, {headers: a})).status).toBe(404);
   expect(await (await app.request(`/v1/device-requests/${extension.id}`, {headers: b})).json()).toMatchObject({deviceName: 'New computer', connectionId: polled.runnerId, status: 'waiting'});
   expect(await (await app.request('/v1/runners/agent-requests/poll', post({id: extension.id}, machine))).json()).toMatchObject({status: 'waiting'});
-  expect((await app.request(`/v1/device-requests/${extension.id}/approve`, post({fingerprint: extension.fingerprint}, b))).status).toBe(200);
+  const opened = await (await app.request(`/v1/device-requests/${extension.id}/open`, post({},b))).json() as {approvalExpiresAt:string};
+  expect((await app.request(`/v1/device-requests/${extension.id}/approve`, post({fingerprint: extension.fingerprint, approvalExpiresAt: opened.approvalExpiresAt}, b))).status).toBe(200);
   const added = await (await app.request('/v1/runners/agent-requests/poll', post({id: extension.id}, machine))).json() as {status: string; runnerId: string; registrations: {id: string; name: string}[]};
   expect(added).toMatchObject({status: 'approved', runnerId: polled.runnerId}); expect(added.registrations.map(r => r.name)).toEqual(['new-computer-codex']);
   expect((await (await app.request('/v1/runners', {headers: b})).json() as unknown[]).length).toBe(1);

@@ -21,7 +21,7 @@ export type ItemFacts = {title: string; state: string; playbook: string; finishi
   /** finish-recovery: no finish can complete under the current pin until the owner acts; sending back starts new work. */
   held?: boolean;
   /** tool-sign-in: the sign-in the item waits for. */
-  signIn?: {tool: string; computer: string | null; flow: string; expired: boolean} | null};
+  signIn?: {tool: string; computer: string | null; flow: string; deferred?: boolean; expired: boolean} | null};
 /** Shown on every sign-in card (tool-sign-in): the room never takes passwords or codes. */
 export const SIGN_IN_WARNING = {en: 'Never post passwords or verification codes in the room.', zh: '不要把密码或验证码发到房间里。'} as const;
 /** The stops of a finish whose card offers new work while the finish is held (finish-recovery). */
@@ -59,8 +59,8 @@ const T = {
       q: expired ? `The sign-in for ${tool}${computer ? ` on ${computer}` : ''} expired.` : command ? `${tool} needs you to sign in on ${computer ?? 'the agent\'s computer'}: run the command below there.` : `${tool}${computer ? ` on ${computer}` : ''} needs you to sign in: open the page below and enter the code if there is one.`,
       done: ['I\'ve signed in', 'The agent checks that the tool is signed in and continues the same work.'],
       decline: ['I can\'t sign in', 'The agent continues without it, or says it is blocked.'],
-      renew: ['Ask for a new code', 'The agent starts the sign-in again and sends a new request.'],
-      rec: expired ? 'Ask for a new code, then sign in before it expires.' : `Sign in yourself on the tool's own page. ${SIGN_IN_WARNING.en}`}),
+      renew: ['Renew sign-in', 'The agent starts a fresh sign-in on its computer.'],
+      rec: expired ? 'Renew sign-in, then sign in before it expires.' : `Sign in yourself on the tool's own page. ${SIGN_IN_WARNING.en}`}),
     plan: {
       milestone: (m: string) => ({q: `Milestone reached. Try this: ${m}`, resume: ['Continue the plan', 'The next items start.'], revise: ['Ask for changes', 'The planner revises the plan with your note.'], rec: 'Try it first; continue if it works as you expect.'}),
       paused: {q: 'The plan is paused. Why, and what to decide, is in the briefing below.', resume: ['Resume the plan', 'The next selected items start when their turn comes.']},
@@ -95,8 +95,8 @@ const T = {
       q: expired ? `${tool}${computer ? `（${computer}）` : ''}的登录已过期。` : command ? `${tool} 需要你在 ${computer ?? '代理的电脑'} 上登录：在那台电脑上运行下面的命令。` : `${tool}${computer ? `（${computer}）` : ''}需要你登录：打开下面的页面，如有代码请输入。`,
       done: ['我已登录', '代理确认工具已登录，然后继续同一项工作。'],
       decline: ['我无法登录', '代理在没有登录的情况下继续，或者报告受阻。'],
-      renew: ['重新获取代码', '代理重新发起登录，并发送新的请求。'],
-      rec: expired ? '先重新获取代码，在过期前完成登录。' : `请在工具自己的页面上登录。${SIGN_IN_WARNING.zh}`}),
+      renew: ['重新登录', '代理重新发起登录，并发送新的请求。'],
+      rec: expired ? '先重新登录，在过期前完成登录。' : `请在工具自己的页面上登录。${SIGN_IN_WARNING.zh}`}),
     plan: {
       milestone: (m: string) => ({q: `到达里程碑。请试用：${m}`, resume: ['继续计划', '接下来的项目开始。'], revise: ['要求修改', '规划者按你的说明修改计划。'], rec: '先试用；符合预期就继续。'}),
       paused: {q: '计划已暂停。原因和需要你决定的事见下面的简报。', resume: ['恢复计划', '轮到时，已选的项目会开始。']},
@@ -163,7 +163,8 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'sign_in': {
       if (!f.signIn) return null;
       const c = t.sign_in(f.signIn.tool, f.signIn.computer, f.signIn.flow === 'command', f.signIn.expired);
-      return {question: c.q, options: [f.signIn.expired ? opt('renew_sign_in', c.renew) : opt('signed_in', c.done), opt('decline_sign_in', c.decline), ...f.signIn.expired ? [] : [opt('renew_sign_in', c.renew)], stop], recommendation: c.rec, byDefault: null};
+      if (f.signIn.deferred) return {question: f.pending.detail, options: [opt('decline_sign_in', c.decline), stop], recommendation: null, byDefault: null};
+      return {question: c.q, options: [f.signIn.expired ? opt('renew_sign_in', c.renew) : opt('signed_in', c.done), opt('decline_sign_in', c.decline), stop], recommendation: c.rec, byDefault: null};
     }
   }
   return null;

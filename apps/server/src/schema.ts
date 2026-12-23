@@ -227,6 +227,7 @@ export const deviceRequests = pgTable('device_requests', {
   // Set when an existing connection asks to add agents; approval registers them on it.
   runnerId: uuid('runner_id').references(() => runners.id), registrations: jsonb('registrations').default([]).notNull(),
   previousAgent: uuid('previous_agent'),
+  approvalExpiresAt: timestamp('approval_expires_at', {withTimezone: true}),
   expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [index('device_requests_expiry').on(t.expiresAt),
   check('device_requests_status', sql`${t.status} IN ('waiting','approved','rejected')`),
@@ -363,6 +364,7 @@ export const workTurns = pgTable('work_turns', {
   participantId: uuid('participant_id').notNull().references(() => roomParticipants.id), state: text('state').default('open').notNull(),
   result: jsonb('result'), reason: text('reason'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), finishedAt: timestamp('finished_at', {withTimezone: true}),
   // What the previous step or the owner handed to this turn.
+  issueSignIn: text('issue_sign_in'),
   carry: text('carry').default('').notNull(),
   // The briefing language given to the agent for this turn (P6); later room changes apply to later turns.
   briefingLanguage: text('briefing_language'),

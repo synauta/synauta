@@ -549,6 +549,7 @@ export const SignInRequest = z.strictObject({
   tool: text(100),
   /** device: a page and a code to enter there; browser: a page to sign in on; command: no remote flow, a command to run. */
   flow: z.enum(['device', 'browser', 'command']),
+  deferred: z.literal(true).optional(),
   url: z.string().trim().max(2000).optional(),
   code: z.string().trim().max(32).optional(),
   expiresAt: z.iso.datetime({offset: true}).optional(),
@@ -612,7 +613,10 @@ export function asksForSecret(text: string): boolean {
  * agent within its turn, and the server, which checks again before storing it.
  */
 export function signInProblem(r: SignInRequestInput, now = Date.now()): string | null {
-  if (r.flow === 'command') {
+  if (r.deferred) {
+    if (r.flow === 'command' || r.url !== undefined || r.code !== undefined || r.command !== undefined || r.expiresAt !== undefined)
+      return 'a deferred sign-in gives the tool and remote flow only, without a command, page, code or expiry';
+  } else if (r.flow === 'command') {
     if (!r.command) return 'a "command" sign-in gives the exact command to run in "command"';
     if (/[\r\n]/.test(r.command)) return '"command" is one line';
     if (r.url || r.code) return 'a "command" sign-in has no "url" or "code": use flow "device" or "browser" for a sign-in page';
@@ -648,6 +652,14 @@ export function signInResultProblem(result: {signIn: SignInRequestInput; briefin
   }
   return null;
 }
+// Only the turn scheduled by the owner may return short-lived material.
+export function signInStageProblem(r: SignInRequestInput, issue: string | undefined, onOpen: boolean) {
+  if (!onOpen) return r.deferred ? 'this connector does not support deferred sign-in' : null;
+  if (issue) return r.deferred || r.tool !== issue || r.flow === 'command'
+    ? 'start the requested tool sign-in now and return its page and expiry, or report why it failed' : null;
+  return !r.deferred && r.flow !== 'command' ? 'use deferred: true and omit url, code and expiresAt until the owner opens the card' : null;
+}
+
 /** A sign-in request after it ended (tool-sign-in): its code and the page's query are no longer kept. */
 export function endedSignIn(r: SignInRequestInput): SignInRequestInput {
   const {code, ...ended} = r;
@@ -834,6 +846,7 @@ export const StoredBriefing = Briefing.extend({
 /** Which results a turn may return at each stage. */
 /** What a connector that negotiated `dispatch` receives with a work item turn, in full. */
 export const WorkTurnContext = z.strictObject({
+  issueSignIn: text(100).optional(),
   itemId: EntityId, turnId: EntityId, title: z.string().max(200), playbook: z.string().max(40),
   stage: WorkStage, role: WorkRole, round: z.number().int().min(1).max(100),
   allowedResults: z.array(z.string().max(40)).max(5),
@@ -997,7 +1010,7 @@ export const FinishStatusView = z.strictObject({
  * A sign-in request as the owner's card shows it (tool-sign-in): the request is the turn that asked for it. expired:
  * its code or page has expired, so confirming is refused and the owner asks for a new code.
  */
-export const SignInView = z.strictObject({requestId: EntityId, tool: z.string(), flow: SignInRequest.shape.flow,
+export const SignInView = z.strictObject({deferred: z.boolean().optional(), requestId: EntityId, tool: z.string(), flow: SignInRequest.shape.flow,
   url: z.string().nullable(), code: z.string().nullable(), expiresAt: z.iso.datetime({offset: true}).nullable(), command: z.string().nullable(),
   instructions: z.string(), computer: z.string().nullable(), expired: z.boolean()}).openapi('SignIn');
 export const WorkItemView = z.strictObject({
@@ -1043,6 +1056,7 @@ export const WorkItemView = z.strictObject({
   /** The turn running now, with its deadline (P3); null when none runs. */
   turn: RunningTurnView.nullable().default(null),
   /** The sign-in the item waits for (tool-sign-in); null when it waits for none. */
+  preparingSignIn: text(100).optional(),
   signIn: SignInView.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');

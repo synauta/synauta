@@ -315,7 +315,7 @@ export async function setupAcp(options: {server?: string; resume?: string; appro
         for (const agent of agents) console.info(`  ${agent.name}  ${LABEL[agent.kind]} · ${agent.config.command} · working in ${agent.config.cwd}`);
         let file: string | null = null;
         try {
-          file = await extendConnection(existing.file,agents,claim => console.info(`Open this link in a browser where you are signed in to Synauta, and approve adding these agents:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. The link works for ten minutes.`),cancelled.signal,fetcher);
+          file = await extendConnection(existing.file,agents,claim => console.info(`Open this link in a browser where you are signed in to Synauta, and approve adding these agents:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. Open within 24 hours. Approval lasts ten minutes from opening and can be renewed there.`),cancelled.signal,fetcher);
         } catch (error) {
           // A disconnected connection cannot ask with its old credential: ask to reconnect it instead.
           if (!(error instanceof Error && /^Pairing unauthorized /.test(error.message))) throw error;
@@ -336,18 +336,16 @@ export async function setupAcp(options: {server?: string; resume?: string; appro
     }
     console.info(`If this stops, continue with: ${commandName()} acp setup --resume ${quoteArgument(directory)}`);
     const claim = await claimSetup(directory,fetcher);
-    console.info(`Open this link in a browser where you are signed in to Synauta, and approve this computer:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. The link works for ten minutes.`);
+    console.info(`Open this link in a browser where you are signed in to Synauta, and approve this computer:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. Open within 24 hours. Approval lasts ten minutes from opening and can be renewed there.`);
     // The normal browser may be on another computer; no browser or shell is launched here.
     let file: string | null = null;
-    const deadline = Date.now()+10*60*1000;
-    while (Date.now() < deadline) {
+    while (!file) {
       if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved resume command when ready.');
       const result = await pollSetup(directory,fetcher);
       if (result.file) { file=result.file; break; }
       if (result.status !== 'waiting') throw new Error(`Connection request ${result.status}. Run ${commandName()} connect again.`);
       await new Promise(resolve => setTimeout(resolve,2000));
     }
-    if (!file) throw new Error(`Approval wait expired. Resume to recover a completed approval, or run ${commandName()} connect again.`);
     prompting=false;terminal.close();
     await checkSetup(file);
     if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved reconnect command when ready.');
@@ -387,8 +385,7 @@ export async function extendConnection(file: string, agents: SelectedAgent[], re
   const ask = {agents: agents.map(a => ({localId: a.config.instanceId, name: a.name, kind: a.kind}))};
   const created = DeviceRequestCreated.parse(await request(server, '/v1/runners/agent-requests', ask, token, fetcher));
   report({url: server + '/#device=' + created.id, fingerprint: created.fingerprint});
-  const deadline = Date.now() + 10*60*1000;
-  while (Date.now() < deadline) {
+  for (;;) {
     if (signal?.aborted) throw new Error('Cancelled. Nothing was added; run the command again when ready.');
     const result = PairingPolled.parse(await request(server, '/v1/runners/agent-requests/poll', {id: created.id}, token, fetcher));
     if (result.status === 'approved') {
@@ -406,7 +403,6 @@ export async function extendConnection(file: string, agents: SelectedAgent[], re
     if (result.status !== 'waiting') throw new Error(`Request ${result.status}. Nothing was added.`);
     await new Promise(resolve => setTimeout(resolve, 2000));
   }
-  throw new Error('Approval wait expired. Nothing was added; run the command again.');
 }
 /** Change where an existing connection's approval requests go. Takes effect when it restarts. */
 export async function setApprovals(file: string, mode: 'synauta' | 'terminal') {
