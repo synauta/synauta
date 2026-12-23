@@ -28,7 +28,7 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
   app.openapi(createRoute({method: 'get', path: '/v1/work/{id}', security, request: {params: IdParam}, responses: {...errors, 200: json(WorkDetail)}}),
     async c => c.json(await work.get(c.req.valid('param').id), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/decision', security, request: {params: IdParam, body: body(WorkDecision)}, responses: {...errors, 200: json(WorkItemView)}}),
-    async c => { const input = WorkDecision.parse(await c.req.json()); return c.json(await work.decide(c.req.valid('param').id, input.decision, input.note, input.waiveChecks, input.signIn), 200); });
+    async c => { const input = WorkDecision.parse(await c.req.json()); return c.json(await work.decide(c.req.valid('param').id, input.decision, input.note, input.waiveChecks, input.signIn, input.decisionId), 200); });
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/undo-delegation', security, request: {params: IdParam, body: body(UndoDelegation)}, responses: {...errors, 200: json(WorkItemView)}}),
     async c => c.json(await work.undoDelegation(c.req.valid('param').id, UndoDelegation.parse(await c.req.json()).eventId), 200));
   // Q2: the check names the owner does not require for this item.
@@ -46,9 +46,9 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/guidance', security, request: {params: IdParam, body: body(TurnGuidance)}, responses: {...errors, 200: json(GuidanceView, 'Guidance for the running turn')}}),
     async c => c.json(await work.guide(c.req.valid('param').id, TurnGuidance.parse(await c.req.json()).text), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/control', security, request: {params: IdParam, body: body(WorkControl)}, responses: {...errors, 200: json(WorkItemView)}}),
-    async c => c.json(await work.control(c.req.valid('param').id, WorkControl.parse(await c.req.json()).paused), 200));
+    async c => { const input = WorkControl.parse(await c.req.json()); return c.json(await work.control(c.req.valid('param').id, input.paused, input.decisionId), 200); });
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/reassign', security, request: {params: IdParam, body: body(WorkReassign)}, responses: {...errors, 200: json(WorkItemView)}}),
-    async c => { const input = WorkReassign.parse(await c.req.json()); return c.json(await work.reassign(c.req.valid('param').id, input.role, input.participantId, input.previousId), 200); });
+    async c => { const input = WorkReassign.parse(await c.req.json()); return c.json(await work.reassign(c.req.valid('param').id, input.role, input.participantId, input.previousId, input.decisionId), 200); });
 
   // v0.4.1 work plans: proposed items the owner selects; selected items run in order.
   const plans = work.plans, plan = (description = 'Work plan') => json(WorkPlanView, description);
@@ -69,16 +69,16 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
   app.openapi(createRoute({method: 'delete', path: '/v1/plans/{id}/items/{itemId}', security, request: {params: ItemParam}, responses: {...errors, 200: plan()}}),
     async c => { const p = c.req.valid('param'); return c.json(await plans.removeItem(p.id, p.itemId), 200); });
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/start', security, request: {params: IdParam, body: body(WorkPlanStart)}, responses: {...errors, 200: plan()}}),
-    async c => c.json(await plans.start(c.req.valid('param').id, WorkPlanStart.parse(await c.req.json()).itemIds), 200));
+    async c => { const input = WorkPlanStart.parse(await c.req.json()); return c.json(await plans.start(c.req.valid('param').id, input.itemIds, input.decisionId), 200); });
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/revise', security, request: {params: IdParam, body: body(WorkPlanRevise)}, responses: {...errors, 200: plan()}}),
-    async c => c.json(await plans.revise(c.req.valid('param').id, WorkPlanRevise.parse(await c.req.json()).note), 200));
+    async c => { const input = WorkPlanRevise.parse(await c.req.json()); return c.json(await plans.revise(c.req.valid('param').id, input.note, input.decisionId), 200); });
   app.openapi(createRoute({method: 'patch', path: '/v1/plans/{id}', security, request: {params: IdParam, body: body(WorkPlanUpdate)}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.update(c.req.valid('param').id, WorkPlanUpdate.parse(await c.req.json())), 200));
   // P5: raises the plan's allowance; a plan that paused for it continues.
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/extend', security, request: {params: IdParam, body: body(WorkPlanExtend)}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.extend(c.req.valid('param').id, WorkPlanExtend.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/control', security, request: {params: IdParam, body: body(WorkPlanControl)}, responses: {...errors, 200: plan()}}),
-    async c => c.json(await plans.control(c.req.valid('param').id, WorkPlanControl.parse(await c.req.json()).action), 200));
+    async c => { const input = WorkPlanControl.parse(await c.req.json()); return c.json(await plans.control(c.req.valid('param').id, input.action, false, input.decisionId), 200); });
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/answer', security, request: {params: IdParam, body: body(WorkPlanAnswer)}, responses: {...errors, 200: plan()}}),
-    async c => { const body = WorkPlanAnswer.parse(await c.req.json()); return c.json(await plans.answer(c.req.valid('param').id, body.note, body.questionId), 200); });
+    async c => { const body = WorkPlanAnswer.parse(await c.req.json()); return c.json(await plans.answer(c.req.valid('param').id, body.note, body.questionId, body.decisionId), 200); });
 }

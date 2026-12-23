@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { createElement as h } from 'react';
+import { renderToStaticMarkup as render } from 'react-dom/server';
+import { expect, it, vi } from 'vitest';
+import type { Approval, GovernanceDecision, WorkItem, WorkPlan } from '@synauta/contracts';
+import { ApprovalCard } from '../src/approval-inbox.js';
+import { DecisionCard } from '../src/governance.js';
+import { pendingWork, roomWorkBar } from '../src/room-work.js';
+import { DecisionLinks, PlanDetail, RoomDecisions, WorkInboxItem, WorkItemDetail } from '../src/work.js';
+import { submitDecision } from '../src/decision-state.js';
+
+const noop = () => {};
+const updatedAt = '2026-01-01T10:00:00Z';
+const split = {
+  id: 'one', roomId: 'room', planId: 'plan', title: 'Festival', playbook: 'make_and_review',
+  pending: {kind: 'approve_split', detail: 'Two venues'}, state: 'waiting_for_you', updatedAt,
+  decision: {decisionId: 'wait', question: '拆分工作吗？', recommendation: 'Check both venues',
+    options: [{action: 'accept', label: 'Split it', leadsTo: 'Run the parts'},
+      {action: 'send_back', label: 'Keep it whole', leadsTo: 'Continue the item'},
+      {action: 'stop', label: 'Stop work item', leadsTo: 'Keep the results'}]},
+  briefing: {done: 'Compared venues', problems: 'Distance', decision: 'Choose', next: 'Book', source: 'system', language: 'en'},
+  outputs: [], acceptance: [], criteria: [], reviewerIds: ['reviewer'], makerId: 'maker',
+  limits: {turns: 4, seconds: 300}, used: {turns: 1, seconds: 30},
+} as unknown as WorkItem;
+const plan = {
+  id: 'plan', title: 'Festival', roomId: 'room', state: 'running', waitingFor: 'split', leadItems: [],
+  items: [{id: 'entry', workItemId: 'one', position: 1, spec: split, selected: true, status: split.state, replacedBy: [], dependsOn: []}],
+  limits: split.limits, totals: split.used, checksNotRequired: [], measures: {decisions: 1, workedSeconds: 30, waitedSeconds: 10},
+} as unknown as WorkPlan;
+
+it('renders one localized split in the room, plan, item and Inbox with a single side-panel link', () => {
+  const {waiting} = roomWorkBar([split], [plan]);
+  expect(waiting.map(w => w.kind)).toEqual(['item']);
+  const links = render(h(DecisionLinks, {waiting, open: noop}));
+  expect(links).toMatch(/Festival.*拆分工作吗？.*Open decision/);
+  expect(links).not.toContain('Split it');
+  const detail = {participants: [], back: noop};
+  const views = [
+    h(RoomDecisions, {waiting, expanded: split.id, setExpanded: noop, open: noop}),
+    h(PlanDetail, {...detail, initial: plan, id: plan.id, items: [split], openItem: noop}),
+    h(WorkItemDetail, {...detail, initial: split, id: split.id}),
+    h(WorkInboxItem, {item: split, openWork: noop}),
+  ];
+  for (const view of views) {
+    const html = render(view);
+    expect(html.match(/data-decision="item\/one\/wait"/g)).toHaveLength(1);
+    expect(html).toContain('Compared venues');
+    expect(html).toMatch(/Ask advisor.*Advisor history.*textarea.*拆分工作吗？.*Check both venues.*Split it.*Write a note first.*Keep it whole.*More actions.*Stop work item.*Pause.*Extend/);
+    expect(html.match(/>Split it</g)).toHaveLength(1);
+  }
+});
+
+it('distinguishes other rooms and independent pauses, omitting passive waits and separately counted approvals', () => {
+  const other = {...split, id: 'other', roomId: 'other-room', planId: null};
+  const passive = {...split, id: 'passive', pending: {kind: 'with_lead' as const, detail: ''}, decision: null};
+  const approval = {...split, id: 'approval', pending: {kind: 'approval_pending' as const, detail: ''}};
+  const pause = {...plan, state: 'paused' as const, waitingFor: 'paused' as const};
+  const result = pendingWork([split, other, passive, approval], [pause]);
+  expect(result.waitingItems.map(i => i.id)).toEqual(['one', 'other']);
+  expect(result.waitingPlans).toEqual([pause]);
+  for (const playbook of ['plan', 'lead'] as const) {
+    const failed = {...split, playbook, pending: {kind: 'turn_failed' as const, detail: 'Retry'}};
+    const derived = {...plan, waitingFor: playbook === 'plan' ? 'proposal' as const : 'lead' as const,
+      planningItemId: failed.id, leadItems: [failed]};
+    expect(pendingWork([failed], [derived])).toEqual({waitingItems: [failed], waitingPlans: []});
+  }
+});
+
+it('keeps one set of secondary actions including reassignment and the required input explanation', () => {
+  const item = {...split, pending: {kind: 'question' as const, detail: 'Where?', options: ['Park', 'Hall']},
+    decision: {...split.decision!, options: [{action: 'answer' as const, label: 'Answer', leadsTo: 'Continue'}]}};
+  const html = render(h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: [
+    {enabled: true, id: 'other'} as Parameters<typeof WorkItemDetail>[0]['participants'][number],
+  ]}));
+  expect(html).toMatch(/1. Park.*2. Hall.*Your answer.*Write or choose an answer first.*More actions.*Reassign maker.*Reassign reviewer/);
+  expect(html.match(/More actions/g)).toHaveLength(1);
+});
+
+it('locks a submission across surfaces and unlocks a failed attempt', async () => {
+  let fail!: (error: Error) => void;
+  const pending = new Promise<void>((_, reject) => { fail = reject; });
+  const write = vi.fn(() => pending);
+  const first = submitDecision('split', write);
+  expect(await submitDecision('split', write)).toBe(false);
+  expect(write).toHaveBeenCalledOnce();
+  fail(new Error('offline'));
+  await expect(first).rejects.toThrow('offline');
+  expect(await submitDecision('split', async () => {})).toBe(true);
+});
+
+it('shares history and status without losing approval payload, confirmation or Council choices', () => {
+  const common = {id: 'request', roomId: 'room', status: 'pending', dissent: [], createdAt: updatedAt};
+  const approval = {...common, expiresAt: '2099-01-01', action: {name: 'Write report'}} as unknown as Approval;
+  const props = {busy: false, decide: async () => {}, openRoom: noop};
+  expect(render(h(ApprovalCard, {...props, approval}))).toMatch(/Write report.*action\/request\/request.*Ask advisor.*Advisor history.*checkbox.*disabled=""[^>]*>Approve this action once.*Reject action/s);
+  const decision = {...common, classificationInput: {}, statement: 'Revise the rule'} as unknown as GovernanceDecision;
+  expect(render(h(DecisionCard, {...props, decision}))).toMatch(/Revise the rule.*council\/request\/request.*Ask advisor.*Advisor history.*Approve decision.*Reject.*More actions.*Write a question first.*Ask for more/);
+});
+
+it('keeps passive lead work out of the count while preserving item recovery controls', () => {
+  const item = {...split, state: 'waiting_for_agent' as const, decision: null,
+    pending: {kind: 'with_lead' as const, detail: 'Awaiting the lead'}};
+  expect(pendingWork([item], []).waitingItems).toEqual([]);
+  const html = render(h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: [
+    {enabled: true, id: 'spare'} as Parameters<typeof WorkItemDetail>[0]['participants'][number],
+  ]}));
+  expect(html).toMatch(/With the lead.*Reassign maker.*Reassign reviewer.*Stop/);
+  expect(html).not.toContain('Ask advisor');
+});

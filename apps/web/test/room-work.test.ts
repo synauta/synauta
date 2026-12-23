@@ -79,5 +79,5 @@ it('groups secondary decision options and item controls in one More actions sect
     decision: {question: 'Choose a hall', options: ['Answer', 'Accept', 'Stop'].map(label => ({label, action: label.toLowerCase(), leadsTo: 'Continue'}))}});
   const html = renderToStaticMarkup(createElement(WorkItemDetail, {id: value.id, initial: value, participants: [], back: () => {}}));
   expect(html.match(/<summary>More actions<\/summary>/g)).toHaveLength(1);
-  expect(html).toMatch(/>Answer<.*>Accept<.*<summary>More actions<\/summary>.*>Stop<.*>Pause<.*>Extend<.*<\/details>/);
+  expect(html).toMatch(/>Answer<.*>Accept<.*<summary>More actions<\/summary>.*>Stop<.*>Pause<.*>Extend item limits<.*<\/details>/);
 });

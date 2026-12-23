@@ -194,3 +194,37 @@ it('advises on an agent step without its private arguments or approval channel',
   expect(await advice.reply(planner.runner,{id:job.id,text:'Late advice'})).toBe(false);
   expect((await advice.request(room.id,{op:'read',target})).conversations[0]?.events.at(-1)?.text).toBe('Reject');
 });
+
+it('serializes competing surfaces and refuses a stale answer against the next question', async () => {
+  const {maker, target, read, ask, room, plan} = await setup();
+  await turn(maker.runner, question);
+  const {decisionId} = await read();
+  expect(decisionId).toBeTruthy();
+  for (const items of [await store.work.list(), await store.work.list(room.id), [(await store.work.get(target.id)).item]]) {
+    expect(items.find(i => i.id === target.id)?.decision).toMatchObject({decisionId, question: 'Which city?'});
+  }
+  await ask('Compare');
+  const owner = randomUUID().replaceAll('-', '').repeat(2);
+  const app = createApp({store, ownerToken: owner, ready: async () => {}});
+  const submit = () => app.request('/v1/work/' + target.id + '/decision', {
+    method: 'POST', body: JSON.stringify({decision: 'answer', note: 'A', decisionId}),
+    headers: {authorization: 'Bearer ' + owner, 'content-type': 'application/json'},
+  });
+  const results = await Promise.all([submit(), submit()]);
+  expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+  expect(await results.find(r => r.status === 409)!.json()).toMatchObject({error: 'decision_closed_or_changed'});
+  expect((await read()).conversations[0]?.events.filter(e => e.type === 'decision')).toHaveLength(1);
+  await turn(maker.runner, question);
+  const next = (await read()).decisionId;
+  expect(next).toBeTruthy();
+  expect(next).not.toEqual(decisionId);
+  expect((await submit()).status).toBe(409);
+  expect((await read()).decisionId).toBe(next);
+  const plans = store.work.plans;
+  const pause = await plans.control(plan.id, 'pause');
+  const version = pause.decision!.decisionId!;
+  await plans.control(plan.id, 'resume', false, version);
+  await plans.control(plan.id, 'pause');
+  await expect(plans.control(plan.id, 'stop', false, version)).rejects.toMatchObject({code: 'decision_closed_or_changed'});
+  expect((await plans.get(plan.id)).state).toBe('paused');
+});

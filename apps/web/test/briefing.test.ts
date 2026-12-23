@@ -67,6 +67,6 @@ it('marks a combined review written by Synauta in English as English, and keeps 
 it('lets the owner decide a work item in the Inbox, without opening it', () => {
   const html = renderToStaticMarkup(createElement(WorkInboxItem, {item, room: 'Synauta 0.4.2', openWork: () => {}}));
   expect(html).toContain('Synauta 0.4.2');
-  expect(html).toContain('>Accept<');
-  expect(html).toContain('>Stop<');
+  expect(html).toContain('>Accept work item<');
+  expect(html).toContain('>Stop work item<');
 });

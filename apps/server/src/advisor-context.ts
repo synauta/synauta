@@ -50,7 +50,7 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
       if (item.pending?.kind === 'approval_pending') return null;
       if (!item.decision || !['waiting_for_you','ready_for_you'].includes(item.state)) return null;
       decisionId = String(row.decision_id);
-      question = item.pending?.kind === 'question' ? item.pending.detail : item.decision.question;
+      question = item.decision.question;
       decision = {...item.decision, pending: item.pending?.kind === 'sign_in' ? {kind:'sign_in'} : item.pending};
     }
     planId = item.planId ?? (await c.query<{id:string}>(`SELECT id FROM work_plans WHERE room_id=$1 AND "references"->'leadItemIds' ? $2`, [room,itemId])).rows[0]?.id ?? null;

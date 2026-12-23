@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { Advisor } from './advisor.js';
+import { DecisionFrame } from './decision-card.js';
+import { useDecisionRevision, submitDecision } from './decision-state.js';
 import { useEffect, useState } from 'react';
 import type { GovernanceState, GovernanceDecisionPage, GovernanceDecision, GoalProgressEntry, Room, RoomParticipant, CouncilSession } from '@synauta/contracts';
 import { api, errorText, ApiError } from './api.js';
@@ -18,7 +19,8 @@ export function GovernancePanel({rooms,close,openRoom,digestId=null,initialTab='
     const [state,latest]=await Promise.all([api<Overview>('/v1/governance'),api<GoalProgressEntry[]>('/v1/governance/progress')]);
     setOverview(state);setProgress(latest);
   }
-  useEffect(()=>{void refresh().catch(e=>setError(errorText(e)));},[]);
+  const decisionRevision = useDecisionRevision();
+  useEffect(()=>{void refresh().catch(e=>setError(errorText(e)));},[decisionRevision]);
   useEffect(()=>{
     let current=true;setParticipants([]);setMapping({});
     if(roomId)void api<RoomParticipant[]>(`/v1/rooms/${roomId}/participants`).then(rows=>{if(current)setParticipants(rows.filter(row=>!row.retired));}).catch(e=>{if(current)setError(errorText(e));});
@@ -52,15 +54,17 @@ export function GovernancePanel({rooms,close,openRoom,digestId=null,initialTab='
     {tab==="digest"&&<DigestPanel selectedId={digestId}/>}
   </section>;
 }
-function DecisionCard({decision,busy,decide,openRoom}:{decision:Decision;busy:boolean;decide:(action:'approve'|'reject'|'ask'|'resolve',reason:string)=>Promise<void>;openRoom:(id:string)=>void}) {
+export function DecisionCard({decision,busy,decide:save,openRoom}:{decision:Decision;busy:boolean;decide:(action:'approve'|'reject'|'ask'|'resolve',reason:string)=>Promise<void>;openRoom:(id:string)=>void}) {
+  const decide = (action: 'approve' | 'reject' | 'ask' | 'resolve', reason: string) =>
+    submitDecision(decision.id, () => save(action, reason));
   const [reason,setReason]=useState('');
   return <article className="governance-decision"><div className="governance-header"><strong>{decision.level} · {decision.status}</strong><button onClick={()=>openRoom(decision.roomId)}>Open room</button></div><h3>{decision.statement}</h3><p className="preserve-lines">{decision.rationale}</p>{decision.dissent.length>0&&<div><strong>Dissent</strong>{decision.dissent.map((text,i)=><p key={i}>{text}</p>)}</div>}<p className="small-note">Goal: {decision.goal} · Rule: {decision.rule} · {new Date(decision.createdAt).toLocaleString()}</p><p className="small-note">Category: {decision.classificationInput.category} · Estimated cost: {decision.classificationInput.estimatedCostUsd===null?'Unknown':`$${decision.classificationInput.estimatedCostUsd}`} · Changes governance: {decision.classificationInput.changesGovernance?'Yes':'No'}</p>{decision.malformed&&<p role="status">This proposal has an unknown category or goal. Ask the agent for a corrected decision before approval.</p>}<details><summary>Traceability</summary><p className="small-note">Revision: {decision.revisionId}<br/>Session: {decision.sessionId}<br/>Run: {decision.runId??'None'}</p></details>
-    {decision.question&&<div><strong>Owner question{decision.question.resolvedAt?' · Resolved':''}</strong><p>{decision.question.text}</p>{decision.question.resolution&&<p>Resolution: {decision.question.resolution}</p>}<p>{decision.answers.length} linked responses. Review their decision IDs and rationale in this Inbox.</p>{decision.answers.map(id=><p className="small-note" key={id}>Response: {id}</p>)}{!decision.question.resolvedAt&&<><label>Resolution note<textarea value={reason} maxLength={2000} onChange={event=>setReason(event.target.value)}/></label><button disabled={busy||!reason.trim()} onClick={()=>void decide('resolve',reason)}>Resolve question</button></>}</div>}
+    {decision.question&&<div><strong>Owner question{decision.question.resolvedAt?' · Resolved':''}</strong><p>{decision.question.text}</p>{decision.question.resolution&&<p>Resolution: {decision.question.resolution}</p>}<p>{decision.answers.length} linked responses. Review their decision IDs and rationale in this Inbox.</p>{decision.answers.map(id=><p className="small-note" key={id}>Response: {id}</p>)}{!decision.question.resolvedAt&&<><label>Resolution note<textarea value={reason} maxLength={2000} onChange={event=>setReason(event.target.value)}/></label>{!reason.trim()&&<small>Write a resolution first.</small>}<button disabled={busy||!reason.trim()} onClick={()=>void decide('resolve',reason)}>Resolve question</button></>}</div>}
     {decision.classificationInput.answersAsk&&<p className="small-note">Answers owner question: {decision.classificationInput.answersAsk}</p>}
     <DecisionRecordPanel decision={decision}/>
-    <Advisor kind="council" roomId={decision.roomId} id={decision.id} history={decision.status!=='pending'}/>
-    {busy && <span role="status">Saving decision…</span>}
+    <DecisionFrame kind="council" roomId={decision.roomId} id={decision.id} pending={decision.status==='pending'} step="Approve, reject or ask for more information" busy={busy}>
     {decision.status==='pending'&&<><label>Reason or question<textarea value={reason} maxLength={2000} onChange={event=>setReason(event.target.value)}/></label><div className="governance-actions"><button className="primary" disabled={busy||decision.malformed} onClick={()=>void decide('approve',reason)}>Approve decision</button><button disabled={busy} onClick={()=>void decide('reject',reason)}>Reject</button><details><summary>More actions</summary>{!reason.trim()&&<small>Write a question first.</small>}<button disabled={busy||!reason.trim()} onClick={()=>void decide('ask',reason)}>Ask for more</button></details></div></>}
+    </DecisionFrame>
   </article>;
 }
 
@@ -101,7 +105,8 @@ export function DecisionInbox({openRoom}:{openRoom:(id:string)=>void}) {
   const [decisions,setDecisions]=useState<Decision[]>([]),[cursor,setCursor]=useState<string|null>(null);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
   async function refresh(){const page=await api<GovernanceDecisionPage>('/v1/governance/decisions');setDecisions(page.items);setCursor(page.nextCursor);}
-  useEffect(()=>{void refresh().catch(e=>setError(errorText(e)));},[]);
+  const decisionRevision = useDecisionRevision();
+  useEffect(()=>{void refresh().catch(e=>setError(errorText(e)));},[decisionRevision]);
   async function act(fn:()=>Promise<void>){setBusy(true);setError('');try{await fn();await refresh();}catch(e){setError(errorText(e));}finally{setBusy(false);}}
   return <section className="governance-card"><div className="governance-header"><h2>Decisions</h2><button disabled={busy} onClick={()=>void act(refresh)}>Refresh</button></div><p className="small-note">Approve a planning decision from a Council, reject it, or ask for more information. This does not run anything.</p>
     {error&&<p role="alert" className="notice error-notice">{error}</p>}

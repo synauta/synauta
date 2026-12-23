@@ -42,7 +42,7 @@ export function Advisor(props: Props) {
   </details>;
 }
 
-function AdvisorPanel({roomId, kind, id}: Props) {
+function AdvisorPanel({roomId, kind, id, history}: Props) {
   const [names, setNames] = useState<Names>(new Map());
   const [view, setView] = useState<Advice>();
   const [error, setError] = useState('');
@@ -92,9 +92,10 @@ function AdvisorPanel({roomId, kind, id}: Props) {
     {error ? <div role="alert">Could not update advice. {error} <button type="button" onClick={() => void read()}>Retry</button></div>
       : !view ? <span role="status">Loading advisor…</span> : saving && <span role="status">Saving…</span>}
     {view && <>
+      {history && !view.conversations.length && <p>No discussion yet.</p>}
       {active && <Discussion thread={active} names={names}/>}
-      {(kind === 'room' || view.decisionId) && <AdvisorControls key={view.decisionId} {...{view, names, active, saving, request, target}}/>}
-      {target && !view.decisionId && <p>No decision is waiting here.</p>}
+      {!history && (kind === 'room' || view.decisionId) && <AdvisorControls key={view.decisionId} {...{view, names, active, saving, request, target}}/>}
+      {!history && target && !view.decisionId && <p>No decision is waiting here.</p>}
       {view.conversations.filter(t => t !== active).map(t => view.decisionId
         ? <details key={t.decisionId}><summary>Earlier discussion · {t.question}</summary><Discussion thread={t} names={names}/></details>
         : <Discussion key={t.decisionId} thread={t} names={names}/>)}

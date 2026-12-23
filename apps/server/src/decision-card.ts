@@ -4,6 +4,7 @@
 // briefing language where Synauta has text for it.
 import type { z } from '@hono/zod-openapi';
 import type { DecisionCard, WorkPending } from '@synauta/contracts';
+import { DomainError } from './errors.js';
 import { builtInLanguage } from './briefing.js';
 
 type Card = z.infer<typeof DecisionCard>;
@@ -16,6 +17,8 @@ export type ItemFacts = {title: string; state: string; playbook: string; finishi
   finishRequired?: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean;
   /** Required external checks that block completion (Q2): accepting waives them, and the card says so first. */
   blocking?: number;
+  proposalCount?: number;
+  question?: string;
   /** finish-recovery: required checks that block plus check failures reported on an integrated commit and not resolved. */
   unresolved?: number;
   /** finish-recovery: no finish can complete under the current pin until the owner acts; sending back starts new work. */
@@ -136,6 +139,11 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   // Accepting while required checks block waives them: the option says so, and the card recommends reading them first.
   const accept = opt('accept', blocking ? t.waive(blocking, f.finishInstruction, f.finishing) : t.accept(f.finishInstruction, f.finishing));
   const full = itemCardFor(f as ItemFacts & {pending: Pending}, t, accept, stop);
+  if (full && f.pending.kind === 'review_proposal' && f.proposalCount) {
+    const leads = lang === 'zh' ? '接受提议并开始所选工作。' : 'Accept the proposal and start the chosen work.';
+    full.options.unshift(opt('start_all', [lang === 'zh' ? `开始全部 ${f.proposalCount} 项` : `Start all ${f.proposalCount} item${f.proposalCount === 1 ? '' : 's'}`, leads]),
+      opt('start_selected', [lang === 'zh' ? '开始所选工作' : 'Start selected', leads]));
+  }
   const required = full && f.finishRequired ? {...full, options: full.options.filter(o => o.action !== 'accept'), byDefault: full.byDefault?.action === 'accept' ? null : full.byDefault} : full;
   // A held finish (finish-recovery): whatever stopped the latest attempt, sending back for new work is offered first.
   const held = Boolean(required && f.held && f.finishing && HELD_FINISH_STOPS.includes(f.pending.kind));
@@ -153,7 +161,7 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec, byDefault: null}; }
     case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
-    case 'question': { const c = t.question(f.title); return {question: c.q, options: [opt('answer', t.answer), accept, stop], recommendation: null, byDefault: null}; }
+    case 'question': { const c = t.question(f.title); return {question: f.question || f.pending.detail || c.q, options: [opt('answer', t.answer), accept, stop], recommendation: null, byDefault: null}; }
     case 'blocked': { const c = t.blocked(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
     case 'limit': { const c = t.limit(f.title); return {question: c.q, options: [opt('extend', c.extend), accept, stop], recommendation: c.rec, byDefault: null}; }
     case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
@@ -163,7 +171,7 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'sign_in': {
       if (!f.signIn) return null;
       const c = t.sign_in(f.signIn.tool, f.signIn.computer, f.signIn.flow === 'command', f.signIn.expired);
-      if (f.signIn.deferred) return {question: f.pending.detail, options: [opt('decline_sign_in', c.decline), stop], recommendation: null, byDefault: null};
+      if (f.signIn.deferred) return {question: f.pending.detail, options: [opt('renew_sign_in', [t === T.zh ? '打开登录' : 'Open sign-in for ' + f.signIn.tool, c.renew[1]!]), opt('decline_sign_in', c.decline), stop], recommendation: null, byDefault: null};
       return {question: c.q, options: [f.signIn.expired ? opt('renew_sign_in', c.renew) : opt('signed_in', c.done), opt('decline_sign_in', c.decline), stop], recommendation: c.rec, byDefault: null};
     }
   }
@@ -185,4 +193,14 @@ export function planCard(f: PlanFacts, language: string): Card | null {
   if (f.state === 'paused') return {question: t.paused.q, options: [opt('resume', t.paused.resume), stop], recommendation: null, byDefault: null};
   if (f.waitingFor === 'acceptance') return {question: t.acceptance.q, options: [opt('accept', t.acceptance.accept)], recommendation: t.acceptance.rec, byDefault: null};
   return null;
+}
+
+/** Under the room lock, compare the owner's rendered wait with the current one.
+ * Older clients and controls outside a decision have no precondition. */
+export function checkDecision(row: { [key: string]: unknown }, expected?: string) {
+  if (expected !== undefined && expected !== row.decision_id) throw new DomainError('decision_closed_or_changed', 409);
+}
+
+export function identifyDecision(card: Card | null, id: unknown): Card | null {
+  return card && {...card, decisionId: String(id)};
 }

@@ -316,3 +316,8 @@
   .advisor-body select, .advisor-body textarea { font-size:16px; }
   .advisor button, .advisor summary, .decision-card summary { min-height:44px; }
 }
+
+.owner-decision { display:grid; gap:8px; min-width:0; overflow-wrap:anywhere; }
+.owner-decision > * { min-width:0; }
+.owner-decision textarea { width:100%; }
+.participants-panel section[aria-label="Needs you"] { display:grid; gap:8px; overflow-wrap:anywhere; padding:8px 0; }

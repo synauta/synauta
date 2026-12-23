@@ -17,7 +17,7 @@ import { DomainError } from './errors.js';
 import type { WorkStore } from './work-store.js';
 import { briefingMessage, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 import { combinedOutcome } from './outcome.js';
-import { planCard, planDefault, withDefault } from './decision-card.js';
+import { checkDecision, identifyDecision, planCard, planDefault, withDefault } from './decision-card.js';
 import { CIRCLE, schedule, scheduleCycle, type ScheduleItem } from './plan-schedule.js';
 
 type Row = Record<string, unknown>;
@@ -203,7 +203,7 @@ export class WorkPlanStore {
     const accepting = waitingFor === 'acceptance' ? (Date.now() - new Date(iso(row.updated_at)).getTime()) / 1000 : 0;
     const measures = {decisions: Number(row.pauses ?? 0) + asked.n + (waitingFor === 'acceptance' ? 1 : 0), waitedSeconds: Math.round(Number(row.paused_seconds ?? 0) + pausedNow + asked.s + accepting), workedSeconds: Math.round(totals.seconds)};
     const language = await this.work.language(db, row.room_id);
-    const facts = {state: String(row.state), waitingFor, pending: (row.pending as string | null) ?? null, planner: Boolean(row.planner_id), ask: (row.lead_ask as LeadAsk | null) ?? null,
+    const facts = {state: String(row.state), waitingFor, pending: (row.pending as string | null) ?? null, planner: Boolean(row.planner_id) && !OPEN.includes(String(planning?.state)), ask: (row.lead_ask as LeadAsk | null) ?? null,
       limit: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_limit',
       milestone: row.state === 'paused' && (row.briefing as {reason?: string} | null)?.reason === 'plan_milestone' ? String(row.pending) : null};
     // P10: after a milestone the plan continues by itself once the room's time passes without an answer.
@@ -213,10 +213,11 @@ export class WorkPlanStore {
     const by = after !== null && row.autonomy === 'milestones' && row.paused_at && !await this.revising(db as PoolClient, row) ? new Date(new Date(iso(row.paused_at)).getTime() + after * 60_000) : null;
     const decision = withDefault(planCard(facts, language), planDefault(facts), by);
     return WorkPlanView.parse({id: row.id, roomId: row.room_id, title: row.title, goal: row.goal, state: row.state, pending: row.pending ?? null, briefing: briefing ? StoredBriefing.parse(briefing) : null,
-      delegation, roomChecksNotRequired: settings?.checks_not_required ?? [], autonomy: row.autonomy ?? 'every_step', decision, measures, leadId: row.lead_id ?? null, integration: row.integration ?? '', checksNotRequired: row.checks_not_required ?? [],
+      delegation, roomChecksNotRequired: settings?.checks_not_required ?? [], autonomy: row.autonomy ?? 'every_step', decision: identifyDecision(decision, row.decision_id), measures, leadId: row.lead_id ?? null, integration: row.integration ?? '', checksNotRequired: row.checks_not_required ?? [],
       leadItems: leadRows.slice(0, 10).map(r => ({id: r.id, title: r.title, state: r.state})), leadQuestionId: (row.lead_ask as LeadAsk | null)?.id ?? null,
       items: items.map(i => ({id: i.id, position: i.position, spec: i.spec, selected: i.selected, workItemId: i.work_item_id ?? null, status: status(i),
         dependsOn: i.depends_on ?? [], independent: i.independent, origin: i.origin, edited: i.edited, waived: i.waived, milestone: i.milestone ?? null, replacedBy: i.replaced_by ?? [], blockedBy: blocked.get(String(i.id)) ?? null, outcome: outcomes.get(String(i.id)) ?? null})),
+      ...planning && WAITING.includes(String(planning.state)) ? {planningWait: row.planning_item_id} : {},
       proposalReady: waitingFor === 'proposal' && (planning?.pending as Row | null)?.kind === 'review_proposal',
       plannerId: row.planner_id ?? null, planningItemId: row.planning_item_id ?? null, totals, limits: WorkPlanLimits.parse(row.limits ?? {}), waitingFor, outcome,
       createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
@@ -267,8 +268,9 @@ export class WorkPlanStore {
     await this.pause(c, plan, `The plan's ${what} is used up. Extend it to continue, or stop the plan.`, stop);
   }
   /** Raises the plan's allowance (P5). A plan that paused for it continues. */
-  async extend(id: string, change: z.infer<typeof WorkPlanExtend>) {
+  async extend(id: string, {decisionId, ...change}: z.infer<typeof WorkPlanExtend>) {
     return this.locked(id, async (c, room, plan) => {
+      checkDecision(plan, decisionId);
       this.open(plan);
       const before = WorkPlanLimits.parse(plan.limits ?? {}), after = WorkPlanLimits.parse({...before, ...change});
       await c.query('UPDATE work_plans SET limits=$2,updated_at=now() WHERE id=$1', [plan.id, JSON.stringify(after)]);
@@ -490,8 +492,15 @@ export class WorkPlanStore {
    * Selects items and runs the plan: every selected item whose turn has come starts now. A paused
    * plan keeps its pause: the items are selected and start when the owner resumes.
    */
-  async start(id: string, itemIds: string[]) {
+  async start(id: string, itemIds: string[], decisionId?: string) {
     return this.locked(id, async (c, room, plan) => {
+      if (decisionId) {
+        const planning = plan.planning_item_id ? await this.work.item(c, String(plan.planning_item_id)) : null;
+        if (!planning || (planning.pending as Row | null)?.kind !== 'review_proposal' || plan.state === 'paused') {
+          throw new DomainError('decision_closed_or_changed', 409);
+        }
+        checkDecision(planning, decisionId);
+      }
       this.open(plan);
       for (const itemId of itemIds) {
         const item = await this.item(c, plan, itemId);
@@ -536,8 +545,9 @@ export class WorkPlanStore {
         AND r.delegation->>'enabled' IS DISTINCT FROM 'true' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`, [this.store.ownerId])).rows;
     for (const {id} of due) await this.control(id, 'resume', true).catch(error => { if (!(error instanceof DomainError)) throw error; });
   }
-  async control(id: string, action: 'pause' | 'resume' | 'stop' | 'accept', byDefault = false) {
+  async control(id: string, action: 'pause' | 'resume' | 'stop' | 'accept', byDefault = false, decisionId?: string) {
     return this.locked(id, async (c, room, plan) => {
+      checkDecision(plan, decisionId);
       // A default is taken only while the plan still waits at the milestone it was due for.
       if (byDefault && !await this.milestoneDue(c, plan)) return;
       const minutes = byDefault && plan.paused_at ? Math.round((Date.now() - new Date(iso(plan.paused_at)).getTime()) / 60_000) : 0;
@@ -589,8 +599,9 @@ export class WorkPlanStore {
     await this.advance(c, room, plan);
   }
   /** Asks the planner to propose the items again, with the owner's note (P1). */
-  async revise(id: string, note: string) {
+  async revise(id: string, note: string, decisionId?: string) {
     return this.locked(id, async (c, room, plan) => {
+      checkDecision(plan, decisionId);
       this.open(plan);
       if (!plan.planner_id) throw new DomainError('work_plan_no_planner', 409);
       const planning = plan.planning_item_id ? await this.work.item(c, String(plan.planning_item_id)) : null;
@@ -600,6 +611,8 @@ export class WorkPlanStore {
         return;
       }
       await closeAdvice(c, plan.decision_id, 'revise', note);
+      // Revision leaves a milestone paused. The old resume button must still expire.
+      await c.query('UPDATE work_plans SET decision_id=gen_random_uuid() WHERE id=$1', [plan.id]);
       await this.startPlanning(c, room, plan, note);
     });
   }
@@ -881,8 +894,9 @@ export class WorkPlanStore {
     }
   }
   /** The owner answers the lead's question (P10): the plan continues and the lead goes on with the answer. */
-  async answer(id: string, note: string, questionId?: string) {
+  async answer(id: string, note: string, questionId?: string, decisionId?: string) {
     return this.locked(id, async (c, room, plan) => {
+      checkDecision(plan, decisionId);
       this.open(plan);
       const ask = plan.lead_ask as LeadAsk | null;
       if (!ask || plan.state !== 'paused') throw new DomainError('work_plan_no_question', 409);
