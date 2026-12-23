@@ -65,7 +65,8 @@ pnpm typecheck && pnpm lint && pnpm test
 ```
 
 `pnpm test:db` needs `TEST_DATABASE_URL` pointing to a disposable PostgreSQL
-database named `synauta_test…`. To try a change before it is released, deploy it
+database named `synauta_test…`, with a user that may create databases: each run
+uses its own new database and drops it afterwards. To try a change before it is released, deploy it
 to a trial server and install a candidate connector beside the normal one; see
 [candidate builds](docs/candidate-builds.md). Read [CONTRIBUTING](CONTRIBUTING.md)
 and [SECURITY](SECURITY.md).

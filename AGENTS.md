@@ -35,7 +35,8 @@ pnpm test
 
 Also run `pnpm test:db` when you change the server or database, with
 `TEST_DATABASE_URL` pointing at a database whose name starts with
-`synauta_test`. If a check cannot run on your computer, say which one and why.
+`synauta_test`; each run creates its own database beside it and drops it
+afterwards. If a check cannot run on your computer, say which one and why.
 
 ## Writing
 
