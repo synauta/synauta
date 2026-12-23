@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
 import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { continuationPrompt, guidancePrompt, ownershipPrompt, roomRulesPrompt, workTurnPrompt } from './work-prompt.js';
-import { commandName, ReportedFailure, agentExited, type Executor, type AdapterResult, type StepQuestion, type StepAnswer, type TurnChannel } from '@synauta/runner';
+import { commandName, classifyFailure, ReportedFailure, agentExited, type Executor, type AdapterResult, type StepQuestion, type StepAnswer, type TurnChannel } from '@synauta/runner';
 import { NoticeFilter } from './notices.js';
 import { ActivityRelay } from './activity.js';
 import { SessionStore, type SessionStart } from './sessions.js';
@@ -78,7 +78,7 @@ export class AcpExecutor implements Executor {
     await active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'});
     return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
   }
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','check-gates','finish-integration','finish-recovery','tool-sign-in',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','work-failures',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -219,7 +219,11 @@ export class AcpExecutor implements Executor {
     const open = [...state.sessions].filter(([k]) => k.startsWith('item:')).sort((a, b) => a[1].used - b[1].used);
     if (item && open.length >= OPEN_ITEM_SESSIONS) { const [oldest, session] = open[0]!; state.sessions.delete(oldest); await session.tools.close(); }
     if (state.sessions.size >= 64) throw new Error('ACP room limit reached; restart the connection');
-    const tools = new RoomTools(); await tools.start();
+    const tools = new RoomTools();
+    try { await tools.start(); }
+    catch (cause) { await tools.close(); throw new ReportedFailure({code: 'room_tools_start_failed'}, {cause}); }
+    // A work turn cannot submit without the room tool. Wait for the actual MCP handshake before prompting.
+    const startup = item ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : signal;
     const mcpServers: acp.McpServer[] = [{name: 'synauta_room', command: process.execPath, args: [fileURLToPath(new URL('./mcp.js', import.meta.url))], env: [
       {name:'SYNAUTA_ROOM_FEATURES',value:JSON.stringify(work.features ?? [])},
       {name: 'SYNAUTA_ROOM_TOOL_URL', value: tools.url}, {name: 'SYNAUTA_ROOM_TOOL_TOKEN', value: tools.token}]}];
@@ -230,18 +234,23 @@ export class AcpExecutor implements Executor {
       if (entry && how) {
         try {
           // Updates replayed by session/load arrive before this turn is active, so they are never relayed.
-          if (how === 'resumed') await state.connection.agent.request('session/resume', {sessionId: entry.sessionId, cwd: agent.cwd, mcpServers}, cancelOptions(signal));
-          else await state.connection.agent.request('session/load', {sessionId: entry.sessionId, cwd: agent.cwd, mcpServers}, cancelOptions(signal));
+          if (how === 'resumed') await state.connection.agent.request('session/resume', {sessionId: entry.sessionId, cwd: agent.cwd, mcpServers}, cancelOptions(startup));
+          else await state.connection.agent.request('session/load', {sessionId: entry.sessionId, cwd: agent.cwd, mcpServers}, cancelOptions(startup));
+          await tools.waitForInitialization(startup);
           const session: Session = {id: entry.sessionId, delivered: entry.delivered, tools, start: how, turns: 0, used: Date.now(), ...(saved ? {saved} : {})};
           state.sessions.set(key, session); return session;
-        } catch (error) { if (signal.aborted) throw error; /* The harness no longer has it: start fresh. */ }
+        } catch (error) { if (startup.aborted) throw error; /* The harness no longer has it: start fresh. */ }
       }
-      const created = await state.connection.agent.request('session/new', {cwd: agent.cwd, mcpServers}, cancelOptions(signal));
+      const created = await state.connection.agent.request('session/new', {cwd: agent.cwd, mcpServers}, cancelOptions(startup));
+      if (item) await tools.waitForInitialization(startup);
       const session: Session = {id: created.sessionId, delivered: 0, tools, start: 'new', turns: 0, used: Date.now(), ...(saved ? {saved} : {})}; state.sessions.set(key, session);
       // Saved at once, with no messages counted as delivered, so a first turn that fails or a restart can still reopen it.
       if (saved) await this.saved.set(saved, {sessionId: session.id, delivered: 0}).catch(() => {});
       return session;
-    } catch (error) {await tools.close(); throw new Error('ACP session unavailable. Check the agent\'s normal login and support for per-session MCP tools; initialization alone does not prove room compatibility.', {cause: error});}
+    } catch (error) {
+      await tools.close();
+      if (startup.aborted && !signal.aborted && !tools.initialized) throw new ReportedFailure({code: 'room_tools_start_failed'});
+      throw new Error('ACP session unavailable. Check the agent\'s normal login and support for per-session MCP tools; initialization alone does not prove room compatibility.', {cause: error});}
   }
   private async cache(id: string, bytes: Uint8Array, checksum: string) {
     const root = this.config.connection.stateDirectory;
@@ -302,7 +311,10 @@ export class AcpExecutor implements Executor {
     }
     const state = await this.connect(agent,key);
     if (state.active) throw new Error('ACP agent is busy');
-    const session = await this.session(state, agent, work, signal);
+    const session = await this.session(state, agent, work, signal).catch(async error => {
+      this.settled.set(work.lease.runId, await this.disconnect(key, state));
+      throw error;
+    });
     const item = work.task?.work && work.features?.includes('dispatch') ? work.task.work : undefined;
     const activity = channel ? new ActivityRelay(update => channel.activity(update), agent.cwd) : undefined;
     const turn: Turn = {...work.features?.includes('artifacts')?{capture:[]}:{},...askOwner?{ask:askOwner}:{},...activity?{activity}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit, filter: new NoticeFilter(), redact: (text, final) => session.tools.redactReply(text, final)};
@@ -313,6 +325,13 @@ export class AcpExecutor implements Executor {
     // Never the connection's state or credential, or any browser profile its settings configure for this folder.
     const browsers = await configuredBrowsers(agent.harness?.kind, agent.cwd).catch(() => []);
     session.tools.attach = attachScope(agent, this.config.connection, profileExclusions(browsers));
+    // An exiting agent can give its only explanation on stderr. Keep just the recognized
+    // code for this turn and never forward the diagnostic or use it to fail a good reply.
+    let unsupportedModel = false, promptStart = 0;
+    const diagnostic = (chunk: Buffer) => {
+      if (classifyFailure(new Error(chunk.toString()))?.code === 'unsupported_model') unsupportedModel = true;
+    };
+    state.child.stderr.on('data', diagnostic);
     state.active = turn; session.tools.begin(work,report,consumeApproval,submitResult,channel?takeGuidance:undefined);
     activity?.started(session.turns++ ? 'continued' : session.start);
     const cancel = () => {
@@ -379,9 +398,24 @@ export class AcpExecutor implements Executor {
       // owner guidance that no room tool call carried is given once the agent's current prompt ends.
       let prompt = content, continuations = 0;
       for (;;) {
+        // Hold a possible JSON error until this prompt ends. Never stream provider diagnostics.
+        promptStart = turn.text.length;
+        let held = '', checking = true;
+        turn.emit = async text => {
+          if (!checking) return emit(text);
+          held += text;
+          if (!held.trim() || held.trimStart().startsWith('{')) return;
+          checking = false;
+          await emit(held);
+          held = '';
+        };
         const response = await state.connection.agent.request('session/prompt', {sessionId: session.id, prompt}, cancelOptions(signal));
         relayText(turn, turn.filter.end(), () => state.connection.close(), true);
         await turn.queue;
+        const refusal = agentErrorReply(turn.text.slice(promptStart));
+        if (refusal) throw new Error('The agent returned an error instead of a reply', {cause: new Error(refusal)});
+        if (held) await emit(held);
+        turn.emit = emit;
         if (signal.aborted || turn.failed || response.stopReason !== 'end_turn') throw new Error('ACP turn incomplete');
         if (!item) break;
         const left = (channel?.deadline() ?? Date.parse(work.deadlineAt)) - Date.now();
@@ -395,8 +429,6 @@ export class AcpExecutor implements Executor {
       // A reply made only of internal notices still needs public text.
       if (!turn.text.trim() && turn.filter.hidden) relayText(turn, 'The reply contained only agent-internal notices, which are not shown in the room.', () => {});
       await turn.queue;
-      const refusal = agentErrorReply(turn.text);
-      if (refusal) throw new Error('The agent returned an error instead of a reply', {cause: new Error(refusal)});
       session.delivered = work.context.uptoSeq;
       if (session.saved) await this.saved.set(session.saved, {sessionId: session.id, delivered: session.delivered}).catch(() => {});
       this.settled.set(work.lease.runId,true);
@@ -410,12 +442,15 @@ export class AcpExecutor implements Executor {
       }
       return {text: turn.text, nativeSession: null, resumed: false, usage: null, ...shared, files};
     } catch (error) {
-      // An agent process that exited on its own is reported by its exit code or signal only (v0.4.2).
+      // A process can send its error and exit before the prompt response arrives.
       const exited = await this.naturalExit(state, signal);
       this.settled.set(work.lease.runId,await this.disconnect(key,state)); // No silent replay of failed or interrupted work.
-      if (exited) throw new ReportedFailure(agentExited(exited.exitCode, exited.signal), {cause: error});
+      const refusal = agentErrorReply(turn.text.slice(promptStart));
+      if (refusal) throw new ReportedFailure(classifyFailure(new Error(refusal)) ?? {code: 'adapter_failed'});
+      if (exited && unsupportedModel) throw new ReportedFailure({code: 'unsupported_model'});
+      if (exited && classifyFailure(error)?.code === 'adapter_failed') throw new ReportedFailure(agentExited(exited.exitCode, exited.signal), {cause: error});
       throw new Error('ACP turn failed or cancelled. Check the agent connection before explicitly retrying.', {cause: error});
-    } finally {signal.removeEventListener('abort', cancel); session.tools.end(); delete state.active; await activity?.close();}
+    } finally {state.child.stderr.off('data', diagnostic); signal.removeEventListener('abort', cancel); session.tools.end(); delete state.active; await activity?.close();}
     } finally {this.reservations.delete(work.lease.runId);}
   }
 }
@@ -467,7 +502,7 @@ function safeName(uri: string) {
  */
 export function agentErrorReply(text: string): string | null {
   const trimmed = text.trim();
-  if (!trimmed.startsWith('{') || !trimmed.endsWith('}') || trimmed.length > 8192) return null;
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}') || trimmed.length > 65536) return null;
   try {
     const value = JSON.parse(trimmed) as {type?: unknown; error?: unknown};
     const error = value.error as {message?: unknown} | string | undefined;

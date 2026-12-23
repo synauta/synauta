@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { EventEmitter, once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -8,6 +9,12 @@ import { COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonic
 
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
+  // The harness can accept a session even if its MCP child failed to start.
+  private readonly startup = new EventEmitter();
+  initialized = false;
+  async waitForInitialization(signal: AbortSignal) {
+    if (!this.initialized) await once(this.startup, 'initialized', {signal});
+  }
   private server: Server | undefined;
   private active: {guidance?:(take:boolean)=>string[];submitted:boolean;approval?:Completion['approval'];submit:(result:TurnResultInput)=>Promise<string|null>;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
@@ -51,6 +58,11 @@ export class RoomTools {
         const expected = Buffer.from('Bearer ' + this.token);
         if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected) || req.headers.origin || req.method !== 'POST' || req.url !== '/request-reply') {
           res.writeHead(403).end(); return;
+        }
+        if (req.headers['x-synauta-mcp'] === 'initialized') {
+          this.initialized = true;
+          this.startup.emit('initialized');
+          res.writeHead(204).end(); return;
         }
         const active = this.active;
         if (!active) {res.writeHead(409).end(); return;}

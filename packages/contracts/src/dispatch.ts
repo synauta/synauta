@@ -2,6 +2,7 @@
 // v0.4 Dispatch: work items carried between agents by a built-in playbook.
 import { z } from '@hono/zod-openapi';
 import { EntityId, Handle } from './rooms.js';
+import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
 import { publicText } from './public-text.js';
 
@@ -912,6 +913,7 @@ export const WorkPending = z.strictObject({
   options: z.array(z.string().max(500)).max(8).optional(),
 });
 export const WorkTurnView = z.strictObject({
+  failureReport: FailureReportView.optional(),
   id: EntityId, round: z.number().int(), stage: WorkStage, role: WorkRole, participantId: EntityId, taskId: EntityId,
   state: z.enum(['open', 'done', 'failed', 'cancelled']), result: TurnResult.nullable(), reason: z.string().nullable(),
   createdAt: z.iso.datetime(), finishedAt: z.iso.datetime().nullable(),
@@ -1008,6 +1010,7 @@ export const WorkItemView = z.strictObject({
   limits: WorkLimits,
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: WorkUsage,
+  upgradeConnector: z.string().optional(),
   currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
   /** What the owner is asked to decide, as a decision card (P10); null when nothing. */
   decision: DecisionCard.nullable().default(null),

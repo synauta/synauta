@@ -9,7 +9,7 @@ import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { DecisionCardView } from './decision-card.js';
 import { SignInPanel } from './sign-in.js';
 import { costText } from './billing.js';
-import { timeLeft } from './work-status.js';
+import { ConnectorUpgrade, timeLeft } from './work-status.js';
 import { StepApprovalCard, usePendingSteps } from './step-approvals.js';
 import { itemStep, planProgress, roomWork, roomWorkBar, type PlanGroup, type WorkTarget } from './room-work.js';
 
@@ -56,10 +56,12 @@ function useWork(path: string, every = 5000) {
   return [items, load] as const;
 }
 
-function WorkRow({item, names, open}: {item: WorkItem; names: Map<string, string>; open: () => void}) {
+export function WorkRow({item, names, open}: {item: WorkItem; names: Map<string, string>; open: () => void}) {
   const holder = item.currentParticipantId ? names.get(item.currentParticipantId) : null;
   return <button className={`work-row ${waits(item) ? 'waiting' : ''}`} onClick={open}>
-    <span className="work-row-title"><strong>{item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</strong><small>{[item.stage ? `${item.stage} ${item.round}` : `round ${item.round}`, holder, item.playbook === 'make_and_review' ? '' : PLAYBOOK[item.playbook]].filter(Boolean).join(' · ')}</small></span>
+    <span className="work-row-title"><strong>{item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</strong><small>{[item.stage ? `${item.stage} ${item.round}` : `round ${item.round}`, holder, item.playbook === 'make_and_review' ? '' : PLAYBOOK[item.playbook]].filter(Boolean).join(' · ')}</small>
+      {item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
+      {item.pending?.kind === 'turn_failed' && <small>{item.pending.detail}</small>}</span>
     <span className="work-row-meta"><span><OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{item.pending ? PENDING[item.pending.kind] : STATE[item.state]}{item.paused ? ' · paused' : ''}</span></span>
       <small>{item.lastResult ?? 'No result yet'} · {minutes(item.used.seconds)}{costText(item.used) ? ` · ${costText(item.used)}` : ''}</small></span>
   </button>;
@@ -799,6 +801,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   return <div className="work-detail">
     <div className="work-detail-head"><button className="text-button" onClick={back}>{backLabel}</button>{openRoom && <button className="small-button" onClick={openRoom}>Open room</button>}</div>
     <h2>{item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</h2>
+    {item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
     <p className="muted"><OutcomeBadge outcome={item.outcome}/> {item.stage ? `${item.stage} ${item.round} · ` : ''}{STATE[item.state]}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId ? ` · ${name(item.currentParticipantId)}` : ''}</p>
     <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : `Maker ${name(item.makerId) || '—'} · Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>
     {item.turn && <p className="muted">Turn running · {timeLeft(Date.parse(item.turn.deadlineAt) - Date.now())} (until {new Date(item.turn.deadlineAt).toLocaleTimeString()}; up to {minutes(item.limits.turnSeconds)} per turn){item.turn.controls ? ' · Extend it or add guidance on the agent\'s card in the room.' : ''}</p>}
@@ -839,6 +842,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}</small></p>)}</div>}
     <ol className="work-timeline">{turns.slice().reverse().map(turn => <li key={turn.id} className={turn.state}>
       <div className="work-turn-head"><strong>{turn.stage} · round {turn.round}</strong><span>{name(turn.participantId)} ({turn.role})</span><span className="muted">{turn.state === 'open' ? 'in progress' : turn.state}{turn.reason ? `: ${turn.reason.replaceAll('_', ' ')}` : ''}{turn.finishedAt ? ` · ${minutes((Date.parse(turn.finishedAt) - Date.parse(turn.createdAt)) / 1000)}` : ''}</span></div>
+      {turn.failureReport && <p className="failure-report">{turn.failureReport.reason}</p>}
       {turn.result && <ResultView result={turn.result} plan={plan} acceptance={item.acceptance}/>}
     </li>)}</ol>
   </div>;

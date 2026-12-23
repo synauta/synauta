@@ -23,6 +23,7 @@ async function handle(message) {
     // A reopened conversation keeps its id; load replays it first (P6).
     const sessionId=method==='session/new'?'fixture-'+process.pid+'-'+(sessions.size+1):params.sessionId;
     if(method==='session/load')text(sessionId,'REPLAYED_HISTORY_SENTINEL');
+    if(process.argv.includes('--skip-mcp')) {await record({type:'skipped'});write({id,result:{sessionId}});return;}
     const tool=params.mcpServers[0];
     const client=new Client({name:'fixture-agent',version:'1'});
     const transport=new StdioClientTransport({command:tool.command,args:tool.args,env:Object.fromEntries(tool.env.map(({name,value})=>[name,value]))});
@@ -31,6 +32,7 @@ async function handle(message) {
     await record({type:'session',method,sessionId,cwd:params.cwd});
     write({id,result:{sessionId}});
   } else if(method==='session/prompt') {
+    if(process.argv.includes('--skip-mcp')) {await record({type:'unexpected-prompt'});return;}
     const session=sessions.get(params.sessionId);session.prompt=id;
     const input=params.prompt.filter(c=>c.type==='text').map(c=>c.text).join('\n');
     // Prompts that continue a work turn in the same conversation (P6).
@@ -52,8 +54,18 @@ async function handle(message) {
     await record({type:'prompt',sessionId:params.sessionId,input,image:params.prompt.some(c=>c.type==='image')});
     update(params.sessionId,{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'PRIVATE_REASONING_SENTINEL'}});
     update(params.sessionId,{sessionUpdate:'tool_call',toolCallId:'private',title:'Private tool',kind:'read',status:'completed',rawOutput:'PRIVATE_TOOL_SENTINEL'});
+    if(requested.includes('fixture:model-error')) {
+      text(params.sessionId,'{"type":"error","error":');
+      text(params.sessionId,'{"message":"The selected model is not supported. PRIVATE_DIAGNOSTIC"}}');
+      write({id,result:{stopReason:'end_turn'}});return;
+    }
     if(requested.includes('fixture:wait')) {text(params.sessionId,'Waiting');return;}
     // v0.4.2 failure reports: the agent process exits on its own mid-turn, or closes its transport and stays alive.
+    if(requested.includes('fixture:exit-json')) {
+      text(params.sessionId,JSON.stringify({type:'error',error:{message:'Unsupported model: PRIVATE_DIAGNOSTIC'}}));
+      process.stdout.end(()=>process.exit(1));return;
+    }
+    if(requested.includes('fixture:exit-model')) {process.stderr.write('Unsupported model: PRIVATE_DIAGNOSTIC',()=>process.exit(1));return;}
     if(requested.includes('fixture:exit37')) process.exit(37);
     if(requested.includes('fixture:close-transport')) {await record({type:'closing',pid:process.pid});setInterval(()=>{},1000);process.stdout.end();return;}
     if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {

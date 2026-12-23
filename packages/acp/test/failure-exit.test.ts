@@ -37,6 +37,12 @@ it('reports an agent process that exits on its own with its exit code, every tim
   for (let n = 0; n < 6; n++) expect(classifyFailure(await failure('fixture:exit37'))).toEqual({code: 'agent_exited', exitCode: 37});
 }, 60000);
 
+it.each(['fixture:exit-model', 'fixture:exit-json'])('reports an unsupported model instead of just the process exit (%s)', async body => {
+  const error = await failure(body);
+  expect(classifyFailure(error)).toEqual({code: 'unsupported_model'});
+  expect(String(error)).not.toContain('PRIVATE_DIAGNOSTIC');
+});
+
 it('does not report a live agent whose transport closed as exited; the connector ends it', async () => {
   const error = await failure('fixture:close-transport');
   expect(classifyFailure(error)?.code).not.toBe('agent_exited');

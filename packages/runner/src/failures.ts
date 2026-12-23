@@ -52,6 +52,8 @@ export function classifyFailure(error: unknown, abortReason?: string): FailureRe
   const codes = links.map(link => link.code);
   const known = (list: readonly string[]) => codes.find(code => list.includes(code));
   const template = (code: FailureCodeValue, errno?: string): FailureReportInput => parseFailureReport({code, ...(errno ? {errno} : {})}) ?? {code};
+  if (/\bunsupported[ _-]model\b|\bmodel\b.{0,120}\b(?:not supported|unsupported)\b/i.test(text)) return template('unsupported_model');
+  if (/\b(?:synauta_room|MCP server)\b.{0,100}\b(?:failed|unavailable|timed out)\b|failed to (?:start|connect to) (?:the )?(?:synauta_room|MCP server)/i.test(text)) return template('room_tools_start_failed');
   const exhausted = codes.find(code => ['ENOMEM', 'ENOSPC', 'EDQUOT'].includes(code));
   if (exhausted || /out of memory|heap out of memory|no space left/i.test(text)) return template('resource_exhausted', known(EXHAUSTED_ERRNOS));
   if (links.some(link => link.syscall.startsWith('spawn')) || /process failed to start/i.test(text)) return template('agent_start_failed', known(START_ERRNOS));

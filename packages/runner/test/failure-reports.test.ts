@@ -129,3 +129,15 @@ it('drops failure-reports first when registering with a server that does not kno
     expect(calls[1]?.features).toEqual(['task-handoff','long-turns','execution-timing']);
   }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+it.each([
+  ['The model is not supported', 'unsupported_model', 'agent_unavailable'],
+  ['Failed to start synauta_room', 'room_tools_start_failed', 'adapter_failed'],
+])('reports %s without sending private diagnostics and downgrades for older servers', async (message, code, fallback) => {
+  const error = new Error(message + ' ' + secretText);
+  const {events, completion, logged, bodies} = await failingRun(['failure-reports', 'work-failures'], error);
+  expect(events).toEqual([{type:'failure_report', report:{code}}]);
+  expect(completion).toMatchObject({status:'failed', failure:{code}});
+  expect([...logged, ...bodies].join(' ')).not.toMatch(leaked);
+  expect((await failingRun(['failure-reports'], error)).completion.failure).toEqual({code:fallback});
+});

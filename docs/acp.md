@@ -110,6 +110,12 @@ the room can say so even when the connector exits or loses its lease before it c
   executor's own report that does not validate is sent as `other`. Synauta words the reason shown in the room
   from these values, so the agent's output, the room's messages, error messages, file paths and
   credentials cannot travel in a report.
+- Before prompting for a work item, the connector waits up to 30 seconds for the session
+  and the room tool's MCP initialization. A missing handshake fails the turn. The connector
+  checks each reply for a provider error before asking for another reply.
+- With `work-failures` and `failure-reports` the connector can report `unsupported_model` and
+  `room_tools_start_failed`. With only `failure-reports` it uses `agent_unavailable` and
+  `adapter_failed` respectively.
 - When an agent's ACP stream closes during a turn, the connector waits up to 2 seconds for the agent
   process to exit on its own and then reports `agent_exited` with its exit code or signal. A process
   that is still running is ended by the connector and is not reported as `agent_exited`; neither is
@@ -135,6 +141,8 @@ the room can say so even when the connector exits or loses its lease before it c
 | `agent_start_failed` | The agent command could not be started, with the error code when known. | Check the agent command in `acp.json` with `acp check`. |
 | `agent_auth_required` | The agent reports that it needs a sign-in. | Sign the agent's tool in on its computer. |
 | `agent_rate_limited` | The agent's provider reported a rate or usage limit. | Wait for the limit to reset or use another agent. |
+| `unsupported_model` | The agent does not support the selected model. | Select a supported model on the agent computer before retrying. |
+| `room_tools_start_failed` | The room tools could not start. | Check Node.js and the agent's MCP settings, restart the connector and retry. |
 | `agent_unavailable` | The agent or its model is unavailable. | Try again later or use another agent. |
 | `agent_protocol_error` | The agent sent a message the connector could not use. | Update the agent or the connector. |
 | `adapter_failed` | The turn failed in the connector for another reason. | See the connector's log on its computer. |

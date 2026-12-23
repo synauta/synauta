@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {RunnerInstance, RoomLimits, connectorLimits, type ActivityUpdateInput, type RemoteWork, type TurnResultInput, type WorkTurnContextInput} from '@synauta/contracts';
-import type {TurnChannel} from '@synauta/runner';
+import {classifyFailure, type TurnChannel} from '@synauta/runner';
 import {AcpExecutor} from '../dist/adapter.js';
 import {NoticeFilter, withoutNotices} from '../dist/notices.js';
 import {ActivityRelay, stepTitle} from '../dist/activity.js';
@@ -273,3 +273,20 @@ it('asks the owner when a site needs a sign-in, and continues in the same conver
   expect(second.results).toMatchObject([{type: 'ready_for_review', summary: 'Booked after the owner signed in'}]);
   expect(turn.updates[0]).toMatchObject({session: 'continued'});
 });
+
+it('stops before a reminder and keeps a provider error out of the stream', async () => {
+  await start();
+  const streamed: string[] = [];
+  const failure = await executor.execute(work('fixture:model-error'), new AbortController().signal,
+    async text => { streamed.push(text); }, async () => { throw new Error('No files'); }).catch(classifyFailure);
+  expect(failure).toEqual({code: 'unsupported_model'});
+  expect(streamed).toEqual([]);
+  expect((await events()).some(e => e.type === 'followup')).toBe(false);
+});
+
+it('fails before prompting when the harness accepts a session without starting MCP', async () => {
+  await start('--skip-mcp');
+  await expect(run(work('Hello'))).rejects.toMatchObject({report: {code: 'room_tools_start_failed'}});
+  expect((await events()).map(e => e.type)).toContain('skipped');
+  expect((await events()).map(e => e.type)).not.toContain('unexpected-prompt');
+}, 45000);

@@ -386,3 +386,45 @@ it('counts the time of tasks a turn handed off once, and keeps them from being r
   expect(review.task?.title).toContain('review 1');
   expect(review.limits.maxRunSeconds).toBeGreaterThan(59); expect(review.limits.maxRunSeconds).toBeLessThanOrEqual(60);
 });
+
+it('shows a refused connector only on its waiting work and clears it on registration', async () => {
+  const {room, a, maker, reviewer, second} = await setup();
+  const first = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  const other = await store.work.create(room.id, brief(second.id, maker.id));
+  const id = a.executionTarget.slice(7);
+  const register = (version: string) => runners.register(id, {protocol: 'v1', software: {...testSoftware, version},
+    features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  await expect(register('0.3.9')).rejects.toMatchObject({code: 'runner_unsupported'});
+  const detail = await store.work.get(first.id);
+  expect(detail.item.upgradeConnector).toBe('Synthetic external connection');
+  const task = async () => (await store.tasks.detail(room.id, detail.turns[0]!.taskId, {limit: 10})).task;
+  expect(await task()).toMatchObject({reason: 'runner_upgrade_required', upgradeConnector: detail.item.upgradeConnector});
+  expect((await store.tasks.cards(room.id)).find(t => t.id === detail.turns[0]!.taskId)?.upgradeConnector).toBe(detail.item.upgradeConnector);
+  const items = await store.work.list(room.id);
+  expect(items.find(i => i.id === first.id)?.upgradeConnector).toBe(detail.item.upgradeConnector);
+  expect(items.find(i => i.id === other.id)?.upgradeConnector).toBeUndefined();
+  await register(testSoftware.version);
+  expect((await store.work.get(first.id)).item.upgradeConnector).toBeUndefined();
+  expect((await task()).reason).not.toBe('runner_upgrade_required');
+  expect((await claim(a.executionTarget))?.task?.work?.itemId).toBe(first.id);
+});
+
+it.each([
+  ['unsupported_model', 'failed', 'supported model'],
+  ['room_tools_start_failed', 'failed', 'restart the connector'],
+  ['unsupported_model', 'succeeded', 'supported model'],
+] as const)('keeps the %s report on a %s run without a work result', async (code, status, action) => {
+  const {room, a, maker, reviewer} = await setup();
+  const runner = a.executionTarget.slice(7);
+  await runners.register(runner, {protocol: 'v1', software: testSoftware, features: ['dispatch', 'execution-timing', 'failure-reports', 'work-failures'],
+    instances: [{id: a.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  const item = await store.work.create(room.id, brief(maker.id, reviewer.id));
+  const {lease: {runId, fencingToken}} = (await claim(a.executionTarget))!;
+  await runners.event(runner, EventPost.parse({runId, fencingToken, sequence: 1, event: {type: 'failure_report', report: {code}}}));
+  await runners.complete(runner, CompletePost.parse({runId, fencingToken, status, ...(status === 'failed' ? {errorCode: 'adapter_failed'} : {text: 'Ended'})}));
+  const failed = await store.work.get(item.id);
+  expect(failed.turns[0]).toMatchObject({state: 'failed', reason: code, failureReport: {code}});
+  expect(failed.item).toMatchObject({state: 'waiting_for_you', turn: null, pending: {kind: 'turn_failed', detail: expect.stringContaining(action)}});
+  expect(JSON.stringify(failed.item.briefing)).toContain(action);
+  expect(JSON.stringify(failed)).not.toMatch(/no_result|without a structured result/);
+});

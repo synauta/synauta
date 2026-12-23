@@ -7,7 +7,7 @@ import { ApprovalContinuation } from './approvals.js';
 import { WorkTurnContext } from './dispatch.js';
 import { GuidanceView, RunningTurnView, TurnActivity } from './turns.js';
 
-export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','check-gates','finish-integration','finish-recovery','tool-sign-in']);
+export const WorkFeature = z.enum(['task-handoff', 'work-status', 'artifacts', 'execution-timing', 'concurrent-execution', 'admission-readiness', 'governance-decisions','action-approvals','contitext-project','step-approvals','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','work-failures']);
 // Servers before 0.4.1 take at most 16 features; against them the connector drops the newest until they fit.
 export const WorkFeatures = z.array(WorkFeature).max(32).refine(v => new Set(v).size === v.length, 'Duplicate feature');
 export const HandoffRequest = TaskRequest.omit({participantId: true}).extend({requestId: EntityId, target: Handle});
@@ -21,6 +21,7 @@ export type Feature = z.infer<typeof WorkFeature>;
 
 export const WorkReport = z.strictObject({state:z.enum(['working','blocked','awaiting_permission']),summary:z.string().trim().min(1).max(300)});
 export const WorkStatusView = z.strictObject({runId:EntityId,participantId:EntityId,taskId:EntityId.nullable(),supported:z.boolean(),active:z.boolean(),report:WorkReport.extend({receivedAt:z.iso.datetime(),stale:z.boolean()}).nullable(),
+  upgradeConnector:z.string().optional(),
   /** The work item this run is a turn of, if any (P3). */
   workItemId:EntityId.nullable().default(null),
   /** While the run is active: when its time runs out, and whether its connector takes a new deadline and guidance (P3). */
