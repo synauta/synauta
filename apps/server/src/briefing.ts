@@ -36,7 +36,7 @@ export type SystemStop =
   /** Nothing can start: items ended without being accepted, and the items that depend on them wait. */
   | {reason: 'plan_blocked'; ended: {title: string; state: string}[]; blocked: string[]; circle?: boolean}
   /** Where a plan stands, when nothing else waits for the owner. */
-  | {reason: 'plan_status'; state: string; accepted: string[]; running: string[]; blocked: string[]; next: string[]; left: number;
+  | {reason: 'plan_status'; state: string; accepted: string[]; running: string[]; blocked: string[]; next: string[]; left: number; unselectedParts: string[];
     /** P2: whether every selected item is completed, and the started items that ended unmet. */
     complete?: boolean; unmet?: string[]};
 
@@ -336,6 +336,10 @@ function list(names: string[], lang: Lang): string {
 export function systemBriefing(stop: SystemStop, title: string, language: string, now = new Date()): StoredBriefingValue {
   const {lang, fallback} = builtInLanguage(language);
   const parts = lang === 'zh' ? zh(stop, title) : en(stop, title);
+  if (stop.reason === 'plan_status' && stop.unselectedParts.length) {
+    const names = list(stop.unselectedParts.map(t => `"${t}"`), lang);
+    parts.done += lang === 'zh' ? `未选中，不计入完成条件：${names}。` : ` Not selected: ${names}. Only selected parts count toward completion.`;
+  }
   return StoredBriefing.parse({...parts, source: 'system', participantId: null, language, fallback, reason: stop.reason, createdAt: now.toISOString()});
 }
 

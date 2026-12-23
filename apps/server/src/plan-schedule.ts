@@ -8,7 +8,7 @@
 // selecting an earlier item later never runs two of them at once.
 // A prerequisite is met when its work item is accepted, or when the owner let the
 // plan go on without it (waived). An item replaced by an approved split stands for
-// its replacements: it is met when all of them are. An item is blocked when a
+// its selected or started replacements. An item is blocked when a
 // prerequisite ended without being accepted, is itself blocked, or will never run
 // because it is not selected. Only an item's dependants are held; unrelated items
 // go on. When nothing is open and nothing can start, the items left wait in a circle
@@ -34,7 +34,9 @@ function graph(items: ScheduleItem[]) {
   /** An item replaced by a split stands for its replacements. */
   const expand = (id: string, seen = new Set<string>()): string[] => {
     const item = byId.get(id);
-    if (!item) return [];
+    // Approval also rewires named dependencies to the individual parts. Keep the
+    // stored edges for re-selection, but skip an unselected part on either path.
+    if (!item || (partOf.has(id) && !item.selected && !item.started)) return [];
     if (!item.replacedBy?.length || seen.has(id)) return [id];
     seen.add(id);
     return item.replacedBy.flatMap(r => expand(r, seen));

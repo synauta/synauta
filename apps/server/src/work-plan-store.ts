@@ -20,6 +20,8 @@ import { planCard, planDefault, withDefault } from './decision-card.js';
 import { CIRCLE, schedule, scheduleCycle, type ScheduleItem } from './plan-schedule.js';
 
 type Row = Record<string, unknown>;
+const required = (i: Row) => Boolean(i.selected || i.work_item_id);
+const requiredLeaf = (i: Row) => required(i) && !(i.replaced_by as string[] | null)?.length;
 type Proposed = z.infer<typeof ProposedItem>;
 type Outcome = z.infer<typeof WorkOutcome>;
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
@@ -135,7 +137,10 @@ export class WorkPlanStore {
     const byId = new Map(items.map(i => [String(i.id), i])), result = new Map<string, Outcome | null>();
     const of = (i: Row, seen: Set<string>): Outcome | null => {
       const id = String(i.id), parts = (i.replaced_by as string[] | null) ?? [];
-      if (parts.length && !seen.has(id)) return combinedOutcome(parts.map(p => byId.get(p)).filter(Boolean).map(p => of(p!, new Set([...seen, id]))));
+      if (parts.length && !seen.has(id)) {
+        const replacements = parts.map(p => byId.get(p)).filter((p): p is Row => Boolean(p && required(p)));
+        return combinedOutcome(replacements.map(p => of(p, new Set([...seen, id]))));
+      }
       if (i.work_item_id) return (i.item_outcome as Outcome | null) ?? null;
       return i.selected && blocked.has(id) ? 'blocked' : null;
     };
@@ -144,7 +149,7 @@ export class WorkPlanStore {
   }
   /** Whether every selected item is completed, counting an item replaced by a split as its parts (P2). */
   private complete(items: Row[], outcomes: Map<string, Outcome | null>) {
-    const selected = items.filter(i => (i.selected || i.work_item_id) && !((i.replaced_by as string[] | null) ?? []).length);
+    const selected = items.filter(requiredLeaf);
     return selected.length > 0 && selected.every(i => outcomes.get(String(i.id)) === 'completed');
   }
   /** Refuses a change that leaves items waiting for each other in a circle. Caller rolls back. */
@@ -179,10 +184,12 @@ export class WorkPlanStore {
         : ['running', 'paused'].includes(String(row.state)) && waiting ? waiting.item_briefing : leadWaiting?.briefing ?? null;
     const title = (i: Row) => String((i.spec as {title: string}).title);
     if (!briefing && ['running', 'done', 'paused', 'completed'].includes(String(row.state)) && items.some(i => i.selected)) {
-      const unmet = items.filter(i => i.work_item_id && !((i.replaced_by as string[] | null) ?? []).length && outcomes.get(String(i.id)) === 'ended_unmet').map(title);
+      const left = items.filter(i => !required(i));
+      const unmet = items.filter(i => requiredLeaf(i) && outcomes.get(String(i.id)) === 'ended_unmet').map(title);
       briefing = systemBriefing({reason: 'plan_status', state: String(row.state), complete, unmet, accepted: items.filter(i => i.item_state === 'accepted').map(title),
         running: items.filter(i => i.work_item_id && OPEN.includes(String(i.item_state))).map(title), blocked: items.filter(i => status(i) === 'blocked').map(title),
-        next: items.filter(i => status(i) === 'selected').map(title), left: items.filter(i => !i.selected && !i.work_item_id).length}, String(row.title), await this.work.language(db, row.room_id), new Date(iso(row.updated_at)));
+        next: items.filter(i => status(i) === 'selected').map(title), left: left.length,
+        unselectedParts: left.filter(i => i.origin === 'split').map(title)}, String(row.title), await this.work.language(db, row.room_id), new Date(iso(row.updated_at)));
     }
     const ids = this.workItemIds(refs, items);
     const totals = await this.usage(db, ids);
@@ -597,7 +604,7 @@ export class WorkPlanStore {
       if (await this.leadOpen(c, plan)) return;
       const items = await this.items(c, plan.id);
       const {startable, blocked} = this.scheduleOf(items, this.keepsGoing(room, plan));
-      const selected = items.filter(i => i.selected || i.work_item_id);
+      const selected = items.filter(required);
       if (!startable.length) {
         if (items.some(i => i.work_item_id && OPEN.includes(String(i.item_state)))) return;
         if (selected.some(i => blocked.has(String(i.id)))) {
@@ -609,10 +616,10 @@ export class WorkPlanStore {
           return;
         }
         await this.set(c, plan, 'done');
-        const left = items.filter(i => !i.selected && !i.work_item_id).length;
+        const left = items.length - selected.length;
         const outcomes = this.outcomes(items, blocked);
-        const unmet = items.filter(i => i.work_item_id && !((i.replaced_by as string[] | null) ?? []).length && outcomes.get(String(i.id)) !== 'completed').map(i => `"${i.item_title}"`);
-        await this.say(c, plan, `all selected items have ended. ${unmet.length ? `${unmet.length} ended unmet: ${unmet.slice(0, 5).join(', ')}${unmet.length > 5 ? ', …' : ''}. The plan cannot complete with them; add items for what is left, or stop the plan.` : 'Every one is completed: accept the plan to complete it.'}${left ? ` ${left} proposed item${left === 1 ? ' is' : 's are'} not selected; select ${left === 1 ? 'it' : 'them'} to continue.` : ''}`);
+        const unmet = items.filter(i => requiredLeaf(i) && outcomes.get(String(i.id)) !== 'completed').map(i => `"${i.item_title}"`);
+        await this.say(c, plan, `all selected items have ended. ${unmet.length ? `${unmet.length} ended unmet: ${unmet.slice(0, 5).join(', ')}${unmet.length > 5 ? ', …' : ''}. The plan cannot complete with them; add items for what is left, or stop the plan.` : 'Every one is completed: accept the plan to complete it.'}${left ? ` ${left} proposed item${left === 1 ? ' is' : 's are'} not selected. Only selected work counts toward completion.` : ''}`);
         return;
       }
       // No new item starts once the plan's time is used up (P5). A used-up cost limit holds only an item whose
@@ -898,14 +905,9 @@ export class WorkPlanStore {
   private async milestone(c: PoolClient, plan: Row) {
     if (plan.state !== 'running') return false;
     const items = await this.items(c, plan.id);
-    // An item replaced by a split reaches its milestone when every part is accepted.
-    const byId = new Map(items.map(i => [String(i.id), i]));
-    const accepted = (i: Row, seen = new Set<string>()): boolean => {
-      const parts = (i.replaced_by as string[] | null) ?? [];
-      if (!parts.length || seen.has(String(i.id))) return i.item_state === 'accepted';
-      return parts.every(p => byId.has(p) && accepted(byId.get(p)!, new Set([...seen, String(i.id)])));
-    };
-    const reached = items.find(i => i.milestone && !i.milestone_at && accepted(i));
+    // A split reaches its milestone when its selected parts are complete.
+    const outcomes = this.outcomes(items, new Map());
+    const reached = items.find(i => i.milestone && !i.milestone_at && outcomes.get(String(i.id)) === 'completed');
     if (!reached) return false;
     await c.query('UPDATE work_plan_items SET milestone_at=now() WHERE id=$1', [reached.id]);
     const next = items.filter(i => i.selected && !i.work_item_id).slice(0, 3).map(i => String((i.spec as {title: string}).title));
@@ -1163,7 +1165,7 @@ export class WorkPlanStore {
 
   /**
    * Replaces a plan item with the items of an approved split. They take its place in the order and its
-   * dependencies; the original stands for all of them, so items that waited for it wait for every part.
+   * dependencies; the original stands for all of them, so items that waited for it wait for every selected part.
    * Caller holds the room lock.
    */
   async applySplit(c: PoolClient, workItem: Row, result: Extract<TurnResultInput, {type: 'split'}>, delegated = false) {

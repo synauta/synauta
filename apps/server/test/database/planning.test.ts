@@ -672,3 +672,76 @@ it('runs an item again that was stopped, with other agents, and its dependants w
   view = await store.work.plans.get(plan.id);
   expect(view.items[1]!.workItemId).toBeNull();
 });
+
+async function partialSplit(milestone?: string) {
+  const {room, a, b, organiser, checker} = await setup();
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day',
+    items: ['Organise the day', 'Send invitations'].map(t => spec(organiser.id, checker.id, t))});
+  if (milestone) await store.work.plans.updateItem(plan.id, plan.items[0]!.id, {milestone});
+  await store.work.plans.updateItem(plan.id, plan.items[1]!.id, {dependsOn: [plan.items[0]!.id]});
+  const started = await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  await turn((await claim(a.executionTarget))!, {type: 'split', reason: 'Two jobs.', briefing: briefing('Split.'),
+    items: [item('park', 'Book the park'), item('tools', 'Borrow tools')]} as never);
+  await store.work.decide(started.items[0]!.workItemId!, 'accept', '');
+  const split = await store.work.plans.get(plan.id);
+  const view = await store.work.plans.updateItem(plan.id, split.items[2]!.id, {selected: false});
+  expect(view.items.map(i => i.status)).toEqual(['stopped', 'queued', 'proposed', 'selected']);
+  expect(view.items[0]!.outcome).toBeNull();
+  expect(await store.work.plans.waiting()).toEqual([]);
+  const accept = async (id: string) => {
+    await toReady(a.executionTarget, b.executionTarget);
+    await store.work.decide(id, 'accept', '');
+    return store.work.plans.get(plan.id);
+  };
+  return {view, accept, maker: a.executionTarget};
+}
+
+it('passes an unselected part and offers plan acceptance after the selected work completes', async () => {
+  const {view, accept} = await partialSplit();
+  const next = await accept(view.items[1]!.workItemId!);
+  expect(next.items[0]!.outcome).toBe('completed');
+  expect(next.items[2]).toMatchObject({status: 'proposed', outcome: null, blockedBy: null});
+  expect(next.items[3]!.status).toBe('queued');
+  const done = await accept(next.items[3]!.workItemId!);
+  expect(done).toMatchObject({state: 'done', waitingFor: 'acceptance'});
+  expect(done.briefing?.done).toContain('Not selected: "Borrow tools"');
+  expect(done.briefing?.problems).not.toContain('Borrow tools');
+  expect(await store.work.plans.control(view.id, 'accept')).toMatchObject({state: 'completed', outcome: 'completed', waitingFor: null});
+});
+
+it('restores a reselected part before starting the following item', async () => {
+  const {view, accept} = await partialSplit();
+  const restored = await store.work.plans.updateItem(view.id, view.items[2]!.id, {selected: true});
+  expect(restored.items.map(i => i.status)).toEqual(['stopped', 'queued', 'selected', 'selected']);
+  const second = await accept(view.items[1]!.workItemId!);
+  expect(second.items.map(i => i.status)).toEqual(['stopped', 'accepted', 'queued', 'selected']);
+  expect(second.items[0]!.outcome).toBeNull();
+  expect((await accept(second.items[2]!.workItemId!)).items[3]!.status).toBe('queued');
+});
+
+it('holds dependants for a blocked or stopped selected part and reports only that part as unmet', async () => {
+  const {view, maker, accept} = await partialSplit();
+  await turn((await claim(maker))!, {type: 'blocked', reason: 'Office closed.', needed: 'New date.', briefing: briefing('Waiting.')});
+  const blocked = await store.work.plans.get(view.id);
+  expect(blocked.items.map(i => i.outcome)).toEqual(['blocked', 'blocked', null, null]);
+  expect(blocked.items[3]!.status).toBe('selected');
+  await store.work.decide(view.items[1]!.workItemId!, 'stop', '');
+  const paused = await store.work.plans.get(view.id);
+  expect(paused).toMatchObject({state: 'paused', waitingFor: 'paused'});
+  expect(paused.items.map(i => i.outcome)).toEqual(['ended_unmet', 'ended_unmet', null, 'blocked']);
+  expect(paused.items[3]!.blockedBy).toContain('Book the park');
+  const resumed = await store.work.plans.control(view.id, 'resume');
+  const done = await accept(resumed.items[3]!.workItemId!);
+  expect(done).toMatchObject({state: 'done', outcome: 'ended_unmet', waitingFor: null});
+  expect(done.briefing?.done).toContain('Not selected: "Borrow tools"');
+  expect(done.briefing?.problems).toContain('Ended unmet: "Book the park".');
+  await expect(store.work.plans.control(view.id, 'accept')).rejects.toMatchObject({code: 'work_plan_not_complete'});
+});
+
+it('reaches the original milestone when the selected parts are accepted', async () => {
+  const {view, accept} = await partialSplit('Check the date.');
+  const paused = await accept(view.items[1]!.workItemId!);
+  expect(paused).toMatchObject({state: 'paused', briefing: {reason: 'plan_milestone'}});
+  expect(paused.items[3]!.status).toBe('selected');
+  expect((await store.work.plans.control(view.id, 'resume')).items[3]!.status).toBe('queued');
+});
