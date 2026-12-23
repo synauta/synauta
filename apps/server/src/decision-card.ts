@@ -34,8 +34,8 @@ export type PlanFacts = {state: string; waitingFor: string | null; pending: stri
 
 const T = {
   en: {
-    stop: ['Stop', 'The work ends here; what was done is kept.'],
-    accept: (finish: string | null, finishing: boolean) => ['Accept as it is', finishing ? 'The item is accepted as it is; the finish is not run again.' : finish ? `The maker carries out the finish: ${finish}` : 'The item is accepted and the plan goes on.'],
+    stop: ['Stop work item', 'The work ends here; what was done is kept.'],
+    accept: (finish: string | null, finishing: boolean) => ['Accept work item', finishing ? 'The item is accepted as it is; the finish is not run again.' : finish ? `The maker carries out the finish: ${finish}` : 'The item is accepted and the plan goes on.'],
     sendBack: ['Send back with a note', 'Another round: the maker works on your note.'],
     waive: (n: number, finish: string | null, finishing: boolean) => [`Waive ${n} blocking check${n === 1 ? '' : 's'} and accept`, `Accepted by your judgement with ${n === 1 ? 'a required check that does' : `${n} required checks that do`} not pass; each waiver is recorded with your note. ${finishing ? 'The finish is not run again.' : finish ? `The maker then carries out the finish: ${finish}` : 'The plan goes on.'}`],
     blockingRec: (n: number) => `${n} required check${n === 1 ? ' blocks' : 's block'} completion: read ${n === 1 ? 'it' : 'them'} first. Send the work back to fix or rerun ${n === 1 ? 'it' : 'them'}, or waive ${n === 1 ? 'it' : 'them'} with a note.`,
@@ -45,13 +45,13 @@ const T = {
     finish_conflict: (t: string) => ({q: `The finish of "${t}" stopped: it could not integrate the work as reviewed.`, answer: ['Retry the finish', 'The agent reads the target again and integrates the same reviewed commit, or reports an integration it finds there; it never merges twice.'], back: ['Send back for new work', 'The maker updates the branch so it integrates cleanly; it is reviewed again, and the next acceptance integrates the new commit.'], rec: 'Read what stopped it. A conflict or a changed source branch needs new work: send it back. A target that changed needs a check first, then retry. Nothing was resolved automatically.'}),
     finish_unassigned: (t: string) => ({q: `No agent can carry out the finish of "${t}".`, answer: ['Start the finish', 'Once the maker\'s agent is connected with an up-to-date connector, it integrates the accepted work.'], rec: 'Reconnect or update the maker\'s agent, or reassign the maker, then start the finish. The item is not completed until the finish reports its integration.'}),
     answer: ['Answer', 'The agent continues with your answer.'],
-    approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve the plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
+    approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve item plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
     ready: (t: string, unmet: number, reviews: boolean) => ({q: `Accept "${t}"?`, rec: reviews ? 'Read the reviews: accept if their findings need no more work, otherwise send it back with a note.' : unmet ? `${unmet} acceptance criteri${unmet === 1 ? 'on is' : 'a are'} not met or not checked: read ${unmet === 1 ? 'it' : 'them'} before accepting.` : 'Accept: the review found every acceptance criterion met.'}),
     repeated_finding: (t: string) => ({q: `The reviewer raised the same finding twice on "${t}". How should it go on?`, answer: ['Answer with guidance', 'The maker continues with your guidance.'], rec: 'Tell the maker how to settle the finding, or accept the work if the finding does not matter.'}),
     question: (t: string) => ({q: `The agent working on "${t}" asks you a question.`}),
     blocked: (t: string) => ({q: `The agent working on "${t}" cannot continue.`, answer: ['Answer when it has what it needs', 'The agent tries again.'], rec: 'Provide what it needs, or stop the work if it is not worth it.'}),
-    limit: (t: string) => ({q: `"${t}" reached a limit.`, extend: ['Extend the limits', 'The work continues where it stopped.'], rec: 'Extend if the work is close to done; otherwise accept it as it is or stop it.'}),
-    turn_failed: (t: string) => ({q: `A turn of "${t}" could not run.`, answer: ['Run it again', 'The same step starts over.'], rec: 'Check that the agent is connected, then run it again.'}),
+    limit: (t: string) => ({q: `"${t}" reached a limit.`, extend: ['Extend item limits', 'The work continues where it stopped.'], rec: 'Extend if the work is close to done; otherwise accept it as it is or stop it.'}),
+    turn_failed: (t: string) => ({q: `A turn of "${t}" could not run.`, answer: ['Retry turn', 'The same step starts over.'], rec: 'Check that the agent is connected, then run it again.'}),
     review_proposal: (t: string) => ({q: `The planner proposed the items of "${t}". Are they right?`, accept: ['Accept the proposal', 'Planning ends; select and start the items in the plan.'], back: ['Ask for a revision with a note', 'The planner proposes again.'], rec: 'Accept if the items reach the goal; select the ones to run.'}),
     approve_split: (t: string) => ({q: `The maker proposes to split "${t}" into smaller items.`, accept: ['Split it', 'The parts replace this item in the plan.'], back: ['Keep it whole', 'The maker continues the item as it is.'], rec: 'Split it if the parts are each small enough to review on their own.'}),
     approval_pending: () => ({q: 'An agent asks for your approval before an action.', rec: 'Approve or reject it in the Inbox.'}),
@@ -65,8 +65,8 @@ const T = {
       milestone: (m: string) => ({q: `Milestone reached. Try this: ${m}`, resume: ['Continue the plan', 'The next items start.'], revise: ['Ask for changes', 'The planner revises the plan with your note.'], rec: 'Try it first; continue if it works as you expect.'}),
       paused: {q: 'The plan is paused. Why, and what to decide, is in the briefing below.', resume: ['Resume the plan', 'The next selected items start when their turn comes.']},
       limit: {q: 'The plan used up its allowance.', extend: ['Extend the allowance', 'The turns that waited start and the plan goes on.'], rec: 'Extend if the remaining work is worth it; otherwise stop the plan.'},
-      acceptance: {q: 'Every selected item is completed. Accept the plan?', accept: ['Accept the plan', 'The plan is completed.'], rec: 'Accept once you have tried the results.'},
-      stop: ['Stop the plan', 'No further items start.'],
+      acceptance: {q: 'Every selected item is completed. Accept the plan?', accept: ['Accept plan', 'The plan is completed.'], rec: 'Accept once you have tried the results.'},
+      stop: ['Stop plan', 'No further items start.'],
     },
   },
   zh: {

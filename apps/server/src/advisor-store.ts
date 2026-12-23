@@ -63,7 +63,7 @@ export class AdvisorStore {
 
   request(roomId:string, input:AdvisorInput) {
     return this.store.transaction(async c=>{
-      const target = input.op === 'room' ? undefined : input.target;
+      const target = 'target' in input ? input.target : undefined;
       const room = await this.lock(c,roomId,target?.kind);
       let roomDefault = room.advisor_id;
       const card = target ? await cardFor(this.store,c,roomId,target) : null;
@@ -73,7 +73,9 @@ export class AdvisorStore {
         roomDefault = input.participantId;
         await c.query('UPDATE rooms SET advisor_id=$2 WHERE id=$1',[roomId,roomDefault]);
       }
-      const history = async () => target ? (await c.query<Thread>(`SELECT * FROM advisor_threads
+      // Completed steps leave the pending list. Keep their discussions reachable from room Work.
+      const history = async () => input.op === 'history' ? (await c.query<Thread>(`SELECT * FROM advisor_threads
+        WHERE room_id=$1 AND closed ORDER BY created_at DESC,decision_id LIMIT 10 OFFSET $2`,[roomId,input.offset])).rows : target ? (await c.query<Thread>(`SELECT * FROM advisor_threads
         WHERE room_id=$1 AND kind=$2 AND target_id=$3 ORDER BY created_at DESC FOR UPDATE`,[roomId,target.kind,target.id])).rows : [];
       let threads = await history();
       const current = threads.find(t=>t.decision_id===card?.decisionId);

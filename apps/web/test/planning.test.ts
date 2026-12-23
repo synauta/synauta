@@ -47,6 +47,7 @@ it('shows each proposed item in full before the owner approves a split, with dep
 it('answers a proposal in the Inbox: start all proposed items, ask for a revision, or choose in the plan', () => {
   const proposal = {...plan, waitingFor: 'proposal', items: [entry('a', 1, {selected: false, status: 'proposed'}), entry('b', 2, {selected: false, status: 'proposed'})]} as unknown as WorkPlan;
   const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: proposal, openPlan: () => {}}));
+  expect(html).toContain('Ask advisor');
   expect(html).toContain('Start all 2 items');
   expect(html).toContain('Ask for a revision');
   expect(html).toContain('Choose items in the plan');
@@ -59,4 +60,15 @@ it('offers to run an ended item again right in the Inbox, as a button', () => {
   expect(html).toMatch(/<button class="primary"[^>]*>Run #1 again…<\/button>/);
   expect(html).not.toContain('Run #2 again');
   expect(html).toMatch(/<button class="small-button"[^>]*>Full plan<\/button>/);
+});
+
+it('lets the owner consult an advisor and enter a revision before a milestone choice in Inbox', () => {
+  const milestone = {...plan, state: 'paused', waitingFor: 'paused', decision: {
+    question: 'Review the milestone', recommendation: null, byDefault: null, options: [
+      {action: 'resume', label: 'Continue the plan', leadsTo: 'Next item'},
+      {action: 'revise', label: 'Ask for changes', leadsTo: 'Planner revises'},
+      {action: 'stop', label: 'Stop plan', leadsTo: 'No further items'},
+    ]}} as WorkPlan;
+  const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: milestone}));
+  expect(html).toMatch(/Ask advisor.*Changes for the planner.*Continue the plan.*Ask for changes.*More actions.*Stop plan/);
 });

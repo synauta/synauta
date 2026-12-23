@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Advisor } from './advisor.js';
 import { useEffect, useRef, useState } from 'react';
 import type { Approval } from '@synauta/contracts';
 import { api, errorText } from './api.js';
@@ -44,11 +45,32 @@ export function ApprovalInbox({selectedId,openRoom}:{selectedId:string|null;open
     {page.nextCursor&&<button disabled={busy} onClick={()=>void more()}>Load more requests</button>}
   </section>;
 }
-function ApprovalCard({approval:a,busy,decide,openRoom}:{approval:Approval;busy:boolean;decide:(id:string,action:'approve'|'reject',reason:string)=>Promise<void>;openRoom:(id:string)=>void}) {
+/** A work turn waits on one exact request. Other steps in the room are unrelated. */
+export function WorkApproval({id}: {id: string}) {
+  const [approval, setApproval] = useState<Approval>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void api<Approval>(`${base}/${id}`).then(setApproval, e => setError(errorText(e)));
+  }, [id]);
+  async function decide(requestId: string, action: 'approve' | 'reject', reason: string) {
+    setBusy(true);
+    setError('');
+    try { setApproval(await api<Approval>(`${base}/${requestId}/actions`, 'POST', {action, reason})); }
+    catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  return <>
+    {error && <p role="alert">{error}</p>}
+    {approval ? <ApprovalCard approval={approval} busy={busy} decide={decide}/> : !error && <p>Loading action…</p>}
+  </>;
+}
+
+function ApprovalCard({approval:a,busy,decide,openRoom}:{approval:Approval;busy:boolean;decide:(id:string,action:'approve'|'reject',reason:string)=>Promise<void>;openRoom?:(id:string)=>void}) {
   const [reason,setReason]=useState(''),[confirmed,setConfirmed]=useState(false);
   const expired=Date.parse(a.expiresAt)<=Date.now(),pending=a.status==='pending'&&!expired;
   return <article className="governance-decision approval-card" aria-label={`Approval: ${a.summary}`}>
-    <div className="governance-header"><strong>{a.urgency==='urgent'?'Urgent · ':''}{a.status==='pending'&&expired?'Expired · awaiting return to agent':a.consumedAt?'Approved · consumed once':a.status}</strong><button onClick={()=>openRoom(a.roomId)}>Open room</button></div>
+    <div className="governance-header"><strong>{a.urgency==='urgent'?'Urgent · ':''}{a.status==='pending'&&expired?'Expired · awaiting return to agent':a.consumedAt?'Approved · consumed once':a.status}</strong>{openRoom&&<button onClick={()=>openRoom(a.roomId)}>Open room</button>}</div>
     <h3>{a.summary}</h3><p className="preserve-lines">{a.rationale}</p>
     <p>Requested by <strong>{a.requesterName}</strong> · Goal: {a.goal}</p><p>Expires {new Date(a.expiresAt).toLocaleString()}</p>
     <p>Category: {a.category} · Estimated cost: <strong>{a.estimatedCostUsd===null?'Unknown':`$${a.estimatedCostUsd} USD`}</strong> · Changes governance: {a.changesGovernance?'Yes':'No'}</p>
@@ -57,6 +79,8 @@ function ApprovalCard({approval:a,busy,decide,openRoom}:{approval:Approval;busy:
     <details><summary>Traceability</summary><p className="small-note">Request: {a.id}<br/>Rule: {a.rule}<br/>Revision: {a.revisionId}<br/>Task: {a.taskId}<br/>Payload SHA-256: {a.payloadHash}</p></details>
     {a.reason&&<p className="preserve-lines"><strong>Outcome reason:</strong> {a.reason}</p>}
     {a.status!=='pending'&&<p role="status">{a.consumedAt?`The exact approval was consumed at ${new Date(a.consumedAt).toLocaleString()}. This is not proof the external action succeeded.`:a.status==='withdrawn'?'The request was withdrawn. It grants no permission.':a.continuationRunId?'A continuation is queued or running. Follow it in the room.':a.resumedAt?'Continuation needs attention. Check task details in the room.':'Waiting for the dispatcher to return this outcome to the agent.'}</p>}
-    {pending&&<><label>Reason (optional)<textarea value={reason} maxLength={2000} onChange={e=>setReason(e.target.value)}/></label><label className="check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact action and its parameters.</label><div className="governance-actions"><button className="primary" disabled={busy||!confirmed} onClick={()=>void decide(a.id,'approve',reason)}>Approve this action once</button><button disabled={busy} onClick={()=>void decide(a.id,'reject',reason)}>Reject action</button></div></>}
+    <Advisor kind="action" roomId={a.roomId} id={a.id} history={!pending}/>
+    {busy && <span role="status">Saving decision…</span>}
+    {pending&&<><label>Reason (optional)<textarea value={reason} maxLength={2000} onChange={e=>setReason(e.target.value)}/></label><label className="check"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the exact action and its parameters. Check to enable approval.</label><div className="governance-actions"><button className="primary" disabled={busy||!confirmed} onClick={()=>void decide(a.id,'approve',reason)}>Approve this action once</button><button disabled={busy} onClick={()=>void decide(a.id,'reject',reason)}>Reject action</button></div></>}
   </article>;
 }

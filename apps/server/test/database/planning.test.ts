@@ -9,6 +9,7 @@ import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { AdvisorStore } from '../../src/advisor-store.js';
 import { RunnerStore } from '../../src/runner-store.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -70,6 +71,25 @@ it('plans a non-software goal: the planner proposes items with every field and a
   expect((await store.work.plans.waiting()).map(p => p.id)).toEqual([plan.id]);
   expect((await store.work.get(view.planningItemId!)).item).toMatchObject({playbook: 'plan', state: 'waiting_for_you', pending: {kind: 'review_proposal'}});
   expect(view.totals.turns).toBe(1);
+});
+
+it('records Start all as the owner decision on the planning proposal discussion', async () => {
+  const {room, a, organiser, checker} = await setup({checker: [...PLANNING, 'advisor']});
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, PROPOSAL);
+  const proposal = await store.work.plans.get(plan.id);
+  const advice = new AdvisorStore(store);
+  const target = {kind: 'item' as const, id: proposal.planningItemId!};
+  const {decisionId} = await advice.request(room.id, {op: 'read', target});
+  await advice.request(room.id, {op: 'select', target, decisionId: decisionId!, participantId: checker.id});
+  await advice.request(room.id, {op: 'ask', target, decisionId: decisionId!, participantId: checker.id, question: 'Start every item?'});
+
+  const started = await store.work.plans.start(plan.id, proposal.items.map(i => i.id));
+  expect(started.waitingFor).not.toBe('proposal');
+  const history = await advice.request(room.id, {op: 'history', offset: 0});
+  const thread = history.conversations.find(t => t.decisionId === decisionId);
+  expect(thread?.events.map(e => e.type)).toEqual(['selection', 'owner', 'decision']);
+  expect(thread?.events.at(-1)).toMatchObject({ownerDecision: true, participantId: null, text: 'accept'});
 });
 
 it('revises the proposal with the owner\'s note and keeps the items the owner changed', async () => {

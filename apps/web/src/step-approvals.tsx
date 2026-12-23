@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Advisor } from './advisor.js';
 import { useEffect, useState } from 'react';
 import type { StepApproval } from '@synauta/contracts';
 import { api, ApiError, errorText } from './api.js';
@@ -15,13 +16,19 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
       else setError(errorText(e));
     } finally { setBusy(false); }
   }
+  // Keep one-off choices visible ahead of standing permissions.
+  const options = [...item.options].sort((a, b) => Number(a.kind.endsWith('_always')) - Number(b.kind.endsWith('_always')))
+    .map(option => <button key={option.optionId} className={option.kind.startsWith('allow') ? 'primary' : ''}
+      disabled={busy} onClick={() => void choose(option.optionId)}>{option.name}</button>);
   return <section className="step-approval" aria-label={`Approval for ${item.agentName}`}>
     <strong>{item.agentName} asks for approval</strong>
     {showRoom && <p className="small-note">Room: {item.roomTitle}{openRoom && <> <button className="small-button" onClick={() => openRoom(item.roomId)}>Open room</button></>}</p>}
     <p className="step-approval-title">{item.title}</p>
     {item.detail && <details open={item.detail.length <= 400}><summary>Details</summary><pre className="step-approval-detail">{item.detail}</pre></details>}
-    <div className="step-approval-actions">{item.options.map(option =>
-      <button key={option.optionId} className={option.kind.startsWith('allow') ? 'primary' : ''} disabled={busy} onClick={() => void choose(option.optionId)}>{option.name}</button>)}</div>
+    <Advisor kind="step" id={item.id} roomId={item.roomId}/>
+    {busy && <span role="status">Saving decision…</span>}
+    <div className="step-approval-actions">{options.slice(0, 2)}
+      {options.length > 2 && <details><summary>More actions</summary>{options.slice(2)}</details>}</div>
     <p className="small-note">Only this step waits; other agents keep working. Unanswered by {new Date(item.expiresAt).toLocaleString()}, the step is declined.</p>
     {error && <p role="alert" className="error">{error}</p>}
   </section>;
@@ -49,13 +56,25 @@ export function StepApprovalList({openRoom}: {openRoom: (id: string) => void}) {
   </section>;
 }
 
-/** A short notice wherever you are, so a waiting step is never missed. */
-export function StepApprovalBanner({openRoom}: {openRoom: (id: string) => void}) {
-  const [items] = usePendingSteps(10000);
-  const first = items[0];
-  if (!first) return null;
-  return <div className="notice step-approval-banner" role="status">
-    {items.length === 1 ? `${first.agentName} is waiting for your approval in ${first.roomTitle}.` : `${items.length} agent steps are waiting for your approval.`}
-    {' '}<button className="small-button" onClick={() => openRoom(first.roomId)}>Review</button>
+/** Link from the participant panel to the same live decision above the conversation. */
+export function openStep(id: string) {
+  const card = document.getElementById('step-' + id);
+  if (card instanceof HTMLDetailsElement) {
+    card.open = true;
+    card.querySelector('summary')?.focus();
+    card.scrollIntoView({block: 'nearest'});
+  }
+}
+
+export function StepApprovalBanner({roomId, openRoom}: {roomId: string; openRoom: (id: string) => void}) {
+  const [items, reload] = usePendingSteps();
+  const other = items.find(item => item.roomId !== roomId);
+  if (!items.length) return null;
+  return <div className="notice step-approval-banner room-decisions">
+    {items.filter(item => item.roomId === roomId).map(item => <details id={'step-' + item.id} key={item.id}>
+      <summary>{item.agentName} needs approval · {item.title}</summary>
+      <StepApprovalCard item={item} done={reload}/>
+    </details>)}
+    {other && <button className="small-button" onClick={() => openRoom(other.roomId)}>Review steps in {other.roomTitle}</button>}
   </div>;
 }

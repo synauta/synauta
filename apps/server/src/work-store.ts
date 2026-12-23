@@ -161,7 +161,7 @@ export class WorkStore {
     // The outcome follows the state and what the item waits for (P2).
     if (input.state || input.pending !== undefined) fields = {...fields, outcome: itemOutcome(String(input.state ?? item.state), (input.pending !== undefined ? input.pending : item.pending) as Pending | null)};
     if (input.state && ['waiting_for_you','ready_for_you'].includes(String(item.state))) {
-      await closeAdvice(c, item.decision_id, input.state);
+      await closeAdvice(c, item.decision_id, input.state, '', false);
       fields.decision_id = randomUUID();
     }
     const entries = Object.entries(fields);
@@ -190,7 +190,7 @@ export class WorkStore {
   async view(c: PoolClient | null, row: Row) {
     const db = c ?? this.store.pool;
     const used = await this.usage(db as PoolClient, row.id);
-    const open = (await db.query<Row>(`SELECT w.participant_id, w.issue_sign_in, t.state AS task_state FROM work_turns w
+    const open = (await db.query<Row>(`SELECT w.participant_id, w.issue_sign_in, t.approval_id, t.state AS task_state FROM work_turns w
       JOIN tasks t ON t.id=w.task_id WHERE w.work_item_id=$1 AND w.state='open'`, [row.id])).rows[0];
     const preparingSignIn = open?.issue_sign_in ?? (row.next_turn as NextTurn | null)?.issueSignIn;
     const upgradeConnector = open?.task_state === 'waiting'
@@ -215,6 +215,7 @@ export class WorkStore {
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
       round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision, ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      ...open?.task_state === 'awaiting_approval' && open.approval_id ? {approvalId: open.approval_id} : {},
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn, ...preparingSignIn && !row.pending ? {preparingSignIn} : {},
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
@@ -682,6 +683,7 @@ export class WorkStore {
       await this.event(c, item, 'default_taken', {decision: taken.action, minutes});
       await this.delegated(c, item, 'timedDefault', {description: `After ${minutes} minutes Synauta ${what}.`, readOnly: true});
       await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": no answer after ${minutes} minutes, so Synauta ${what}, as the room's settings allow.`);
+      await closeAdvice(c, item.decision_id, 'automatic ' + taken.action, '', false);
       await this.decideIn(c, room, item, taken.action, '');
     });
   }

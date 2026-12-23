@@ -123,6 +123,7 @@ export const WorkPlanView = z.strictObject({
   items: z.array(WorkPlanItemView),
   /** The planner, and the work item that runs its planning turns (P1). */
   plannerId: EntityId.nullable().default(null), planningItemId: EntityId.nullable().default(null),
+  proposalReady: z.boolean().optional(),
   /** What the plan needs from the owner, for the Inbox: null when nothing. */
   waitingFor: z.enum(['paused', 'proposal', 'split', 'lead', 'blocked', 'acceptance']).nullable().default(null),
   /** How the plan stands for the owner, as for a work item (P2). */

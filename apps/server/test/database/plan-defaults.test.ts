@@ -152,7 +152,7 @@ it('runs a failed turn again once when the owner does not answer in time, and ap
   await fail((await claim(a.executionTarget))!);
   let view = await work(item.id);
   expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'turn_failed'}});
-  expect(view.decision?.byDefault).toMatchObject({action: 'answer', label: 'Run it again'});
+  expect(view.decision?.byDefault).toMatchObject({action: 'answer', label: 'Retry turn'});
   // Not yet due: nothing happens.
   await store.work.takeDefaults();
   expect((await work(item.id)).state).toBe('waiting_for_you');

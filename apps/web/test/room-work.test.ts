@@ -72,3 +72,12 @@ it('shows the named connector and exact upgrade instructions on both the row and
     }
   }
 });
+
+it('groups secondary decision options and item controls in one More actions section', () => {
+  const value = item('Venue', {state: 'waiting_for_you', pending: {kind: 'question', detail: 'Which hall?'},
+    used: {seconds: 0, turns: 1}, limits: {seconds: 900, turns: 2}, reviewerIds: [], acceptance: [], criteria: [], outputs: [], round: 1,
+    decision: {question: 'Choose a hall', options: ['Answer', 'Accept', 'Stop'].map(label => ({label, action: label.toLowerCase(), leadsTo: 'Continue'}))}});
+  const html = renderToStaticMarkup(createElement(WorkItemDetail, {id: value.id, initial: value, participants: [], back: () => {}}));
+  expect(html.match(/<summary>More actions<\/summary>/g)).toHaveLength(1);
+  expect(html).toMatch(/>Answer<.*>Accept<.*<summary>More actions<\/summary>.*>Stop<.*>Pause<.*>Extend<.*<\/details>/);
+});

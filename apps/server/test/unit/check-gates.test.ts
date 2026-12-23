@@ -106,7 +106,7 @@ it('refuses an approval while a required check is known to fail', () => {
 
 it('says on the owner\'s card that accepting waives the blocking checks', () => {
   const facts = {title: 'Publish', state: 'ready_for_you', playbook: 'make_and_review', finishing: false, pending: {kind: 'ready' as const, detail: ''}, finishInstruction: null, unmet: 1, planner: false};
-  expect(itemCard(facts, 'en')!.options[0]!.label).toBe('Accept as it is');
+  expect(itemCard(facts, 'en')!.options[0]!.label).toBe('Accept work item');
   const card = itemCard({...facts, blocking: 2}, 'en')!;
   expect(card.options[0]!.label).toBe('Waive 2 blocking checks and accept');
   expect(card.recommendation).toMatch(/^2 required checks block completion: read them first/);

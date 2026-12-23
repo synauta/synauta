@@ -28,7 +28,7 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
     const row = (await c.query<Row>(`SELECT * FROM ${table} WHERE id=$1 AND room_id=$2 AND owner_id=$3 FOR UPDATE`, [id,room,store.ownerId])).rows[0];
     if (!row) throw new DomainError('advisor_card_not_found',404);
     if (row.status !== 'pending' || (row.expires_at instanceof Date && row.expires_at.getTime() <= Date.now())) {
-      await closeAdvice(c, id, String(row.option_id ?? (row.status === 'pending' ? 'expired' : row.status)), String(row.reason ?? ''));
+      await closeAdvice(c, id, String(row.option_id ?? (row.status === 'pending' ? 'expired' : row.status)), String(row.reason ?? ''), false);
       return null;
     }
     const source = (await c.query<{participant_id:string; work_item_id:string | null}>(`SELECT r.participant_id,w.work_item_id FROM runs r

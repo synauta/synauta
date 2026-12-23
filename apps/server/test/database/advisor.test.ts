@@ -124,6 +124,7 @@ it('delivers only decision context through the connector, rejects actions and ke
   const thread=(await read()).conversations[0]!;
   expect(thread).toMatchObject({closed:true,pending:false,decisionId:view.decisionId});
   expect(thread.events.map(e=>e.text)).toEqual(['Compare these options','Proceed','Why?','accept: Agreed']);
+  expect(thread.events.at(-1)).toMatchObject({type:'decision',ownerDecision:true,participantId:null});
   expect(thread.events[1]).toMatchObject({type:'advisor',participantId:planner.id,at:expect.any(String)});
 });
 
@@ -185,7 +186,11 @@ it('advises on an agent step without its private arguments or approval channel',
   const job=(await advice.claim(planner.runner))!;
   expect(job.context).toContain('Write report');
   expect(job.context).not.toContain('PRIVATE_ARGUMENTS');
+  expect((await advice.request(room.id,{op:'history',offset:0})).conversations).toEqual([]);
   await approvals.decide(step.id,'no');
+  const saved = await advice.request(room.id,{op:'history',offset:0});
+  expect(saved.conversations[0]?.events.at(-1)).toMatchObject({type:'decision',ownerDecision:true,participantId:null,text:'Reject'});
+  expect(saved.conversations[0]?.events[0]?.text).toBe('What does this mean?');
   expect(await advice.reply(planner.runner,{id:job.id,text:'Late advice'})).toBe(false);
   expect((await advice.request(room.id,{op:'read',target})).conversations[0]?.events.at(-1)?.text).toBe('Reject');
 });
