@@ -161,7 +161,10 @@ export class AcpExecutor implements Executor {
       if (this.stopping) throw new Error('ACP connection is stopping');
       if (info.protocolVersion !== acp.PROTOCOL_VERSION) throw new Error('Unsupported ACP protocol');
       // Never print agent-supplied diagnostic metadata that echoes a local setting.
-      state = {child, connection, info: info.agentInfo && containsPrivate(values, info.agentInfo) ? {...info, agentInfo: null} : info, sessions: new Map()};
+      // A harness may include the selected profile in its reported display name.
+      const profile = agent.setup?.kind === 'hermes' && agent.args[0] === '--profile' ? agent.args[1] : undefined;
+      const privateInfo = info.agentInfo && (containsPrivate(values, info.agentInfo) || (profile && JSON.stringify(info.agentInfo).includes(profile)));
+      state = {child, connection, info: privateInfo ? {...info, agentInfo: null} : info, sessions: new Map()};
       this.processes.set(key, state);
       const verified=agent.verifiedAgent&&agent.verifiedAgent.name===info.agentInfo?.name&&agent.verifiedAgent.version===info.agentInfo.version?(agent.verifiedParallelRuns??1):1;
       this.verified.set(agent.instanceId,Math.min(this.verified.get(agent.instanceId)??verified,verified));
@@ -360,7 +363,7 @@ export class AcpExecutor implements Executor {
     // Files the agent may share by path (P4): its working folder and the folders its local operator allowed.
     // Never the connection's state or credential, or any browser profile its settings configure for this folder.
     const browsers = await configuredBrowsers(agent.harness?.kind, agent.cwd, stateEnvironment(agent)).catch(() => []);
-    const privateRoots = this.config.agents.flatMap(a => [a.env?.CODEX_HOME, a.env?.CLAUDE_CONFIG_DIR]
+    const privateRoots = this.config.agents.flatMap(a => [a.env?.CODEX_HOME, a.env?.CLAUDE_CONFIG_DIR, a.env?.HERMES_HOME, a.setup?.stateVariable && a.env?.[a.setup.stateVariable]]
       .flatMap(dir => dir ? [resolve(a.cwd, dir)] : []));
     session.tools.attach = attachScope(agent, this.config.connection, [...profileExclusions(browsers), ...privateRoots]);
     // An exiting agent can give its only explanation on stderr. Keep just the recognized

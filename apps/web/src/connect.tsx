@@ -18,7 +18,7 @@ export function ConnectComputer({replaces = null, connector: initial = 'synauta'
     {connector === 'synauta' ? <ConnectorInstall/> : <p>This trial server uses the candidate connector <code>{connector}</code>. Install it as described for the trial.</p>}
     <h3>2. Run this command in a terminal on that computer</h3>
     <CopyCommand command={connectCommand(connector, origin)} label="Copy connect command"/>
-    <p className="small-note">Run it from the folder you want the agents to work in. It lists the agents it finds; press Enter to add all of them, or type the numbers you want.</p>
+    <p className="small-note">{replaces ? <>Choose <strong>reconnect</strong> to reuse the agents and settings saved on that computer.</> : <>Run it from your working folder. Enter the numbers of the agents or Hermes profiles you want. Repeat a number to add another agent.</>}</p>
     <h3>3. Approve the computer in your browser</h3>
     <p>The command prints a link. Open it in a browser where you are signed in, on this computer or your phone, check the fingerprint and approve.{replaces && <> Choose <strong>Reconnects {replaces.name}</strong> there.</>} No code to copy.</p>
   </div>;
