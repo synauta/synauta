@@ -19,7 +19,7 @@ const thread: Advice['conversations'][number] = {
 };
 const view: Advice = {decisionId: 'wait', roomDefault: 'p', selected: 'r', reason: null,
   candidates: [{participantId: 'p', reason: null}, {participantId: 'r', reason: null}], conversations: [thread]};
-const controls = (data: Advice, active = thread) => renderToStaticMarkup(createElement(AdvisorControls, {
+const controls = (data: Advice, active: Advice['conversations'][number] | undefined = data.conversations[0]) => renderToStaticMarkup(createElement(AdvisorControls, {
   view: data, names, active, target: {kind: 'item', id: 'work'}, request: async () => true, saving: false,
 }));
 
@@ -29,7 +29,17 @@ it('keeps a card override selected and asks for text before sending', () => {
   expect(html).toContain('Question for Reviewer');
   expect(html).toContain('Write a question');
   expect(html).toContain('Use room default');
-  expect(controls(view, {...thread, pending: true})).not.toContain('Send question');
+  expect(controls(view, {...thread, pending: true})).toMatch(/disabled=""[^>]*>Send question/);
+});
+
+it('opens a standalone decision with a named advisor and a question field even without a room default', () => {
+  const standalone = {...view, roomDefault: null, conversations: []};
+  const html = controls(standalone);
+  expect(html).not.toContain('Use room default');
+  expect(html).toMatch(/Question for Reviewer.*textarea.*Send question/);
+  const unavailable = controls({...standalone, selected: null, reason: 'Agent offline',
+    candidates: [{participantId: 'p', reason: null}, {participantId: 'r', reason: 'Agent offline'}]});
+  expect(unavailable).toMatch(/Choose an available agent.*Advisor question.*textarea.*Send question/);
 });
 
 it('explains offline and unavailable candidates and leaves out the advisor submit button', () => {

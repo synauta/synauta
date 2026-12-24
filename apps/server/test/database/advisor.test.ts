@@ -51,6 +51,24 @@ async function turn(runner:string, result:TurnResultInput) {
 }
 const question:TurnResultInput = {type:'question',question:'Which city?',options:['A','B']};
 
+it('prefers a standalone reviewer, falls back to another agent and never picks the author',async()=>{
+  const {room,maker,reviewer:other,planner:reviewer,advice,spec} = await setup();
+  await turn(maker.runner,question);
+  // The reviewer comes after the other eligible agent in room order.
+  const item = await store.work.create(room.id,{...spec,reviewerIds:[reviewer.id]});
+  const target = {kind:'item' as const,id:item.id};
+  const read = () => advice.request(room.id,{op:'read',target});
+  await turn(maker.runner,question);
+  expect((await read()).selected).toBe(reviewer.id);
+  await pool.query('UPDATE runners SET last_heartbeat=NULL WHERE id=$1',[reviewer.runner]);
+  const state = await read();
+  expect(state.selected).toBe(other.id);
+  await pool.query('UPDATE runners SET last_heartbeat=NULL WHERE id=$1',[other.runner]);
+  expect((await read()).selected).toBeNull();
+  await expect(advice.request(room.id,{op:'ask',target,decisionId:state.decisionId!,participantId:maker.id,question:'Why?'}))
+    .rejects.toMatchObject({code:'advisor_unavailable'});
+});
+
 it('uses an independent planner, switches to reviewer for maker or question conflict, and scopes overrides',async()=>{
   const {room,maker,reviewer,planner,plan,target,advice,read,spec} = await setup();
   await turn(maker.runner,question);
@@ -72,7 +90,7 @@ it('uses an independent planner, switches to reviewer for maker or question conf
   expect((await advice.request(room.id,{op:'read',target:second})).selected).toBe(reviewer.id);
   expect((await select(null)).selected).toBe(reviewer.id);
   await advice.request(room.id,{op:'room',participantId:null});
-  expect(await advice.request(room.id,{op:'read',target:second})).toMatchObject({selected:null,reason:'Choose an advisor'});
+  expect(await advice.request(room.id,{op:'read',target:second})).toMatchObject({selected:reviewer.id,reason:null});
   await pool.query("UPDATE runners SET last_heartbeat=NULL WHERE id=$1",[reviewer.runner]);
   await expect(select(reviewer.id)).rejects.toMatchObject({details:{problem:'Agent offline'}});
   expect((await read()).selected).toBeNull();
