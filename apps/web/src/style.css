@@ -332,6 +332,8 @@
 .room-present > *, .seat > div { min-width:0; }
 .work-bar-entries { max-height:25vh; overflow:auto; }
 @media (max-width:650px) {
+  /* The room already scrolls. Keep an expanded decision on that same surface. */
+  .room-decisions:has([open], [aria-expanded="true"]) { max-height:none; overflow:visible; }
   .room-header .header-actions { padding-left:0; flex-wrap:wrap; }
   .room-header .header-actions button { padding:.45rem .5rem; }
   .modal > header h2 { min-width:0; overflow-wrap:anywhere; }

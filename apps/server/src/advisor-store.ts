@@ -27,7 +27,7 @@ async function agents(c:PoolClient, room:string, card:Card | null) {
       WHEN NOT r.accepting_work THEN 'Connector paused' END AS reason
     FROM room_participants p JOIN participant_templates t ON t.id=p.template_id
     LEFT JOIN runners r ON 'runner:'||r.id::text=t.execution_target AND r.owner_id=t.owner_id
-    WHERE p.room_id=$1 AND t.kind='agent' ORDER BY p.position`,[room])).rows;
+    WHERE p.room_id=$1 AND t.kind='agent' ORDER BY p.position,p.id`,[room])).rows;
   // A second handle for the same registered agent is still the same author.
   const authors = new Set(rows.filter(a=>card?.excluded.has(a.id)).map(a=>a.template_id));
   for (const a of rows) if (authors.has(a.template_id)) a.reason = conflict;
@@ -85,9 +85,9 @@ export class AdvisorStore {
         if (failure || current.deadline.getTime()<=Date.now()) await finish(c,current,'failure',failure ?? 'Advisor timed out');
       }
       const planner = card?.planner;
-      const independent = planner && list.find(a=>a.id===planner)?.reason === conflict
-        ? card?.reviewers.find(id=>list.some(a=>a.id===id && !a.reason)) : planner;
-      const automatic = roomDefault ?? independent ?? null;
+      const reviewer = card?.reviewers.find(id=>list.some(a=>a.id===id && !a.reason));
+      const independent = planner && list.find(a=>a.id===planner)?.reason !== conflict ? planner : reviewer;
+      const automatic = roomDefault ?? independent ?? (!planner ? list.find(a=>!a.reason)?.id : null);
       if (input.op === 'select' || input.op === 'ask') {
         if (!card || input.decisionId!==card.decisionId || current?.closed) throw new DomainError('advisor_decision_changed',409);
         if (current?.job_id) throw new DomainError('advisor_busy',409);
@@ -96,7 +96,7 @@ export class AdvisorStore {
           VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,[card.decisionId,roomId,input.target.kind,input.target.id,card.question]);
         if (input.op==='select') {
           await c.query('UPDATE advisor_threads SET override_id=$2,events=events || $3::jsonb WHERE decision_id=$1',
-            [card.decisionId,input.participantId,JSON.stringify([event('selection',input.participantId,input.participantId?'Card override':'Use room default')])]);
+            [card.decisionId,input.participantId,JSON.stringify([event('selection',input.participantId,input.participantId?'Card override':roomDefault?'Use room default':'Automatic')])]);
         } else {
           if (!agent || agent.id!==(current?.override_id ?? automatic)) throw new DomainError('advisor_selection_changed',409);
           await c.query(`UPDATE advisor_threads SET participant_id=$2,runner_id=$3,events=events || $4::jsonb,

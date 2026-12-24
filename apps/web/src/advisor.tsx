@@ -36,7 +36,12 @@ export function Discussion({thread, names}: {thread: Thread; names: Names}) {
 export function Advisor(props: Props) {
   const [open, setOpen] = useState(false);
   const label = props.kind === 'room' ? 'Room advisor' : props.kind === 'history' || props.history ? 'Advisor history' : 'Ask advisor';
-  return <details className="advisor" onToggle={e => setOpen(e.currentTarget.open)}>
+  return <details className="advisor" onToggle={e => {
+    setOpen(e.currentTarget.open);
+    if (e.currentTarget.open && props.kind !== 'room' && props.kind !== 'history' && !props.history && window.matchMedia('(max-width: 650px)').matches) {
+      e.currentTarget.scrollIntoView({block: 'start'});
+    }
+  }}>
     <summary>{label}</summary>
     {open && <AdvisorPanel key={[props.roomId, props.kind, props.id, label].join('/')} {...props}/>}
   </details>;
@@ -126,25 +131,25 @@ export function AdvisorControls({view, names, active, saving, request, target}: 
     if (target && decisionId && selected && await request({op: 'ask', target, decisionId, participantId: selected, question: question.trim()})) setQuestion('');
   }
   return <>
-    <p>{target ? 'Ask for an explanation or recommendation. Only you can choose an action here. Never share passwords or codes.'
-      : 'Automatic uses the planner, or a reviewer when the planner proposed the work. Changes save immediately.'}</p>
+    <p>{target ? 'Ask here for advice on this decision. Only you can decide. Never share passwords or codes.'
+      : 'Automatic prefers the planner. Without a planner it tries a reviewer, then another available agent. Changes save immediately.'}</p>
     {unavailable && <p role="status">No eligible advisor. Connect another room agent or try again later.</p>}
-    {target && view.reason && <p role="status">{choice && name(choice) + ' · '}{view.reason}. {unavailable ? 'You can still decide below.' : 'Choose an available agent.'}</p>}
+    {target && !unavailable && view.reason && <p role="status">{choice && name(choice) + ' · '}{view.reason}. Choose an available agent.</p>}
     <label>{target ? 'Advisor for this decision' : 'Default advisor'}
       <select value={choice ?? ''} disabled={disabled || (unavailable && !choice)} onChange={e => select(e.target.value || null)}>
-        <option value="">{target ? 'Use room default' : 'Automatic'}</option>
+        <option value="">{target && view.roomDefault ? 'Use room default' : 'Automatic'}</option>
         {candidates.map(a => <option key={a.participantId} value={a.participantId} disabled={!!a.reason}>
           {name(a.participantId)}{a.reason && ' — ' + a.reason}
         </option>)}
       </select>
     </label>
+    {target && !unavailable && <>
+      <label>{selected ? 'Question for ' + name(selected) : 'Advisor question'}<textarea rows={3} maxLength={4000} disabled={disabled} value={question} onChange={e => setQuestion(e.target.value)}/></label>
+      {!question.trim() && <small>Write a question to send it.</small>}
+      <button type="button" disabled={disabled || !selected || !question.trim()} onClick={() => void ask()}>Send question</button>
+    </>}
     {candidates.some(a => a.reason) && <details><summary>Unavailable agents</summary>
       {candidates.filter(a => a.reason).map(a => <p key={a.participantId}>{name(a.participantId)} · {a.reason}</p>)}
     </details>}
-    {target && selected && !active?.pending && <>
-      <label>Question for {name(selected)}<textarea rows={3} maxLength={4000} disabled={saving} value={question} onChange={e => setQuestion(e.target.value)}/></label>
-      {!question.trim() && <small>Write a question to send it.</small>}
-      <button type="button" disabled={saving || !question.trim()} onClick={() => void ask()}>Send question</button>
-    </>}
   </>;
 }
