@@ -7,9 +7,47 @@ connects through a [connector](agent-setup.md).
 
 The server enforces everything on this page.
 
+## Set it up
+
+On the computer where you use your assistant, with `synauta` installed
+(`npm install -g synauta`), run:
+
+```bash
+synauta assistant setup https://your-synauta.example
+```
+
+It finds the agent programs there, shows the files it will write and asks before it
+writes them. Then it signs an assistant in, if none is, as described below: you choose
+the rooms and permissions in your browser. `--name Hermes` gives the assistant a name,
+and `--yes` answers for a command without a terminal. After that, tell your assistant in
+a new conversation to have a room do something.
+
+What it installs is a skill: a short guide that says what rooms and plans are, when to use
+one, how to write a goal and follow the work, and what to bring back to you.
+
+| Program | Where the skill goes |
+| --- | --- |
+| Claude Code | `~/.claude/skills/synauta/`, or below `CLAUDE_CONFIG_DIR` |
+| Codex, OpenCode, OpenClaw | `~/.agents/skills/synauta/`, which they share |
+| Hermes | `skills/synauta/` in its home folder, and in that of each profile |
+
+For another program, `synauta assistant guide` prints the same text.
+
+- **One sign-in for all.** The programs on one computer share one assistant sign-in, with
+  its name, rooms and permissions. What any of them does has the same name.
+- **Your files stay yours.** Setup never replaces a skill that it did not write or that you
+  changed; it says so. Running it again changes nothing that is up to date.
+- **Updates.** `synauta upgrade --yes` updates the skill with the program. After an
+  update in another way, run `synauta assistant update`.
+- **Removal.** `synauta assistant remove` takes away only the skills that setup installed.
+  The sign-in stays until `synauta logout --assistant`.
+
+An agent that works in your rooms from the same computer may read the skill too. It tells
+such an agent to leave it aside during a room's turn.
+
 ## Sign it in
 
-On the assistant's computer, you or the assistant runs:
+Setup does this for you. To do it alone, on the assistant's computer, you or the assistant runs:
 
 ```bash
 synauta login https://your-synauta.example --assistant --name Hermes
