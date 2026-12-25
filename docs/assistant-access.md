@@ -24,8 +24,9 @@ Two permissions are off until you turn them on:
 | `start_plans` | start or resume a plan or a work item, run an item again, create a single work item, answer a plan's lead, or select or change what runs in a plan that has started |
 | `accept_work` | accept work, a maker's plan, a planner's proposal, a split or a finished plan; or give a started plan milestones or a lead |
 
-Starting a plan that asks at milestones, has a lead, or has a proposal waiting
-needs both, because starting it also lets work be accepted.
+A plan that asks at milestones, has a lead, or has a proposal waiting lets work be
+accepted without you. In such a plan the assistant needs both permissions to start
+it, to select or change what runs, or to run an item again.
 
 A refusal is `403` with `error`, a `message` in plain words and, when a permission
 is missing, its name in `permission`.
@@ -39,11 +40,13 @@ Whatever you turn on, an assistant cannot:
 - manage tokens, connections, agents, members, room settings or rules;
 - change standing approvals, delegation or which checks are required, or waive a
   check;
-- raise a time or cost limit;
+- raise a time or cost limit, also one of an item that is below the default. A limit
+  that a change leaves out counts as its default;
 - approve publishing, deploying, merging into a protected branch, deleting,
   spending or messages to other people. Agents ask for your approval of these, and
   they are told with every text an assistant wrote that it is not yours. This also
-  holds for the text of plans and items, and for connectors from before 0.4.4.
+  holds for the text of plans and items, for messages that repeat their titles, and
+  for connectors from before 0.4.4.
 
 ## What you see
 

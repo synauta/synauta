@@ -11,7 +11,7 @@ import { GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
-import { actorOf, assistant, limitsWithin, marked, needs, NOT_APPROVAL, ownerOnly, says, stamp, visibleRooms, who, workTextNotice } from './assistant.js';
+import { actorOf, assistant, limitsWithin, marked, needs, NOT_APPROVAL, ownerOnly, repeatsNotice, says, stamp, visibleRooms, who, workTextNotice } from './assistant.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import { upgradesFor } from './runner-policy.js';
@@ -498,7 +498,7 @@ export class WorkStore {
     await this.participant(c, roomId, input.leadId, 'lead');
     const playbook = PLAYBOOKS.lead;
     const itemId = randomUUID();
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}, about: {kind: 'plan', id: input.lead.planId}});
     const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id)
       VALUES ($1,$2,$3,$4,'[]','lead',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9) RETURNING *`, [this.store.ownerId, roomId, input.title.slice(0, 200), input.brief.slice(0, 20000), JSON.stringify(playbook), input.leadId,
       JSON.stringify({briefMessageId: brief.id, messageIds: [], attachmentIds: [], lead: input.lead, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({rounds: 1})), itemId])).rows[0]!;
@@ -749,7 +749,7 @@ export class WorkStore {
     const notes = (await c.query<{detail: {note: string; messageId: string}}>("SELECT detail FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 4", [item.id])).rows.map(r => r.detail);
     const playbook = PLAYBOOKS[item.playbook as keyof typeof PLAYBOOKS];
     const acceptance = (item.acceptance as string[]);
-    const header = [`Work item "${item.title}" · ${playbook.label} · stage ${next.stage}, round ${next.round} · turn ${used.turns + 1} · your role: ${next.role}`, workTextNotice(refs.by),
+    const header = [`Work item "${item.title}" · ${playbook.label} · stage ${next.stage}, round ${next.round} · turn ${used.turns + 1} · your role: ${next.role}`, workTextNotice(refs.by) || repeatsNotice(await this.store.assistantText(c, {kind: 'item', id: String(item.id)})),
       STAGE_GUIDE[next.stage], 'If you cannot continue, end with submit_turn_result type "blocked" (reason, what is needed) or "question" (the question for the owner). Exactly one result ends the turn.',
       next.stage === 'finish' && item.finish_instruction ? `Finish instruction: ${item.finish_instruction}` : '',
       next.stage === 'finish' && item.finish_target ? finishTargetLine(await this.finishSpec(c, item)) : '',
@@ -848,7 +848,7 @@ export class WorkStore {
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       ...(features.includes('standing-grants') ? {standingGrants: await this.grants(db, turn, features)} : {}),
       ...features.includes('sign-in-on-open') && turn.issue_sign_in ? {issueSignIn: turn.issue_sign_in} : {},
-      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: [guard, workTextNotice(turn.text_by as string | null), turn.side_by_side ? SIDE_BY_SIDE : '', String(turn.carry)].filter(Boolean).join('\n\n').slice(0, 8000),
+      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: [guard, workTextNotice(turn.text_by as string | null) || repeatsNotice(await this.store.assistantText(db, {kind: 'item', id: String(turn.work_item_id)})), turn.side_by_side ? SIDE_BY_SIDE : '', String(turn.carry)].filter(Boolean).join('\n\n').slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
       ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {}), ...(checks ? {checks} : {}),
       ...(turn.stage === 'finish' && turn.finish_target && features.includes('finish-integration') ? {finish: {sourceBranch: turn.finish_source_branch ?? null, acceptedRevision: turn.accepted_revision ?? null,
@@ -1681,7 +1681,7 @@ export class WorkStore {
     await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": ${text}.`, {destination: {kind: 'item', id: String(item.id)}});
   }
   private async postNote(c: PoolClient, item: Row, note: string) {
-    const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item "${item.title}":\n\n${note}`);
+    const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item "${item.title}":\n\n${note}`, {about: {kind: 'item', id: String(item.id)}});
     await this.event(c, item, 'note', {note, messageId: message.id}, stamp());
   }
   async locked<T>(id: string, fn: (c: PoolClient, room: Row, item: Row) => Promise<T>) {
@@ -1757,7 +1757,7 @@ export class WorkStore {
       if (Number((await c.query<{n: number}>('SELECT count(*)::int AS n FROM run_guidance WHERE run_id=$1', [run.id])).rows[0]!.n) >= GUIDANCE_LIMIT) throw new DomainError('guidance_limit_reached', 409);
       const row = (await c.query<Row>('INSERT INTO run_guidance(owner_id,run_id,work_item_id,text,assistant) VALUES ($1,$2,$3,$4,$5) RETURNING *', [this.store.ownerId, run.id, item.id, text, stamp()])).rows[0]!;
       // The room keeps it as the owner's message, so it is in the item's history and later turns' context.
-      const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Guidance for @${String(run.handle)}'s running turn on work item "${String(item.title)}":\n\n${text}`);
+      const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Guidance for @${String(run.handle)}'s running turn on work item "${String(item.title)}":\n\n${text}`, {about: {kind: 'item', id: String(item.id)}});
       await this.event(c, item, 'guidance', {runId: run.id, guidanceId: row.id, messageId: message.id}, stamp());
       made = GuidanceView.parse({...actorOf(row), id: row.id, text: row.text, state: 'pending', createdAt: iso(row.created_at), deliveredAt: null});
     });

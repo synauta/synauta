@@ -5,7 +5,7 @@ import { publicText, type AdvisorTarget, type AdvisorEvent } from '@synauta/cont
 import type { RoomStore } from './store.js';
 import { DomainError } from './errors.js';
 import { closeAdvice } from './advisor-history.js';
-import { markedRow, textBy, workTextNotice } from './assistant.js';
+import { markedRow, repeatsNotice, textBy, workTextNotice } from './assistant.js';
 
 export type Target = z.infer<typeof AdvisorTarget>;
 export type Event = z.infer<typeof AdvisorEvent>;
@@ -87,7 +87,8 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
       question = plan.decision.question;
       decision = {...plan.decision, pending:plan.pending, briefing:plan.briefing};
     }
-    planContext = {...textBy(row)?{notice:workTextNotice(textBy(row))}:{},title:plan.title,goal:plan.goal,state:plan.state,
+    const repeats = repeatsNotice(await store.assistantText(c,{kind:'plan',id:planId}));
+    planContext = {...textBy(row)||repeats?{notice:workTextNotice(textBy(row))||repeats}:{},title:plan.title,goal:plan.goal,state:plan.state,
       items:plan.items.map(({spec,status,position,dependsOn,milestone}) => ({
         position,title:spec.title,brief:spec.brief,acceptance:spec.acceptance,status,dependsOn,milestone,
       }))};
