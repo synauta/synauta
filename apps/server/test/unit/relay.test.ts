@@ -29,6 +29,29 @@ it('holds 512 KiB until both write completion and ordered receipt, then refuses 
   p.send(1);
   expect(p.callbacks).toHaveLength(33);
 });
+it('accepts a full 512 KiB burst while the socket still buffers every frame header',()=>{
+  const p = pending();
+  p.socket.bufferedAmount = 2;
+  for(let i=0;i<32;i++) {
+    p.send();
+    p.socket.bufferedAmount += 16384+4;
+  }
+  expect(p.stop).not.toHaveBeenCalled();
+  expect(p.callbacks).toHaveLength(32);
+  p.send(1);
+  expect(p.stop).toHaveBeenCalledOnce();
+  expect(p.callbacks).toHaveLength(32);
+});
+it('refuses a chunk when the socket buffers more than the limit and its framing',()=>{
+  const p = pending();
+  p.socket.bufferedAmount = 524288+128*4+2-16384;
+  p.send();
+  expect(p.stop).not.toHaveBeenCalled();
+  p.socket.bufferedAmount++;
+  p.send();
+  expect(p.stop).toHaveBeenCalledOnce();
+  expect(p.callbacks).toHaveLength(1);
+});
 it.each(['write','receipt'])('stops at one second without %s even if a later write completes',kind=>{
   const p = pending();
   p.send();

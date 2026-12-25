@@ -7,6 +7,10 @@ import { WebSocket, WebSocketServer } from 'ws';
 
 const capacity = 512 * 1024;
 const chunk = 16384;
+const outstanding = 128;
+// bufferedAmount also counts WebSocket headers: at most 4 bytes for each
+// outstanding chunk and 2 for the empty pairing message.
+const framing = outstanding * 4 + 2;
 const failed = () => Error('relay closed');
 
 // Keep credit until BOTH local write completion and receiver acknowledgement.
@@ -43,8 +47,8 @@ export class Direction {
   send(to: WebSocket, data: Buffer) {
     this.#drain();
     if (this.#closed || to.readyState !== WebSocket.OPEN || !data.length || data.length > chunk ||
-        this.#bytes + data.length > capacity || to.bufferedAmount + data.length > capacity ||
-        this.#pending.length >= 128) return this.#fail();
+        this.#bytes + data.length > capacity || to.bufferedAmount + data.length > capacity + framing ||
+        this.#pending.length >= outstanding) return this.#fail();
     const p = {size: data.length, written: false, received: false, until: performance.now()+1000,
       timer: setTimeout(() => this.#fail(), 1000)};
     this.#pending.push(p);
