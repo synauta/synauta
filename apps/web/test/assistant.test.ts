@@ -3,7 +3,7 @@
 import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { AssistantFields, AssistantLimits, loginCommand } from '../src/access.js';
+import { AssistantFields, AssistantLimits, LoginApproval, loginCommand } from '../src/access.js';
 import { ActedBy, OwnerName } from '../src/acted-by.js';
 import { AssistantEvents, Criteria, PlanEvents } from '../src/work.js';
 
@@ -24,6 +24,10 @@ it('offers the rooms with none chosen and both permissions off; an archived room
   expect(show({rooms: ['b'], startPlans: true, acceptWork: false})).toContain('Old (archived)');
   expect(show({rooms: ['b'], startPlans: true, acceptWork: false}).match(/checked/g)).toHaveLength(2);
   expect(show({rooms: [], startPlans: false, acceptWork: false}, [])).toContain('You have no rooms yet');
+});
+it('starts a new form for each sign-in request, so no choice or confirmation carries over', () => {
+  const form = (id: string) => LoginApproval({id, done: () => {}, openAccess: () => {}});
+  expect(form('a').key).toBe('a'); expect(form('b').key).toBe('b');
 });
 it('gives the command that signs an assistant in', () => {
   expect(loginCommand('synauta', 'https://rooms.example.invalid')).toBe("synauta login 'https://rooms.example.invalid' --assistant");
