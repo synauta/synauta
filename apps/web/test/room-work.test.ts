@@ -6,7 +6,7 @@ import { itemStep, planProgress, roomWork, roomWorkBar } from '../src/room-work.
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { RUNNER_UPGRADE } from '@synauta/contracts';
-import { WorkRow, WorkItemDetail, planProgressText } from '../src/work.js';
+import { WorkRow, WorkItemDetail, itemState, planProgressText } from '../src/work.js';
 
 const spec = (title: string) => ({title, brief: title, acceptance: [], playbook: 'make_and_review', makerId: 'm', reviewerIds: ['r'], planFirst: false, finishInstruction: null, limits: {}, messageIds: [], attachmentIds: []});
 const entry = (id: string, position: number, extra: object = {}) => ({id, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, replacedBy: [], milestone: null, ...extra});
@@ -104,4 +104,12 @@ it('uses only structured system references and labels current status separately 
   expect(render({...message,authorKind:'participant'})).toBe('');
   expect(render({body:message.body,authorKind:'system'} as Message)).toBe('');
   expect(render({...message,destination:{kind:'approval',id:'action'}})).toContain('Review action');
+});
+
+it('tells items at work from queued ones, and says what a queued item waits for', () => {
+  const running = plan(), text = planProgressText({...running, items: running.items.map(i => i.id === 'b' ? {...i, status: 'queued' as const} : i)});
+  expect(text).toBe('1 of 3 selected items accepted · queued #2 Step 2 · next milestone #3');
+  expect(itemState({state: 'queued', waitReason: 'waiting_for_parallel_place'})).toBe('Queued: the room is at its limit of turns at the same time');
+  expect(itemState({state: 'queued', waitReason: 'something_new'})).toBe('Queued');
+  expect(itemState({state: 'working'})).toBe('Working');
 });

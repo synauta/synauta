@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Approval, GovernanceDecision, Message, WorkItem, WorkPlan } from '@synauta/contracts';
 import { itemWaits, planProgress, type RoomWorkList, type WorkTarget } from './room-work.js';
-import { DecisionLinks, planNeeds, STATE } from './work.js';
+import { DecisionLinks, itemState, planNeeds, STATE } from './work.js';
 import { navigate } from './work-navigation.js';
 
 const live = (item: WorkItem) => !['accepted','failed','stopped'].includes(item.state);
@@ -12,7 +12,7 @@ export function activityFor(items: WorkItem[], participant: string) {
 
 export function ActivityLink({item, open}: {item: WorkItem; open: (target: WorkTarget) => void}) {
   return <button className="present-link" onClick={() => open({kind:'item', id:item.id})}>
-    {item.pending?.kind === 'with_lead' ? 'With the lead' : itemWaits(item) ? 'Needs you' : STATE[item.state]} · {item.title}
+    {item.pending?.kind === 'with_lead' ? 'With the lead' : itemWaits(item) ? 'Needs you' : itemState(item)} · {item.title}
     {item.stage && <small>{item.planPosition ? `#${item.planPosition} · ` : ''}Turn · {item.stage} · round {item.round}</small>}
   </button>;
 }

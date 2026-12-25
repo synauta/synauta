@@ -65,7 +65,7 @@ export function WorkRow({item, names, open}: {item: WorkItem; names: Map<string,
     <span className="work-row-title"><strong>{item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</strong><small>{[item.planTitle, item.stage ? `Turn · ${item.stage} · round ${item.round}` : `round ${item.round}`, holder, item.playbook === 'make_and_review' ? '' : PLAYBOOK[item.playbook]].filter(Boolean).join(' · ')}</small>
       {item.upgradeConnector && <ConnectorUpgrade compact name={item.upgradeConnector}/>}
       {item.pending?.kind === 'turn_failed' && <small>{item.pending.detail}</small>}</span>
-    <span className="work-row-meta"><span><OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{item.pending ? PENDING[item.pending.kind] : STATE[item.state]}{item.paused ? ' · paused' : ''}</span></span>
+    <span className="work-row-meta"><span><OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{item.pending ? PENDING[item.pending.kind] : itemState(item)}{item.paused ? ' · paused' : ''}</span></span>
       <small>{item.lastResult ?? 'No result yet'} · {minutes(item.used.seconds)}{costText(item.used) ? ` · ${costText(item.used)}` : ''}</small></span>
   </button>;
 }
@@ -87,14 +87,23 @@ function useRoomPlans(roomId: string, every = 5000) {
   return [plans, load] as const;
 }
 
+const WAIT: Record<string, string> = {
+  waiting_for_parallel_place: 'the room is at its limit of turns at the same time', waiting_for_agent: 'its agent is working on something else',
+  waiting_for_connector: 'its agent\'s computer is at its limit', waiting_for_repository: 'another turn uses the repository',
+  room_busy: 'another turn runs in this room', waiting_for_room: 'another turn runs in this room', room_paused: 'the room is paused',
+};
+/** An item's state, and for a queued one what it waits for when that is known. */
+export const itemState = (item: Pick<WorkItem, 'state' | 'waitReason'>) =>
+  STATE[item.state] + (item.state === 'queued' && item.waitReason && WAIT[item.waitReason] ? `: ${WAIT[item.waitReason]}` : '');
 /**
- * How far a plan is, in one line: items accepted, what is under way with its step, the next milestone.
+ * How far a plan is, in one line: items accepted, what is under way with its step, what is queued, the next milestone.
  * `items` are the room's work items, for the step each item under way is at.
  */
 export function planProgressText(plan: WorkPlan, items: readonly WorkItem[] = []) {
   const p = planProgress(plan);
-  const now = p.current.map(i => { const w = items.find(x => x.id === i.workItemId); return `#${i.position}${w?.stage ? ` (${w.stage} ${w.round})` : ''} ${i.spec.title}`; }).join(', ');
-  return [`${p.accepted} of ${p.total} selected item${p.total === 1 ? '' : 's'} accepted`, now ? `now ${now}` : '', p.nextMilestone ? `next milestone #${p.nextMilestone.position}` : ''].filter(Boolean).join(' · ');
+  const line = (list: typeof p.current) => list.map(i => { const w = items.find(x => x.id === i.workItemId); return `#${i.position}${w?.stage ? ` (${w.stage} ${w.round})` : ''} ${i.spec.title}`; }).join(', ');
+  const now = line(p.current.filter(i => i.status !== 'queued')), queued = line(p.current.filter(i => i.status === 'queued'));
+  return [`${p.accepted} of ${p.total} selected item${p.total === 1 ? '' : 's'} accepted`, now ? `now ${now}` : '', queued ? `queued ${queued}` : '', p.nextMilestone ? `next milestone #${p.nextMilestone.position}` : ''].filter(Boolean).join(' · ');
 }
 function PlanRow({plan, items, open}: {plan: WorkPlan; items: readonly WorkItem[]; open: () => void}) {
   return <button className={`work-row plan-row ${plan.state === 'paused' || plan.waitingFor ? 'waiting' : ''}`} onClick={open}>
@@ -935,7 +944,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     {item.planId && backLabel === '← Plan' && item.planTitle && <div className="work-room">Plan · {item.planTitle}</div>}
     <h2>{item.playbook === 'plan' ? 'Planning turn' : item.playbook === 'lead' ? 'Lead turn' : 'Work item'} · {item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</h2>
     {item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
-    <p className="muted"><OutcomeBadge outcome={item.outcome}/> {item.stage ? `Turn · ${item.stage} · round ${item.round} · ` : ''}{STATE[item.state]}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId || item.lastParticipantId ? ` · ${name(item.currentParticipantId ?? item.lastParticipantId!)}` : ''}</p>
+    <p className="muted"><OutcomeBadge outcome={item.outcome}/> {item.stage ? `Turn · ${item.stage} · round ${item.round} · ` : ''}{itemState(item)}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId || item.lastParticipantId ? ` · ${name(item.currentParticipantId ?? item.lastParticipantId!)}` : ''}</p>
     <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : item.playbook === 'lead' ? `Lead ${name(item.makerId)}` : `${item.playbook === 'review' ? '' : 'Maker '+name(item.makerId)+' · '}Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>
     {item.turn && <p className="muted">Turn running · {timeLeft(Date.parse(item.turn.deadlineAt) - Date.now())} (until {new Date(item.turn.deadlineAt).toLocaleTimeString()}; up to {minutes(item.limits.turnSeconds)} per turn){item.turn.controls && <button onClick={() => navigate(`#room=${item.roomId}&turn=${item.turn!.runId}`)}>Open running turn</button>}</p>}
     {error && <p className="error" role="alert">{error}</p>}

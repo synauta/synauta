@@ -193,11 +193,12 @@ export class WorkStore {
   async view(c: PoolClient | null, row: Row) {
     const db = c ?? this.store.pool;
     const used = await this.usage(db as PoolClient, row.id);
-    const open = (await db.query<Row>(`SELECT w.participant_id, w.issue_sign_in, t.approval_id, t.state AS task_state FROM work_turns w
+    const open = (await db.query<Row>(`SELECT w.task_id, w.participant_id, w.issue_sign_in, t.approval_id, t.state AS task_state FROM work_turns w
       JOIN tasks t ON t.id=w.task_id WHERE w.work_item_id=$1 AND w.state='open'`, [row.id])).rows[0];
     const preparingSignIn = open?.issue_sign_in ?? (row.next_turn as NextTurn | null)?.issueSignIn;
     const upgradeConnector = open?.task_state === 'waiting'
       ? (await upgradesFor(db, this.store.ownerId, [String(open.participant_id)])).get(String(open.participant_id)) : undefined;
+    const waitReason = row.state === 'queued' && !upgradeConnector && open?.task_state === 'waiting' ? (await this.tasks.waitReasons(db as PoolClient, [open.task_id]))[0]?.reason : undefined;
     // A failed turn can have no result. Keep its agent distinct from the author of the last result.
     const last = (await db.query<Row>(`SELECT
       (SELECT result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL ORDER BY created_at DESC LIMIT 1) AS result,
@@ -226,7 +227,7 @@ export class WorkStore {
       ...result?.type === 'question' ? {question: result.question} : {},
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
       unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn, proposalCount}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
-    return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
+    return WorkItemView.parse({id: row.id, ...waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
