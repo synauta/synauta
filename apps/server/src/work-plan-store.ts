@@ -55,6 +55,7 @@ export function planAllowance(limits: z.infer<typeof WorkPlanLimits>, used: {sec
 export const planStop = (left: {timeStop: Extract<SystemStop, {reason: 'plan_limit'}> | null; costStop: Extract<SystemStop, {reason: 'plan_limit'}> | null}, metered: boolean) =>
   left.timeStop ?? (metered ? left.costStop : null);
 
+const NO_RUN = '00000000-0000-0000-0000-000000000000';
 export class WorkPlanStore {
   constructor(readonly work: WorkStore) {}
   get store() { return this.work.store; }
@@ -249,6 +250,15 @@ export class WorkPlanStore {
     const limits = WorkPlanLimits.parse(plan.limits ?? {});
     const used = await this.usage(c, this.workItemIds((plan.references ?? {}) as References, await this.items(c, plan.id)));
     return {limits, used, ...planAllowance(limits, used)};
+  }
+  /** Whether running turns hold all the time that is left of the item's plan, so that its next turn has to wait. */
+  async timeHeld(c: PoolClient, workItemId: string, runId: string | null, metered: boolean) {
+    const plan = (await c.query<Row>(`SELECT * FROM work_plans WHERE owner_id=$2 AND state IN ('running','paused')
+      AND (id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=$1) OR "references"->'leadItemIds' ? $1::text)`, [workItemId, this.store.ownerId])).rows[0];
+    const committed = plan ? await this.committedSeconds(c, plan, runId ?? NO_RUN) : 0;
+    if (!plan || committed <= 0) return false;
+    const left = await this.left(c, plan);
+    return !left.timeStop && !(metered && left.costStop) && Math.floor(left.secondsLeft - committed) < 1;
   }
   /**
    * Seconds that the plan's running turns other than `runId` may still use before their deadlines (P5). Execution

@@ -20,7 +20,7 @@ import { chainExecutionSeconds, meteredCostSql, overCostLimit, tighterLimits, de
 import { TaskStore } from './task-store.js';
 import { WorkStore } from './work-store.js';
 import {AdmissionStore, admissionLock} from './admission.js';
-import {FairAdmissionStore,METERED_COST_HOLD,same,targetOnlineSql} from './fair-admission.js';
+import {FairAdmissionStore,METERED_COST_HOLD,agentOnItemSql,same,targetOnlineSql} from './fair-admission.js';
 import {cachedHandoff} from './contitext.js';
 
 /** G6: how long a queued reply waits for an offline agent before it is skipped. */
@@ -436,7 +436,7 @@ export class RoomStore {
     await this.room(this.pool, roomId);
     // The waiting reason for an offline agent is derived here, so it shows even
     // when that agent's connector never polls again.
-    return (await this.pool.query<Row>(`SELECT q.*, CASE WHEN q.status='queued' AND NOT ${targetOnlineSql.replaceAll('$1','$2')} THEN 'agent_offline' ELSE q.error_code END AS error_code
+    return (await this.pool.query<Row>(`SELECT q.*, CASE WHEN q.status='queued' AND NOT ${targetOnlineSql.replaceAll('$1','$2')} THEN 'agent_offline' WHEN q.status='queued' AND ${agentOnItemSql} THEN 'agent_on_item' ELSE q.error_code END AS error_code
       FROM runs q WHERE q.room_id=$1 ORDER BY q.queue_seq DESC LIMIT 100`, [roomId, this.ownerId])).rows.map(runView);
   }
   /**
@@ -512,17 +512,17 @@ export class RoomStore {
       // A connector recovering an interrupted claim learns whether that claim got a run;
       // it must not be handed work queued since, which it would only fail.
       if (remote.recover) return null;
-      const visited=new Map<string,string|null>();
+      const visited=new Set<string>();
       for(;;) {
       const candidate=await this.fairAdmission.next(client,remote.runnerId,visited);
       if(!candidate)return null;
-      visited.set(candidate.id,null);
+      visited.add(candidate.id);
       const room=await this.room(client,candidate.roomId,true);
       // Concurrent message/task mutations use the room lock. Re-read the selected
       // head after acquiring it instead of dispatching a stale round snapshot.
       const current=(await this.fairAdmission.candidates(client,candidate.roomId)).find(v=>!v.blocked&&same(v,candidate));
       if(!current)continue;
-      const parallel=current.parallel;
+      const independent=current.independent;
       const admittedTask=candidate.kind==='task';
       const runId=admittedTask?await this.tasks.admit(client,remote.runnerId,candidate.roomId,candidate.id):candidate.id;
       if(!runId)continue;
@@ -577,10 +577,7 @@ export class RoomStore {
       // other running turns. It waits while they hold all of it, and ends to wait for the plan when none is left,
       // or when its agent is metered and the plan's cost limit is used up.
       const plan=await this.work.planClaim(client,String(queued.chain_id),String(queued.id),metered);
-      if(plan&&'wait' in plan){
-        if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');
-        visited.set(candidate.id,'waiting_for_plan_time');await this.fairAdmission.passed(client,candidate);continue;
-      }
+      if(plan&&'wait' in plan){if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');continue;}
       if(plan&&'usedUp' in plan){await this.work.planUsedUp(client,room,String(queued.chain_id),plan.usedUp);continue;}
       const remainingSeconds = Math.min(family.remainingSeconds,plan?.seconds ?? Infinity,root.state.limits.maxChainSeconds - Math.max(0, await chainExecutionSeconds(client, String(queued.chain_id)) - root.state.executionBase));
       const chainCost = costs.spent + costs.reserved - root.state.costBase;
@@ -634,10 +631,10 @@ export class RoomStore {
         await client.query("INSERT INTO task_events(task_id,type,detail) VALUES ($1,'missed','{\"reason\":\"start_window_expired\"}')",[expiredTask.id]);
         root.state.status='stopped';root.state.reason='start_window_expired';await this.saveChain(client,root.id,root.state);return null;
       }
-      await client.query('UPDATE runs SET parallel=$2 WHERE id=$1 AND parallel<>$2', [queued.id, parallel]);
+      await client.query('UPDATE runs SET parallel=$2 WHERE id=$1 AND parallel<>$2', [queued.id, independent]);
       const result = await client.query<Row>(`UPDATE runs SET status='running',error_code=NULL,failure_report=NULL,failure_reported_at=NULL,deadline_reason=$11,fencing_token=fencing_token+1,lease_expires_at=clock_timestamp()+$2*interval '1 second',context_from_seq=$3,context_upto_seq=$4,context_snapshot=$5,started_at=clock_timestamp(),reserved_cost_usd=$6,billing=$12,hourly_usd=$13,runner_id=$7,claim_request_id=$8,deadline_at=$9,runner_features=(SELECT features FROM runners WHERE id=$7),runner_capabilities=(SELECT item->'capabilities' FROM runners r,jsonb_array_elements(r.instances) item WHERE r.id=$7 AND item->>'id'=$10) WHERE id=$1 RETURNING *`, [queued.id, leaseSeconds, context.fromSeq, context.uptoSeq, JSON.stringify(context), estimate, remote?.runnerId ?? null, remote?.requestId ?? null, new Date(Date.now()+limits.maxRunSeconds*1000),String(model.id),remainingSeconds <= root.state.limits.maxRunSeconds ? (family.remainingSeconds <= remainingSeconds ? 'task_family_duration_limit' : 'chain_duration_limit') : 'run_timeout', model.billing ?? 'unknown', metered ? model.estimated_hourly_usd ?? null : null]);
-      await this.admission.allocate(client,String(queued.id),remote.runnerId,String(model.id),room,parallel);
-      await this.fairAdmission.dispatched(client,candidate);
+      await this.admission.allocate(client,String(queued.id),remote.runnerId,String(model.id),room,independent);
+      await this.fairAdmission.dispatched(client,current);
       await client.query('UPDATE rooms SET summary=$2,summary_upto_seq=$3 WHERE id=$1', [room.id, context.summary ? JSON.stringify(context.summary) : null, context.summary ? context.uptoSeq : null]);
       root.state.invocations++; await this.saveChain(client, root.id, root.state);
       await this.event(client, String(queued.id), 'running', {contextFromSeq: context.fromSeq, contextUptoSeq: context.uptoSeq});
