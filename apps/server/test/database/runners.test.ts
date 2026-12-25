@@ -852,7 +852,7 @@ it('enforces per-turn artifact count and total bytes before accepting another up
  try{expect((await send(String(21*1024*1024))).status).toBe(409);for(let i=0;i<8;i++)expect((await send()).status).toBe(200);expect((await send()).status).toBe(409);}finally{await rm(root,{recursive:true,force:true});}
 });
 
-it.each(['0.4.0','0.4.1','0.4.2','0.4.3','0.4.99'])('recovers one active claim on %s across a mixed rollout and rejected reconnects',async version=>{
+it.each(['0.4.0','0.4.1','0.4.2','0.4.3','0.4.4','0.4.99'])('recovers one active claim on %s across a mixed rollout and rejected reconnects',async version=>{
   const {runner,room,instance}=await setup();
   const id=runner.runner.id,requestId=randomUUID();
   const register=(version:string)=>runners.register(id,{protocol:'v1',software:{...testSoftware,version},
