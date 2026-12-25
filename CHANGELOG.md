@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Setup names a Hermes agent after its profile, for example `studio-hermes-dev`,
+  instead of numbering it. The default profile stays `studio-hermes`. *(0.4.4
+  connector)*
+- The approval page and **Agents & connections** show an agent that is connected
+  but did not reply to setup's check, with what to do about it. Before, only the
+  terminal said so and the page showed **Connected**. *(0.4.4 connector)*
+- Setup and `acp check --reply` name the agent in each result, so several agents
+  of one program can be told apart.
+
 ## 0.4.3 — 2026-12-24
 
 Upgrade the server first, then the connectors. 0.4.x connectors keep working

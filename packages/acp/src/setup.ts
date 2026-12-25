@@ -8,7 +8,7 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
-import { PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput } from '@synauta/contracts';
+import { PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput, type ReplyResult } from '@synauta/contracts';
 import { userPaths, computerName, commandName, failureText } from '@synauta/runner';
 import { agentEnvironment, privateValues, stateEnvironment } from './environment.js';
 import { ApprovalMode, agentConfigSchema, loadAcpConfig, type AcpConfig, type AgentConfig } from './config.js';
@@ -97,9 +97,14 @@ export async function detectAgents(cwd: string, find = findExecutable, hermesHom
   if (hermes) found.push(...await hermesAgents(hermes, cwd, resolve(hermesHome)));
   return found;
 }
-/** Default names: machine-agent, with a number when one computer has two of a kind. */
+/** A Hermes profile names its agent (studio-hermes-qa); the default profile keeps studio-hermes. */
+function agentBase({kind, config}: Pick<DetectedAgent, 'kind' | 'config'>) {
+  const profile = kind === 'hermes' && config?.args[0] === '--profile' ? config.args[1] : undefined;
+  return profile && profile !== 'default' ? `${kind}-${profile}` : kind;
+}
+/** Default names: machine-agent, with a number when the name is taken. */
 export function agentName(machine: string, base: string, taken: string[]) {
-  const name = machineSlug(machine)+'-'+base.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,30);
+  const name = machineSlug(machine)+'-'+base.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,36).replace(/-+$/,'');
   let candidate = name; for (let n = 2; taken.includes(candidate); n++) candidate = name+'-'+n;
   return candidate;
 }
@@ -182,7 +187,7 @@ export async function chooseAgents(ask: Ask, machine: string, cwd: string, detec
   for (const pick of picks) {
     const agent = ready[pick-1];
     if (agent) {
-      selected.push({name:agentName(machine,agent.kind,taken()),kind:agent.kind,config:{...agent.config!,instanceId:randomUUID()}});
+      selected.push({name:agentName(machine,agentBase(agent),taken()),kind:agent.kind,config:{...agent.config!,instanceId:randomUUID()}});
     } else selected.push(await customAgent(ask,machine,cwd,taken(),find));
   }
   while (picks.includes(ready.length+1) && selected.length < 16 && (await ask('Add another custom program? yes/no','no')).toLowerCase() === 'yes') {
@@ -311,23 +316,27 @@ export async function checkSetup(file: string) {
   try {
     await executor.start(); console.info('Agents started. Asking each for a one-word reply to check it works…');
     if(cancelled.signal.aborted)throw new Error('Connection check cancelled. Use the saved reconnect command when ready.');
-    const failed = await checkReplies(config, executor, cancelled.signal);
+    const failed = await checkReplies(config, executor, cancelled.signal, {report: reportReplies(config)});
     if (failed) console.info(`The connection is saved and the working agents are available. After fixing the above, check again with: ${commandName()} acp check --reply --config ${quoteArgument(file)}`);
   } finally { await executor.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop); }
 }
 /** Asks every agent for a reply and prints the result with a fix for known problems. Returns the number that failed. */
-export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor, 'probe'>, signal: AbortSignal, timeoutMs = 120000, print: (line: string) => void = console.info, browser: typeof detectBrowser = detectBrowser) {
+export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor, 'probe'>, signal: AbortSignal, {timeoutMs = 120000, print = console.info, browser = detectBrowser, report = async () => {}}: {timeoutMs?: number; print?: (line: string) => void; browser?: typeof detectBrowser; report?: ReportReply} = {}) {
   let failed = 0;
   for (const agent of config.agents) {
-    const label = agent.harness ? LABEL[agent.harness.kind] : basename(agent.command);
+    const program = agent.harness ? LABEL[agent.harness.kind] : basename(agent.command);
+    // Several agents can run one program, so name the agent too.
+    const label = agent.setup?.name ? `${agent.setup.name} (${program})` : program;
     try {
       await executor.probe(agent.instanceId, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
       print(`  ✓ ${label} replied.`);
+      await report(agent.instanceId, 'replied');
       const found = await browser(agent.harness?.kind, agent.cwd, stateEnvironment(agent)).catch(() => undefined);
       print(`    ${describeBrowser(found)[0]!.toUpperCase()}${describeBrowser(found).slice(1)}.${browserHint(found)}`);
     } catch (error) {
       failed++;
       const reason = failureText(error);
+      if (!signal.aborted) await report(agent.instanceId, replyResult(reason));
       // Agent errors can echo even a truncated value. Keep only the known fix.
       print(`  ✗ ${label} did not reply: ${privateValues(agent).length ? 'Check the agent and its local settings.' : reason}`);
       const fix = agentFix(agent.harness?.kind, agent.harness?.executable ?? agent.command, reason);
@@ -337,6 +346,23 @@ export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor
     }
   }
   return failed;
+}
+type ReportReply = (instanceId: string, result: z.infer<typeof ReplyResult>) => Promise<void>;
+/** The kind of problem, as Synauta may show it. The agent's own text can hold private values and stays here. */
+export function replyResult(reason: string): z.infer<typeof ReplyResult> {
+  const text = reason.toLowerCase();
+  if (/too old|update it to/.test(text)) return 'outdated';
+  if (/authentication|unauthorized|not logged in|sign in|login|\b401\b|api key/.test(text)) return 'sign_in';
+  if (/model/.test(text) && /not supported|not_found|not found|accessible/.test(text)) return 'model';
+  if (/timed out|timeout/.test(text)) return 'timeout';
+  return 'failed';
+}
+/** Tells Synauta how a check ended. A server without this, or out of reach, never fails the check itself. */
+export function reportReplies(config: AcpConfig, fetcher: typeof fetch = fetch): ReportReply {
+  return async (instanceId, result) => {
+    try { await request(config.connection.server, '/v1/runners/reply-checks', {checks: [{instanceId, result}]}, (await readPrivate(config.connection.credentialFile)).trim(), fetcher); }
+    catch { /* The terminal already shows the result. */ }
+  };
 }
 /** A command or step for agent problems seen in practice, or null. */
 export function agentFix(kind: 'claude' | 'codex' | undefined, executable: string, reason: string): string | null {

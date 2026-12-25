@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DeviceRequest } from '@synauta/contracts';
-import { DeviceDecision, consequence } from '../src/device.js';
+import { ModelView, type DeviceRequest } from '@synauta/contracts';
+import { ConnectedAgents, DeviceDecision, consequence } from '../src/device.js';
 import { ConnectComputer, connectCommand } from '../src/connect.js';
 
 const studio = {id: '00000000-0000-4000-8000-000000000001', name: 'Studio Mac'};
@@ -66,4 +66,20 @@ it('shows an accessible timer, then only renewal after the approval window close
   expect(expired).toContain('Renew approval');
   expect(expired).not.toContain(request.fingerprint);
   expect(expired).not.toContain('Approve this computer');
+});
+
+it('says which connected agent cannot reply and what to do, and nothing when all reply', () => {
+  const agent = request.agents[0]!;
+  const model = ModelView.parse({id: agent.localId, name: agent.name, kind: 'agent', adapter: 'external-agent', executionTarget: 'runner:' + studio.id, providerRef: 'external', model: 'user-owned', enabled: true, available: true});
+  const show = (replyCheck: typeof model.replyCheck, available = true) => renderToStaticMarkup(createElement(ConnectedAgents, {request: {...request, status: 'approved'}, models: [{...model, available, replyCheck}]}));
+  const checkedAt = '2026-12-20T10:05:00Z';
+  for (const available of [true, false]) {
+    const failed = show({result: 'sign_in', checkedAt}, available);
+    expect(failed).toContain('<strong>Did not reply</strong>'); expect(failed).toContain('not signed in');
+    expect(failed).toContain('One agent is connected but cannot reply yet'); expect(failed).not.toContain('<strong>Connected</strong>');
+  }
+  for (const check of [null, {result: 'replied' as const, checkedAt}]) {
+    expect(show(check)).toContain('<strong>Connected</strong>'); expect(show(check)).not.toContain('cannot reply');
+    expect(show(check, false)).toContain('Starting…');
+  }
 });

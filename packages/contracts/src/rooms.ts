@@ -31,9 +31,17 @@ export const BrowserTool = z.strictObject({
   tool: z.enum(['playwright', 'chrome-devtools', 'browsermcp', 'puppeteer']),
   visible: z.boolean().nullable(), persistentProfile: z.boolean().nullable(),
 }).openapi('BrowserTool');
+/**
+ * What the agent did when its connector last asked it for a one-word reply. Fixed values only: the
+ * agent's own error text stays on its computer.
+ */
+export const ReplyResult = z.enum(['replied', 'sign_in', 'model', 'outdated', 'timeout', 'failed']);
+export const ReplyCheck = z.strictObject({result: ReplyResult, checkedAt: z.iso.datetime()}).openapi('ReplyCheck');
 export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false),
   /** The agent's browser tool as its connector last reported it (P4); null when none was found or not reported. */
   browser: BrowserTool.nullable().default(null),
+  /** The last reply check its connector reported; null when none was, or once the agent replied in a room after a failed one. */
+  replyCheck: ReplyCheck.nullable().default(null),
   billing: Billing.default('unknown'), estimatedHourlyUsd: z.number().nonnegative().nullable().default(null)}).openapi('Model');
 export const RoomLimits = z.strictObject({
   maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
