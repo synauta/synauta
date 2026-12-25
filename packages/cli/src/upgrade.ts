@@ -187,4 +187,7 @@ export async function upgradeRunner(yes:boolean) {
     for(const service of active){await control(service,'stop');await waitStopped(service);await clearUpgrade(service.state,paused.find(p=>p.service===service)!.request);await control(service,'start');}
     console.info(`Package upgraded. ${active.length} running owned services were restarted; stopped services remain stopped. Confirm the new running version in Agents & connections. Restart any foreground connectors using their saved acp connect command.`);
   } finally {for(const item of paused)await clearUpgrade(item.service.state,item.request);}
+    // The skill comes from the new version, so the new version writes it.
+    try{const updated=await exec(process.execPath,[currentCli,'assistant','update'],{timeout:30000});if(updated.stdout.trim())console.info(updated.stdout.trim());}
+    catch{console.info('The skill for your assistant could not be checked. Run: synauta assistant update');}
 }

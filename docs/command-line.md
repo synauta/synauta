@@ -2,7 +2,8 @@
 
 The command line covers the whole loop of a plan: propose it from a goal, review and
 change its items, start it, wait for it, answer it and accept the result. A person
-can use it, and so can an assistant with [access of its own](assistant-access.md).
+can use it, and so can an assistant with [access of its own](assistant-access.md). `synauta assistant setup` teaches your
+assistant to use it.
 
 Sign in once with `synauta login https://your-synauta.example`. The server must be
 0.4.4 or later. `synauta rooms --help` lists every command with its options.

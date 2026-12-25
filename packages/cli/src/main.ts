@@ -13,6 +13,10 @@ const help = `Synauta room and runner commands
   login URL
   login [URL] --assistant [--name NAME] [--yes]   sign in an assistant that acts for you, with only the rooms and permissions you choose in the browser; --yes replaces the one signed in here
   logout [--assistant]
+  assistant setup [URL] [--name NAME] [--yes]   teach the agent programs on this computer to use Synauta for you: shows what it will write, asks, installs a skill and signs an assistant in
+  assistant guide   print the skill, for a program that setup does not know
+  assistant update   update installed skills to this version; synauta upgrade does this too
+  assistant remove   remove the skills that setup installed; the sign-in stays
   inbox [--room ROOM] [--page N]   everything that needs you, with the command for each way out
   inbox show --id ID | inbox decide --id ID --choose OPTION [--text REASON]   an agent's step, an action or a Council decision; only with your own sign-in
   watch --plan ID | --item ID | --room ROOM [--minutes N] [--seen IDS]   wait until something needs a person or the work ends, at most N minutes (default 30); exit code 3 at the time limit; --seen skips what was reported before
@@ -109,7 +113,7 @@ async function main() {
   const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));
   if(['upgrade','runner upgrade'].includes(positionals.join(' '))){if(Object.keys(values).some(key=>key!=='yes'))throw new Error('Use synauta upgrade [--yes]');const {upgradeRunner}=await import('./upgrade.js');await upgradeRunner(Boolean(values.yes));return;}
   if(positionals.join(' ')==='runner service install'){if(Object.keys(values).some(key=>!['yes','config'].includes(key)))throw new Error('Use runner service install --config FILE [--yes]');const {installService}=await import('./upgrade.js');await installService(required('config'),Boolean(values.yes));return;}
-  if(values.yes&&!(positionals[0]==='login'&&values.assistant))throw new Error('--yes is only accepted for an explicit upgrade or service installation');
+  if(values.yes&&!(positionals[0]==='login'&&values.assistant)&&!(positionals[0]==='assistant'&&positionals[1]==='setup'))throw new Error('--yes is only accepted for an explicit upgrade or service installation');
   // Setup codes were removed: a computer connects, or reconnects, only by browser approval.
   if (values.code !== undefined) throw new Error(`Setup codes were removed. On this computer run: ${(await import('@synauta/runner')).commandName()} connect URL, and approve it in your browser.`);
   // `connect URL`: this computer asks to connect, and you approve it in your signed-in browser.
@@ -162,6 +166,16 @@ async function main() {
     const {runAcp} = await import('@synauta/acp');
     await runAcp(required('config'), positionals[1] === 'check', values.reply === true); return;
   }
+  if (positionals[0] === 'assistant') {
+    const action = positionals[1] ?? '', setup = action === 'setup';
+    if (!['setup', 'guide', 'update', 'remove'].includes(action) || positionals.length > (setup ? 3 : 2) || Object.keys(values).some(key => !(setup && ['name', 'yes'].includes(key)))) throw new Error('Use synauta assistant setup [URL] [--name NAME] [--yes], or synauta assistant guide, update or remove');
+    if (action === 'guide') { process.stdout.write((await import('./skill.js')).skillText()); return; }
+    const {removeSkills, setupAssistant, updateSkills} = await import('./assistant.js');
+    if (setup) await setupAssistant({...positionals[2] ? {server: positionals[2]} : {}, name: assistantName(values.name), ...values.yes ? {confirm: async () => true} : {}});
+    else if (action === 'update') await updateSkills();
+    else await removeSkills();
+    return;
+  }
   if (positionals[0] === 'login' || positionals.join(' ') === 'logout') {
     const kind = values.assistant ? 'assistant' : 'owner', signIn = positionals[0] === 'login';
     if (Object.keys(values).some(key => key !== 'assistant' && !(signIn && values.assistant && ['name', 'yes'].includes(key))) || positionals.length > 2 || (signIn && !values.assistant && positionals.length !== 2)) throw new Error('Use synauta login URL, synauta login [URL] --assistant [--name NAME] [--yes], or synauta logout [--assistant]');
@@ -171,9 +185,7 @@ async function main() {
     // Beside a sign-in that is already here, the assistant uses the same server.
     const server = positionals[1] ?? (await savedLogin('assistant') ?? await savedLogin())?.server;
     if (!server) throw new Error('Add the address of your Synauta server: synauta login URL --assistant');
-    const name = (values.name ?? 'Assistant').trim();
-    if (!name || name.length > 80 || /\p{C}/u.test(name)) throw new Error('--name must be 1 to 80 characters on one line');
-    await login(server, {assistant: {name}, ...values.yes ? {confirm: async () => true} : {}});
+    await login(server, {assistant: {name: assistantName(values.name)}, ...values.yes ? {confirm: async () => true} : {}});
     return;
   }
   if(positionals.join(' ')==='runner') throw new Error('Synauta does not start agents. Connect your existing agent using the external-agent protocol.');
@@ -313,6 +325,12 @@ catch (error) {
   }
 }
 
+/** The name that signs what an assistant does. */
+function assistantName(value = 'Assistant') {
+  const name = value.trim();
+  if (!name || name.length > 80 || /\p{C}/u.test(name)) throw new Error('--name must be 1 to 80 characters on one line');
+  return name;
+}
 /** The CLI's words for a room mode, as the web shows them. */
 export function roomMode(value: string): 'collaborative' | 'human_only' {
   if (value === 'collaborative') return 'collaborative';

@@ -9,7 +9,7 @@ import {mkdir, lstat, writeFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 export { AcpExecutor } from './adapter.js';
 export { describeUnavailable, loadAcpConfig, type UnavailableAgent } from './config.js';
-export { setupAcp, setApprovals, retireSetups } from './setup.js';
+export { detectAgents, findExecutable, setupAcp, setApprovals, retireSetups } from './setup.js';
 
 export async function runAcp(file: string, check = false, reply = false) {
   const config = loadAcpConfig(file);
