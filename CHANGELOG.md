@@ -10,6 +10,8 @@
   terminal said so and the page showed **Connected**. *(0.4.4 connector)*
 - Setup and `acp check --reply` name the agent in each result, so several agents
   of one program can be told apart.
+- The live browser relay no longer closes a session when a burst fills its
+  512 KiB limit exactly. It counted WebSocket frame headers as part of the data.
 
 ## 0.4.3 — 2026-12-24
 
