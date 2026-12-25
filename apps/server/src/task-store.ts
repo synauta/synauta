@@ -13,6 +13,7 @@ import { CouncilScheduleBinding } from '@synauta/contracts';
 import { ChainState } from './chains.js';
 import { executionSecondsSql, meteredCostSql, overCostLimit, tighterLimits } from './execution.js';
 import { DomainError } from './errors.js';
+import { markedRow } from './assistant.js';
 import { latestSlot, nextSlot, previewCalendar } from './task-calendar.js';
 import { messageView, runView } from './store.js';
 import type { RoomStore } from './store.js';
@@ -22,8 +23,20 @@ type Page = {cursor?: string | undefined; limit: number};
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 const taskView = (r: Row) => TaskView.parse({...r.request as TaskInput,parentTaskId:r.parent_task_id ?? null,rootTaskId:r.root_task_id ?? r.id,depth:r.depth ?? 0,id:r.id,roomId:r.room_id,scheduleId:r.schedule_id,revision:r.revision,state:r.state,...r.upgradeConnector ? {upgradeConnector:r.upgradeConnector} : {},reason:r.reason,active:r.active,dueAt:iso(r.due_at),startBy:iso(r.start_by),triggerMessageId:r.trigger_message_id,createdAt:iso(r.created_at),updatedAt:iso(r.updated_at)});
 const scheduleView = (r: Row) => ScheduleView.parse({id:r.id,roomId:r.room_id,revision:r.revision,definition:r.definition,council:r.council??null,status:r.status,reason:r.reason,nextDueAt:r.next_due_at ? iso(r.next_due_at) : null,createdAt:iso(r.created_at)});
-const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND (q.status='running' OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;
 const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND ${supportedSql('t')} AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
+
+/** Told to the agent in every turn of an item that may run beside others, and in what it hands off (v0.4.4). */
+export const SIDE_BY_SIDE = 'Other items may be worked on at the same time as this one. Keep your work apart from theirs: in a repository or folder that others use, work in your own copy (your own clone or worktree, on your own branch), and do not change or clean up work that is not yours.';
+/** Whether turns of independent items may run beside others in the room: not at a limit of 1, or in a repository that one turn at a time uses. */
+const sharedRoomSql = (room: string) => `(${room}.parallel_items>1 AND NOT EXISTS (SELECT 1 FROM repository_bindings pb WHERE pb.id=${room}.repository_binding_id AND NOT pb.separate_copies))`;
+/** Whether a task is a turn of an independent plan item, or was handed off from one, except its integration (v0.4.4). */
+export const independentTaskSql = (task: string) => `EXISTS (SELECT 1 FROM tasks pt JOIN work_turns pw ON pw.task_id IN (pt.id,pt.root_task_id) JOIN work_plan_items pi ON pi.work_item_id=pw.work_item_id
+  WHERE pt.id=${task} AND pi.independent AND pw.stage<>'finish')`;
+/** Whether it may also run beside the other turns of its room now. */
+export const parallelTaskSql = (task: string) => `(${independentTaskSql(task)} AND EXISTS (SELECT 1 FROM tasks st JOIN rooms sr ON sr.id=st.room_id WHERE st.id=${task} AND ${sharedRoomSql('sr')}))`;
+const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND ((q.status='running' AND (NOT q.parallel OR NOT ${sharedRoomSql('r')})) OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM task_attempts qa WHERE qa.chain_id=q.chain_id AND ${parallelTaskSql('qa.task_id')}) AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;
+/** The work item whose turn a task is, or was handed off from; null for any other task. */
+export const taskWorkItemSql = (task: string) => `(SELECT iw.work_item_id FROM tasks it JOIN work_turns iw ON iw.task_id IN (it.id,it.root_task_id) WHERE it.id=${task} LIMIT 1)`;
 
 // A fan-out starts only when every saved recipient is available. It then uses the
 // same ordered, bounded run chain as an owner-authored @all message.
@@ -177,7 +190,7 @@ export class TaskStore {
   private async newTask(c: PoolClient, roomId: string, request: TaskInput, due: Date, startBy: Date, schedule: Row | null, state='waiting', reason: string | null=null, parent?: {task:Row;runId:string;key:string}) {
     const refs=(await c.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND id=ANY($2::uuid[]) ORDER BY seq',[roomId,request.messageIds])).rows;
     const seats=await this.targets(c,roomId,request);
-    const body=[`Task: ${request.title}`,`Requested participants: ${seats.map(seat=>String(seat?.display_name ?? 'Unavailable participant')).join(', ')} · Due: ${due.toISOString()} · ${schedule ? `Schedule ${schedule.id}, revision ${schedule.revision}` : 'Manual request'}`,request.instructions,seats.length>1?'Each selected participant is already scheduled to reply once in the saved order. Do not invite them again merely to deliver this same request.':'',request.expectedResult ? `Expected result: ${request.expectedResult}` : '',...refs.map(m=>`Reference #${m.seq} (${m.author}; excerpt, up to 500 characters):\n${String(m.body).slice(0,500)}`)].filter(Boolean).join('\n\n');
+    const body=[`Task: ${request.title}`,`Requested participants: ${seats.map(seat=>String(seat?.display_name ?? 'Unavailable participant')).join(', ')} · Due: ${due.toISOString()} · ${schedule ? `Schedule ${schedule.id}, revision ${schedule.revision}` : 'Manual request'}`,request.instructions,seats.length>1?'Each selected participant is already scheduled to reply once in the saved order. Do not invite them again merely to deliver this same request.':'',request.expectedResult ? `Expected result: ${request.expectedResult}` : '',...refs.map(m=>`Reference #${m.seq} (${m.author}; excerpt, up to 500 characters):\n${markedRow(m,String(m.body).slice(0,500))}`)].filter(Boolean).join('\n\n');
     const trigger=await this.store.append(c,roomId,'system','Task',body);
     const row=(await c.query<Row>('INSERT INTO tasks(owner_id,room_id,participant_id,schedule_id,revision,request,state,reason,active,due_at,start_by,trigger_message_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *',[this.store.ownerId,roomId,request.participantId,schedule?.id ?? null,schedule?.revision ?? null,JSON.stringify(request),state,reason,state==='waiting',due,startBy,trigger.id])).rows[0]!;
     const room=await this.store.room(c,roomId);
@@ -363,7 +376,10 @@ export class TaskStore {
         if((await c.query('SELECT 1 FROM schedule_occurrences WHERE schedule_id=$1 AND due_at=$2',[s.id,slot.dueAt])).rowCount) continue;
         const startBy=new Date(+slot.dueAt+(def.unavailable==='wait'?86400000:60000));
         const overlap=(await c.query<Row>('SELECT id FROM tasks WHERE schedule_id=$1 AND active',[s.id])).rows[0];
-        const ready=(await c.query(`SELECT id FROM rooms r WHERE r.id=$1 AND r.status='active' AND NOT r.paused AND ${idleSql}`,[id])).rowCount && (await this.targets(c,id,def.request)).every(target=>target?.valid&&target.online);
+        // An agent at work on an independent item is busy, although the room is free for others (v0.4.4).
+        const ready=(await c.query(`SELECT id FROM rooms r WHERE r.id=$1 AND r.status='active' AND NOT r.paused AND ${idleSql}
+          AND NOT EXISTS (SELECT 1 FROM runs busy JOIN room_participants seat ON seat.id=busy.participant_id JOIN room_participants wanted ON wanted.template_id=seat.template_id
+            WHERE busy.room_id=r.id AND busy.status='running' AND wanted.id=ANY($2::uuid[]))`,[id,taskParticipantIds(def.request)])).rowCount && (await this.targets(c,id,def.request)).every(target=>target?.valid&&target.online);
         const state=slot.skipped?'skipped':+now>=+startBy?'missed':overlap?'skipped':def.unavailable==='skip'&&!ready?'skipped':'waiting';
         const reason=slot.skipped?'nonexistent_local_time':state==='missed'?'start_window_expired':overlap?'previous_task_active':state==='skipped'?'unavailable_at_due':null;
         let task:Row;
@@ -398,7 +414,9 @@ export class TaskStore {
     const targets=await this.targets(c,id,task.request as TaskInput);if(targets.some(target=>!target?.valid || !target.online)) return null;
     await c.query('SAVEPOINT task_admission');
     const original=(await c.query<Row>('SELECT * FROM messages WHERE id=$1',[task.trigger_message_id])).rows[0]!;
-    const trigger=await this.store.append(c,id,'system','Task delivery',`Task attempt requested for ${iso(task.due_at)}. Start before ${iso(task.start_by)}.\n\n${String(original.body)}`,{replyTo:String(task.trigger_message_id)});
+    // A turn of the item itself is told in its work context.
+    const apart=(await c.query(`SELECT 1 FROM tasks task WHERE task.id=$1 AND ${parallelTaskSql('task.id')} AND NOT EXISTS (SELECT 1 FROM work_turns w WHERE w.task_id=task.id)`,[task.id])).rowCount ? `${SIDE_BY_SIDE}\n\n` : '';
+    const trigger=await this.store.append(c,id,'system','Task delivery',`Task attempt requested for ${iso(task.due_at)}. Start before ${iso(task.start_by)}.\n\n${apart}${String(original.body)}`,{replyTo:String(task.trigger_message_id)});
     const chain=randomUUID();
     const runs=[];
     for(const participantId of taskParticipantIds(task.request as TaskInput)) runs.push(await this.store.enqueue(c,id,participantId,trigger.id,chain,`task:${task.id}:${chain}:${participantId}`));
@@ -428,16 +446,19 @@ export class TaskStore {
     const rows=(await c.query<Row>(`SELECT * FROM ${table} WHERE ${column}=$1${where} AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3::uuid)) ORDER BY created_at DESC,id DESC LIMIT $4`,[id,cursor?.created_at ?? null,cursor?.id ?? null,q.limit+1])).rows;
     return {rows:rows.slice(0,q.limit),nextCursor:rows.length>q.limit ? String(rows[q.limit-1]!.id) : null};
   }
-  private async explainMany(c: PoolClient, rows: Row[]) {
-    const waiting=rows.filter(r=>r.state==='waiting').map(r=>r.id);
-    const reasons=waiting.length ? (await c.query<{id:string;reason:string}>(`SELECT task.id, CASE
+  /** Why each of these waiting tasks has not started. */
+  async waitReasons(c: Pick<PoolClient,'query'>, waiting: unknown[]) {
+    return waiting.length ? (await c.query<{id:string;reason:string}>(`SELECT task.id, CASE
       WHEN NOT (${allTargetsOnlineSql}) THEN 'agent_offline'
       WHEN NOT (${allTargetsAcceptingSql}) THEN 'connector_draining'
       WHEN r.paused THEN 'room_paused'
       WHEN task.reason='runner_upgrade_required' AND NOT (coalesce(runner.features,'[]'::jsonb) ? 'execution-timing') AND ((r.limits->>'maxRunSeconds')::numeric>600 OR (r.limits->>'maxChainSeconds')::numeric>3600) THEN 'runner_upgrade_required'
-      WHEN task.reason='waiting_for_fair_turn' THEN 'waiting_for_fair_turn' WHEN NOT (${idleSql}) THEN 'room_busy' WHEN task.reason IN ('waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
+      WHEN task.reason IN ('waiting_for_fair_turn','waiting_for_plan_time') THEN task.reason WHEN NOT (${idleSql}) AND NOT (r.parallel_items>1 AND ${independentTaskSql('task.id')}) THEN 'room_busy' WHEN task.reason IN ('waiting_for_parallel_place','waiting_for_item','agent_on_item','waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
       FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target
       WHERE task.id=ANY($1::uuid[]) AND task.owner_id=$2`,[waiting,this.store.ownerId])).rows : [];
+  }
+  private async explainMany(c: PoolClient, rows: Row[]) {
+    const reasons=await this.waitReasons(c,rows.filter(r=>r.state==='waiting').map(r=>r.id));
     const targets = (row: Row) => row.state === 'waiting' ? taskParticipantIds(row.request as TaskInput) : [];
     const upgrades = await upgradesFor(c, this.store.ownerId, rows.flatMap(targets));
     return rows.map(row => {

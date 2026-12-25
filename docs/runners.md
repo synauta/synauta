@@ -41,7 +41,9 @@ The D2 implementation is pending release. Use matching development builds until
 v0.2.2 is released; installing the current stable package does not enable D2.
 
 A connection defaults to six total slots and each registered agent to three
-configured slots (range one to five). A room still has only one active run.
+configured slots (range one to five). A room runs one turn at a time, except
+independent plan items, which run beside it up to the room's limit
+([work plans](work-plans.md#items-at-the-same-time)).
 **Agents & connections → Concurrent work** shows configured and
 effective limits, occupied slots and the reason for a lower effective limit. Edit
 limits there; reducing a limit lets current work finish and delays new admission.
@@ -162,7 +164,9 @@ retain their saved order. An earlier due task may run before a later ordinary
 request. The connector always supplies the current request even when its text was
 already visible as context in a previous turn.
 
-Each eligible room gets at most one successful dispatch per round. Room rotation
+Each eligible room gets at most one successful dispatch per round on each connector.
+Only independent plan items use more than one: the other turns of a room run one at
+a time. Room rotation
 is stored in the database and shared by the owner's connectors, so a restart or
 another claimant does not reset a busy room's turn. Newly eligible rooms join the
 next round with their original age. Blocked rooms hold no partial resources and

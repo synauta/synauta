@@ -31,9 +31,17 @@ export const BrowserTool = z.strictObject({
   tool: z.enum(['playwright', 'chrome-devtools', 'browsermcp', 'puppeteer']),
   visible: z.boolean().nullable(), persistentProfile: z.boolean().nullable(),
 }).openapi('BrowserTool');
+/**
+ * What the agent did when its connector last asked it for a one-word reply. Fixed values only: the
+ * agent's own error text stays on its computer.
+ */
+export const ReplyResult = z.enum(['replied', 'sign_in', 'model', 'outdated', 'timeout', 'failed']);
+export const ReplyCheck = z.strictObject({result: ReplyResult, checkedAt: z.iso.datetime()}).openapi('ReplyCheck');
 export const ModelView = HistoricModelFields.extend({id: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false),
   /** The agent's browser tool as its connector last reported it (P4); null when none was found or not reported. */
   browser: BrowserTool.nullable().default(null),
+  /** The last reply check its connector reported; null when none was, or once the agent replied in a room after a failed one. */
+  replyCheck: ReplyCheck.nullable().default(null),
   billing: Billing.default('unknown'), estimatedHourlyUsd: z.number().nonnegative().nullable().default(null)}).openapi('Model');
 export const RoomLimits = z.strictObject({
   maxAttachmentMb: z.number().int().min(1).max(20).default(defaults.maxAttachmentMb),
@@ -117,11 +125,14 @@ export const GrantUse = z.strictObject({
 });
 export type GrantUseInput = z.infer<typeof GrantUse>;
 
-export const RoomCreate = z.strictObject({standingGrants: GrantList.optional(), checksNotRequired: ChecksNotRequired.optional(), delegation: RoomDelegation.optional(), decideAfterMinutes: DecideAfter.optional(), contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only'), rules: RoomRules.default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: BriefingLanguage.default(DEFAULT_BRIEFING_LANGUAGE)});
+/** v0.4.4: how many turns may run at once in a room when its plan items are independent; 1: one at a time. */
+export const PARALLEL_ITEMS_DEFAULT = 3;
+export const ParallelItems = z.number().int().min(1).max(6);
+export const RoomCreate = z.strictObject({parallelItems: ParallelItems.optional(), standingGrants: GrantList.optional(), checksNotRequired: ChecksNotRequired.optional(), delegation: RoomDelegation.optional(), decideAfterMinutes: DecideAfter.optional(), contitextProject: z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/).nullable().optional(), title: z.string().trim().min(1).max(200), repositoryBindingId: EntityId.nullable().default(null), limits: RoomLimits.optional(), mode: RoomMode.default('human_only'), rules: RoomRules.default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: BriefingLanguage.default(DEFAULT_BRIEFING_LANGUAGE)});
 /** A Contitext project reference: NAME for your own project, OWNER/NAME for a shared one. */
 export const ContitextProjectRef = z.string().trim().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/);
-export const RoomPatch = z.strictObject({standingGrants: GrantList.optional(), checksNotRequired: ChecksNotRequired.optional(), delegation: RoomDelegation.optional(), decideAfterMinutes: DecideAfter.optional(), contitextProject: ContitextProjectRef.nullable().optional(), rules: RoomRules.optional(), rulesTemplate: RoomRulesTemplate.nullable().optional(), briefingLanguage: BriefingLanguage.optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
-export const RoomView = z.strictObject({id: EntityId, standingGrants: StandingGrants.optional(), title: z.string(), checksNotRequired: ChecksNotRequired.optional(), delegation: RoomDelegation.optional(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), rules: z.string().default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: z.string().default(DEFAULT_BRIEFING_LANGUAGE), decideAfterMinutes: DecideAfter.default(DECIDE_AFTER_DEFAULT), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
+export const RoomPatch = z.strictObject({parallelItems: ParallelItems.optional(), standingGrants: GrantList.optional(), checksNotRequired: ChecksNotRequired.optional(), delegation: RoomDelegation.optional(), decideAfterMinutes: DecideAfter.optional(), contitextProject: ContitextProjectRef.nullable().optional(), rules: RoomRules.optional(), rulesTemplate: RoomRulesTemplate.nullable().optional(), briefingLanguage: BriefingLanguage.optional(), repositoryBindingId: EntityId.nullable().optional(),title: z.string().trim().min(1).max(200).optional(), limits: RoomLimits.optional(), mode: RoomMode.optional(), paused: z.boolean().optional(), pinned: z.boolean().optional(), status: z.enum(['active', 'archived']).optional()});
+export const RoomView = z.strictObject({id: EntityId, parallelItems: ParallelItems.default(PARALLEL_ITEMS_DEFAULT), standingGrants: StandingGrants.optional(), title: z.string(), checksNotRequired: ChecksNotRequired.optional(), delegation: RoomDelegation.optional(), repositoryBindingId: EntityId.nullable().default(null), contitextProject: z.string().nullable().default(null), rules: z.string().default(''), rulesTemplate: RoomRulesTemplate.nullable().default(null), briefingLanguage: z.string().default(DEFAULT_BRIEFING_LANGUAGE), decideAfterMinutes: DecideAfter.default(DECIDE_AFTER_DEFAULT), status: z.enum(['active', 'archived']), paused: z.boolean().default(false), pinned: z.boolean().default(false), mode: RoomMode, limits: RoomLimits, createdAt: z.iso.datetime(), lastActivityAt: z.iso.datetime().optional()}).openapi('Room');
 export const ParticipantAdd = z.strictObject({modelId: EntityId, handle: Handle, displayName: z.string().trim().min(1).max(100), position: z.number().int().min(0).max(1000).default(0)});
 export const ParticipantView = ParticipantAdd.extend({id: EntityId, roomId: EntityId, enabled: z.boolean(), available: z.boolean().default(true), retired: z.boolean().default(false)}).openapi('RoomParticipant');
 export const ParticipantPatch = z.strictObject({displayName: z.string().trim().min(1).max(100).optional(), position: z.number().int().min(0).max(1000).optional(), enabled: z.boolean().optional()});
@@ -133,7 +144,11 @@ export type Attachment = z.infer<typeof AttachmentView>;
 export const MessagePost = z.strictObject({body: z.string().trim().max(16000), attachmentIds: z.array(EntityId).max(8).default([])})
   .refine(value => value.body.length > 0 || value.attachmentIds.length > 0, 'Message or attachment required')
   .refine(value => new Set(value.attachmentIds).size === value.attachmentIds.length, 'Duplicate attachments');
+/** The owner's assistant that did something for the owner (v0.4.4). Only its records carry it, so older clients read all others as before. */
+export const AssistantActor = z.strictObject({kind: z.literal('assistant'), id: EntityId, name: z.string()}).openapi('AssistantActor');
 export const MessageView = z.strictObject({
+  /** Set when the owner's assistant made or changed this; absent for everything else (v0.4.4). */
+  actor: AssistantActor.optional(),
   destination: z.strictObject({kind: z.enum(['item', 'plan', 'approval']), id: EntityId}).optional(),
   taskId: EntityId.optional(), taskTitle: z.string().optional(), id: EntityId, roomId: EntityId, seq: z.number().int().positive(), authorKind: z.enum(['human', 'participant', 'system']), author: z.string(), body: z.string(), replyTo: EntityId.nullable(), runId: EntityId.nullable(), late: z.boolean(), attachments: z.array(AttachmentView).default([]), createdAt: z.iso.datetime()}).openapi('Message');
 export const ModelRunStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted']);

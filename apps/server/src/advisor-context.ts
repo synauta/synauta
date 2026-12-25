@@ -5,6 +5,7 @@ import { publicText, type AdvisorTarget, type AdvisorEvent } from '@synauta/cont
 import type { RoomStore } from './store.js';
 import { DomainError } from './errors.js';
 import { closeAdvice } from './advisor-history.js';
+import { markedRow, repeatsNotice, textBy, workTextNotice } from './assistant.js';
 
 export type Target = z.infer<typeof AdvisorTarget>;
 export type Event = z.infer<typeof AdvisorEvent>;
@@ -67,8 +68,10 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
     const last = turns.at(-1);
     if (last && ['question','blocked','proposal','split','plan','sign_in','lead'].includes(String(last.type))) exclude(last.participant_id);
     const history = (await c.query(`SELECT type,created_at,detail->>'state' AS state,
-      CASE WHEN type='note' THEN detail->>'note' END AS note FROM work_events WHERE work_item_id=$1 ORDER BY created_at,id`,[itemId])).rows;
-    itemContext = {title:item.title,brief:item.brief,acceptance:item.acceptance,briefing:item.briefing,
+      CASE WHEN type='note' THEN detail->>'note' END AS note,assistant FROM work_events WHERE work_item_id=$1 ORDER BY created_at,id`,[itemId])).rows
+      .map(({assistant,...e}: Row)=>({...e,note:e.note?markedRow({assistant},String(e.note)):null}));
+    const by = (row.references as {by?: string} | null)?.by;
+    itemContext = {...by?{notice:workTextNotice(by)}:{},title:item.title,brief:item.brief,acceptance:item.acceptance,briefing:item.briefing,
       turns,history,outputs:item.outputs};
   }
   if (planId) {
@@ -84,7 +87,8 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
       question = plan.decision.question;
       decision = {...plan.decision, pending:plan.pending, briefing:plan.briefing};
     }
-    planContext = {title:plan.title,goal:plan.goal,state:plan.state,
+    const repeats = repeatsNotice(await store.assistantText(c,{kind:'plan',id:planId}));
+    planContext = {...textBy(row)||repeats?{notice:workTextNotice(textBy(row))||repeats}:{},title:plan.title,goal:plan.goal,state:plan.state,
       items:plan.items.map(({spec,status,position,dependsOn,milestone}) => ({
         position,title:spec.title,brief:spec.brief,acceptance:spec.acceptance,status,dependsOn,milestone,
       }))};

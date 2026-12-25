@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // v0.4 Dispatch: work items carried between agents by a built-in playbook.
 import { z } from '@hono/zod-openapi';
-import { GrantUse, CHECKS_NOT_REQUIRED_MAX, ChecksNotRequired, checkNameKey, EntityId, Handle } from './rooms.js';
+import { AssistantActor, GrantUse, CHECKS_NOT_REQUIRED_MAX, ChecksNotRequired, checkNameKey, EntityId, Handle } from './rooms.js';
 import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
 import { publicText } from './public-text.js';
@@ -938,6 +938,8 @@ export const CriterionView = z.strictObject({
   criterion: z.string(), status: CriterionStatus, reason: z.string(),
   /** reviewer: the last verdict; owner: the owner accepted the work with it unmet or unchecked; synauta: no verdict reported it. */
   by: z.enum(['reviewer', 'owner', 'synauta']),
+  /** The assistant that accepted the work for the owner (v0.4.4). */
+  actor: AssistantActor.optional(),
 });
 /** A report of a check as the room refers to it: who reported which status, when, in which turn (Q2). */
 export const CheckReportRef = z.strictObject({
@@ -1018,6 +1020,8 @@ export const WorkItemView = z.strictObject({
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: WorkUsage,
   upgradeConnector: z.string().optional(),
+  /** v0.4.4: why a queued item's turn has not started, such as `waiting_for_parallel_place` or `waiting_for_agent`. */
+  waitReason: z.string().optional(),
   approvalId: EntityId.optional(),
   currentParticipantId: EntityId.nullable(), lastParticipantId: EntityId.optional(), turnAgent: z.string().optional(), planTitle: z.string().optional(), lastResult: z.string().nullable(),
   /** What the owner is asked to decide, as a decision card (P10); null when nothing. */
@@ -1053,9 +1057,11 @@ export const WorkItemView = z.strictObject({
   /** The sign-in the item waits for (tool-sign-in); null when it waits for none. */
   preparingSignIn: text(100).optional(),
   signIn: SignInView.nullable().default(null),
+  /** Set when the owner's assistant made or changed this; absent for everything else (v0.4.4). */
+  actor: AssistantActor.optional(),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');
-export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), createdAt: z.iso.datetime()});
+export const WorkEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), actor: AssistantActor.optional(), createdAt: z.iso.datetime()});
 export const WorkDetail = z.strictObject({item: WorkItemView, turns: z.array(WorkTurnView), events: z.array(WorkEventView)});
 /** A blocking check the owner waives when accepting (Q2): the output by its key and the check by its name. */
 export const CheckWaiver = z.strictObject({outputKey: z.string().max(2400), name: z.string().trim().min(1).max(200),

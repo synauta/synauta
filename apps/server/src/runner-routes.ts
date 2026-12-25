@@ -3,6 +3,7 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import {
+  EntityId,
   AdvisorJob, AdvisorReply, AttachmentView,
   Claim,
   ClaimResponse,
@@ -20,7 +21,7 @@ import {
   RunnerSecret,
   RunnerView,
   ConnectionRename,
-  CapacityPolicy, RepositoryBinding, ExecutionHold, ResolveHold, ApprovalConsumption, GrantUse,
+  CapacityPolicy, ReplyCheckReport, RepositoryBinding, OwnedRepositoryBinding, RepositoryBindingPatch, ExecutionHold, ResolveHold, ApprovalConsumption, GrantUse,
 } from '@synauta/contracts';
 import { AdvisorStore } from './advisor-store.js';
 import { DomainError } from './errors.js';
@@ -55,7 +56,7 @@ const owner = [{ ownerBearer: [] }, { browserSession: [] }];
 export function isRunnerRoute(method: string, path: string) {
   return (
     (method === 'POST' &&
-      (/^\/v1\/runners\/(advisor\/(claim|reply)|register|agent-requests(\/poll)?|[a-f0-9-]{36}\/heartbeat)$/.test(path) ||
+      (/^\/v1\/runners\/(advisor\/(claim|reply)|register|reply-checks|agent-requests(\/poll)?|[a-f0-9-]{36}\/heartbeat)$/.test(path) ||
         /^\/v1\/runs\/(claim|[a-f0-9-]{36}\/(events|complete|files|settle|consume-approval|step-approvals(\/[a-f0-9-]{36})?))$/.test(
           path,
         ))) ||
@@ -79,6 +80,9 @@ export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
     }
     return next();
   });
+  app.openapi(createRoute({method:'post',path:'/v1/runners/reply-checks',security:machine,
+    request:{body:body(ReplyCheckReport)},responses:{...errors,200:json(ok)}}),
+    async c=>c.json(await runners.reportReplies(await runners.authenticate(c.req.raw),ReplyCheckReport.parse(c.req.valid('json')).checks),200));
   const advisor = new AdvisorStore(runners.store);
   app.openapi(createRoute({method:'post',path:'/v1/runners/advisor/claim',security:machine,
     request:{body:body(z.strictObject({}))},responses:{...errors,200:json(AdvisorJob.nullable())}}),
@@ -95,7 +99,8 @@ export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
       ? await runners.consumeApproval(runner, run, input.fencingToken, input.grant)
       : await runners.consumeApproval(runner, run, input.fencingToken, input.approvalId, input.payloadHash), 200);
   });
-  app.openapi(createRoute({method:'get',path:'/v1/repository-bindings',security:owner,responses:{...errors,200:json(z.array(RepositoryBinding))}}),async c=>c.json(await runners.store.admission.bindings(),200));
+  app.openapi(createRoute({method:'get',path:'/v1/repository-bindings',security:owner,responses:{...errors,200:json(z.array(OwnedRepositoryBinding))}}),async c=>c.json(await runners.store.admission.bindings(),200));
+  app.openapi(createRoute({method:'patch',path:'/v1/repository-bindings/{id}',security:owner,request:{params:z.object({id:EntityId}),body:body(RepositoryBindingPatch)},responses:{...errors,200:json(OwnedRepositoryBinding)}}),async c=>c.json(await runners.store.admission.updateBinding(c.req.valid('param').id,RepositoryBindingPatch.parse(await c.req.json()).separateCopies),200));
   app.openapi(createRoute({method:'post',path:'/v1/repository-bindings',security:owner,request:{body:body(RepositoryBinding.omit({id:true}))},responses:{...errors,200:json(RepositoryBinding)}}),async c=>c.json(await runners.store.admission.createBinding(RepositoryBinding.omit({id:true}).parse(await c.req.json()).name),200));
   app.openapi(createRoute({method:'patch',path:'/v1/runners/{id}',security:owner,request:{params:IdParam,body:body(ConnectionRename)},responses:{...errors,200:json(RunnerView)}}),async c=>c.json(await runners.rename(c.req.valid('param').id,ConnectionRename.parse(await c.req.json()).name),200));
   app.openapi(createRoute({method:'delete',path:'/v1/runners/{id}',security:owner,request:{params:IdParam},responses:{...errors,200:json(ok)}}),async c=>c.json(await runners.remove(c.req.valid('param').id),200));

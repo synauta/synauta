@@ -54,6 +54,10 @@ if((args.includes('bootstrap') || args.includes('enable')) && process.env.FIXTUR
     if(busy)return;busy=true;
     try{const request=JSON.parse(await readFile(join(state,'upgrade-request'),'utf8'));await writeFile(join(state,'activity.json'),JSON.stringify({pid:process.pid,at:new Date().toISOString(),status:'paused',request:request.token}),{mode:0o600});}catch{}finally{busy=false;}
   },25);
+  // Two skills that an older version installed for the owner's assistant; the user changed one of them.
+  const skills=[join(home,'.claude/skills/synauta/SKILL.md'),join(home,'.agents/skills/synauta/SKILL.md')],older='Text of an older version.\n',data=join(home,'.local/share/synauta/cli');
+  for(const [index,file] of skills.entries()){await mkdir(dirname(file),{recursive:true});await writeFile(file,index?older+'My own line.\n':older);}
+  await mkdir(data,{recursive:true});await writeFile(join(data,'skills.json'),JSON.stringify(Object.fromEntries(skills.map(file=>[file,{hash:createHash('sha256').update(older).digest('hex'),folder:true}]))));
   try {
     await writeFile(log,'');
     await assert.rejects(run(['runner','upgrade','--yes'],{FIXTURE_RUNNING:'1',FIXTURE_PREFIX:home}),/different installation/);
@@ -67,6 +71,8 @@ if((args.includes('bootstrap') || args.includes('enable')) && process.env.FIXTUR
     await writeFile(log,'');
     const result=await run(['upgrade','--yes'],{FIXTURE_RUNNING:'1'});
     assert.match(result.stdout,/1 running owned services were restarted/);
+    assert.equal(await readFile(skills[0],'utf8'),(await run(['assistant','guide'])).stdout);assert.match(result.stdout,/Updated the skill for your assistant: .*\.claude/);
+    assert.equal(await readFile(skills[1],'utf8'),older+'My own line.\n');assert.match(result.stdout,/You changed this skill, so it was not updated: .*\.agents/);
     assert.equal(await readFile(config,'utf8'),before);
     const calls=(await readFile(log,'utf8')).trim().split('\n').map(JSON.parse);
     const packageIndex=calls.findIndex(c=>c.name==='npm' && c.args.includes('install'));assert.deepEqual(calls[packageIndex].args,['install','-g','synauta@latest']);

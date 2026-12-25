@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useState } from 'react';
+import { ActedBy } from './acted-by.js';
 import { CopyCommand } from './connector-install.js';
 import { RUNNER_UPGRADE, type WorkStatus } from '@synauta/contracts';
 import { api, errorText } from './api.js';
@@ -39,7 +40,7 @@ function RunningTurn({status, changed}: {status: WorkStatus; changed?: () => unk
       {!text.trim() && <small>Write guidance first.</small>}
       <button className="small-button" disabled={busy || !text.trim()}>Send guidance</button>
     </form>}
-    {status.guidance.length > 0 && <ul className="guidance-list">{status.guidance.map(g => <li key={g.id}><span className={`guidance-state ${g.state}`}>{g.state === 'pending' ? 'Waiting for the agent' : g.state === 'delivered' ? 'Received' : 'Not delivered'}</span> {g.text}</li>)}</ul>}
+    {status.guidance.length > 0 && <ul className="guidance-list">{status.guidance.map(g => <li key={g.id}><span className={`guidance-state ${g.state}`}>{g.state === 'pending' ? 'Waiting for the agent' : g.state === 'delivered' ? 'Received' : 'Not delivered'}</span> {g.text}{g.actor && <small className="muted"> · <ActedBy actor={g.actor}/></small>}</li>)}</ul>}
     {error && <p className="error">{error}</p>}
   </div>;
 }

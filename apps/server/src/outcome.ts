@@ -50,10 +50,10 @@ export function recheckCriteria(criteria: Criterion[], since = "the maker's late
     reason: `Not checked again since ${since}. The last verdict: ${c.status.replace('_', ' ')}. ${c.reason}`.slice(0, 4000)});
 }
 
-/** Criteria once the owner accepts the work: those not met or not checked are met by the owner's judgement. */
-export function acceptedCriteria(criteria: Criterion[]): Criterion[] {
+/** Criteria once the owner accepts the work: those not met or not checked are met by the owner's judgement, or an assistant's for the owner. */
+export function acceptedCriteria(criteria: Criterion[], actor?: Criterion['actor']): Criterion[] {
   return criteria.map(c => c.status === 'met' ? c : {criterion: c.criterion, status: 'met',
-    reason: `Accepted by the owner. Before that: ${c.status === 'not_met' ? 'not met' : 'not checked'}. ${c.reason}`.slice(0, 4000), by: 'owner'});
+    reason: `Accepted by ${actor ? `the assistant "${actor.name}" for the owner` : 'the owner'}. Before that: ${c.status === 'not_met' ? 'not met' : 'not checked'}. ${c.reason}`.slice(0, 4000), by: 'owner', ...actor ? {actor} : {}});
 }
 
 /**

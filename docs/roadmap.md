@@ -74,9 +74,18 @@ Released as 0.4.3 on 2026-12-24. See the [plan](specs/v0.4.3-plan.md) and the [c
 - Standing approvals and exemptions for a room, and requests that start their time limit when they are opened.
 - Hermes profiles, and separate sign-in and memory per agent, in setup.
 
+## v0.4.4 released: your assistant runs rooms, and agents work side by side
+
+Released as 0.4.4 on 2026-12-25. See the [plan](specs/v0.4.4-plan.md) and the [changelog](../CHANGELOG.md).
+
+- The owner's own assistant can propose, follow and report plans, with narrower access, a skill and a one-step setup.
+- The whole loop of a plan from the command line, and the files of a room.
+- Independent items of a plan run at the same time in one room.
+- Hermes agents named after their profiles, and agents that are connected but cannot reply shown as such.
+
 ## Direction after v0.4
 
-- **v0.4.4.** Previews published from the room, and parallel work on a shared resource.
+- **v0.4.5.** Simpler pages for rooms, work and the Inbox, previews published from the room, and an MCP server for assistants without a shell.
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 

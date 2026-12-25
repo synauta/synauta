@@ -65,7 +65,9 @@ synauta upgrade --yes
 ```
 
 This upgrades the local connector package only. The remote server, external
-agent and pairing are unchanged.
+agent and pairing are unchanged. If `synauta assistant setup` installed the
+[skill for your assistant](assistant-access.md#set-it-up), it is updated too,
+except where you changed it.
 
 An unknown, project-local or source installation is not converted to a global
 installation. The npm or Homebrew on PATH must target the same installation

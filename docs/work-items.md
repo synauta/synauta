@@ -573,5 +573,13 @@ synauta work guide --item ID --text "Use the March answers only."
 
 `work start` takes `--turn-hours` for the time per turn, and `--finish-repository REPOSITORY` with `--finish TEXT` to integrate the accepted branch into `next` of that repository.
 
+These commands answer in short JSON with a link and the next commands;
+`--full` on `work show` and `work list` gives everything. `synauta inbox` lists what
+waits for you and `synauta watch --item ID` waits for the next thing: see
+[Plans from the command line](command-line.md), also for the exit codes.
+
+To give an assistant narrower access than yours, use `synauta login --assistant`: see
+[Access for your assistant](assistant-access.md).
+
 `synauta logout` ends the sign-in; **Account → Access** lists every signed-in
 command line and can revoke it or issue a token for a script.

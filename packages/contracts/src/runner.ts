@@ -13,13 +13,19 @@ import {
 import { HandoffRequest, WorkFeatures, WorkTask } from './work.js';
 import { CouncilDecisionRequest } from './governance-api.js';
 import { ActionApprovalRequest } from './approvals.js';
-import { AttachmentView, EntityId, ModelView, RoomLimits } from './rooms.js';
+import { AttachmentView, EntityId, ModelView, ReplyResult, RoomLimits } from './rooms.js';
 import { FailureReport } from './failures.js';
 
 export const RepositoryBinding = z.strictObject({
   id: EntityId,
   name: z.string().trim().min(1).max(100),
 });
+/**
+ * A binding as its owner sees it (v0.4.4). With `separateCopies` each agent works in its own copy, so turns may use
+ * the repository at the same time. Kept out of RepositoryBinding, whose strict schema connectors read.
+ */
+export const OwnedRepositoryBinding = RepositoryBinding.extend({separateCopies: z.boolean().default(false)});
+export const RepositoryBindingPatch = z.strictObject({separateCopies: z.boolean()});
 export const CapacityPolicy = z.strictObject({
   connector: z.number().int().min(1).max(32),
   agents: z.array(z.strictObject({id: EntityId, maximum: z.number().int().min(1).max(5)})).max(32),
@@ -75,8 +81,10 @@ export const RunnerRegister = z.strictObject({
     .max(32),
   repositoryBindings: z.array(RepositoryBinding).max(32),
 });
+/** A connector's one-word reply checks of its agents, sent as each one ends. */
+export const ReplyCheckReport = z.strictObject({checks: z.array(z.strictObject({instanceId: EntityId, result: ReplyResult})).min(1).max(32)});
 /** The agent as a connector sees it. Fixed shape: released connectors reject unknown keys, so web-only fields such as `retired` stay out. */
-export const RunnerInstance = ModelView.omit({retired: true, browser: true, billing: true, estimatedHourlyUsd: true});
+export const RunnerInstance = ModelView.omit({retired: true, browser: true, replyCheck: true, billing: true, estimatedHourlyUsd: true});
 export const RunnerRegistered = z.strictObject({
   compatibility:z.strictObject({status:z.enum(['unknown','unsupported','update_available','current']),message:z.string().max(1000)}).optional(),
   features: WorkFeatures.optional(),

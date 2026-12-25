@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4: approving `synauta login` from the CLI, and Account → Access.
+// v0.4.4: an assistant's sign-in, whose rooms and permissions the owner chooses on both pages.
 import { useCallback, useEffect, useState } from 'react';
+import type { Room } from '@synauta/contracts';
 import { api, errorText } from './api.js';
+import { quote } from './connect.js';
+import { CopyCommand } from './connector-install.js';
 
-type LoginRequest = {id: string; name: string; code: string; status: 'waiting' | 'approved' | 'delivered' | 'rejected' | 'expired'; expiresAt: string};
-type AccessToken = {id: string; name: string; scope: 'manage'; createdAt: string; lastUsedAt: string | null; expiresAt: string | null; current: boolean};
+type LoginRequest = {id: string; name: string; code: string; status: 'waiting' | 'approved' | 'delivered' | 'rejected' | 'expired'; scope?: 'assistant'; computer?: string; expiresAt: string};
+type AccessToken = {id: string; name: string; scope: 'manage' | 'assistant'; computer?: string; rooms?: string[]; startPlans?: boolean; acceptWork?: boolean; createdAt: string; lastUsedAt: string | null; expiresAt: string | null; current: boolean};
 const storageKey = 'synauta.pending-login';
 export function rememberLogin(id: string | null) {
   try { if (id) sessionStorage.setItem(storageKey, id); else sessionStorage.removeItem(storageKey); } catch { /* Browser storage is optional. */ }
@@ -17,47 +21,138 @@ export function pendingLogin() {
 }
 const date = (iso: string | null) => iso ? new Date(iso).toLocaleString() : 'Never';
 
-export function LoginApproval({id, done}: {id: string; done: () => void}) {
+/** The command that signs an assistant in. */
+export const loginCommand = (command: string, origin: string) => `${command} login ${quote(origin)} --assistant`;
+
+/** What an assistant may use, as the owner chooses it. */
+export type AssistantAccess = {rooms: string[]; startPlans: boolean; acceptWork: boolean};
+type RoomChoice = Pick<Room, 'id' | 'title' | 'status'>;
+const useRooms = (wanted: boolean, failed: (message: string) => void) => {
+  const [rooms, setRooms] = useState<RoomChoice[] | null>(null);
+  useEffect(() => { if (wanted) void api<Room[]>('/v1/rooms').then(setRooms, e => failed(errorText(e))); }, [wanted, failed]);
+  return rooms;
+};
+export function AssistantLimits() {
+  return <div className="assistant-limits">
+    <h3>In the rooms you choose, it can</h3>
+    <ul><li>read everything, including files</li><li>write messages and send files</li><li>create and change plans and work items, and add notes and guidance</li><li>answer agents&rsquo; questions, send work back, and pause or stop work</li></ul>
+    <h3>It can never</h3>
+    <ul><li>see or use your other rooms</li><li>approve a step an agent asks you to allow, or answer an agent&rsquo;s sign-in</li><li>manage sign-ins, connections, agents, members, room settings or rules</li><li>change standing approvals, delegation or required checks</li><li>raise a time or cost limit</li><li>give your approval to publish, deploy, delete, spend or message other people</li></ul>
+  </div>;
+}
+/** The rooms and permissions of an assistant. An archived room is offered only when the assistant already has it. */
+export function AssistantFields({rooms, value, disabled, change}: {rooms: RoomChoice[]; value: AssistantAccess; disabled: boolean; change: (value: AssistantAccess) => void}) {
+  const [had] = useState(value.rooms);
+  const offered = rooms.filter(r => r.status !== 'archived' || had.includes(r.id));
+  return <>
+    <fieldset className="assistant-fields" disabled={disabled}><legend>Rooms it may use</legend>
+      {offered.length ? <div className="assistant-rooms">{offered.map(r => <label key={r.id}><input type="checkbox" checked={value.rooms.includes(r.id)}
+        onChange={e => change({...value, rooms: e.target.checked ? [...value.rooms, r.id] : value.rooms.filter(id => id !== r.id)})}/><span>{r.title}{r.status === 'archived' ? ' (archived)' : ''}</span></label>)}</div>
+        : <p>You have no rooms yet. Create a room first, then open this page again.</p>}
+    </fieldset>
+    <fieldset className="assistant-fields" disabled={disabled}><legend>It may also</legend>
+      <label><input type="checkbox" checked={value.startPlans} onChange={e => change({...value, startPlans: e.target.checked})}/><span><strong>Start plans</strong><small>Start and resume plans and work items, and run an item again. When this is off, it prepares them and you start them.</small></span></label>
+      <label><input type="checkbox" checked={value.acceptWork} onChange={e => change({...value, acceptWork: e.target.checked})}/><span><strong>Accept work</strong><small>Accept finished work, proposals and plans for you. When this is off, only you accept them.</small></span></label>
+      <small>A plan that accepts work by itself, because it asks only at milestones or has a lead, needs both.</small>
+    </fieldset>
+  </>;
+}
+
+type LoginApprovalProps = {id: string; done: () => void; openAccess: () => void};
+/** Each request gets a form of its own: another link opened in the same tab never takes over what was chosen or confirmed. */
+export function LoginApproval(props: LoginApprovalProps) { return <LoginApprovalForm key={props.id} {...props}/>; }
+function LoginApprovalForm({id, done, openAccess}: LoginApprovalProps) {
   const [request, setRequest] = useState<LoginRequest | null>(null);
   const [confirmed, setConfirmed] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [access, setAccess] = useState<AssistantAccess>({rooms: [], startPlans: false, acceptWork: false});
+  const assistant = request?.scope === 'assistant';
+  const rooms = useRooms(assistant, setError);
   useEffect(() => { void api<LoginRequest>(`/v1/login-requests/${id}`).then(setRequest, e => setError(errorText(e))); }, [id]);
   // A decided or expired request is not offered again after a reload.
   useEffect(() => { if (request && request.status !== 'waiting') rememberLogin(null); }, [request]);
   const act = async (approve: boolean) => {
     if (!request) return;
     setBusy(true); setError('');
-    try { setRequest(await api<LoginRequest>(`/v1/login-requests/${id}/${approve ? 'approve' : 'reject'}`, 'POST', approve ? {code: request.code} : {})); }
-    catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    try { setRequest(await api<LoginRequest>(`/v1/login-requests/${id}/${approve ? 'approve' : 'reject'}`, 'POST', approve ? {code: request.code, ...assistant ? access : {}} : {})); }
+    catch (e) {
+      // It may have expired or been answered elsewhere since the page opened: show that instead.
+      const now = await api<LoginRequest>(`/v1/login-requests/${id}`).catch(() => null);
+      if (now && now.status !== 'waiting') setRequest(now); else setError(errorText(e));
+    } finally { setBusy(false); }
   };
   if (!request) return <div className="settings-form">{error ? <p className="error" role="alert">This sign-in request was not found or has expired. Run synauta login again.</p> : <p role="status">Loading…</p>}</div>;
+  const missing = assistant && !access.rooms.length ? 'Choose at least one room.' : !confirmed ? 'Compare the code and confirm it.' : '';
   return <div className="settings-form">
     {request.status === 'waiting' ? <>
-      <p>A command line asks to sign in to your Synauta as you:</p>
-      <p>Computer: <strong>{request.name}</strong></p>
+      {assistant ? <>
+        <p>An assistant asks to use Synauta for you, with less access than you have.</p>
+        <p>Assistant: <strong>{request.name}</strong><br/>Computer: <strong>{request.computer ?? 'not given'}</strong></p>
+        <AssistantLimits/>
+        {rooms ? <AssistantFields rooms={rooms} value={access} disabled={busy} change={setAccess}/> : <p role="status">Loading your rooms…</p>}
+      </> : <>
+        <p>A command line asks to sign in to your Synauta as you:</p>
+        <p>Computer: <strong>{request.name}</strong></p>
+      </>}
       <p>Compare this code with the one in that terminal:</p><p className="pairing-fingerprint mono">{request.code}</p>
-      <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>I ran synauta login myself, and the code matches the terminal.</label>
-      <p className="small-note">The command line will be able to read and manage your rooms, work items and agents until you revoke it under Account → Access. Never allow a link someone else sent you.</p>
-      <div className="modal-actions"><button className="primary" disabled={busy || !confirmed} onClick={() => void act(true)}>Allow</button><button disabled={busy} onClick={() => void act(false)}>Decline</button></div>
+      <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>{assistant ? 'I expected this request, and the code matches the one the assistant or its terminal shows.' : 'I ran synauta login myself, and the code matches the terminal.'}</label>
+      <p className="small-note">{assistant ? 'You can change this or revoke it at any time under Account → Access.' : 'The command line will be able to read and manage your rooms, work items and agents until you revoke it under Account → Access.'} Never allow a link someone else sent you.</p>
+      {assistant && missing && <p className="small-note" id="login-missing" role="status">{missing}</p>}
+      <div className="modal-actions"><button className="primary" disabled={busy || Boolean(missing)} aria-describedby={assistant && missing ? 'login-missing' : undefined} onClick={() => void act(true)}>Allow</button><button disabled={busy} onClick={() => void act(false)}>Decline</button></div>
     </> : request.status === 'approved' || request.status === 'delivered' ? <>
-      <p><strong>Signed in.</strong> The terminal finishes on its own; you can close this.</p>
-      <button className="primary" onClick={done}>Done</button>
-    </> : <p role="status">This sign-in request is {request.status}. Run synauta login again.</p>}
+      <p role="status"><strong>{assistant ? `${request.name} may now use the rooms you chose.` : 'Signed in.'}</strong> The terminal finishes on its own; you can close this.</p>
+      <div className="modal-actions"><button className="primary" onClick={done}>Done</button>{assistant && <button onClick={openAccess}>Open Access</button>}</div>
+    </> : <p role="status">This sign-in request is {request.status}. Run synauta login{assistant ? ' --assistant' : ''} again.</p>}
     {error && <p className="error" role="alert">{error}</p>}
   </div>;
+}
+
+function AssistantRow({token, rooms, busy, act, revoke}: {token: AccessToken; rooms: RoomChoice[]; busy: boolean; act: (fn: () => Promise<void>) => Promise<boolean>; revoke: () => void}) {
+  const saved = {rooms: token.rooms ?? [], startPlans: token.startPlans ?? false, acceptWork: token.acceptWork ?? false};
+  const [draft, setDraft] = useState<AssistantAccess | null>(null);
+  const titles = rooms.filter(r => saved.rooms.includes(r.id)).map(r => r.title);
+  const changeButton = `change-${token.id}`;
+  // The form goes away with its buttons: the keyboard continues at the button that opened it.
+  const close = () => { setDraft(null); document.getElementById(changeButton)?.focus(); };
+  return <li className="assistant-row">
+    <div><strong>{token.name}</strong>
+      <small>{token.computer ? `On ${token.computer} · ` : ''}last used {date(token.lastUsedAt)} · added {date(token.createdAt)}</small>
+      <span>Rooms: {titles.length ? titles.join(', ') : 'none'}</span>
+      <span>Start plans: {saved.startPlans ? 'on' : 'off'} · Accept work: {saved.acceptWork ? 'on' : 'off'}</span></div>
+    <div className="assistant-actions"><button id={changeButton} aria-expanded={Boolean(draft)} aria-label={`Change ${token.name}`} onClick={() => setDraft(draft ? null : saved)}>Change</button>
+      <button className="danger-outline" disabled={busy} aria-label={`Revoke ${token.name}`} onClick={revoke}>Revoke</button></div>
+    {draft && <form aria-label={`Access of ${token.name}`} onSubmit={e => { e.preventDefault(); void act(async () => { await api(`/v1/access-tokens/${token.id}`, 'PATCH', draft); }).then(ok => { if (ok) close(); }); }}>
+      <AssistantFields rooms={rooms} value={draft} disabled={busy} change={setDraft}/>
+      {!draft.rooms.length && <p className="small-note" role="status">Choose at least one room, or revoke the assistant.</p>}
+      <div className="modal-actions"><button className="primary" disabled={busy || !draft.rooms.length}>Save</button><button type="button" disabled={busy} onClick={close}>Cancel</button></div>
+    </form>}
+  </li>;
 }
 
 export function AccessSettings() {
   const [tokens, setTokens] = useState<AccessToken[] | null>(null);
   const [name, setName] = useState(''), [days, setDays] = useState(''), [secret, setSecret] = useState('');
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [command, setCommand] = useState('synauta');
+  const rooms = useRooms(true, setError);
   const load = useCallback(async () => setTokens(await api<AccessToken[]>('/v1/access-tokens')), []);
   useEffect(() => { void load().catch(e => setError(errorText(e))); }, [load]);
-  const act = async (fn: () => Promise<void>) => { setBusy(true); setError(''); try { await fn(); await load(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } };
+  useEffect(() => { void api<{command: string}>('/v1/connector').then(value => setCommand(value.command), () => {}); }, []);
+  const act = async (fn: () => Promise<void>) => { setBusy(true); setError(''); try { await fn(); await load(); return true; } catch (e) { setError(errorText(e)); return false; } finally { setBusy(false); } };
+  const revoke = (t: AccessToken) => { if (window.confirm(`Revoke ${t.name}? It stops working on its next request.`)) void act(async () => { await api(`/v1/access-tokens/${t.id}`, 'DELETE'); }); };
+  const assistants = tokens?.filter(t => t.scope === 'assistant') ?? [], others = tokens?.filter(t => t.scope !== 'assistant') ?? [];
+  const add = <><p>Run this on the computer of your assistant, or ask the assistant to run it. Add <code>--name</code> and a name to tell several apart.</p><CopyCommand command={loginCommand(command, window.location.origin)} label="Copy command"/></>;
   return <div className="settings-form">
-    <p>Command lines signed in with <code>synauta login</code>, and tokens you issued for scripts. Revoking one stops it on its next request. Computers that connect agents are listed under Agents &amp; connections.</p>
-    {tokens === null ? <p className="muted">Loading…</p> : tokens.length === 0 ? <p className="muted">Nothing is signed in.</p> :
-      <ul className="access-list">{tokens.map(t => <li key={t.id}><div><strong>{t.name}</strong><small>Created {date(t.createdAt)} · last used {date(t.lastUsedAt)}{t.expiresAt ? ` · expires ${date(t.expiresAt)}` : ''}</small></div>
-        <button className="danger-outline" disabled={busy} onClick={() => { if (window.confirm(`Revoke ${t.name}? It stops working on its next request.`)) void act(async () => { await api(`/v1/access-tokens/${t.id}`, 'DELETE'); }); }}>Revoke</button></li>)}</ul>}
+    <section className="access-section" aria-label="Assistants"><h3>Assistants</h3>
+      <p>Programs that use Synauta for you, only in the rooms you choose. A change applies from their next request.</p>
+      {tokens === null || rooms === null ? !error && <p className="muted" role="status">Loading…</p> : assistants.length === 0 ? <><p className="muted">No assistant has access.</p>{add}</> : <>
+        <ul className="access-list">{assistants.map(t => <AssistantRow key={t.id} token={t} rooms={rooms} busy={busy} act={act} revoke={() => revoke(t)}/>)}</ul>
+        <details><summary>Add an assistant</summary>{add}</details></>}
+    </section>
+    <section className="access-section" aria-label="Your sign-ins and tokens"><h3>Your sign-ins and tokens</h3>
+    <p>Command lines signed in with <code>synauta login</code>, and tokens you issued for scripts. They can do what you can. Revoking one stops it on its next request. Computers that connect agents are listed under Agents &amp; connections.</p>
+    {tokens === null ? !error && <p className="muted">Loading…</p> : others.length === 0 ? <p className="muted">Nothing is signed in.</p> :
+      <ul className="access-list">{others.map(t => <li key={t.id}><div><strong>{t.name}</strong><small>Created {date(t.createdAt)} · last used {date(t.lastUsedAt)}{t.expiresAt ? ` · expires ${date(t.expiresAt)}` : ''}</small></div>
+        <button className="danger-outline" disabled={busy} onClick={() => revoke(t)}>Revoke</button></li>)}</ul>}
     <details><summary>Issue a token for a script</summary>
       <form className="access-issue" onSubmit={e => { e.preventDefault(); void act(async () => { const created = await api<{secret: string}>('/v1/access-tokens', 'POST', {name, expiresInDays: days ? Number(days) : null}); setSecret(created.secret); setName(''); setDays(''); }); }}>
         <label>Name<input value={name} onChange={e => setName(e.target.value)} maxLength={80} required placeholder="For example: nightly report"/></label>
@@ -66,6 +161,7 @@ export function AccessSettings() {
       </form>
       {secret && <div className="notice"><p>Copy this token now; it is not shown again. Use it as <code>Authorization: Bearer …</code>.</p><code className="mono access-secret">{secret}</code><button className="text-button" onClick={() => setSecret('')}>I copied it</button></div>}
     </details>
+    </section>
     {error && <p className="error" role="alert">{error}</p>}
   </div>;
 }

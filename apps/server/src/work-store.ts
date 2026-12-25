@@ -11,12 +11,14 @@ import { GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
+import { actor, actorOf, assistant, limitsWithin, marked, needs, NOT_APPROVAL, ownerOnly, repeatsNotice, says, stamp, visibleRooms, who, workTextNotice } from './assistant.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import { upgradesFor } from './runner-policy.js';
 import { storedFailureReport } from './failure-reports.js';
 import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions, type ReportedTurn } from './external-checks.js';
 import type { RoomStore } from './store.js';
+import { parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { checkDecision, identifyDecision, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
@@ -126,7 +128,7 @@ const STAGE_GUIDE: Record<Stage, string> = {
   make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is: list every output in "outputs" (a file or document by path, an attached file, a link, or a branch, commit or pull request).',
   review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round). Give every acceptance criterion, by number, a status (met, not_met or not_checked) and a short reason in "criteria". Approve only when no criterion is not met.',
   finish: 'The work was accepted. Carry out the finish instruction below, then end with submit_turn_result type "ready_for_review" summarizing what you did.',
-  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: the plan pauses there for the owner, and otherwise runs on.',
+  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Independent items with different makers are worked on at the same time: mark an item independent only when it needs no other item\'s result and does not change the same content, and give such items to different makers where the room has them. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: the plan pauses there for the owner, and otherwise runs on.',
 };
 // Only an explicit integration instruction qualifies. Keep the old wording for validated repository targets.
 const repositoryIntegration = /^(?:after acceptance,? )?(?:integrate|merge)(?: (?:the )?(?:(?:accepted|reviewed|item|work) )?(?:branch|commit|result|work|it))? (?:in)?to [\x60]?next[\x60]?(?: from the room)?(?: and report (?:the )?(?:security and )?(?:required )?checks)?\.?$/i;
@@ -136,7 +138,7 @@ const integrationPermission = (target: FinishTargetInput | null) => `Room delega
  * Told to the maker in every make and finish turn of a plan that asks at milestones, so the agents do not do
  * what only the owner may decide: their plans and acceptances are not the owner's (P10).
  */
-const OWNER_ONLY = 'This plan runs at milestones: plans and acceptances in it may come from the reviewers, not the owner. Unless the owner\'s notes approve it, do not publish, deploy to production, merge into a protected branch, delete data, spend beyond the plan, or send messages to other people: end with submit_turn_result type "blocked" saying what the owner must approve.';
+const OWNER_ONLY = 'This plan runs at milestones: plans and acceptances in it may come from the reviewers, not the owner. Unless the owner\'s notes approve it, do not publish, deploy to production, merge into a protected branch, delete data, spend beyond the plan, or send messages to other people: end with submit_turn_result type "blocked" saying what the owner must approve. ' + NOT_APPROVAL;
 /** Connector features a role needs: every role needs `dispatch`; a planner also proposes items with a briefing. */
 const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning'], lead: ['dispatch', 'owner-briefing', 'work-planning', 'plan-lead']};
 
@@ -151,8 +153,9 @@ export class WorkStore {
     if (!row) throw new DomainError('work_item_not_found', 404);
     return row;
   }
-  async event(c: PoolClient, item: Row, type: string, detail: object = {}) {
-    await c.query('INSERT INTO work_events(work_item_id,type,detail) VALUES ($1,$2,$3)', [item.id, type, JSON.stringify(detail)]);
+  /** `by`: `stamp()` for a step the owner asked for, so it shows when an assistant took it. The server's own steps have none. */
+  async event(c: PoolClient, item: Row, type: string, detail: object = {}, by: string | null = null) {
+    await c.query('INSERT INTO work_events(work_item_id,type,detail,assistant) VALUES ($1,$2,$3,$4)', [item.id, type, JSON.stringify(detail), by]);
   }
   private async set(c: PoolClient, item: Row, input: Partial<{state: string; stage: Stage | null; round: number; pending: Pending | null; next_turn: NextTurn | null; paused: boolean; limits: object; briefing: StoredBriefingValue | null; criteria: object[]}>) {
     // A briefing belongs to the stop it was made for: a state change without one clears it.
@@ -190,11 +193,12 @@ export class WorkStore {
   async view(c: PoolClient | null, row: Row) {
     const db = c ?? this.store.pool;
     const used = await this.usage(db as PoolClient, row.id);
-    const open = (await db.query<Row>(`SELECT w.participant_id, w.issue_sign_in, t.approval_id, t.state AS task_state FROM work_turns w
+    const open = (await db.query<Row>(`SELECT w.task_id, w.participant_id, w.issue_sign_in, t.approval_id, t.state AS task_state FROM work_turns w
       JOIN tasks t ON t.id=w.task_id WHERE w.work_item_id=$1 AND w.state='open'`, [row.id])).rows[0];
     const preparingSignIn = open?.issue_sign_in ?? (row.next_turn as NextTurn | null)?.issueSignIn;
     const upgradeConnector = open?.task_state === 'waiting'
       ? (await upgradesFor(db, this.store.ownerId, [String(open.participant_id)])).get(String(open.participant_id)) : undefined;
+    const waitReason = row.state === 'queued' && !upgradeConnector && open?.task_state === 'waiting' ? (await this.tasks.waitReasons(db as PoolClient, [open.task_id]))[0]?.reason : undefined;
     // A failed turn can have no result. Keep its agent distinct from the author of the last result.
     const last = (await db.query<Row>(`SELECT
       (SELECT result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL ORDER BY created_at DESC LIMIT 1) AS result,
@@ -223,7 +227,7 @@ export class WorkStore {
       ...result?.type === 'question' ? {question: result.question} : {},
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
       unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn, proposalCount}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
-    return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
+    return WorkItemView.parse({...actorOf(row), id: row.id, ...waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
@@ -425,7 +429,9 @@ export class WorkStore {
   async create(roomId: string, input: WorkItemInput) {
     return this.store.transaction(async c => {
       const room = await this.store.room(c, roomId, true);
-      return this.view(c, await this.createIn(c, room, input));
+      needs('start_plans');
+      limitsWithin(room, input);
+      return this.view(c, await this.createIn(c, room, input, false, null, null, assistant()?.name, stamp()));
     });
   }
   /** Checks that a room can take work items and that the roles are available. */
@@ -438,8 +444,11 @@ export class WorkStore {
    * Creates and starts a work item. Caller holds the room lock. With strict, a first turn that cannot
    * start throws instead of leaving the item waiting, so a work plan can roll it back and pause.
    */
-  /** `planId`: the plan the item belongs to, so its first turn is held to the plan's allowance (P5). */
-  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null, planPosition: number | null = null) {
+  /**
+   * `planId`: the plan the item belongs to, so its first turn is held to the plan's allowance (P5). `textBy`: the
+   * assistant that wrote the item's text, which its agents are told; `by`: the assistant that made the item itself.
+   */
+  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null, planPosition: number | null = null, textBy?: string | null, by: string | null = null) {
     const roomId = String(room.id);
     await this.validate(c, room, input);
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
@@ -447,12 +456,12 @@ export class WorkStore {
     const playbook = PLAYBOOKS[input.playbook];
     // The brief is posted once; every turn reads it from the room and from its instructions.
     const itemId = randomUUID();
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, input.brief, input.acceptance.length ? 'Acceptance criteria:\n' + input.acceptance.map(a => `- ${a}`).join('\n') : '', input.finishInstruction ? `Finish instruction: ${input.finishInstruction}` : '', input.finishTarget ? `Finish target: ${targetText(input.finishTarget)}` : ''].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
-    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,finish_target,id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'queued',NULL,1,$14,$15) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(input.acceptance), input.playbook, JSON.stringify(playbook),
-      input.makerId ?? null, JSON.stringify(input.reviewerIds), input.planFirst, input.finishInstruction, JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds}), JSON.stringify(limits),
-      input.finishTarget ? JSON.stringify(input.finishTarget) : null, itemId])).rows[0]!;
-    await this.event(c, row, 'created', {playbook: input.playbook, version: playbook.version});
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(textBy), input.brief, input.acceptance.length ? 'Acceptance criteria:\n' + input.acceptance.map(a => `- ${a}`).join('\n') : '', input.finishInstruction ? `Finish instruction: ${input.finishInstruction}` : '', input.finishTarget ? `Finish target: ${targetText(input.finishTarget)}` : ''].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,finish_target,id,assistant)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'queued',NULL,1,$14,$15,$16) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(input.acceptance), input.playbook, JSON.stringify(playbook),
+      input.makerId ?? null, JSON.stringify(input.reviewerIds), input.planFirst, input.finishInstruction, JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds, ...textBy ? {by: textBy} : {}}), JSON.stringify(limits),
+      input.finishTarget ? JSON.stringify(input.finishTarget) : null, itemId, by])).rows[0]!;
+    await this.event(c, row, 'created', {playbook: input.playbook, version: playbook.version}, by);
     const first: NextTurn = input.playbook === 'review'
       ? {stage: 'review', role: 'reviewer', participantId: input.reviewerIds[0]!, round: 1, carry: ''}
       : {stage: input.planFirst ? 'plan' : 'make', role: 'maker', participantId: input.makerId!, round: 1, carry: ''};
@@ -466,16 +475,16 @@ export class WorkStore {
    * Creates and starts the work item that runs a plan's planning turns (P1). Its brief is the goal;
    * its role holder is the planner. Caller holds the room lock.
    */
-  async createPlanning(c: PoolClient, room: Row, input: {title: string; brief: string; plannerId: string; messageIds: string[]; attachmentIds: string[]; carry: string}) {
+  async createPlanning(c: PoolClient, room: Row, input: {title: string; brief: string; plannerId: string; messageIds: string[]; attachmentIds: string[]; carry: string; textBy?: string | null}) {
     const roomId = String(room.id);
     await this.participant(c, roomId, input.plannerId, 'planner');
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
     const playbook = PLAYBOOKS.plan;
     const itemId = randomUUID();
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, input.brief].join('\n\n'), {destination: {kind: 'item', id: itemId}});
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
     const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id)
       VALUES ($1,$2,$3,$4,'[]','plan',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(playbook), input.plannerId,
-      JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds}), JSON.stringify(WorkLimits.parse({})), itemId])).rows[0]!;
+      JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({})), itemId])).rows[0]!;
     await this.event(c, row, 'created', {playbook: 'plan', version: playbook.version});
     await this.start(c, room, row, {stage: 'planning', role: 'planner', participantId: input.plannerId, round: 1, carry: input.carry});
     return row;
@@ -484,15 +493,15 @@ export class WorkStore {
    * Starts a lead turn for a plan (P10): a work item of its own, so it has the same limits, visibility and
    * briefings as other work. `lead` says why the lead is called. Caller holds the room lock.
    */
-  async createLead(c: PoolClient, room: Row, input: {title: string; brief: string; leadId: string; carry: string; lead: {reason: 'accepted' | 'out_of_rounds' | 'owner_answered'; itemId: string | null; itemTitle: string; planId: string}}) {
+  async createLead(c: PoolClient, room: Row, input: {title: string; brief: string; leadId: string; carry: string; textBy?: string | null; lead: {reason: 'accepted' | 'out_of_rounds' | 'owner_answered'; itemId: string | null; itemTitle: string; planId: string}}) {
     const roomId = String(room.id);
     await this.participant(c, roomId, input.leadId, 'lead');
     const playbook = PLAYBOOKS.lead;
     const itemId = randomUUID();
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, input.brief].join('\n\n'), {destination: {kind: 'item', id: itemId}});
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}, about: {kind: 'plan', id: input.lead.planId}});
     const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id)
       VALUES ($1,$2,$3,$4,'[]','lead',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9) RETURNING *`, [this.store.ownerId, roomId, input.title.slice(0, 200), input.brief.slice(0, 20000), JSON.stringify(playbook), input.leadId,
-      JSON.stringify({briefMessageId: brief.id, messageIds: [], attachmentIds: [], lead: input.lead}), JSON.stringify(WorkLimits.parse({rounds: 1})), itemId])).rows[0]!;
+      JSON.stringify({briefMessageId: brief.id, messageIds: [], attachmentIds: [], lead: input.lead, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({rounds: 1})), itemId])).rows[0]!;
     await this.event(c, row, 'created', {playbook: 'lead', version: playbook.version});
     row.plan_id = input.lead.planId;
     await this.start(c, room, row, {stage: 'lead', role: 'lead', participantId: input.leadId, round: 1, carry: input.carry});
@@ -736,11 +745,11 @@ export class WorkStore {
 
   /** Task instructions for a turn (at most 6,000 characters); the room holds the full record. */
   private async turnRequest(c: PoolClient, item: Row, next: NextTurn, used: {turns: number}): Promise<TaskInput> {
-    const refs = item.references as {briefMessageId: string; messageIds: string[]; attachmentIds: string[]};
+    const refs = item.references as {briefMessageId: string; messageIds: string[]; attachmentIds: string[]; by?: string};
     const notes = (await c.query<{detail: {note: string; messageId: string}}>("SELECT detail FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 4", [item.id])).rows.map(r => r.detail);
     const playbook = PLAYBOOKS[item.playbook as keyof typeof PLAYBOOKS];
     const acceptance = (item.acceptance as string[]);
-    const header = [`Work item "${item.title}" · ${playbook.label} · stage ${next.stage}, round ${next.round} · turn ${used.turns + 1} · your role: ${next.role}`,
+    const header = [`Work item "${item.title}" · ${playbook.label} · stage ${next.stage}, round ${next.round} · turn ${used.turns + 1} · your role: ${next.role}`, workTextNotice(refs.by) || repeatsNotice(await this.store.assistantText(c, {kind: 'item', id: String(item.id)})),
       STAGE_GUIDE[next.stage], 'If you cannot continue, end with submit_turn_result type "blocked" (reason, what is needed) or "question" (the question for the owner). Exactly one result ends the turn.',
       next.stage === 'finish' && item.finish_instruction ? `Finish instruction: ${item.finish_instruction}` : '',
       next.stage === 'finish' && item.finish_target ? finishTargetLine(await this.finishSpec(c, item)) : '',
@@ -799,10 +808,10 @@ export class WorkStore {
   /** The full context of a work turn, for connectors that negotiated `dispatch`. */
   async context(chainId: string, features: string[] = []): Promise<WorkTurnContextInput | undefined> {
     const db = this.store.pool;
-    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i.acceptance,i.finish_instruction,i.finish_target,i.finish_source_branch,i.accepted_revision,i.playbook,i.maker_id,i.paused,r.paused AS room_paused,r.status AS room_status,r.standing_grants,r.delegation,r.briefing_language AS room_briefing_language FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
+    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i."references"->>'by' AS text_by,i.acceptance,i.finish_instruction,i.finish_target,i.finish_source_branch,i.accepted_revision,i.playbook,i.maker_id,i.paused,r.paused AS room_paused,r.status AS room_status,r.standing_grants,r.delegation,r.briefing_language AS room_briefing_language,${parallelTaskSql('w.task_id')} AS side_by_side FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
       WHERE a.chain_id=$1 AND i.owner_id=$2`, [chainId, this.store.ownerId])).rows[0];
     if (!turn) return undefined;
-    const notes = (await db.query<{note: string}>("SELECT detail->>'note' AS note FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 20", [turn.work_item_id])).rows.map(r => r.note.slice(0, 4000)).reverse();
+    const notes = (await db.query<{note: string; by: string | null}>("SELECT detail->>'note' AS note,assistant->>'name' AS by FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 20", [turn.work_item_id])).rows.map(r => marked(r.by, r.note).slice(0, 4000)).reverse();
     const planning = features.includes('work-planning');
     const previous = (await db.query<Row>("SELECT stage,role,round,result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL AND id<>$2 ORDER BY created_at DESC LIMIT 24", [turn.work_item_id, turn.id])).rows.reverse()
       // An older connector's strict schema does not know proposals and splits.
@@ -822,7 +831,7 @@ export class WorkStore {
     const policy = delegation(turn);
     const rules = (Object.keys(policy) as (keyof typeof policy)[]).filter(key => key !== 'enabled' && policy[key]);
     const guard = policy.enabled
-      ? `Automatic room decisions (no extra agent permissions): ${rules.map(key => DELEGATION_LABELS[key]).join(', ') || 'none'}. Room delegation never authorizes production or irreversible actions, publishing, new external resources, spending beyond the plan, messages to others or owner-only actions. Stop and ask the owner. For a routine split, copy the original brief and roles, partition the exact acceptance criteria, and keep any finish only on the last part.`
+      ? `Automatic room decisions (no extra agent permissions): ${rules.map(key => DELEGATION_LABELS[key]).join(', ') || 'none'}. Room delegation never authorizes production or irreversible actions, publishing, new external resources, spending beyond the plan, messages to others or owner-only actions. Stop and ask the owner. For a routine split, copy the original brief and roles, partition the exact acceptance criteria, and keep any finish only on the last part. ${NOT_APPROVAL}`
       : ['make', 'finish'].includes(String(turn.stage)) && await this.plans.autonomyOf(db as unknown as PoolClient, turn.work_item_id) === 'milestones' ? OWNER_ONLY : '';
     // A maker of a plan item may propose a split, through a connector that knows splits (P1).
     const splits = planning && turn.stage === 'make' && await this.plans.planOf(db as unknown as PoolClient, turn.work_item_id);
@@ -839,7 +848,7 @@ export class WorkStore {
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       ...(features.includes('standing-grants') ? {standingGrants: await this.grants(db, turn, features)} : {}),
       ...features.includes('sign-in-on-open') && turn.issue_sign_in ? {issueSignIn: turn.issue_sign_in} : {},
-      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
+      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: [guard, workTextNotice(turn.text_by as string | null) || repeatsNotice(await this.store.assistantText(db, {kind: 'item', id: String(turn.work_item_id)})), turn.side_by_side ? SIDE_BY_SIDE : '', String(turn.carry)].filter(Boolean).join('\n\n').slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
       ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {}), ...(checks ? {checks} : {}),
       ...(turn.stage === 'finish' && turn.finish_target && features.includes('finish-integration') ? {finish: {sourceBranch: turn.finish_source_branch ?? null, acceptedRevision: turn.accepted_revision ?? null,
@@ -1196,7 +1205,7 @@ export class WorkStore {
   /** The owner accepts the work: criteria not met or not checked are met by the owner's judgement (P2). */
   private async acceptCriteria(c: PoolClient, item: Row) {
     const current = (item.criteria as unknown[] | undefined)?.length ? item.criteria as ReturnType<typeof uncheckedCriteria> : uncheckedCriteria(item.acceptance as string[]);
-    await this.set(c, item, {criteria: acceptedCriteria(current)});
+    await this.set(c, item, {criteria: acceptedCriteria(current, actor())});
   }
 
   /** Undo one transaction of automatic decisions, only while its consequences are still local and reversible. */
@@ -1255,6 +1264,9 @@ export class WorkStore {
   /** Owner decisions at a gate or while the item waits for them. */
   async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer, decisionId?: string) {
     return this.locked(id, (c, room, item) => {
+      if (waivers.length) ownerOnly('waive required checks');
+      if (signIn || (decision !== 'stop' && (item.pending as Pending | null)?.kind === 'sign_in')) ownerOnly('answer a sign-in');
+      if (decision === 'accept') needs('accept_work');
       checkDecision(item, decisionId);
       return this.decideIn(c, room, item, decision, note, waivers, signIn);
     });
@@ -1262,17 +1274,19 @@ export class WorkStore {
   /** An owner decision. Caller holds the room lock and the item row. */
   async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
     {
+      // The owner's decision shows in what follows from it; an assistant's is recorded as its own.
+      if (assistant()) await this.event(c, item, 'decision', {decision}, stamp());
       if (!signIn) await closeAdvice(c, item.decision_id, decision, note);
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
       if (signIn || (item.pending as Pending | null)?.kind === 'sign_in') { await this.answerSignIn(c, room, item, decision, signIn); return; }
       const pending = item.pending as Pending | null;
       if (note) await this.postNote(c, item, note);
-      const carry = note ? `The owner says:\n${note}` : '';
+      const carry = note ? says('The owner says:\n', note) : '';
       if (item.state === 'ready_for_you') {
         if (decision === 'accept') { await this.waive(c, item, waivers, note); await this.accept(c, room, item, carry); return; }
         if (decision !== 'send_back') throw new DomainError('work_decision_not_allowed', 409);
         // A new review round: the last verdicts no longer hold until a reviewer reports again (P2).
-        if (item.playbook === 'review' && (item.criteria as unknown[] | undefined)?.length) await this.set(c, item, {criteria: recheckCriteria(item.criteria as ReturnType<typeof uncheckedCriteria>, 'the owner sent the work back for another review')});
+        if (item.playbook === 'review' && (item.criteria as unknown[] | undefined)?.length) await this.set(c, item, {criteria: recheckCriteria(item.criteria as ReturnType<typeof uncheckedCriteria>, `${who()} sent the work back for another review`)});
         const next: NextTurn = item.playbook === 'review'
           ? {stage: 'review', role: 'reviewer', participantId: (item.reviewer_ids as string[])[0]!, round: Number(item.round) + 1, carry}
           : {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: Number(item.round) + 1, carry};
@@ -1667,8 +1681,8 @@ export class WorkStore {
     await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": ${text}.`, {destination: {kind: 'item', id: String(item.id)}});
   }
   private async postNote(c: PoolClient, item: Row, note: string) {
-    const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item "${item.title}":\n\n${note}`);
-    await this.event(c, item, 'note', {note, messageId: message.id});
+    const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item "${item.title}":\n\n${note}`, {about: {kind: 'item', id: String(item.id)}});
+    await this.event(c, item, 'note', {note, messageId: message.id}, stamp());
   }
   async locked<T>(id: string, fn: (c: PoolClient, room: Row, item: Row) => Promise<T>) {
     return this.store.transaction(async c => {
@@ -1737,12 +1751,15 @@ export class WorkStore {
       const run = await runningTurn(c, item.id, true);
       if (!run) throw new DomainError('turn_not_running', 409);
       if (!hasLongTurns(run)) throw new DomainError('connector_upgrade_required', 409);
+      // A connector takes at most 4000 characters, the note that an assistant wrote them included.
+      const by = assistant();
+      if (by && marked(by.name, text).length > 4000) throw new DomainError('guidance_too_long', 409, {message: `An assistant's guidance can have at most ${4000 - marked(by.name, '').length} characters. Add the rest as a note on the item.`});
       if (Number((await c.query<{n: number}>('SELECT count(*)::int AS n FROM run_guidance WHERE run_id=$1', [run.id])).rows[0]!.n) >= GUIDANCE_LIMIT) throw new DomainError('guidance_limit_reached', 409);
-      const row = (await c.query<Row>('INSERT INTO run_guidance(owner_id,run_id,work_item_id,text) VALUES ($1,$2,$3,$4) RETURNING *', [this.store.ownerId, run.id, item.id, text])).rows[0]!;
+      const row = (await c.query<Row>('INSERT INTO run_guidance(owner_id,run_id,work_item_id,text,assistant) VALUES ($1,$2,$3,$4,$5) RETURNING *', [this.store.ownerId, run.id, item.id, text, stamp()])).rows[0]!;
       // The room keeps it as the owner's message, so it is in the item's history and later turns' context.
-      const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Guidance for @${String(run.handle)}'s running turn on work item "${String(item.title)}":\n\n${text}`);
-      await this.event(c, item, 'guidance', {runId: run.id, guidanceId: row.id, messageId: message.id});
-      made = GuidanceView.parse({id: row.id, text: row.text, state: 'pending', createdAt: iso(row.created_at), deliveredAt: null});
+      const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Guidance for @${String(run.handle)}'s running turn on work item "${String(item.title)}":\n\n${text}`, {about: {kind: 'item', id: String(item.id)}});
+      await this.event(c, item, 'guidance', {runId: run.id, guidanceId: row.id, messageId: message.id}, stamp());
+      made = GuidanceView.parse({...actorOf(row), id: row.id, text: row.text, state: 'pending', createdAt: iso(row.created_at), deliveredAt: null});
     });
     return made!;
   }
@@ -1814,10 +1831,11 @@ export class WorkStore {
   }
   async control(id: string, paused: boolean, decisionId?: string) {
     return this.locked(id, async (c, room, item) => {
+      if (!paused) needs('start_plans');
       checkDecision(item, decisionId);
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
       await this.set(c, item, {paused});
-      await this.event(c, item, paused ? 'paused' : 'resumed');
+      await this.event(c, item, paused ? 'paused' : 'resumed', {}, stamp());
       if (paused) {
         // A turn its agent has not started yet waits for Resume; a running turn may finish.
         const held = await this.withdrawUnstarted(c, room, item);
@@ -1831,6 +1849,8 @@ export class WorkStore {
   }
   async reassign(id: string, role: Role, participantId: string, previousId?: string, decisionId?: string) {
     return this.locked(id, async (c, room, item) => {
+      // A new holder of a lead turn becomes the plan's lead, which settles and adds work without the owner.
+      if (role === 'lead') needs('accept_work');
       checkDecision(item, decisionId);
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
       await this.participant(c, String(item.room_id), participantId, role);
@@ -1848,7 +1868,7 @@ export class WorkStore {
       if (role === 'planner') await c.query('UPDATE work_plans SET planner_id=$2 WHERE planning_item_id=$1', [item.id, participantId]);
       // A lead turn's new holder becomes the plan's lead (P10).
       if (role === 'lead') await c.query(`UPDATE work_plans SET lead_id=$2 WHERE id=($1::jsonb->'lead'->>'planId')::uuid`, [JSON.stringify(item.references), participantId]);
-      await this.event(c, item, 'reassigned', {role, participantId});
+      await this.event(c, item, 'reassigned', {role, participantId}, stamp());
       // A waiting next turn goes to the new holder.
       const next = item.next_turn as NextTurn | null;
       if (next && next.role === role && (role !== 'reviewer' || next.participantId === (previousId ?? reviewers[0]))) await this.set(c, item, {next_turn: {...next, participantId}});
@@ -1870,13 +1890,13 @@ export class WorkStore {
     const events = (await c.query<Row>(`SELECT * FROM (
       (SELECT * FROM work_events WHERE work_item_id=$1 AND type NOT IN ('delegated','delegation_undone') ORDER BY created_at,id LIMIT 500)
       UNION ALL SELECT * FROM work_events WHERE work_item_id=$1 AND type IN ('delegated','delegation_undone')
-    ) history ORDER BY created_at,id`, [id])).rows.map(e => WorkEventView.parse({id: e.id, type: e.type, detail: e.detail, createdAt: iso(e.created_at)}));
+    ) history ORDER BY created_at,id`, [id])).rows.map(e => WorkEventView.parse({...actorOf(e), id: e.id, type: e.type, detail: e.detail, createdAt: iso(e.created_at)}));
     return {item: await this.view(null, row), turns, events};
   }
   /** Work items of one room, or of the workspace, with those waiting for the owner first. */
   async list(roomId?: string) {
-    const rows = (await this.store.pool.query<Row>(`SELECT * FROM work_items WHERE owner_id=$1 ${roomId ? 'AND room_id=$2' : ''}
-      ORDER BY (state IN ('waiting_for_you','ready_for_you')) DESC, (state = ANY($${roomId ? 3 : 2}::text[])) DESC, updated_at DESC LIMIT 200`, roomId ? [this.store.ownerId, roomId, OPEN] : [this.store.ownerId, OPEN])).rows;
+    const rows = (await this.store.pool.query<Row>(`SELECT * FROM work_items WHERE owner_id=$1 ${roomId ? 'AND room_id=$2' : 'AND ($3::uuid[] IS NULL OR room_id=ANY($3))'}
+      ORDER BY (state IN ('waiting_for_you','ready_for_you')) DESC, (state = ANY($${roomId ? 3 : 2}::text[])) DESC, updated_at DESC LIMIT 200`, roomId ? [this.store.ownerId, roomId, OPEN] : [this.store.ownerId, OPEN, visibleRooms()])).rows;
     return Promise.all(rows.map(r => this.view(null, r)));
   }
 }

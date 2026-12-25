@@ -45,3 +45,9 @@ it('adds the fallback only where the connector caused the end', () => {
   expect(endSentence('owner_stopped', null)).toBe('');
   expect(endSentence('run_timeout', {code: 'agent_exited', reason: 'Agent process exited with code 1 during the turn'})).toContain('Last report from the connector');
 });
+
+it('puts what to try at a milestone into its sentence with one full stop', () => {
+  const stop = (tryout: string) => ({reason: 'plan_milestone' as const, item: 'Invitation', tryout, next: []});
+  for (const tryout of ['Read the invitation', 'Read the invitation.', 'Read the invitation. ']) expect(systemBriefing(stop(tryout), 'Plan', 'en').decision).toBe('Try this: Read the invitation. Then continue the plan, or ask for changes with a note.');
+  expect(systemBriefing(stop('阅读邀请函。'), 'Plan', 'zh').decision).toContain('请试用：阅读邀请函。然后');
+});

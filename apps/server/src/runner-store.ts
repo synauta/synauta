@@ -9,6 +9,7 @@ import { keepFailureReport } from './failure-reports.js';
 import { createHash, randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type {
+  ReplyCheckReport,
   RunnerRegister,
   CompletePost,
   EventPost,
@@ -20,12 +21,13 @@ import type { z } from '@hono/zod-openapi';
 import type { RoomStore } from './store.js';
 import { hasLongTurns, mergeActivity } from './turns.js';
 import { DomainError } from './errors.js';
+import { markedRow } from './assistant.js';
 import type { RunStreams } from './live.js';
 import type { AttachmentService } from './attachments.js';
 // Released connectors parse the agent strictly; send only the fields they know.
 // Released connectors reject unknown instance fields: web-only fields stay out.
 // What connectors receive keeps its fixed shape: released connectors reject unknown instance fields (P4, P5).
-const runnerInstance = ({retired: _retired, browser: _browser, billing: _billing, estimatedHourlyUsd: _hourly, ...instance}: Model) => instance;
+const runnerInstance = ({retired: _retired, browser: _browser, replyCheck: _replyCheck, billing: _billing, estimatedHourlyUsd: _hourly, ...instance}: Model) => instance;
 
 
 type Row = Record<string, unknown>;
@@ -228,6 +230,18 @@ export class RunnerStore {
     };
     });
   }
+  /** Records what this connection's agents did when asked for a one-word reply, for the owner to see. */
+  async reportReplies(id: string, checks: z.infer<typeof ReplyCheckReport>['checks']) {
+    if (new Set(checks.map(check => check.instanceId)).size !== checks.length) throw new DomainError('duplicate_instance');
+    await this.transaction(async client => {
+      for (const {instanceId, result} of checks) {
+        const updated = await client.query('UPDATE participant_templates SET reply_check=$4 WHERE id=$1 AND owner_id=$2 AND execution_target=$3',
+          [instanceId, this.store.ownerId, `runner:${id}`, JSON.stringify({result, checkedAt: new Date().toISOString()})]);
+        if (!updated.rowCount) throw new DomainError('instance_not_found', 404);
+      }
+    });
+    return {ok: true as const};
+  }
   async held(
     client: PoolClient,
     id: string,
@@ -309,7 +323,7 @@ export class RunnerStore {
         });
         if (hasLongTurns(row)) {
           deadlines.push({runId: String(row.id), deadlineAt: iso(row.deadline_at)});
-          if (!row.cancel_requested && !timedOut) for (const g of (await client.query<Row>("SELECT id,text FROM run_guidance WHERE run_id=$1 AND state='pending' ORDER BY created_at,id LIMIT 16", [row.id])).rows) guidance.push({id: String(g.id), runId: String(row.id), text: String(g.text)});
+          if (!row.cancel_requested && !timedOut) for (const g of (await client.query<Row>("SELECT id,text,assistant FROM run_guidance WHERE run_id=$1 AND state='pending' ORDER BY created_at,id LIMIT 16", [row.id])).rows) guidance.push({id: String(g.id), runId: String(row.id), text: markedRow(g, String(g.text))});
         }
       }
       // Older connectors reject unknown fields, so these go only to runs that negotiated long-turns.

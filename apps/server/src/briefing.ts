@@ -24,7 +24,8 @@ export type SystemStop =
   | {reason: 'legacy_connector'; result: 'plan' | 'question' | 'blocked' | 'approve' | 'reviews_in' | 'finished' | 'repeated_finding'}
   | {reason: 'plan_item_ended'; item: string; state: 'stopped' | 'failed'}
   | {reason: 'plan_item_cannot_start'; item: string; number: number; code: string}
-  | {reason: 'plan_paused'}
+  /** `by`: the assistant that paused it for the owner (v0.4.4). */
+  | {reason: 'plan_paused'; by?: string | undefined}
   /** The plan's allowance across its items is used up (P5). */
   | {reason: 'plan_limit'; limit: 'time' | 'cost'; value: string}
   /** A milestone item was accepted: the owner tries the result (P10). */
@@ -83,6 +84,8 @@ const EN = {
   },
 };
 
+/** A planner's sentence without its full stop, to go inside another one. */
+const unstopped = (text: string) => text.replace(/[.。\s]+$/, '');
 function en(stop: SystemStop, title: string): Parts {
   switch (stop.reason) {
     case 'limit': return {
@@ -145,7 +148,7 @@ function en(stop: SystemStop, title: string): Parts {
     case 'plan_milestone': return {
       done: `"${stop.item}" is accepted and it is a milestone of the plan, so the plan paused for you to try the result.`,
       problems: 'None reported. Trying it is how you find what the reviews did not.',
-      decision: `Try this: ${stop.tryout}. Then continue the plan, or ask for changes with a note.`,
+      decision: `Try this: ${unstopped(stop.tryout)}. Then continue the plan, or ask for changes with a note.`,
       next: stop.next.length ? `If you continue, next: ${list(stop.next.map(t => `"${t}"`), 'en')}.` : 'If you continue, the plan ends when its running items end.',
     };
     case 'plan_lead_ask': return {
@@ -161,7 +164,7 @@ function en(stop: SystemStop, title: string): Parts {
       next: 'If you extend, the turns that waited start at once and the plan goes on.',
     };
     case 'plan_paused': return {
-      done: 'You paused the plan. The current item continues; no further items start.',
+      done: `${stop.by ? `Your assistant "${stop.by}"` : 'You'} paused the plan. The current item continues; no further items start.`,
       problems: 'None.',
       decision: 'Resume the plan when you want the next item to start, or stop it.',
       next: 'When you resume, the next selected item starts after the current one is accepted.',
@@ -271,7 +274,7 @@ function zh(stop: SystemStop, title: string): Parts {
     case 'plan_milestone': return {
       done: `"${stop.item}" 已被验收，它是计划的一个里程碑，所以计划暂停，等你试用结果。`,
       problems: '没有报告问题。试用正是为了发现评审没发现的问题。',
-      decision: `请试用：${stop.tryout}。然后继续计划，或者附上说明要求修改。`,
+      decision: `请试用：${unstopped(stop.tryout)}。然后继续计划，或者附上说明要求修改。`,
       next: stop.next.length ? `继续后，接下来是：${list(stop.next.map(t => `"${t}"`), 'zh')}。` : '继续后，正在运行的项目结束时计划也就结束了。',
     };
     case 'plan_lead_cannot_start': return {
@@ -293,7 +296,7 @@ function zh(stop: SystemStop, title: string): Parts {
       next: '如果提高额度，等待中的回合会立即开始，计划继续。',
     };
     case 'plan_paused': return {
-      done: '你暂停了这个计划。当前项目会继续，后面的项目不会开始。',
+      done: `${stop.by ? `你的助手“${stop.by}”` : '你'}暂停了这个计划。当前项目会继续，后面的项目不会开始。`,
       problems: '无。',
       decision: '想让下一项开始时，恢复计划；或者停止计划。',
       next: '恢复后，当前项目被验收时，下一个已选的项目就会开始。',
