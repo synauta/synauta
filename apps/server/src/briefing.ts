@@ -84,6 +84,8 @@ const EN = {
   },
 };
 
+/** A planner's sentence without its full stop, to go inside another one. */
+const unstopped = (text: string) => text.replace(/[.。\s]+$/, '');
 function en(stop: SystemStop, title: string): Parts {
   switch (stop.reason) {
     case 'limit': return {
@@ -146,7 +148,7 @@ function en(stop: SystemStop, title: string): Parts {
     case 'plan_milestone': return {
       done: `"${stop.item}" is accepted and it is a milestone of the plan, so the plan paused for you to try the result.`,
       problems: 'None reported. Trying it is how you find what the reviews did not.',
-      decision: `Try this: ${stop.tryout}. Then continue the plan, or ask for changes with a note.`,
+      decision: `Try this: ${unstopped(stop.tryout)}. Then continue the plan, or ask for changes with a note.`,
       next: stop.next.length ? `If you continue, next: ${list(stop.next.map(t => `"${t}"`), 'en')}.` : 'If you continue, the plan ends when its running items end.',
     };
     case 'plan_lead_ask': return {
@@ -272,7 +274,7 @@ function zh(stop: SystemStop, title: string): Parts {
     case 'plan_milestone': return {
       done: `"${stop.item}" 已被验收，它是计划的一个里程碑，所以计划暂停，等你试用结果。`,
       problems: '没有报告问题。试用正是为了发现评审没发现的问题。',
-      decision: `请试用：${stop.tryout}。然后继续计划，或者附上说明要求修改。`,
+      decision: `请试用：${unstopped(stop.tryout)}。然后继续计划，或者附上说明要求修改。`,
       next: stop.next.length ? `继续后，接下来是：${list(stop.next.map(t => `"${t}"`), 'zh')}。` : '继续后，正在运行的项目结束时计划也就结束了。',
     };
     case 'plan_lead_cannot_start': return {
