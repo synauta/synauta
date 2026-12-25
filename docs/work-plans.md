@@ -318,14 +318,17 @@ split is approved.
 synauta work plan --room ROOM --planner HANDLE --goal FILE [--title TITLE]
 synauta work plan --plan ID --text NOTE
 synauta work show --plan ID
+synauta plan start --plan ID
+synauta watch --plan ID
 ```
 
 `work plan` creates a plan whose planner proposes the items for the goal or
 plan document in `FILE`; the title defaults to its first line. With `--plan` and
 `--text` it asks the planner for a revision. `work show --plan` lists the plan's
 items in order, with status, outcome, maker and reviewers, dependencies by
-position, and the plan's outcome, briefing and totals. Select and start items in the web app or the
-API.
+position, and the plan's outcome, briefing and totals. `synauta plan` changes, starts,
+pauses, answers and accepts it, and `synauta watch` waits for it: see
+[Plans from the command line](command-line.md).
 
 ## API
 

@@ -2,6 +2,8 @@
 import { createRoute, type OpenAPIHono } from '@hono/zod-openapi';
 import { z } from '@hono/zod-openapi';
 import { CouncilStart, CouncilScheduleInput, CouncilBudget, ScheduleView, CouncilSessionView, DecisionAction, DecisionPage, DecisionView, EntityId, GoalProgressInput, GoalProgressList, IdParam, RequestHeaders, ErrorResponse, GovernanceOverview, GovernanceSave, GovernanceSaveRejected } from '@synauta/contracts';
+import { WAITING_REQUESTS_MAX, WaitingRequests } from '@synauta/contracts';
+import { visibleRooms } from './assistant.js';
 import { CouncilStore } from './council-store.js';
 import { GovernanceInvalid, type GovernanceStore } from './governance-store.js';
 import { DecisionRecord, DecisionExport, ApprovalPage, ApprovalView, ApprovalDecision } from '@synauta/contracts';
@@ -22,6 +24,16 @@ export function registerGovernance(app:OpenAPIHono, governance:GovernanceStore,n
   app.openapi(createRoute({method:'put',path:'/v1/governance/notifications',security,request:{body:{required:true,content:{'application/json':{schema:NotificationPreferenceUpdate}}}},responses:{...responses,200:{description:'Notification settings',content:{'application/json':{schema:NotificationSettings}}}}}),async c=>c.json(await notifications.configure(c.req.valid('json').preferences,c.req.valid('json').expectedTargets),200));
   app.openapi(createRoute({method:'get',path:'/v1/governance/notifications/deliveries',security,request:{query:z.object({cursor:EntityId.optional()})},responses:{...responses,200:{description:'Delivery audit',content:{'application/json':{schema:DeliveryPage}}}}}),async c=>c.json(await notifications.list(c.req.valid('query').cursor),200));
   const approvals=governance.store.approvals;
+  // v0.4.4: what the Inbox lists of these, for the command line and for assistants, who see only that something waits.
+  app.openapi(createRoute({method:'get',path:'/v1/governance/waiting',security,responses:{...responses,200:{description:'Actions and Council decisions that wait for the owner, in short',content:{'application/json':{schema:WaitingRequests}}}}}),async c=>{
+    const rooms=visibleRooms();
+    const rows=(await governance.store.pool.query<{kind:'action'|'decision';id:string;room_id:string;title:string;expires_at:Date|null;created_at:Date;total:number}>(`SELECT *,count(*) OVER ()::int AS total FROM (
+      SELECT 'action' AS kind,id,room_id,request->'decision'->>'statement' AS title,expires_at,created_at FROM approval_requests WHERE owner_id=$1 AND status='pending' AND expires_at>now()
+      UNION ALL SELECT 'decision',id,room_id,statement,NULL,created_at FROM governance_decisions WHERE owner_id=$1 AND status='pending') waiting
+      WHERE $2::uuid[] IS NULL OR room_id=ANY($2) ORDER BY kind,expires_at,created_at DESC,id LIMIT ${WAITING_REQUESTS_MAX}`,[governance.store.ownerId,rooms])).rows;
+    const title=(r:typeof rows[number])=>!rooms?r.title:r.kind==='action'?'An agent asks the owner to approve an action.':'A Council decision waits for the owner.';
+    return c.json(WaitingRequests.parse({total:rows[0]?.total??0,items:rows.map(r=>({kind:r.kind,id:r.id,roomId:r.room_id,title:title(r),expiresAt:r.expires_at?.toISOString()??null,createdAt:r.created_at.toISOString()}))}),200);
+  });
   app.openapi(createRoute({method:'get',path:'/v1/governance/approvals',security,request:{query:z.object({cursor:EntityId.optional(),history:z.enum(['true','false']).optional()})},responses:{...responses,200:{description:'Action approval inbox',content:{'application/json':{schema:ApprovalPage}}}}}),async c=>c.json(await approvals.list(c.req.valid('query').cursor,c.req.valid('query').history==='true'),200));
   app.openapi(createRoute({method:'get',path:'/v1/governance/approvals/{id}',security,request:{params:IdParam},responses:{...responses,200:{description:'Exact action approval',content:{'application/json':{schema:ApprovalView}}}}}),async c=>c.json(await approvals.detail(c.req.valid('param').id),200));
   app.openapi(createRoute({method:'post',path:'/v1/governance/approvals/{id}/actions',security,request:{params:IdParam,body:{required:true,content:{'application/json':{schema:ApprovalDecision}}}},responses:{...responses,200:{description:'Approval outcome recorded',content:{'application/json':{schema:ApprovalView}}}}}),async c=>{const input=c.req.valid('json');return c.json(await approvals.decide(c.req.valid('param').id,input.action,input.reason),200);});

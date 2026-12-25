@@ -25,6 +25,14 @@ export const DecisionView = z.strictObject({id:EntityId,sessionId:EntityId,roomI
 export const DecisionAction = z.strictObject({action:z.enum(['approve','reject','ask']),reason:z.string().trim().max(2000).default('')}).refine(value=>value.action!=='ask'||value.reason.length>0,'Ask requires a question');
 export const CouncilSessionView = z.strictObject({id:EntityId,roomId:EntityId,revisionId:EntityId,taskId:EntityId,createdAt:z.iso.datetime()});
 export const DecisionPage = z.strictObject({items:z.array(DecisionView),nextCursor:EntityId.nullable()});
+/**
+ * What waits for the owner under governance, in short (v0.4.4): actions agents want approved and Council decisions.
+ * An assistant sees that something waits in its rooms, not what is asked; `total` counts all, `items` holds the first.
+ */
+export const WAITING_REQUESTS_MAX = 200;
+export const WaitingRequest = z.strictObject({kind:z.enum(['action','decision']),id:EntityId,roomId:EntityId,title:z.string(),expiresAt:z.iso.datetime().nullable(),createdAt:z.iso.datetime()});
+export const WaitingRequests = z.strictObject({items:z.array(WaitingRequest),total:z.number().int().min(0)}).openapi('WaitingRequests');
+export type WaitingRequestItem=z.infer<typeof WaitingRequest>;
 export type GovernanceState=z.infer<typeof GovernanceOverview>;
 export type GovernanceDecision=z.infer<typeof DecisionView>;
 export type GovernanceDecisionPage=z.infer<typeof DecisionPage>;
