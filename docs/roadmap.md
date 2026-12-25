@@ -76,7 +76,8 @@ Released as 0.4.3 on 2026-12-24. See the [plan](specs/v0.4.3-plan.md) and the [c
 
 ## Direction after v0.4
 
-- **v0.4.4.** Previews published from the room, and parallel work on a shared resource.
+- **v0.4.4.** Independent items run side by side in a room, and the owner's own assistant can run rooms for them: a complete CLI, narrower access and a skill ([plan](specs/v0.4.4-plan.md)).
+- **v0.4.5.** Simpler pages for rooms, work and the Inbox, previews published from the room, and an MCP server for assistants without a shell.
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 
