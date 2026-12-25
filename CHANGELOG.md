@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The command line covers the whole loop of a plan. `synauta inbox` lists what waits
+  for you with the command for each way out, `synauta plan` changes, starts, pauses,
+  answers and accepts a plan, and `synauta watch` returns when something needs a
+  person or the work ends. See [Plans from the command line](docs/command-line.md).
+  *(0.4.4 CLI and server)*
+- **Changed:** `synauta work` commands answer in short JSON with a link and the next
+  commands, and their errors are JSON with an exit code for each kind. Scripts that
+  read the earlier output of `work show --item ID` or `work list` need `--full`.
 - `synauta login --assistant` gives your own assistant narrower access than yours: the rooms you
   choose, and separate permissions to start plans and to accept work, both off by
   default. It can never approve an agent's steps, change settings or limits, or give

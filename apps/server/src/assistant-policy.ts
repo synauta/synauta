@@ -40,6 +40,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     GET /v1/runs/:id
     POST /v1/runs/:id/stop
     GET /v1/step-approvals
+    GET /v1/governance/waiting
     GET /v1/work
     GET /v1/work/:id
     POST /v1/work/:id/stop

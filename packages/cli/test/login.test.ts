@@ -23,7 +23,7 @@ beforeEach(async () => {
       asked.push({method: request.method!, path, bearer: (request.headers.authorization ?? '').replace('Bearer ', ''), body});
       const [status, value] = path === '/v1/login-requests' ? supported || !body.scope ? [200, {id: '00000000-0000-4000-8000-000000000001', code: 'ABCD-1234', expiresAt: '2030-01-01T00:00:00.000Z'}] : [400, {error: 'invalid_request'}]
         : path === '/v1/login-requests/poll' ? [200, answer]
-        : path === '/v1/work' && request.headers.authorization?.includes('syn_a_') ? [403, {error: 'assistant_not_allowed', message: 'An assistant may not do this. Only the owner can, in Synauta.'}] : [200, {}];
+        : path === '/v1/work' && request.headers.authorization?.includes('syn_a_') ? [403, {error: 'assistant_not_allowed', message: 'An assistant may not do this. Only the owner can, in Synauta.'}] : [200, path === '/v1/work' ? [] : {}];
       response.writeHead(status as number, {'content-type': 'application/json'}).end(JSON.stringify(value));
     });
   });
@@ -94,12 +94,12 @@ const run = (...args: string[]) => new Promise<{code: number; out: string; err: 
 });
 it('uses the assistant\'s sign-in with --assistant and never the owner\'s instead', async () => {
   await signedInAsOwner();
-  expect(await run('work', 'list', '--assistant')).toMatchObject({code: 1, err: expect.stringContaining('No assistant is signed in')});
+  expect(await run('work', 'list', '--assistant')).toMatchObject({code: 4, err: expect.stringContaining('No assistant is signed in')});
   expect(asked).toEqual([]);
   // The address comes from the sign-in that is already here.
   expect(await run('login', '--assistant', '--name', 'Hermes')).toMatchObject({code: 0, out: expect.stringContaining('The assistant "Hermes" is signed in')});
   expect((await run('work', 'list')).code).toBe(0); expect(asked.at(-1)!.bearer).toBe(OWNER);
-  expect(await run('work', 'list', '--assistant')).toMatchObject({code: 1, err: 'An assistant may not do this. Only the owner can, in Synauta.\n'}); expect(asked.at(-1)!.bearer).toBe(FIRST);
+  expect(await run('work', 'list', '--assistant')).toMatchObject({code: 5, err: expect.stringContaining('An assistant may not do this. Only the owner can, in Synauta.')}); expect(asked.at(-1)!.bearer).toBe(FIRST);
   expect(await run('login', '--assistant', '--name', 'Other')).toMatchObject({code: 1, err: expect.stringContaining('--yes')});
   expect((await run('login', url, '--name', 'Hermes')).err).toContain('Use synauta login URL');
   await rm(loginFile()); await run('work', 'list'); expect(asked.at(-1)!.bearer).toBe(FIRST);
