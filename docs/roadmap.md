@@ -68,7 +68,7 @@ Released as 0.4.2 on 2026-12-22. See the [changelog](../CHANGELOG.md).
 ## Direction after v0.4
 
 - **v0.4.3.** One model of the work across the web app, asking an agent before deciding, and fewer interruptions for the owner ([plan](specs/v0.4.3-plan.md)).
-- **v0.4.4.** Previews published from the room, and parallel work on a shared resource.
+- **v0.4.4.** The owner's own assistant can run rooms for them: a complete CLI, narrower access and a skill ([draft plan](specs/v0.4.4-plan.md)). Previews published from the room and parallel work on a shared resource are proposed for v0.4.5.
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 
