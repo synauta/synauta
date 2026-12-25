@@ -94,12 +94,13 @@ and the plan pauses for you; it is never done while selected items are left.
 Items marked **Can run independently** are worked on at the same time in one room
 (v0.4.4), when different agents have them:
 
-- **Turns at the same time** in the room settings is the limit: 3 by default, at
-  most 6. With 1, the room runs one turn at a time, as before 0.4.4.
+- **Independent items at the same time** in the room settings is the limit: 3 by
+  default, at most 6. With 1, the room runs one turn at a time, as before 0.4.4.
 - An agent has one turn at a time in a room. Two items with the same maker take
   turns, and so do two reviews by the same reviewer.
 - Conversation replies, items in the plan's order, planning and the finish of
-  accepted items still run one at a time, beside the independent items.
+  accepted items still run one at a time, beside the independent items. They do
+  not count toward the limit, so a reply does not wait for the items.
 - Each agent is told to keep its work apart from the others: in a shared
   repository or folder, in its own clone or worktree and on its own branch.
   Synauta does not create copies and does not check this.
@@ -107,10 +108,11 @@ Items marked **Can run independently** are worked on at the same time in one roo
   you select **Each agent works in its own copy** for the binding, in the
   repository settings.
 - An item that waits says for what: a place in the room, its agent, the
-  repository or its connection.
+  repository, the plan's time or its connection.
 
 Stopping an item, a failed turn or a lost connection affects only that item. A
-turn whose connection was lost keeps its place until you confirm that it stopped.
+turn whose connection was lost keeps its place, and its item starts no other
+turn, until you confirm that it stopped.
 Running turns share the plan's time: each gets what is left after the others.
 
 ### When an item ends without being accepted

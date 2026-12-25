@@ -4,7 +4,7 @@ import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { CompletePost, EventPost, ScheduleDefinition, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { RoomStore } from '../../src/store.js';
 import { chatCapabilities } from './fixtures.js';
@@ -149,8 +149,9 @@ it('keeps the other item going when a connection is lost, and holds only the pla
 it('integrates accepted items one at a time', async () => {
   const {room, agents} = await setup(['ann', 'bo', 'rev']);
   const plan = await start(room, agents, [['Venue', 'ann', 'rev'], ['Travel', 'bo', 'rev']], [], 'Add it to the shared plan.');
+  const made = {ann: (await agents.ann!.claim())!, bo: (await agents.bo!.claim())!};
   for (const [maker, title] of [['ann', 'Venue'], ['bo', 'Travel']] as const) {
-    await send((await agents[maker]!.claim())!, ready);
+    await send(made[maker], ready);
     await send((await agents.rev!.claim())!, approve);
     await store.work.decide((await plan.item(title)).workItemId!, 'accept', '');
   }
@@ -189,4 +190,94 @@ it('gives items that run together the plan\'s time once', async () => {
   expect(claims).toHaveLength(2);
   const seconds = (await pool.query<{s: string}>("SELECT sum(extract(epoch FROM deadline_at-started_at)) AS s FROM runs WHERE id=ANY($1::uuid[])", [claims.map(c => c.lease.runId)])).rows[0]!.s;
   expect(Number(seconds)).toBeLessThanOrEqual(3 * 3600 + 5);
+});
+
+it('lets a reply run beside a full room in either order, and counts only the items', async () => {
+  const {room, agents} = await setup(['ann', 'bo', 'cy', 'di', 'rev'], {parallelItems: 2});
+  await start(room, agents, [['Venue', 'ann', 'rev'], ['Travel', 'bo', 'rev'], ['Food', 'cy', 'rev']]);
+  // The reply first: both places are still there for the items.
+  await store.postMessage(room.id, '@di Status?', randomUUID());
+  const reply = (await agents.di!.claim())!;
+  expect((await Promise.all([agents.ann!.claim(), agents.bo!.claim(), agents.cy!.claim()])).filter(Boolean)).toHaveLength(2);
+  await send(reply);
+  // The items first: the reply still runs, and it frees no place for a third item.
+  await store.postMessage(room.id, '@di And now?', randomUUID());
+  const next = (await agents.di!.claim())!;
+  expect(next).not.toBeNull();
+  await send(next);
+  for (const name of ['ann', 'bo', 'cy']) expect(await agents[name]!.claim()).toBeNull();
+});
+
+it('does not let replies here and in another room overtake an item round after round', async () => {
+  const {room, agents} = await setup(['ann', 'bo', 'rev']);
+  const other = await setup(['di']);
+  await start(room, agents, [['Venue', 'ann', 'rev']]);
+  await store.postMessage(room.id, '@bo One?', randomUUID());
+  await store.postMessage(other.room.id, '@di One?', randomUUID());
+  const reply = (await agents.bo!.claim())!;
+  expect((await agents.ann!.claim())?.task?.title).toContain('Venue');
+  expect(await other.agents.di!.claim()).not.toBeNull();
+  await send(reply);
+});
+
+it('starts no other turn of an item while its lost turn may still run', async () => {
+  const {room, agents} = await setup(['ann', 'bo', 'rev']);
+  await start(room, agents, [['Venue', 'ann', 'rev'], ['Travel', 'bo', 'rev']]);
+  const venue = (await agents.ann!.claim())!;
+  await runners.event(agents.ann!.runner, EventPost.parse({runId: venue.lease.runId, fencingToken: venue.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result: ready}}));
+  await expire(venue);
+  await store.recoverExpired();
+  expect(await agents.rev!.claim()).toBeNull();
+  expect(await reason(room.id, 'Venue')).toBe('waiting_for_item');
+  // The other item is not held.
+  await send((await agents.bo!.claim())!, ready);
+  const review = (await agents.rev!.claim())!;
+  expect(review.task?.title).toContain('Travel');
+  await send(review, approve);
+  const hold = (await store.admission.holds()).find(h => h.runId === venue.lease.runId)!;
+  await store.admission.resolve(venue.lease.runId, {holdId: hold.id, confirmedStopped: true, resolution: 'Checked: it stopped.'});
+  expect((await agents.rev!.claim())?.task?.title).toContain('Venue');
+});
+
+it('keeps an agent waiting, without an error, when its lost turn is confirmed stopped before it is recovered', async () => {
+  const {room, agents} = await setup(['ann', 'rev']);
+  await start(room, agents, [['Venue', 'ann', 'rev'], ['Travel', 'ann', 'rev']]);
+  const first = (await agents.ann!.claim())!;
+  await expire(first);
+  const hold = (await store.admission.holds())[0]!;
+  await store.admission.resolve(first.lease.runId, {holdId: hold.id, confirmedStopped: true, resolution: 'Checked: it stopped.'});
+  expect(await agents.ann!.claim()).toBeNull();
+  await store.recoverExpired();
+  expect((await agents.ann!.claim())?.task?.title).not.toBe(first.task!.title);
+});
+
+it('skips a schedule when its agent is at work, or when the room now runs one turn at a time', async () => {
+  const {room, agents} = await setup(['ann', 'di', 'rev']);
+  await start(room, agents, [['Venue', 'ann', 'rev']]);
+  expect(await agents.ann!.claim()).not.toBeNull();
+  const due = async (name: string) => {
+    const s = await store.tasks.saveSchedule(room.id, null, ScheduleDefinition.parse({unavailable: 'skip', calendar: {kind: 'once', timezone: 'UTC', localDateTime: new Date(Date.now() + 86400000).toISOString().slice(0, 16)},
+      request: {participantId: agents[name]!.seat, participantIds: [agents[name]!.seat], title: 'Digest', instructions: 'Write it.', messageIds: [], attachmentIds: []}}), randomUUID());
+    await pool.query("UPDATE task_schedules SET next_due_at=date_trunc('minute',now()),definition=jsonb_set(definition,'{calendar,localDateTime}',to_jsonb(to_char(date_trunc('minute',now()) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI'))) WHERE id=$1", [s.id]);
+    await store.tasks.tick();
+    return (await pool.query<{state: string}>('SELECT state FROM tasks WHERE schedule_id=$1', [s.id])).rows[0]?.state;
+  };
+  expect(await due('ann')).toBe('skipped');
+  expect(await due('di')).toBe('waiting');
+  await store.updateRoom(room.id, {parallelItems: 1});
+  expect(await due('di')).toBe('skipped');
+});
+
+it('waits for the plan\'s time without holding up another room', async () => {
+  const {room, agents} = await setup(['ann', 'bo', 'rev']);
+  const other = await setup(['di']);
+  const plan = await start(room, agents, [['Venue', 'ann', 'rev'], ['Travel', 'bo', 'rev']]);
+  await pool.query("UPDATE work_plans SET limits=jsonb_set(limits,'{seconds}','60') WHERE id=$1", [plan.id]);
+  const venue = (await agents.ann!.claim())!;
+  expect(await agents.bo!.claim()).toBeNull();
+  expect(await reason(room.id, 'Travel')).toBe('waiting_for_plan_time');
+  await store.postMessage(other.room.id, '@di One?', randomUUID());
+  expect(await other.agents.di!.claim()).not.toBeNull();
+  await send(venue, ready);
+  expect((await agents.bo!.claim())?.task?.title).toContain('Travel');
 });

@@ -109,7 +109,7 @@ it('uses only structured system references and labels current status separately 
 it('tells items at work from queued ones, and says what a queued item waits for', () => {
   const running = plan(), text = planProgressText({...running, items: running.items.map(i => i.id === 'b' ? {...i, status: 'queued' as const} : i)});
   expect(text).toBe('1 of 3 selected items accepted · queued #2 Step 2 · next milestone #3');
-  expect(itemState({state: 'queued', waitReason: 'waiting_for_parallel_place'})).toBe('Queued: the room is at its limit of turns at the same time');
+  expect(itemState({state: 'queued', waitReason: 'waiting_for_parallel_place'})).toBe('Queued: the room is at its limit of independent items at the same time');
   expect(itemState({state: 'queued', waitReason: 'something_new'})).toBe('Queued');
   expect(itemState({state: 'working'})).toBe('Working');
 });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {taskWorkItemSql} from './task-store.js';
 import {CapacityAdvertisement, CapacityPolicy, CapacityView, ExecutionHold, OwnedRepositoryBinding, RepositoryBinding, type ResolveHold} from '@synauta/contracts';
 import type {z} from '@hono/zod-openapi';
 import type {Pool, PoolClient} from 'pg';
@@ -65,10 +66,11 @@ export class AdmissionStore {
     });
   }
   /**
-   * Why a turn cannot start now, or null. A `parallel` turn belongs to an independent plan item (v0.4.4): it runs
-   * beside the room's other turns up to the room's limit. All other turns of a room still run one at a time.
+   * Why a turn cannot start now, or null. A `parallel` turn belongs to an independent plan item (v0.4.4): up to the
+   * room's limit of them run together. All other turns of a room run one at a time, beside them, and do not count
+   * toward that limit: a conversation reply never waits for items, whichever comes first.
    */
-  async blocked(c:PoolClient,runner:Row,instanceId:string,room:Row,parallel=false):Promise<string|null> {
+  async blocked(c:PoolClient,runner:Row,instanceId:string,room:Row,{parallel=false,workItemId=null}:{parallel?:boolean;workItemId?:string|null}={}):Promise<string|null> {
     if(runner.accepting_work===false)return 'connector_draining';
     const cap=effectiveCapacity(runner,instanceId);
     if(room.repository_binding_id){
@@ -77,10 +79,15 @@ export class AdmissionStore {
       if(!cap.bindingIds.includes(String(room.repository_binding_id)))return 'repository_mapping_required';
       if((await c.query('SELECT 1 FROM execution_allocations WHERE owner_id=$1 AND repository_binding_id=$2 AND released_at IS NULL AND NOT (shared_repository AND $3)',[this.store.ownerId,room.repository_binding_id,binding.separate_copies])).rowCount)return 'waiting_for_repository';
     }
-    const held=(await c.query<{parallel:boolean;instance_id:string}>(`SELECT parallel,instance_id FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL
-      UNION ALL SELECT q.parallel,p.template_id FROM runs q JOIN room_participants p ON p.id=q.participant_id WHERE q.room_id=$1 AND q.status='running' AND NOT EXISTS (SELECT 1 FROM execution_allocations a WHERE a.run_id=q.id)`,[room.id])).rows;
+    const held=(await c.query<{parallel:boolean;instance_id:string;work_item_id:string|null}>(`SELECT held.parallel,held.instance_id,(SELECT ${taskWorkItemSql('a.task_id')} FROM task_attempts a WHERE a.chain_id=held.chain_id LIMIT 1) AS work_item_id FROM (
+      SELECT e.parallel,e.instance_id,q.chain_id FROM execution_allocations e JOIN runs q ON q.id=e.run_id WHERE e.room_id=$1 AND e.released_at IS NULL
+      -- Also a run whose hold the owner released before its lost lease was recovered.
+      UNION ALL SELECT q.parallel,p.template_id,q.chain_id FROM runs q JOIN room_participants p ON p.id=q.participant_id WHERE q.room_id=$1 AND q.status='running' AND NOT EXISTS (SELECT 1 FROM execution_allocations a WHERE a.run_id=q.id AND a.released_at IS NULL)) held`,[room.id])).rows;
     const limit=Number(room.parallel_items);
-    if(parallel ? held.length>=limit : held.some(h=>!h.parallel||limit===1))return parallel?'waiting_for_parallel_place':'waiting_for_room';
+    if(!parallel&&held.some(h=>!h.parallel||limit===1))return 'waiting_for_room';
+    // One turn per item: the next one waits until the last is known to have stopped, also after a lost connection.
+    if(workItemId&&held.some(h=>h.work_item_id===workItemId))return 'waiting_for_item';
+    if(parallel&&held.filter(h=>h.parallel).length>=limit)return 'waiting_for_parallel_place';
     // An agent has one conversation per room, so it never runs two turns in the same room.
     if(held.some(h=>h.instance_id===instanceId))return 'waiting_for_agent';
     return this.capacityBlock(c,runner,instanceId);
