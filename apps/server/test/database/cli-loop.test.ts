@@ -24,7 +24,7 @@ import { ProtocolRoomStore, chatCapabilities, governanceDocument } from './fixtu
 const url = process.env.TEST_DATABASE_URL;
 if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
 const pool = new pg.Pool({connectionString: url, max: 12}), cli = fileURLToPath(new URL('../../../../js/cli.mjs', import.meta.url));
-const FEATURES = ['task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'long-turns', 'work-planning', 'criteria-status', 'plan-lead', 'step-approvals', 'tool-sign-in'] as const;
+const FEATURES = ['task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'long-turns', 'work-planning', 'criteria-status', 'plan-lead', 'step-approvals', 'tool-sign-in', 'external-checks'] as const;
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 type Ran = {code: number | null; json: Json; error: Json; text: string; ms: number};
 let dir: string, home: string, owner: string, key: string, port: number, server: ServerType, workspaces: ReturnType<typeof createWorkspaces>, store: ProtocolRoomStore, runners: RunnerStore;
@@ -56,7 +56,7 @@ async function ok(...args: string[]) {
   answered(r); return r.json;
 }
 function answered(r: Ran) {
-  expect(r.text.length).toBeLessThanOrEqual(24001);
+  expect(r.text.length).toBeLessThanOrEqual(24000);
   expect(r.json.link).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${port}/#`));
   expect(Array.isArray(r.json.next)).toBe(true);
 }
@@ -165,6 +165,46 @@ it('pauses, resumes, runs again and stops a plan, and answers its lead', {timeou
   expect(late).toMatchObject({code: 7, error: {error: 'decision_closed_or_changed'}});
   expect(await ok('plan', 'stop', '--plan', plan.id)).toMatchObject({state: 'stopped', outcome: 'ended_unmet'});
   expect(await run(['plan', 'resume', '--plan', plan.id])).toMatchObject({code: 7, error: {error: 'work_plan_stopped', link: expect.stringContaining(`plan=${plan.id}`)}});
+});
+
+it('waives only the blocking checks that the owner saw', {timeout: 60000}, async () => {
+  const r = await room(), item = await store.work.create(r.id, r.spec('Site')), commit = 'a'.repeat(40);
+  const outputs = [{kind: 'commit' as const, repository: 'example/site', commit}], externalChecks = ['Lint', 'Build'].map(name => ({output: 1, name, status: 'pending' as const, revision: commit, observedAt: new Date().toISOString()}));
+  await r.turn('maker', {...ready, outputs, externalChecks} as never); await r.turn('reviewer', {...approve, outputs} as never);
+  await store.work.setChecksNotRequired(item.id, ['Build']);
+  const seen = (await ok('inbox')).waiting[0]; expect(seen.blockingChecks).toEqual(['Lint: pending']);
+  const words = (exitOf(seen, 'Waive').command as string).replace('WHY', 'Lint.').split(' ').slice(1);
+  // Build is required again: the old command does nothing, and a watch reports the changed list.
+  await store.work.setChecksNotRequired(item.id, []);
+  expect(await run(words)).toMatchObject({code: 7, error: {error: 'decision_closed_or_changed'}});
+  expect((await pool.query('SELECT state,check_waivers FROM work_items WHERE id=$1', [item.id])).rows[0]).toMatchObject({state: 'ready_for_you', check_waivers: []});
+  const now = (await ok('watch', '--item', item.id, '--seen', seen.id)).waiting[0]; expect([...now.blockingChecks].sort()).toEqual(['Build: pending', 'Lint: pending']);
+  expect(await ok(...(exitOf(now, 'Waive').command as string).replace('WHY', 'Both.').split(' ').slice(1))).toMatchObject({state: 'accepted'});
+});
+
+it('keeps watching a room while an item of a stopped plan goes on', {timeout: 60000}, async () => {
+  const r = await room(), plan = await store.work.plans.create(r.id, {title: 'Offsite', items: [r.spec('Venue')]});
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  const turn = await r.claim('maker'), before = run(['watch', '--room', r.id, '--minutes', '1']);
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  await ok('plan', 'stop', '--plan', plan.id);
+  expect(await run(['watch', '--room', r.id, '--minutes', '0.05'])).toMatchObject({code: 3, json: {result: 'time_limit', progress: {underWay: ['Venue']}}});
+  // A watch from before the stop goes on too, until the item needs a person.
+  await r.finish('maker', turn, question);
+  const asked = await before; expect(asked).toMatchObject({code: 0, json: {result: 'needs_person', waiting: [{needs: 'question', title: 'Venue'}]}});
+  const last = run(['watch', '--room', r.id, '--minutes', '1', '--seen', asked.json.waiting[0].id]);
+  await new Promise(resolve => setTimeout(resolve, 2500)); await ok('work', 'stop', '--item', (await store.work.plans.get(plan.id)).items[0]!.workItemId!);
+  expect(await last).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringContaining('"Venue" ended_unmet')}});
+});
+
+it('leaves out whole outputs that do not fit, and says where all of them are', {timeout: 60000}, async () => {
+  const r = await room(), item = await store.work.create(r.id, r.spec('Site'));
+  const links = (who: string) => Array.from({length: 8}, (_, i) => ({kind: 'link' as const, url: `https://example.com/${who}${i}/${'x'.repeat(1800)}`}));
+  await r.turn('maker', {...ready, outputs: links('m')} as never); await r.turn('reviewer', {...approve, outputs: links('r')} as never);
+  const shown = await ok('work', 'show', '--item', item.id), all = JSON.parse((await run(['work', 'show', '--item', item.id, '--full'])).text).item.outputs as Json[];
+  expect(all).toHaveLength(16); expect(shown.outputs.length).toBeGreaterThan(0);
+  expect(shown.outputs).toEqual(all.slice(0, shown.outputs.length)); expect(shown.moreOutputs).toBe(16 - shown.outputs.length);
+  expect(shown.next).toContain(`synauta work show --item ${item.id} --full`);
 });
 
 it('returns from watch within seconds, waits out a lost connection, skips what was seen and ends at its limit', {timeout: 90000}, async () => {

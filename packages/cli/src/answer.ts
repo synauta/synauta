@@ -10,12 +10,12 @@ export class CliError extends Error {
 }
 export const usage = (message: string) => new CliError(message, EXIT.usage, 'usage');
 
-/** No answer is longer than this many characters. `--full` on a show command gives everything. */
+/** No answer is longer than this many characters, its last line break included. `--full` on a show command gives everything. */
 export const ANSWER_MAX = 24000;
 const CAPS = [2000, 800, 400, 200, 100, 60];
 /** Never shortened: a cut command, link or id would be wrong rather than short. */
 const WHOLE = new Set(['id', 'command', 'read', 'link', 'next', 'seen', 'permission', 'error', 'result', 'url', 'commit']);
-const EXTRAS = new Set(['leadsTo', 'briefing', 'choices', 'recommendation', 'blockingChecks', 'byDefault', 'blockedBy', 'origin']);
+const EXTRAS = new Set(['leadsTo', 'briefing', 'choices', 'recommendation', 'byDefault', 'blockedBy', 'origin']);
 export const short = (text: string, max: number) => text.length <= max ? text : `${text.slice(0, max).trimEnd()}…${max > 60 ? ` [${text.length - max} more characters]` : ''}`;
 function capped(value: unknown, max: number): unknown {
   if (typeof value === 'string') return short(value, max);
@@ -25,9 +25,24 @@ function capped(value: unknown, max: number): unknown {
 }
 /** The answer as printed: long texts are shortened, more so the more there are. */
 export function printed(answer: unknown): string {
-  for (const max of CAPS) { const text = JSON.stringify(capped(answer, max), null, 2); if (text.length <= ANSWER_MAX) return text; }
+  for (const max of CAPS) { const text = JSON.stringify(capped(answer, max), null, 2); if (text.length < ANSWER_MAX) return text; }
   // Rarely needed: without the explanations, which the page and the show commands have.
-  return JSON.stringify(capped(answer, CAPS.at(-1)!), (k, v: unknown) => EXTRAS.has(k) ? undefined : v);
+  const compact = (value: unknown) => JSON.stringify(capped(value, CAPS.at(-1)!), (k, v: unknown) => EXTRAS.has(k) ? undefined : v), text = compact(answer);
+  if (text.length < ANSWER_MAX || !answer || typeof answer !== 'object') return text;
+  // What may not be shortened is still too long: leave out whole entries of the longest list, and say how many.
+  const rest = {...answer} as Record<string, unknown>, size = (k: string) => JSON.stringify(rest[k]).length;
+  for (let leftOut = 1; ; leftOut++) {
+    const longest = Object.keys(rest).filter(k => k !== 'next' && Array.isArray(rest[k]) && (rest[k] as unknown[]).length).sort((a, b) => size(b) - size(a))[0];
+    if (!longest) return compact({link: rest.link, next: rest.next, leftOut: 'everything: open the link'});
+    rest[longest] = (rest[longest] as unknown[]).slice(0, -1);
+    const less = compact({...rest, leftOut});
+    if (less.length < ANSWER_MAX) return less;
+  }
+}
+/** The first entries that fit in so many characters: at least one, each whole. */
+export function fitting<T>(list: readonly T[], max: number): T[] {
+  let used = 0;
+  return list.filter((entry, i) => (used += JSON.stringify(entry).length) <= max || i === 0);
 }
 
 /** One shell word. Placeholders such as TEXT stay as they are. */

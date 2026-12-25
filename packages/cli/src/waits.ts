@@ -40,7 +40,11 @@ export function pendingWork(items: readonly WorkItem[], plans: readonly WorkPlan
 const endedItems = (plan: WorkPlan) => plan.items.filter(i => ['failed', 'stopped'].includes(i.status) && !i.replacedBy.length);
 
 const key = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 10);
-export const itemKey = (item: WorkItem) => key('item', item.id, item.decision?.decisionId ?? item.pending ?? item.state);
+/** Accepting can waive the blocking checks, so the wait is another one when any of their readings changes. */
+const readings = (item: WorkItem) => item.blockingChecks.map(c => JSON.stringify([c.outputKey, c.name, c.status, c.observedAt, c.revision])).sort();
+export const itemKey = (item: WorkItem) => key('item', item.id, item.decision?.decisionId ?? item.pending ?? item.state, readings(item));
+/** The blocking checks by name, and how many are not listed. */
+export const blockingNames = (item: WorkItem, max: number) => [...item.blockingChecks.slice(0, max).map(c => `${c.name}: ${c.status}`), ...item.blockingChecks.length > max ? [`and ${item.blockingChecks.length - max} more: work show --full lists all`] : []];
 export const planKey = (plan: WorkPlan) => key('plan', plan.id, plan.decision?.decisionId ?? [plan.state, plan.waitingFor, endedItems(plan).map(i => i.workItemId)]);
 
 /** The ways out this sign-in has: a command, or who can do it and where. */
@@ -87,7 +91,7 @@ export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
   return {id, kind: 'item', title: item.title, ...room ? {room} : {}, ...where ? {where} : {}, needs: kind, question: item.decision?.question || item.pending?.detail || item.title,
     ...item.pending?.options?.length ? {choices: item.pending.options} : {}, ...item.decision?.recommendation ? {recommendation: item.decision.recommendation} : {},
     ...item.decision?.byDefault ? {byDefault: `${item.decision.byDefault.label} at ${item.decision.byDefault.at}`} : {},
-    ...blocking ? {blockingChecks: item.blockingChecks.slice(0, 10).map(c => `${c.name}: ${c.status}`)} : {},
+    ...blocking ? {blockingChecks: blockingNames(item, 10)} : {},
     ...item.briefing ? {briefing: shortBriefing(item.briefing)!} : {}, exits, link, since: item.updatedAt};
 }
 
