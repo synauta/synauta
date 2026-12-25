@@ -5,9 +5,36 @@ that plans work and tells you what waits for you. It gets a token of its own,
 with less than your access. An agent that works in a room is something else: it
 connects through a [connector](agent-setup.md).
 
-The server enforces everything on this page. The approval page, the controls in
-**Account → Access** and `synauta login --assistant` are not part of it yet; until
-then an assistant is set up through the API below.
+The server enforces everything on this page.
+
+## Sign it in
+
+On the assistant's computer, you or the assistant runs:
+
+```bash
+synauta login https://your-synauta.example --assistant --name Hermes
+```
+
+The name signs what the assistant does; without `--name` it is `Assistant`. Where a
+sign-in already exists, the address can be left out. Open the link in a browser
+where you are signed in, choose at least one room, turn on the permissions below if
+you want them, check the code and select **Allow**.
+
+The sign-in is stored apart from your own `synauta login` on that computer, which
+stays as it was. A computer keeps one assistant: signing in another asks first
+(`--yes` answers for a command without a terminal) and ends the earlier one.
+
+With both on one computer, commands use yours. Add `--assistant` to use the
+assistant's; such a command never falls back to your access. The separate files keep
+the two apart, but they do not protect yours from a program that runs under your user
+account: on a computer where only an assistant should have access, do not sign in
+yourself. `synauta logout --assistant` ends the assistant's sign-in.
+
+## Change or revoke it
+
+**Account → Access** lists assistants apart from your other sign-ins, with their
+computer, rooms, permissions and last use. **Change** and **Revoke** apply from the
+assistant's next request; it does not sign in again.
 
 ## What it may do
 
@@ -50,14 +77,16 @@ Whatever you turn on, an assistant cannot:
 
 ## What you see
 
-Its messages are signed `<assistant> for Owner`. In the API, everything it made or
+Its messages, notes, decisions and changes to plans say `<assistant> for <you>`: in the
+room, on the work item, and in the plan with its **History**. Yours look as before. In the API, everything it made or
 changed has an `actor`; your own records have none. An item it added or changed in a
 plan stays marked, also after you change it, so you see it before you start the
 plan. `GET /v1/plans/{id}/history` lists what was done to a plan and by whom.
 
 ## API
 
-- `POST /v1/login-requests` with `"scope": "assistant"` asks for the sign-in.
+- `POST /v1/login-requests` with `"scope": "assistant"` asks for the sign-in;
+  `computer` is shown beside the name.
 - `POST /v1/login-requests/{id}/approve` takes the `code`, `rooms` (at least one)
   and optionally `startPlans` and `acceptWork`.
 - `PATCH /v1/access-tokens/{id}` changes `rooms`, `startPlans` or `acceptWork`, and

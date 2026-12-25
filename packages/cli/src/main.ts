@@ -11,7 +11,8 @@ import { turnSeconds, withTimeLeft } from './turns.js';
 const help = `Synauta room and runner commands
 
   login URL
-  logout
+  login [URL] --assistant [--name NAME] [--yes]   sign in an assistant that acts for you, with only the rooms and permissions you choose in the browser; --yes replaces the one signed in here
+  logout [--assistant]
   work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--plan-first] [--finish TEXT [--finish-repository REPOSITORY]] [--turn-hours HOURS]
   work start --room ROOM --playbook review --reviewer HANDLE[,HANDLE] --brief FILE [--title TITLE]
   work list [--room ROOM]
@@ -54,7 +55,9 @@ const help = `Synauta room and runner commands
   stop --run ID
   retry --run ID [--request-id KEY] [--no-wait]
 
-After synauta login, commands use that server and sign-in. Otherwise configure
+After synauta login, commands use that server and sign-in. With --assistant, any
+command that uses a server uses the assistant's sign-in instead, and never yours; without your own
+sign-in here, they use the assistant's. Otherwise configure
 SYNAUTA_URL (default http://127.0.0.1:18790) and SYNAUTA_OWNER_TOKEN_FILE
 (default .local/secrets/owner-token); setting either uses the owner key.
 ROOM is a room ID or its exact title.
@@ -64,7 +67,7 @@ Persist the request key shown on stderr to safely retry a message after a lost r
 
 async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
-    yes: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
+    yes: {type:'boolean'}, assistant: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
     config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, 'finish-repository': {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}, 'turn-hours': {type: 'string'}, minutes: {type: 'string'}
   }});
@@ -78,7 +81,7 @@ async function main() {
   const id = (key: 'room' | 'run' | 'model' | 'runner') => EntityId.parse(required(key));
   if(['upgrade','runner upgrade'].includes(positionals.join(' '))){if(Object.keys(values).some(key=>key!=='yes'))throw new Error('Use synauta upgrade [--yes]');const {upgradeRunner}=await import('./upgrade.js');await upgradeRunner(Boolean(values.yes));return;}
   if(positionals.join(' ')==='runner service install'){if(Object.keys(values).some(key=>!['yes','config'].includes(key)))throw new Error('Use runner service install --config FILE [--yes]');const {installService}=await import('./upgrade.js');await installService(required('config'),Boolean(values.yes));return;}
-  if(values.yes)throw new Error('--yes is only accepted for an explicit upgrade or service installation');
+  if(values.yes&&!(positionals[0]==='login'&&values.assistant))throw new Error('--yes is only accepted for an explicit upgrade or service installation');
   // Setup codes were removed: a computer connects, or reconnects, only by browser approval.
   if (values.code !== undefined) throw new Error(`Setup codes were removed. On this computer run: ${(await import('@synauta/runner')).commandName()} connect URL, and approve it in your browser.`);
   // `connect URL`: this computer asks to connect, and you approve it in your signed-in browser.
@@ -132,16 +135,28 @@ async function main() {
     await runAcp(required('config'), positionals[1] === 'check', values.reply === true); return;
   }
   if (positionals[0] === 'login' || positionals.join(' ') === 'logout') {
-    if (Object.keys(values).length || positionals.length > 2 || (positionals[0] === 'login' && positionals.length !== 2)) throw new Error('Use synauta login URL, or synauta logout');
-    const {login, logout} = await import('./login.js');
-    if (positionals[0] === 'logout') await logout(); else await login(positionals[1]!);
+    const kind = values.assistant ? 'assistant' : 'owner', signIn = positionals[0] === 'login';
+    if (Object.keys(values).some(key => key !== 'assistant' && !(signIn && values.assistant && ['name', 'yes'].includes(key))) || positionals.length > 2 || (signIn && !values.assistant && positionals.length !== 2)) throw new Error('Use synauta login URL, synauta login [URL] --assistant [--name NAME] [--yes], or synauta logout [--assistant]');
+    const {login, logout, savedLogin} = await import('./login.js');
+    if (!signIn) { await logout(kind); return; }
+    if (!values.assistant) { await login(positionals[1]!); return; }
+    // Beside a sign-in that is already here, the assistant uses the same server.
+    const server = positionals[1] ?? (await savedLogin('assistant') ?? await savedLogin())?.server;
+    if (!server) throw new Error('Add the address of your Synauta server: synauta login URL --assistant');
+    const name = (values.name ?? 'Assistant').trim();
+    if (!name || name.length > 80 || /\p{C}/u.test(name)) throw new Error('--name must be 1 to 80 characters on one line');
+    await login(server, {assistant: {name}, ...values.yes ? {confirm: async () => true} : {}});
     return;
   }
   if(positionals.join(' ')==='runner') throw new Error('Synauta does not start agents. Connect your existing agent using the external-agent protocol.');
   if(values.check || values.server || values.config || values.resume || values.foreground || values.approvals)throw new Error('Use acp setup or acp connect to configure an existing-agent connection');
   // A browser-approved sign-in (synauta login) unless the owner key is configured explicitly.
   const {savedLogin} = await import('./login.js');
-  const saved = process.env.SYNAUTA_URL || process.env.SYNAUTA_OWNER_TOKEN_FILE ? null : await savedLogin();
+  // --assistant never falls back to the owner's access: without an assistant's sign-in the command stops.
+  const assistant = values.assistant || !(process.env.SYNAUTA_URL || process.env.SYNAUTA_OWNER_TOKEN_FILE) ? await savedLogin('assistant') : null;
+  if (values.assistant && !assistant) throw new Error('No assistant is signed in on this computer. Run synauta login URL --assistant.');
+  const saved = values.assistant ? assistant : process.env.SYNAUTA_URL || process.env.SYNAUTA_OWNER_TOKEN_FILE ? null : await savedLogin() ?? assistant;
+  delete values.assistant;
   const url = new URL(saved?.server ?? process.env.SYNAUTA_URL ?? 'http://127.0.0.1:18790');
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !loopback)) throw new Error('Use HTTPS or a loopback URL without embedded credentials');
@@ -161,9 +176,11 @@ async function main() {
       });
     } catch { throw new Error('Connection failed; no automatic resend was attempted. Reuse the request key if retrying.'); }
     if (!response.ok) {
-      if (response.status === 401 && saved) throw new Error('The sign-in was revoked or expired. Run synauta login again.');
+      if (response.status === 401 && saved) throw new Error(`The sign-in was revoked or expired. Run synauta login${saved === assistant ? ' --assistant' : ''} again.`);
       const payload: unknown = await response.json().catch(() => null);
       const code = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string' && /^[a-z_]+$/.test(payload.error) ? payload.error : 'request_failed';
+      // A refusal of an assistant says in plain words what the owner can do.
+      if (code.startsWith('assistant_') && payload && typeof payload === 'object' && 'message' in payload && typeof payload.message === 'string') throw new Error(payload.message);
       const hint = code === 'work_needs_collaborative_room' ? `. Work items need a collaborative room: ${(await import('@synauta/runner')).commandName()} room mode --room ID --mode collaborative` : '';
       throw new Error(`${code} (HTTP ${response.status})${hint}`);
     }

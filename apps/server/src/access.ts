@@ -11,6 +11,7 @@ import type { Assistant } from './assistant.js';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : null;
+const computerOf = (row: Record<string, unknown>) => row.computer ? {computer: row.computer} : {};
 export const LOGIN_REQUEST_LIMIT = 500;
 /** An assistant's token has its own prefix, so a server from before assistants never takes it for the owner's. */
 const newToken = (scope: string) => (scope === 'assistant' ? 'syn_a_' : 'syn_') + randomBytes(32).toString('base64url');
@@ -25,7 +26,7 @@ export async function createLoginRequest(pool: Pool, input: z.infer<typeof Login
     await client.query("DELETE FROM login_requests WHERE status IN ('waiting','rejected') AND expires_at < now()-interval '24 hours'");
     if (Number((await client.query("SELECT count(*) FROM login_requests WHERE status='waiting' AND expires_at>now()")).rows[0].count) >= LOGIN_REQUEST_LIMIT) throw new DomainError('rate_limited', 429);
     if ((await client.query('SELECT 1 FROM login_requests WHERE secret_hash=$1', [input.secretHash])).rowCount) throw new DomainError('credential_already_used', 409);
-    const row = (await client.query<{id: string; expires_at: Date}>("INSERT INTO login_requests(secret_hash,name,scope,expires_at) VALUES ($1,$2,$3,now()+interval '10 minutes') RETURNING id,expires_at", [input.secretHash, input.name, input.scope])).rows[0]!;
+    const row = (await client.query<{id: string; expires_at: Date}>("INSERT INTO login_requests(secret_hash,name,scope,computer,expires_at) VALUES ($1,$2,$3,$4,now()+interval '10 minutes') RETURNING id,expires_at", [input.secretHash, input.name, input.scope, input.computer ?? null])).rows[0]!;
     await client.query('COMMIT');
     return LoginRequestCreated.parse({id: row.id, code: loginCode(input.secretHash), expiresAt: row.expires_at.toISOString()});
   } catch (error) { await client.query('ROLLBACK'); throw error; } finally { client.release(); }
@@ -36,12 +37,12 @@ export async function pollLoginRequest(pool: Pool, id: string, secret: string) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const row = (await client.query<{status: string; owner_id: string | null; name: string; scope: string; room_ids: string[]; start_plans: boolean; accept_work: boolean; expires_at: Date}>("SELECT * FROM login_requests WHERE id=$1 AND secret_hash=$2 AND expires_at+interval '24 hours'>now() FOR UPDATE", [id, digest(secret)])).rows[0];
+    const row = (await client.query<{status: string; owner_id: string | null; name: string; scope: string; computer: string | null; room_ids: string[]; start_plans: boolean; accept_work: boolean; expires_at: Date}>("SELECT * FROM login_requests WHERE id=$1 AND secret_hash=$2 AND expires_at+interval '24 hours'>now() FOR UPDATE", [id, digest(secret)])).rows[0];
     if (!row) throw new DomainError('unauthorized', 401);
     let result: z.infer<typeof LoginPolled>;
     if (row.status === 'approved' && row.owner_id) {
       const token = newToken(row.scope);
-      const issued = (await client.query<{id: string}>('INSERT INTO access_tokens(owner_id,name,token_hash,scope,start_plans,accept_work) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id', [row.owner_id, row.name, digest(token), row.scope, row.start_plans, row.accept_work])).rows[0]!;
+      const issued = (await client.query<{id: string}>('INSERT INTO access_tokens(owner_id,name,token_hash,scope,start_plans,accept_work,computer) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id', [row.owner_id, row.name, digest(token), row.scope, row.start_plans, row.accept_work, row.computer])).rows[0]!;
       await client.query('INSERT INTO access_token_rooms(token_id,room_id) SELECT $1,id FROM rooms WHERE owner_id=$2 AND id=ANY($3::uuid[])', [issued.id, row.owner_id, row.room_ids]);
       await client.query("UPDATE login_requests SET status='delivered',token_id=$2 WHERE id=$1", [id, issued.id]);
       result = {status: 'approved', token};
@@ -71,7 +72,7 @@ export class AccessStore {
   constructor(private readonly pool: Pool, readonly ownerId: string) {}
   private loginView(row: Record<string, unknown>) {
     const expired = row.status === 'waiting' && (row.expires_at as Date).getTime() <= Date.now();
-    return LoginRequestView.parse({id: row.id, name: row.name, code: loginCode(String(row.secret_hash)), status: expired ? 'expired' : row.status, ...row.scope === 'assistant' ? {scope: 'assistant'} : {}, expiresAt: iso(row.expires_at), createdAt: iso(row.created_at)});
+    return LoginRequestView.parse({id: row.id, name: row.name, code: loginCode(String(row.secret_hash)), status: expired ? 'expired' : row.status, ...row.scope === 'assistant' ? {scope: 'assistant', ...computerOf(row)} : {}, expiresAt: iso(row.expires_at), createdAt: iso(row.created_at)});
   }
   async login(id: string) {
     const row = (await this.pool.query("SELECT * FROM login_requests WHERE id=$1 AND (owner_id IS NULL OR owner_id=$2) AND expires_at+interval '24 hours'>now()", [id, this.ownerId])).rows[0];
@@ -98,7 +99,7 @@ export class AccessStore {
     if (ids.length && (await this.pool.query('SELECT 1 FROM rooms WHERE owner_id=$1 AND id=ANY($2::uuid[])', [this.ownerId, ids])).rowCount !== ids.length) throw new DomainError('room_not_found', 404);
   }
   private view(row: Record<string, unknown>, current?: string) {
-    return AccessTokenView.parse({id: row.id, name: row.name, scope: row.scope, ...row.scope === 'assistant' ? {rooms: row.rooms, startPlans: row.start_plans, acceptWork: row.accept_work} : {}, createdAt: iso(row.created_at), lastUsedAt: iso(row.last_used_at), expiresAt: iso(row.expires_at), current: row.id === current});
+    return AccessTokenView.parse({id: row.id, name: row.name, scope: row.scope, ...row.scope === 'assistant' ? {...computerOf(row), rooms: row.rooms, startPlans: row.start_plans, acceptWork: row.accept_work} : {}, createdAt: iso(row.created_at), lastUsedAt: iso(row.last_used_at), expiresAt: iso(row.expires_at), current: row.id === current});
   }
   async list(current?: string) {
     return (await this.pool.query(`SELECT *,${roomsSql('access_tokens.id')} AS rooms FROM access_tokens WHERE owner_id=$1 AND ${LIVE} ORDER BY created_at DESC LIMIT 200`, [this.ownerId])).rows.map(r => this.view(r, current));
