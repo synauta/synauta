@@ -39,11 +39,13 @@ export async function transaction<T>(pool: Pool, action: (c: PoolClient) => Prom
   } finally { c.release(); }
 }
 
+// The server's clock sets authenticated_at and the database's clock checks it.
+// Allow for a database clock that is slightly behind, or a new sign-in is refused.
 export async function signedIn(c: PoolClient, s: Session, fresh: boolean) {
   requireControl(s.exp > Date.now() && (await c.query(`SELECT id FROM browser_sessions
     WHERE owner_id=$1 AND id=$2 AND key_tag=$3 AND expires_at>clock_timestamp()
     AND authenticated_at=to_timestamp($4::double precision/1000)
-    AND authenticated_at<=clock_timestamp()
+    AND authenticated_at<=clock_timestamp()+interval '5 seconds'
     AND (NOT $5 OR authenticated_at>clock_timestamp()-interval '5 minutes') FOR SHARE`,
   [s.owner, s.session, s.tag, s.authenticatedAt, fresh])).rowCount);
 }

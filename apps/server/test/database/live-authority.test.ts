@@ -195,6 +195,13 @@ it('requires exact Origin, fresh browser POST, CSRF, active owner seat and delib
   expect(await f.post('open', {confirmation, action: 'Open'})).toEqual(denied);
 });
 
+it('accepts a new sign-in when the database clock is slightly behind, but not one far in the future', async () => {
+  const f = await fixture();
+  expect(await f.post('approve', f.approval, await f.session(f.owner, -2000))).toBe(true);
+  expect(await f.preview(f.where, await f.session(f.owner, -2000))).toHaveProperty('confirmation');
+  expect(await f.preview(f.where, await f.session(f.owner, -60000))).toEqual(denied);
+});
+
 it('reserves across replicas, rooms and devices and consumes on just one matching socket', async () => {
   const f = await fixture();
   await f.approve();
@@ -308,7 +315,8 @@ it.each(['logout','seat','operator','audit','replacement'])('ends a live reserva
   if (mode === 'replacement') await pool.query('UPDATE runners SET rotated_at=clock_timestamp() WHERE id=$1',[f.connection]);
   await vi.waitFor(() => expect(socket.close).toHaveBeenCalled(), {timeout: 2500});
   await vi.waitFor(() => expect(f.indicator).toHaveBeenLastCalledWith(null));
-  expect((await pool.query('SELECT lease FROM browser_reservations WHERE owner_id=$1',[f.owner])).rowCount).toBe(0);
+  // The local stop comes first; the reservation is deleted right after it.
+  await vi.waitFor(async () => expect((await pool.query('SELECT lease FROM browser_reservations WHERE owner_id=$1',[f.owner])).rowCount).toBe(0));
 });
 
 it('keeps the first viewer on a competing Open and only returns a discarded context by explicit owner choice', async () => {
