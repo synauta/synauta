@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import type { DeviceRequest, Model } from '@synauta/contracts';
 import { timeLeftText, useCountdown } from './sign-in.js';
 import { api, errorText } from './api.js';
+import { replyProblem } from './agent-directory-state.js';
 
 const storageKey = 'synauta.pending-device';
 export function rememberDevice(id: string | null) {
@@ -51,6 +52,16 @@ export function DeviceDecision({request, busy, approve, reject, renew}: {request
     </div>
   </>;
 }
+/** The approved agents: starting, connected, or unable to reply and why. */
+export function ConnectedAgents({request, models}: {request: DeviceRequest; models: Model[]}) {
+  const agents = request.agents.map(agent => ({...agent, model: models.find(m => m.name === agent.name)}));
+  const failed = agents.filter(agent => replyProblem(agent.model)).length;
+  return <>
+    <ul>{agents.map(({localId, name, model}) => { const problem = replyProblem(model); return <li key={localId}>{name}: <strong>{problem ? 'Did not reply' : model?.available ? 'Connected' : 'Starting…'}</strong>{problem && <><br/><small>{problem}</small></>}</li>; })}</ul>
+    {failed ? <p className="notice" role="status">{failed === 1 ? 'One agent is' : `${failed} agents are`} connected but cannot reply yet. After fixing it, run the check command shown in that terminal, or mention the agent in a room.</p>
+      : <p>Add these agents to a room and mention one to check that it replies.</p>}
+  </>;
+}
 export function DeviceApproval({id, done}: {id: string; done: () => Promise<void>}) {
   const [request, setRequest] = useState<DeviceRequest | null>(null);
   const [models, setModels] = useState<Model[]>([]);
@@ -83,8 +94,7 @@ export function DeviceApproval({id, done}: {id: string; done: () => Promise<void
       <p>{request.connectionId ? <>The agents were added to <strong>{request.deviceName}</strong>. The terminal restarts its connection to start them.</>
         : request.reconnects ? <><strong>{request.reconnects.name}</strong> is reconnected. The agents listed below keep their places in your rooms; its other agents no longer work in rooms. The terminal finishes by starting the connection in the background.</>
         : <><strong>{request.deviceName}</strong> is connected. The terminal finishes by starting the connection in the background; it keeps running after you close the terminal or restart.</>}</p>
-      <ul>{request.agents.map(agent => { const model = models.find(m => m.name === agent.name); return <li key={agent.localId}>{agent.name}: <strong>{model?.available ? 'Connected' : 'Starting…'}</strong></li>; })}</ul>
-      <p>Add these agents to a room and mention one to check that it replies.</p>
+      <ConnectedAgents request={request} models={models}/>
       <button className="primary" disabled={busy} onClick={() => void action(done)}>Open agents &amp; connections</button>
     </>}
     {request.status === 'rejected' && <p role="status">This connection request was denied. Nothing was connected.</p>}
