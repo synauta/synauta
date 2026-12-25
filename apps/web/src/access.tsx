@@ -58,7 +58,10 @@ export function AssistantFields({rooms, value, disabled, change}: {rooms: RoomCh
   </>;
 }
 
-export function LoginApproval({id, done, openAccess}: {id: string; done: () => void; openAccess: () => void}) {
+type LoginApprovalProps = {id: string; done: () => void; openAccess: () => void};
+/** Each request gets a form of its own: another link opened in the same tab never takes over what was chosen or confirmed. */
+export function LoginApproval(props: LoginApprovalProps) { return <LoginApprovalForm key={props.id} {...props}/>; }
+function LoginApprovalForm({id, done, openAccess}: LoginApprovalProps) {
   const [request, setRequest] = useState<LoginRequest | null>(null);
   const [confirmed, setConfirmed] = useState(false), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [access, setAccess] = useState<AssistantAccess>({rooms: [], startPlans: false, acceptWork: false});
