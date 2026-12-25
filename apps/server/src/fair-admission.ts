@@ -3,10 +3,10 @@ import { isSupportedAdapter } from './integrations.js';
 import type {PoolClient} from 'pg';
 import type {RoomStore} from './store.js';
 import {RoomLimits} from '@synauta/contracts';
-import {allTargetsOnlineSql,allTargetsAcceptingSql} from './task-store.js';
+import {allTargetsOnlineSql,allTargetsAcceptingSql,parallelTaskSql} from './task-store.js';
 
 type Row=Record<string,unknown>;
-type Candidate={roomId:string;id:string;kind:'run'|'task';runnerId:string;instanceId:string;age:string;blocked:string|null};
+type Candidate={roomId:string;id:string;kind:'run'|'task';runnerId:string;instanceId:string;age:string;blocked:string|null;parallel:boolean};
 type Member=Pick<Candidate,'roomId'|'id'|'kind'>;
 /** True when the queued run's agent is connected to an active, recently seen connector. */
 export const targetOnlineSql=`EXISTS (SELECT 1 FROM room_participants tp JOIN participant_templates tt ON tt.id=tp.template_id
@@ -15,16 +15,18 @@ export const targetOnlineSql=`EXISTS (SELECT 1 FROM room_participants tp JOIN pa
     AND tr.instances @> jsonb_build_array(jsonb_build_object('id',tt.id)))`;
 /** A metered reply held for its chain's cost limit while other agents' replies run (P5); Continue releases it. */
 export const METERED_COST_HOLD='metered_cost_hold';
-const same=(a:Member,b:Member)=>a.roomId===b.roomId&&a.id===b.id&&a.kind===b.kind;
+export const same=(a:Member,b:Member)=>a.roomId===b.roomId&&a.id===b.id&&a.kind===b.kind;
 
 /** Called under the owner admission lock. Room mutations retain their own locks. */
 export class FairAdmissionStore {
   constructor(readonly store:RoomStore){}
   async candidates(c:PoolClient,roomId?:string):Promise<Candidate[]> {
+    // A turn of an independent plan item is a lane of its own (v0.4.4): it neither waits for
+    // the room's other turns nor holds them back. The rest of the room has one head.
     // Ordinary FIFO is one lane. Each admitted task has its own ordered lane so
     // all of its selected recipients retain the original due-time priority.
     const rows=(await c.query<Row>(`WITH queued AS (
-      SELECT q.*,a.task_id,coalesce(a.due_at,task.due_at) AS due_at,
+      SELECT q.*,a.task_id,${parallelTaskSql('a.task_id')} AS side_by_side,coalesce(a.due_at,task.due_at) AS due_at,
         row_number() OVER (PARTITION BY q.room_id,coalesce(a.task_id::text,'ordinary') ORDER BY q.queue_seq) AS lane
       FROM runs q JOIN rooms r ON r.id=q.room_id
       LEFT JOIN task_attempts a ON a.chain_id=q.chain_id LEFT JOIN tasks task ON task.id=a.task_id
@@ -35,11 +37,11 @@ export class FairAdmissionStore {
         -- no longer holds back online agents in the same room.
         AND ${targetOnlineSql}
     ), heads AS (
-      SELECT q.*,row_number() OVER (PARTITION BY q.room_id ORDER BY coalesce(q.due_at,q.created_at),q.id) AS head FROM queued q WHERE lane=1
+      SELECT q.*,row_number() OVER (PARTITION BY q.room_id,CASE WHEN q.side_by_side THEN q.task_id::text ELSE 'ordinary' END ORDER BY coalesce(q.due_at,q.created_at),q.id) AS head FROM queued q WHERE lane=1
     ), requests AS (
-      SELECT q.room_id,q.id,'run' AS kind,q.participant_id,coalesce(q.due_at,q.created_at) AS age,(SELECT root.chain_state->'limits' FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state IS NOT NULL LIMIT 1) AS limits FROM heads q WHERE head=1
+      SELECT q.room_id,q.id,'run' AS kind,q.participant_id,coalesce(q.due_at,q.created_at) AS age,(SELECT root.chain_state->'limits' FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state IS NOT NULL LIMIT 1) AS limits,q.side_by_side,q.chain_id FROM heads q WHERE head=1
       UNION ALL
-      SELECT task.room_id,task.id,'task',task.participant_id,task.due_at,NULL::jsonb FROM tasks task
+      SELECT task.room_id,task.id,'task',task.participant_id,task.due_at,NULL::jsonb,${parallelTaskSql('task.id')},NULL::uuid FROM tasks task
       WHERE task.owner_id=$1 AND ($2::uuid IS NULL OR task.room_id=$2) AND task.state='waiting' AND task.active
         AND task.due_at<=clock_timestamp() AND task.start_by>clock_timestamp() AND ${allTargetsOnlineSql} AND ${allTargetsAcceptingSql}
     ) SELECT request.*,to_jsonb(r) AS room,to_jsonb(connection) AS runner,t.id AS instance_id,t.execution_target,p.enabled AS seat_enabled,t.enabled AS model_enabled,t.adapter,
@@ -48,13 +50,15 @@ export class FairAdmissionStore {
       to_char(request.age AT TIME ZONE 'UTC','YYYYMMDDHH24MISS.US') AS priority
     FROM requests request JOIN rooms r ON r.id=request.room_id JOIN room_participants p ON p.id=request.participant_id
     JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners connection ON 'runner:'||connection.id::text=t.execution_target AND connection.owner_id=$1
-    WHERE r.status='active' AND NOT r.paused AND NOT EXISTS (SELECT 1 FROM runs active WHERE active.room_id=r.id AND active.status='running')
+    WHERE r.status='active' AND NOT r.paused AND NOT EXISTS (SELECT 1 FROM runs active WHERE active.room_id=r.id AND active.status='running'
+      AND CASE WHEN request.side_by_side THEN active.chain_id=request.chain_id ELSE NOT active.parallel OR r.parallel_items=1 END)
     ORDER BY request.age,r.id,request.id`,[this.store.ownerId,roomId??null])).rows;
     const result:Candidate[]=[];
     const chosen=new Set<string>();
     for(const row of rows){
       const room=row.room as Row,runner=row.runner as Row|null,id=String(row.room_id);
-      if(chosen.has(id))continue;
+      const parallel=row.side_by_side===true,lane=parallel?`${id}:${String(row.id)}`:id;
+      if(chosen.has(lane))continue;
       let blocked=!runner||!row.online?'agent_offline':null;
       const disabled=!row.seat_enabled||!row.model_enabled;
       if(disabled||!isSupportedAdapter(row.adapter))blocked='participant_unavailable';
@@ -70,17 +74,17 @@ export class FairAdmissionStore {
         const limits=RoomLimits.parse(row.limits??room.limits);
         if(limits.maxRunSeconds>600||limits.maxChainSeconds>3600)blocked='runner_upgrade_required';
       }
-      if(!blocked&&!disabled)blocked=await this.store.admission.blocked(c,runner!,String(row.instance_id),room);
+      if(!blocked&&!disabled)blocked=await this.store.admission.blocked(c,runner!,String(row.instance_id),room,parallel);
       // A blocked waiting task stays outside the queue. A blocked executable head
       // still prevents later work in this room from overtaking it.
-      result.push({roomId:id,id:String(row.id),kind:row.kind as 'run'|'task',runnerId:runner?String(runner.id):'',instanceId:String(row.instance_id),age:String(row.priority),blocked});
-      if(!blocked||row.kind==='run')chosen.add(id);
+      result.push({roomId:id,id:String(row.id),kind:row.kind as 'run'|'task',runnerId:runner?String(runner.id):'',instanceId:String(row.instance_id),age:String(row.priority),blocked,parallel});
+      if(!blocked||row.kind==='run')chosen.add(lane);
     }
     return result;
   }
   async next(c:PoolClient,runnerId:string,excluded:ReadonlySet<string>) {
     const all=await this.candidates(c);
-    const eligible=all.filter(v=>!v.blocked&&!excluded.has(v.roomId));
+    const eligible=all.filter(v=>!v.blocked&&!excluded.has(v.id));
     await c.query('INSERT INTO admission_rounds(owner_id) VALUES ($1) ON CONFLICT DO NOTHING',[this.store.ownerId]);
     const state=(await c.query<{pending:Member[]}>('SELECT pending FROM admission_rounds WHERE owner_id=$1',[this.store.ownerId])).rows[0]!;
     let pending=state.pending.map(member=>eligible.find(candidate=>same(member,candidate))).filter((v):v is Candidate=>Boolean(v));

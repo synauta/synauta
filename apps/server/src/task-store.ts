@@ -22,8 +22,12 @@ type Page = {cursor?: string | undefined; limit: number};
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 const taskView = (r: Row) => TaskView.parse({...r.request as TaskInput,parentTaskId:r.parent_task_id ?? null,rootTaskId:r.root_task_id ?? r.id,depth:r.depth ?? 0,id:r.id,roomId:r.room_id,scheduleId:r.schedule_id,revision:r.revision,state:r.state,...r.upgradeConnector ? {upgradeConnector:r.upgradeConnector} : {},reason:r.reason,active:r.active,dueAt:iso(r.due_at),startBy:iso(r.start_by),triggerMessageId:r.trigger_message_id,createdAt:iso(r.created_at),updatedAt:iso(r.updated_at)});
 const scheduleView = (r: Row) => ScheduleView.parse({id:r.id,roomId:r.room_id,revision:r.revision,definition:r.definition,council:r.council??null,status:r.status,reason:r.reason,nextDueAt:r.next_due_at ? iso(r.next_due_at) : null,createdAt:iso(r.created_at)});
-const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND (q.status='running' OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;
+const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND ((q.status='running' AND NOT q.parallel) OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;
 const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND ${supportedSql('t')} AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
+
+/** Whether a task is a turn that may run beside the room's others: of an independent plan item, except its integration (v0.4.4). */
+export const parallelTaskSql = (task: string) => `EXISTS (SELECT 1 FROM work_turns pw JOIN work_plan_items pi ON pi.work_item_id=pw.work_item_id JOIN work_plans pp ON pp.id=pi.plan_id JOIN rooms pr ON pr.id=pp.room_id
+  WHERE pw.task_id=${task} AND pi.independent AND pw.stage<>'finish' AND pr.parallel_items>1)`;
 
 // A fan-out starts only when every saved recipient is available. It then uses the
 // same ordered, bounded run chain as an owner-authored @all message.
@@ -435,7 +439,7 @@ export class TaskStore {
       WHEN NOT (${allTargetsAcceptingSql}) THEN 'connector_draining'
       WHEN r.paused THEN 'room_paused'
       WHEN task.reason='runner_upgrade_required' AND NOT (coalesce(runner.features,'[]'::jsonb) ? 'execution-timing') AND ((r.limits->>'maxRunSeconds')::numeric>600 OR (r.limits->>'maxChainSeconds')::numeric>3600) THEN 'runner_upgrade_required'
-      WHEN task.reason='waiting_for_fair_turn' THEN 'waiting_for_fair_turn' WHEN NOT (${idleSql}) THEN 'room_busy' WHEN task.reason IN ('waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
+      WHEN task.reason='waiting_for_fair_turn' THEN 'waiting_for_fair_turn' WHEN NOT (${idleSql}) AND NOT ${parallelTaskSql('task.id')} THEN 'room_busy' WHEN task.reason IN ('waiting_for_parallel_place','waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
       FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target
       WHERE task.id=ANY($1::uuid[]) AND task.owner_id=$2`,[waiting,this.store.ownerId])).rows : [];
     const targets = (row: Row) => row.state === 'waiting' ? taskParticipantIds(row.request as TaskInput) : [];

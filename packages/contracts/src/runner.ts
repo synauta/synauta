@@ -20,6 +20,12 @@ export const RepositoryBinding = z.strictObject({
   id: EntityId,
   name: z.string().trim().min(1).max(100),
 });
+/**
+ * A binding as its owner sees it (v0.4.4). With `separateCopies` each agent works in its own copy, so turns may use
+ * the repository at the same time. Kept out of RepositoryBinding, whose strict schema connectors read.
+ */
+export const OwnedRepositoryBinding = RepositoryBinding.extend({separateCopies: z.boolean().default(false)});
+export const RepositoryBindingPatch = z.strictObject({separateCopies: z.boolean()});
 export const CapacityPolicy = z.strictObject({
   connector: z.number().int().min(1).max(32),
   agents: z.array(z.strictObject({id: EntityId, maximum: z.number().int().min(1).max(5)})).max(32),

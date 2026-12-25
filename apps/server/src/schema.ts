@@ -137,6 +137,8 @@ export const participantTemplates = pgTable('participant_templates', {
 }, t => [check('template_billing', sql`${t.billing} IN ('subscription','metered','own_hardware','unknown')`), check('template_adapter_kind', sql`(${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible') OR (${t.kind} = 'agent' AND ${t.adapter} IN ('claude-agent','codex','external-agent') AND ${t.executionTarget} <> 'server')`)]);
 export const rooms = pgTable('rooms', {
   advisorId: uuid('advisor_id'),
+  /** v0.4.4: turns that may run at once when plan items are independent. */
+  parallelItems: integer('parallel_items').default(3).notNull(),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
   status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), pinned: boolean('pinned').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
@@ -146,7 +148,7 @@ export const rooms = pgTable('rooms', {
   delegation: jsonb('delegation'),
   checksNotRequired: jsonb('checks_not_required').default([]).notNull(),
   decideAfterMinutes: integer('decide_after_minutes').default(240), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
-}, t => [check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
+}, t => [check('rooms_parallel_items', sql`${t.parallelItems} BETWEEN 1 AND 6`), check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
 export const roomParticipants = pgTable('room_participants', {
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id),
   templateId: uuid('template_id').notNull().references(() => participantTemplates.id), handle: text('handle').notNull(), displayName: text('display_name').notNull(),
@@ -165,6 +167,8 @@ export const runs = pgTable('runs', {
   idempotencyKey: text('idempotency_key').notNull().unique(), queueSeq: integer('queue_seq').notNull(), status: text('status').default('queued').notNull(),
   deadlineAt: timestamp('deadline_at', {withTimezone:true}), deadlineReason: text('deadline_reason'), runnerId: uuid('runner_id'), claimRequestId: uuid('claim_request_id'), completionHash: text('completion_hash'), runnerEventSeq: integer('runner_event_seq').default(0).notNull(), runnerCapabilities: jsonb('runner_capabilities'), runnerFeatures: jsonb('runner_features').default([]).notNull(),
   contextFromSeq: integer('context_from_seq'), contextUptoSeq: integer('context_upto_seq'), contextSnapshot: jsonb('context_snapshot'), workReport:jsonb('work_report'), workReportedAt:timestamp('work_reported_at',{withTimezone:true}),
+  /** v0.4.4: a turn of an independent plan item, which may run beside the room's other turns. */
+  parallel: boolean('parallel').default(false).notNull(),
   /** v0.4.1 (P6): the agent's steps and plan during the run, bounded; never reasoning or tool contents. */
   activity: jsonb('activity'),
   leaseExpiresAt: timestamp('lease_expires_at', {withTimezone: true}), fencingToken: integer('fencing_token').default(0).notNull(),
@@ -175,7 +179,8 @@ export const runs = pgTable('runs', {
   /** v0.4.2: the latest valid failure report of the run's connector ({code, reason}), sanitized; never turn content. */
   failureReport: jsonb('failure_report'), failureReportedAt: timestamp('failure_reported_at', {withTimezone: true}),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), startedAt: timestamp('started_at', {withTimezone: true}), finishedAt: timestamp('finished_at', {withTimezone: true})
-}, t => [uniqueIndex('runs_room_order').on(t.roomId, t.queueSeq), uniqueIndex('one_running_run_per_room').on(t.roomId).where(sql`${t.status} = 'running'`), index('runs_dispatch').on(t.status, t.roomId, t.queueSeq),
+}, t => [uniqueIndex('runs_room_order').on(t.roomId, t.queueSeq), uniqueIndex('one_ordinary_run_per_room').on(t.roomId).where(sql`${t.status} = 'running' AND NOT ${t.parallel}`),
+  uniqueIndex('one_running_run_per_participant').on(t.participantId).where(sql`${t.status} = 'running'`), index('runs_dispatch').on(t.status, t.roomId, t.queueSeq),
   check('runs_status', sql`${t.status} IN ('queued','running','succeeded','failed','cancelled','interrupted')`),
   check('runs_failure_report_size', sql`${t.failureReport} IS NULL OR octet_length(${t.failureReport}::text) <= 1024`)]);
 export const runEvents = pgTable('run_events', {
@@ -304,16 +309,17 @@ export const taskCommands = pgTable('task_commands', {
 // Admission is serialized per owner; allocations survive an uncertain terminal outcome.
 export const repositoryBindings = pgTable('repository_bindings', {
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
-  name:text('name').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
+  name:text('name').notNull(),separateCopies:boolean('separate_copies').default(false).notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
 },t=>[uniqueIndex('repository_binding_owner_name').on(t.ownerId,t.name)]);
 export const executionAllocations = pgTable('execution_allocations', {
   id:uuid('id').defaultRandom().primaryKey(),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
   runId:uuid('run_id').notNull().unique().references(()=>runs.id),roomId:uuid('room_id').notNull().references(()=>rooms.id),
   runnerId:uuid('runner_id').notNull().references(()=>runners.id),instanceId:uuid('instance_id').notNull().references(()=>participantTemplates.id),
   repositoryBindingId:uuid('repository_binding_id').references(()=>repositoryBindings.id),
+  parallel:boolean('parallel').default(false).notNull(),sharedRepository:boolean('shared_repository').default(false).notNull(),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),releasedAt:timestamp('released_at',{withTimezone:true}),
   resolvedBy:uuid('resolved_by').references(()=>owners.id),resolution:text('resolution'),
-},t=>[uniqueIndex('allocated_repository').on(t.ownerId,t.repositoryBindingId).where(sql`${t.releasedAt} IS NULL`),uniqueIndex('allocated_room').on(t.roomId).where(sql`${t.releasedAt} IS NULL`),index('allocated_capacity').on(t.ownerId,t.runnerId,t.instanceId).where(sql`${t.releasedAt} IS NULL`)]);
+},t=>[uniqueIndex('exclusive_repository').on(t.ownerId,t.repositoryBindingId).where(sql`${t.releasedAt} IS NULL AND NOT ${t.sharedRepository}`),uniqueIndex('ordinary_room').on(t.roomId).where(sql`${t.releasedAt} IS NULL AND NOT ${t.parallel}`),index('allocated_capacity').on(t.ownerId,t.runnerId,t.instanceId).where(sql`${t.releasedAt} IS NULL`)]);
 
 // Snapshot of the current fairness round; serialized by the owner admission lock.
 export const admissionRounds = pgTable('admission_rounds', {

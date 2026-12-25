@@ -41,7 +41,9 @@ The D2 implementation is pending release. Use matching development builds until
 v0.2.2 is released; installing the current stable package does not enable D2.
 
 A connection defaults to six total slots and each registered agent to three
-configured slots (range one to five). A room still has only one active run.
+configured slots (range one to five). A room runs one turn at a time, except
+independent plan items, which run beside it up to the room's limit
+([work plans](work-plans.md#items-at-the-same-time)).
 **Agents & connections → Concurrent work** shows configured and
 effective limits, occupied slots and the reason for a lower effective limit. Edit
 limits there; reducing a limit lets current work finish and delays new admission.

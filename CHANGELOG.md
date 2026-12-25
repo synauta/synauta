@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Independent items of a plan are worked on at the same time in one room, by
+  different agents. **Turns at the same time** in the room settings sets the
+  limit: 3 by default, 1 for one at a time. Existing rooms get 3; it affects only
+  items marked **Can run independently**. Conversation replies, ordered items and
+  the finish of accepted items keep running one at a time.
+- A repository binding can say that each agent works in its own copy, so several
+  can use the repository at once. Off by default.
 - Setup names a Hermes agent after its profile, for example `studio-hermes-dev`,
   instead of numbering it. The default profile stays `studio-hermes`. *(0.4.4
   connector)*
