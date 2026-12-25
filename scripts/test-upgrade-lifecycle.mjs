@@ -57,7 +57,7 @@ if((args.includes('bootstrap') || args.includes('enable')) && process.env.FIXTUR
   // Two skills that an older version installed for the owner's assistant; the user changed one of them.
   const skills=[join(home,'.claude/skills/synauta/SKILL.md'),join(home,'.agents/skills/synauta/SKILL.md')],older='Text of an older version.\n',data=join(home,'.local/share/synauta/cli');
   for(const [index,file] of skills.entries()){await mkdir(dirname(file),{recursive:true});await writeFile(file,index?older+'My own line.\n':older);}
-  await mkdir(data,{recursive:true});await writeFile(join(data,'skills.json'),JSON.stringify(Object.fromEntries(skills.map(file=>[file,createHash('sha256').update(older).digest('hex')]))));
+  await mkdir(data,{recursive:true});await writeFile(join(data,'skills.json'),JSON.stringify(Object.fromEntries(skills.map(file=>[file,{hash:createHash('sha256').update(older).digest('hex'),folder:true}]))));
   try {
     await writeFile(log,'');
     await assert.rejects(run(['runner','upgrade','--yes'],{FIXTURE_RUNNING:'1',FIXTURE_PREFIX:home}),/different installation/);

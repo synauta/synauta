@@ -39,7 +39,8 @@ For another program, `synauta assistant guide` prints the same text.
   changed; it says so. Running it again changes nothing that is up to date.
 - **Updates.** `synauta upgrade --yes` updates the skill with the program. After an
   update in another way, run `synauta assistant update`.
-- **Removal.** `synauta assistant remove` takes away only the skills that setup installed.
+- **Removal.** `synauta assistant remove` takes away only the skills that setup installed,
+  and their folders if setup made them and they are empty.
   The sign-in stays until `synauta logout --assistant`.
 
 An agent that works in your rooms from the same computer may read the skill too. It tells

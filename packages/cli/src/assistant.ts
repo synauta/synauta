@@ -43,22 +43,25 @@ export async function findPrograms(): Promise<Program[]> {
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const recordFile = () => join(userPaths().data, 'cli', 'skills.json');
 const missing = (error: unknown) => error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR');
-/** What Synauta wrote: the hash of each file, by its path. */
-async function readRecord(): Promise<Record<string, string>> {
+/** What Synauta wrote, by the path of the file: its hash, and whether setup also made its folder. */
+type Written = Record<string, {hash: string; folder: boolean}>;
+const isWritten = (value: unknown) => Boolean(value && typeof value === 'object' && 'hash' in value && typeof value.hash === 'string' && 'folder' in value && typeof value.folder === 'boolean');
+async function readRecord(): Promise<Written> {
   let text: string;
   try { text = await readFile(recordFile(), 'utf8'); } catch (error) { if (missing(error)) return {}; throw error; }
   try {
     const value: unknown = JSON.parse(text);
-    if (value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(v => typeof v === 'string')) return value as Record<string, string>;
+    if (value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(isWritten)) return value as Written;
   } catch { /* Reported below. */ }
   throw new Error('The record of installed skills cannot be read, so nothing was changed. It is skills.json in the cli folder of Synauta\'s data.');
 }
-async function replaceFile(file: string, text: string, mode: number) {
+/** Replaces the file in one step, if `still` holds right before that. */
+async function replaceFile(file: string, text: string, mode: number, still = async () => true) {
   const temporary = `${file}.${randomUUID()}`;
-  try { await writeFile(temporary, text, {flag: 'wx', mode}); await rename(temporary, file); }
+  try { await writeFile(temporary, text, {flag: 'wx', mode}); if (await still()) await rename(temporary, file); else await rm(temporary); }
   catch (error) { await rm(temporary, {force: true}); throw error; }
 }
-async function saveRecord(record: Record<string, string>) {
+async function saveRecord(record: Written) {
   await mkdir(dirname(recordFile()), {recursive: true, mode: 0o700});
   await replaceFile(recordFile(), JSON.stringify(record, null, 2) + '\n', 0o600);
 }
@@ -76,24 +79,32 @@ async function real(path: string): Promise<string> {
   try { return await realpath(path); } catch { return dirname(path) === path ? path : join(await real(dirname(path)), basename(path)); }
 }
 /** One file for each folder: programs can share one, also through a link. */
-async function targets(programs: Program[], record: Record<string, string>): Promise<Target[]> {
+async function targets(programs: Program[], record: Written): Promise<Target[]> {
   const found = new Map<string, Target>();
   for (const {label, skills} of programs) {
     const file = join(await real(join(resolve(skills), SKILL_NAME)), 'SKILL.md');
     const known = found.get(file);
     if (known) known.labels.push(label);
-    else found.set(file, {file, labels: [label], state: await stateOf(file, record[file])});
+    else found.set(file, {file, labels: [label], state: await stateOf(file, record[file]?.hash)});
   }
   return [...found.values()];
 }
-/** Writes the skill, and records it at once so that a later failure does not make the file a stranger. */
-async function write({file, state}: Pick<Target, 'file' | 'state'>, record: Record<string, string>) {
-  const text = skillText();
-  if (state === 'update') await replaceFile(file, text, 0o644);
-  // wx: a file that appeared meanwhile is not overwritten.
-  else { await mkdir(dirname(file), {recursive: true}); await writeFile(file, text, {flag: 'wx', mode: 0o644}); }
-  record[file] = hash(text);
+/**
+ * Writes the skill if the file is still missing or as Synauta wrote it, whatever it was when the user was asked, and
+ * returns the state it found. It is recorded at once, so that a later failure does not make the file a stranger.
+ */
+async function write(file: string, record: Written): Promise<State> {
+  const text = skillText(), look = () => stateOf(file, record[file]?.hash);
+  let state = await look(), folder = record[file]?.folder ?? false;
+  if (state === 'new') {
+    folder = await mkdir(dirname(file), {recursive: true}) !== undefined;
+    // wx: a file that appeared just now is not overwritten.
+    await writeFile(file, text, {flag: 'wx', mode: 0o644});
+  } else if (state === 'update') await replaceFile(file, text, 0o644, async () => (state = await look()) === 'update');
+  if (state !== 'new' && state !== 'update') return state;
+  record[file] = {hash: hash(text), folder};
   await saveRecord(record);
+  return state;
 }
 
 async function askInTerminal(question: string) {
@@ -126,7 +137,12 @@ export async function setupAssistant({server, name, print = console.info, confir
   print('All agent programs on this computer share this one sign-in, with its name, rooms and permissions.');
   if (!open.length && signedIn) { print('Nothing to change.'); return; }
   if (!await confirm('Continue?')) { print('Nothing was changed.'); return; }
-  for (const target of open) { await write(target, record); print(`${target.state === 'new' ? 'Installed' : 'Updated'}: ${target.file}`); }
+  // The question may have been open for long: what is there now decides, not what was listed.
+  const now = await readRecord();
+  for (const {file} of open) {
+    const state = await write(file, now);
+    print(state === 'new' ? `Installed: ${file}` : state === 'update' ? `Updated: ${file}` : `Skipped: ${file}: ${LABELS[state]}`);
+  }
   // The question above covered the replacement of a sign-in that has ended.
   if (!signedIn) await signIn(address, {assistant: {name}, print, confirm: async () => true});
   print('Done. In a new conversation, ask your assistant to have a room do something.');
@@ -136,8 +152,9 @@ export async function setupAssistant({server, name, print = console.info, confir
 export async function updateSkills(print: Print = console.info) {
   const record = await readRecord();
   for (const file of Object.keys(record)) {
-    const state = await stateOf(file, record[file]);
-    if (state === 'update') { await write({file, state}, record); print(`Updated the skill for your assistant: ${file}`); }
+    let state = await stateOf(file, record[file]?.hash);
+    if (state === 'update') state = await write(file, record);
+    if (state === 'update') print(`Updated the skill for your assistant: ${file}`);
     else if (state === 'current') print(`The skill for your assistant is up to date: ${file}`);
     // Removed by the user: it does not come back by itself.
     else if (state === 'new') { delete record[file]; await saveRecord(record); }
@@ -151,11 +168,11 @@ export async function removeSkills(print: Print = console.info) {
   if (!files.length) print('No skill that Synauta installed is on this computer.');
   for (const file of files) {
     const content = await lstat(file).then(s => s.isFile() ? readFile(file, 'utf8') : '', error => { if (missing(error)) return null; throw error; });
-    if (content !== null && hash(content) !== record[file]) { print(`You changed this skill, so it was kept: ${file}`); continue; }
+    if (content !== null && hash(content) !== record[file]!.hash) { print(`You changed this skill, so it was kept: ${file}`); continue; }
     if (content !== null) {
       await rm(file);
-      // Only an empty folder goes; other files in it are the user's.
-      await rmdir(dirname(file)).catch(() => {});
+      // Only a folder that setup made goes, and only when it is empty: other files in it are the user's.
+      if (record[file]!.folder) await rmdir(dirname(file)).catch(() => {});
       print(`Removed: ${file}`);
     }
     delete record[file]; await saveRecord(record);
