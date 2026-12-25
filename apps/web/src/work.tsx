@@ -605,7 +605,7 @@ function DependencyFields({plan, item, busy, save}: {plan: WorkPlan; item: PlanI
   const others = plan.items.filter(i => i.id !== item.id);
   return <fieldset className="plan-dependencies"><legend>Depends on</legend>
     {others.length === 0 ? <p className="muted">No other items.</p> : others.map(o => <label key={o.id} className="check"><input type="checkbox" checked={deps.includes(o.id)} onChange={e => setDeps(e.target.checked ? [...deps, o.id] : deps.filter(d => d !== o.id))}/> {o.position}. {o.spec.title}</label>)}
-    <label className="check"><input type="checkbox" checked={item.independent} disabled={busy} onChange={e => void save({independent: e.target.checked})}/> Can run independently: start as soon as its dependencies are accepted, without waiting for the item before it</label>
+    <label className="check"><input type="checkbox" checked={item.independent} disabled={busy} onChange={e => void save({independent: e.target.checked})}/> Can run independently: start as soon as its dependencies are accepted, beside other items made by other agents</label>
     <button type="button" disabled={busy || JSON.stringify([...deps].sort()) === JSON.stringify([...item.dependsOn].sort())} onClick={() => void save({dependsOn: deps})}>Save dependencies</button>
   </fieldset>;
 }

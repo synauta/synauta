@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {CapacityAdvertisement, CapacityPolicy, CapacityView, ExecutionHold, RepositoryBinding, type ResolveHold} from '@synauta/contracts';
+import {CapacityAdvertisement, CapacityPolicy, CapacityView, ExecutionHold, OwnedRepositoryBinding, RepositoryBinding, type ResolveHold} from '@synauta/contracts';
 import type {z} from '@hono/zod-openapi';
 import type {Pool, PoolClient} from 'pg';
 import type {RoomStore} from './store.js';
@@ -23,7 +23,7 @@ export function effectiveCapacity(r:Row, instance:string) {
 export class AdmissionStore {
   constructor(readonly store:RoomStore){}
   async bindings(c:Pool|PoolClient=this.store.pool) {
-    return (await c.query('SELECT id,name FROM repository_bindings WHERE owner_id=$1 ORDER BY name,id',[this.store.ownerId])).rows.map(r=>RepositoryBinding.parse(r));
+    return (await c.query('SELECT id,name,separate_copies AS "separateCopies" FROM repository_bindings WHERE owner_id=$1 ORDER BY name,id',[this.store.ownerId])).rows.map(r=>OwnedRepositoryBinding.parse(r));
   }
   async validateBinding(c:Pool|PoolClient,id:unknown) {
     if(id && !(await c.query('SELECT 1 FROM repository_bindings WHERE id=$1 AND owner_id=$2',[id,this.store.ownerId])).rowCount)throw new DomainError('repository_binding_not_found',404);
@@ -33,6 +33,15 @@ export class AdmissionStore {
       await admissionLock(c,this.store.ownerId);
       const row=(await c.query('INSERT INTO repository_bindings(owner_id,name) VALUES ($1,$2) ON CONFLICT(owner_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id,name',[this.store.ownerId,name])).rows[0];
       return RepositoryBinding.parse(row);
+    });
+  }
+  /** Whether agents use their own copies (v0.4.4). Turns already running keep the rule they started with. */
+  async updateBinding(id:string,separateCopies:boolean) {
+    return this.store.transaction(async c=>{
+      await admissionLock(c,this.store.ownerId);
+      const row=(await c.query('UPDATE repository_bindings SET separate_copies=$3 WHERE id=$1 AND owner_id=$2 RETURNING id,name,separate_copies AS "separateCopies"',[id,this.store.ownerId,separateCopies])).rows[0];
+      if(!row)throw new DomainError('repository_binding_not_found',404);
+      return OwnedRepositoryBinding.parse(row);
     });
   }
   async holds(c:Pool|PoolClient=this.store.pool,runId?:string) {
@@ -55,15 +64,25 @@ export class AdmissionStore {
       await c.query('UPDATE runners SET capacity_policy=$2 WHERE id=$1',[id,JSON.stringify(policy)]);
     });
   }
-  async blocked(c:PoolClient,runner:Row,instanceId:string,room:Row):Promise<string|null> {
+  /**
+   * Why a turn cannot start now, or null. A `parallel` turn belongs to an independent plan item (v0.4.4): it runs
+   * beside the room's other turns up to the room's limit. All other turns of a room still run one at a time.
+   */
+  async blocked(c:PoolClient,runner:Row,instanceId:string,room:Row,parallel=false):Promise<string|null> {
     if(runner.accepting_work===false)return 'connector_draining';
     const cap=effectiveCapacity(runner,instanceId);
     if(room.repository_binding_id){
-      if(!(await c.query('SELECT 1 FROM repository_bindings WHERE id=$1 AND owner_id=$2',[room.repository_binding_id,this.store.ownerId])).rowCount)return 'repository_binding_required';
+      const binding=(await c.query('SELECT separate_copies FROM repository_bindings WHERE id=$1 AND owner_id=$2',[room.repository_binding_id,this.store.ownerId])).rows[0];
+      if(!binding)return 'repository_binding_required';
       if(!cap.bindingIds.includes(String(room.repository_binding_id)))return 'repository_mapping_required';
-      if((await c.query('SELECT 1 FROM execution_allocations WHERE owner_id=$1 AND repository_binding_id=$2 AND released_at IS NULL',[this.store.ownerId,room.repository_binding_id])).rowCount)return 'waiting_for_repository';
+      if((await c.query('SELECT 1 FROM execution_allocations WHERE owner_id=$1 AND repository_binding_id=$2 AND released_at IS NULL AND NOT (shared_repository AND $3)',[this.store.ownerId,room.repository_binding_id,binding.separate_copies])).rowCount)return 'waiting_for_repository';
     }
-    if((await c.query('SELECT 1 FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL',[room.id])).rowCount)return 'waiting_for_room';
+    const held=(await c.query<{parallel:boolean;instance_id:string}>(`SELECT parallel,instance_id FROM execution_allocations WHERE room_id=$1 AND released_at IS NULL
+      UNION ALL SELECT q.parallel,p.template_id FROM runs q JOIN room_participants p ON p.id=q.participant_id WHERE q.room_id=$1 AND q.status='running' AND NOT EXISTS (SELECT 1 FROM execution_allocations a WHERE a.run_id=q.id)`,[room.id])).rows;
+    const limit=Number(room.parallel_items);
+    if(parallel ? held.length>=limit : held.some(h=>!h.parallel||limit===1))return parallel?'waiting_for_parallel_place':'waiting_for_room';
+    // An agent has one conversation per room, so it never runs two turns in the same room.
+    if(held.some(h=>h.instance_id===instanceId))return 'waiting_for_agent';
     return this.capacityBlock(c,runner,instanceId);
   }
   async capacityBlock(c:PoolClient,runner:Row,instanceId:string) {
@@ -78,8 +97,8 @@ export class AdmissionStore {
     if(counts.connector>=cap.connector)return 'waiting_for_connector';
     return null;
   }
-  async allocate(c:PoolClient,runId:string,runnerId:string,instanceId:string,room:Row) {
-    await c.query('INSERT INTO execution_allocations(owner_id,run_id,room_id,runner_id,instance_id,repository_binding_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp())',[this.store.ownerId,runId,room.id,runnerId,instanceId,room.repository_binding_id??null]);
+  async allocate(c:PoolClient,runId:string,runnerId:string,instanceId:string,room:Row,parallel=false) {
+    await c.query('INSERT INTO execution_allocations(owner_id,run_id,room_id,runner_id,instance_id,repository_binding_id,parallel,shared_repository,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,coalesce((SELECT separate_copies FROM repository_bindings WHERE id=$6),false),clock_timestamp())',[this.store.ownerId,runId,room.id,runnerId,instanceId,room.repository_binding_id??null,parallel]);
   }
   async resolve(runId:string,input:z.infer<typeof ResolveHold>) {
     await this.store.transaction(async c=>{
