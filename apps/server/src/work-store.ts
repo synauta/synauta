@@ -17,6 +17,7 @@ import { upgradesFor } from './runner-policy.js';
 import { storedFailureReport } from './failure-reports.js';
 import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions, type ReportedTurn } from './external-checks.js';
 import type { RoomStore } from './store.js';
+import { parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { checkDecision, identifyDecision, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
@@ -126,7 +127,7 @@ const STAGE_GUIDE: Record<Stage, string> = {
   make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is: list every output in "outputs" (a file or document by path, an attached file, a link, or a branch, commit or pull request).',
   review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round). Give every acceptance criterion, by number, a status (met, not_met or not_checked) and a short reason in "criteria". Approve only when no criterion is not met.',
   finish: 'The work was accepted. Carry out the finish instruction below, then end with submit_turn_result type "ready_for_review" summarizing what you did.',
-  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: the plan pauses there for the owner, and otherwise runs on.',
+  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Independent items with different makers are worked on at the same time: mark an item independent only when it needs no other item\'s result and does not change the same content, and give such items to different makers where the room has them. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: the plan pauses there for the owner, and otherwise runs on.',
 };
 // Only an explicit integration instruction qualifies. Keep the old wording for validated repository targets.
 const repositoryIntegration = /^(?:after acceptance,? )?(?:integrate|merge)(?: (?:the )?(?:(?:accepted|reviewed|item|work) )?(?:branch|commit|result|work|it))? (?:in)?to [\x60]?next[\x60]?(?: from the room)?(?: and report (?:the )?(?:security and )?(?:required )?checks)?\.?$/i;
@@ -190,11 +191,12 @@ export class WorkStore {
   async view(c: PoolClient | null, row: Row) {
     const db = c ?? this.store.pool;
     const used = await this.usage(db as PoolClient, row.id);
-    const open = (await db.query<Row>(`SELECT w.participant_id, w.issue_sign_in, t.approval_id, t.state AS task_state FROM work_turns w
+    const open = (await db.query<Row>(`SELECT w.task_id, w.participant_id, w.issue_sign_in, t.approval_id, t.state AS task_state FROM work_turns w
       JOIN tasks t ON t.id=w.task_id WHERE w.work_item_id=$1 AND w.state='open'`, [row.id])).rows[0];
     const preparingSignIn = open?.issue_sign_in ?? (row.next_turn as NextTurn | null)?.issueSignIn;
     const upgradeConnector = open?.task_state === 'waiting'
       ? (await upgradesFor(db, this.store.ownerId, [String(open.participant_id)])).get(String(open.participant_id)) : undefined;
+    const waitReason = row.state === 'queued' && !upgradeConnector && open?.task_state === 'waiting' ? (await this.tasks.waitReasons(db as PoolClient, [open.task_id]))[0]?.reason : undefined;
     // A failed turn can have no result. Keep its agent distinct from the author of the last result.
     const last = (await db.query<Row>(`SELECT
       (SELECT result FROM work_turns WHERE work_item_id=$1 AND result IS NOT NULL ORDER BY created_at DESC LIMIT 1) AS result,
@@ -223,7 +225,7 @@ export class WorkStore {
       ...result?.type === 'question' ? {question: result.question} : {},
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
       unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn, proposalCount}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
-    return WorkItemView.parse({id: row.id, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
+    return WorkItemView.parse({id: row.id, ...waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, limits: row.limits, state: row.state, stage: row.stage ?? null,
@@ -799,7 +801,7 @@ export class WorkStore {
   /** The full context of a work turn, for connectors that negotiated `dispatch`. */
   async context(chainId: string, features: string[] = []): Promise<WorkTurnContextInput | undefined> {
     const db = this.store.pool;
-    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i.acceptance,i.finish_instruction,i.finish_target,i.finish_source_branch,i.accepted_revision,i.playbook,i.maker_id,i.paused,r.paused AS room_paused,r.status AS room_status,r.standing_grants,r.delegation,r.briefing_language AS room_briefing_language FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
+    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i.acceptance,i.finish_instruction,i.finish_target,i.finish_source_branch,i.accepted_revision,i.playbook,i.maker_id,i.paused,r.paused AS room_paused,r.status AS room_status,r.standing_grants,r.delegation,r.briefing_language AS room_briefing_language,${parallelTaskSql('w.task_id')} AS side_by_side FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
       WHERE a.chain_id=$1 AND i.owner_id=$2`, [chainId, this.store.ownerId])).rows[0];
     if (!turn) return undefined;
     const notes = (await db.query<{note: string}>("SELECT detail->>'note' AS note FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 20", [turn.work_item_id])).rows.map(r => r.note.slice(0, 4000)).reverse();
@@ -839,7 +841,7 @@ export class WorkStore {
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       ...(features.includes('standing-grants') ? {standingGrants: await this.grants(db, turn, features)} : {}),
       ...features.includes('sign-in-on-open') && turn.issue_sign_in ? {issueSignIn: turn.issue_sign_in} : {},
-      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: (guard ? `${guard}\n\n${String(turn.carry)}` : String(turn.carry)).slice(0, 8000),
+      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: [guard, turn.side_by_side ? SIDE_BY_SIDE : '', String(turn.carry)].filter(Boolean).join('\n\n').slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
       ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {}), ...(checks ? {checks} : {}),
       ...(turn.stage === 'finish' && turn.finish_target && features.includes('finish-integration') ? {finish: {sourceBranch: turn.finish_source_branch ?? null, acceptedRevision: turn.accepted_revision ?? null,

@@ -1018,6 +1018,8 @@ export const WorkItemView = z.strictObject({
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: WorkUsage,
   upgradeConnector: z.string().optional(),
+  /** v0.4.4: why a queued item's turn has not started, such as `waiting_for_parallel_place` or `waiting_for_agent`. */
+  waitReason: z.string().optional(),
   approvalId: EntityId.optional(),
   currentParticipantId: EntityId.nullable(), lastParticipantId: EntityId.optional(), turnAgent: z.string().optional(), planTitle: z.string().optional(), lastResult: z.string().nullable(),
   /** What the owner is asked to decide, as a decision card (P10); null when nothing. */

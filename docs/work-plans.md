@@ -78,7 +78,8 @@ turn has come starts now:
   you accept the selected item before it, and never starts while another such
   item is open, even when you select an earlier item later.
 - An item marked **Can run independently** does not wait for the item before it.
-  It starts as soon as its dependencies are accepted, beside other work.
+  It starts as soon as its dependencies are accepted, beside other work. See
+  [Items at the same time](#items-at-the-same-time).
 - An item with **dependencies** (**Depends on**) waits until every item it depends
   on is accepted.
 
@@ -87,6 +88,35 @@ before it starts. Synauta refuses a change or a selection that would leave items
 waiting for each other in a circle, counting both dependencies and the
 one-at-a-time order. If items still end up in a circle, they show as blocked
 and the plan pauses for you; it is never done while selected items are left.
+
+## Items at the same time
+
+Items marked **Can run independently** are worked on at the same time in one room
+(v0.4.4), when different agents have them:
+
+- **Independent items at the same time** in the room settings is the limit: 3 by
+  default, at most 6. With 1, the room runs one turn at a time, as before 0.4.4.
+- An agent has one turn at a time in a room. Two items with the same maker take
+  turns, and so do two reviews by the same reviewer.
+- Conversation replies, items in the plan's order, planning and the finish of
+  accepted items still run one at a time, beside the independent items. They do
+  not count toward the limit, so a reply does not wait for the items.
+- A message to an agent that works on an independent item waits until that turn
+  ends. Messages to other agents are answered meanwhile.
+- Work that an independent item hands to another agent counts as that item.
+- Each agent is told to keep its work apart from the others: in a shared
+  repository or folder, in its own clone or worktree and on its own branch.
+  Synauta does not create copies and does not check this.
+- If the room has a repository binding, its turns still wait for each other until
+  you select **Each agent works in its own copy** for the binding, in the
+  repository settings.
+- An item that waits says for what: a place in the room, its agent, the
+  repository, the plan's time or its connection.
+
+Stopping an item, a failed turn or a lost connection affects only that item. A
+turn whose connection was lost keeps its place, and its item starts no other
+turn, until you confirm that it stopped.
+Running turns share the plan's time: each gets what is left after the others.
 
 ### When an item ends without being accepted
 

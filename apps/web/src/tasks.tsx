@@ -13,7 +13,7 @@ const recipients=(request: Pick<TaskInput,'participantId'|'participantIds'>)=>re
 type Page<T>={items:T[];nextCursor:string|null};
 type Detail={workItemId?:string|null;task:Task;children:Task[];parent:Task|null;attempts:{id:string;chainId:string;createdAt:string;dueAt?:string|null;startedAt?:string|null;startDelaySeconds?:number|null;runs:{id:string;participantId:string;status:string;errorCode:string|null;failureReport?:{code:string;reason:string}|null}[]}[];messages:Message[];events:Event[];nextEventCursor:string|null;nextRunCursor:string|null};
 type Event={id:string;type:string;detail:Record<string,unknown>;createdAt:string;taskId?:string|null};
-const label=(v:string)=>v==='connector_draining'?'Connector is finishing current work before an upgrade':v==='waiting_for_fair_turn'?'Waiting for this room’s turn':v==='waiting_for_agent'?'Waiting for agent capacity':v==='waiting_for_connector'?'Waiting for connector capacity':v==='runner_upgrade_required'?'Connector upgrade required — run synauta runner upgrade on the agent computer':v.replaceAll('_',' ');
+const label=(v:string)=>v==='connector_draining'?'Connector is finishing current work before an upgrade':v==='waiting_for_fair_turn'?'Waiting for this room’s turn':v==='agent_on_item'?'Waiting for an agent that is working on an item':v==='waiting_for_agent'?'Waiting for agent capacity':v==='waiting_for_connector'?'Waiting for connector capacity':v==='runner_upgrade_required'?'Connector upgrade required — run synauta runner upgrade on the agent computer':v.replaceAll('_',' ');
 const date=(v:string)=>new Date(v).toLocaleString();
 const empty:TaskInput={title:'',instructions:'',expectedResult:'',participantId:'',messageIds:[],attachmentIds:[]};
 
