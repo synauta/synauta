@@ -2,11 +2,98 @@
 
 ## Unreleased
 
+- Setup names a Hermes agent after its profile, for example `studio-hermes-dev`,
+  instead of numbering it. The default profile stays `studio-hermes`. *(0.4.4
+  connector)*
+- The approval page and **Agents & connections** show an agent that is connected
+  but did not reply to setup's check, with what to do about it. Before, only the
+  terminal said so and the page showed **Connected**. *(0.4.4 connector)*
+- Setup and `acp check --reply` name the agent in each result, so several agents
+  of one program can be told apart.
+
+## 0.4.3 — 2026-12-24
+
+Upgrade the server first, then the connectors. 0.4.x connectors keep working
+with this server without a new approval. The features marked *(0.4.3
+connector)* start once a computer runs the new connector. The database changes
+only add columns and one table.
+
+### Ask before deciding
+
+- **Ask advisor** on a decision card puts a question to one of your connected
+  agents before you decide: on work items, plans, steps, action approvals and
+  Council decisions, in the room and in the Inbox, on a computer or a phone.
+  Synauta picks a planner or reviewer that did not write the proposal; you can
+  choose another agent for the room or for one card. *(0.4.3 connector)*
+- The advisor gets the decision with its briefing and history, in a session of
+  its own. Synauta gives it no room tools, approvals or grants, and it cannot
+  decide for you. The agent keeps its own tools and folder; Synauta adds no
+  sandbox. See [ACP agents](docs/acp.md).
+- The discussion stays with the decision, next to what you decided.
+
+### One view of the work
+
+- A decision is the same card in the room, on its plan or item, and in the
+  Inbox. Deciding in one place settles it everywhere, and a card that is out of
+  date refreshes instead of deciding something else. A plan no longer asks a
+  second time about one of its items.
+- The participants panel shows accepted progress, the next milestones and what
+  each agent is doing, and opens the plan, item, running turn or decision
+  directly. New announcements in the conversation link to the work they are
+  about.
+- Back, Forward, reload and shared links return to the same plan, item or
+  decision.
+- On a phone, an open decision scrolls with the room instead of inside its own
+  box, and the composer reads **Message the room**.
+
+### Fewer interruptions
+
+- **Standing approvals** in the room settings let a room's agents take the
+  actions you choose, per repository, without asking each time. Each use is
+  checked against the current settings just before the action and recorded on
+  the item. Production and irreversible actions still ask you.
+  *(0.4.3 connector)*
+- Delegated integration also covers work without a repository, such as adding a
+  reviewed section to a draft, when your instructions name a destination that
+  is not live.
+- Checks that never apply can be marked as not required once for the whole
+  room; its plans and items inherit the list.
+- A connection request waits up to 24 hours. Its ten minutes to approve start
+  when you open it, and an expired one can be renewed from the page.
+- An agent's tool sign-in is requested when you open its card, so the code is
+  fresh. *(0.4.3 connector)*
+- When you leave out part of an approved split, the plan goes on without it and
+  its status lists the part as not selected.
+
+### Agents and connections
+
+- Setup finds your Hermes profiles and connects each one you pick as its own
+  agent. *(0.4.3 connector)*
+- For Codex, Claude Code and custom programs, setup asks whether an agent
+  shares the program's sign-in and memory or keeps its own. Your settings
+  survive reconnecting and adding agents. *(0.4.3 connector)*
+- An agent can have private environment settings, kept only on its computer. See
+  [ACP agents](docs/acp.md). *(0.4.3 connector)*
+- Work that waits for an agent whose connector is too old says so and shows the
+  upgrade instructions. The warning clears once the connector is upgraded.
+- A provider error, or room tools that never start, is reported as the reason a
+  turn failed instead of a missing result. *(0.4.3 connector)*
+- Abandoned connection requests no longer block new ones.
+
+### Room templates
+
 - New rooms from the **Software development** template keep reviews short: the
   maker lists the test cases first, a review requests changes only for a listed
   case that fails, a main-path defect, a security problem or data loss, and
   other edge cases become follow-ups. Existing rooms keep their rules; see
   [room rules](docs/room-rules.md).
+
+### Known limits
+
+- An advisor's answer runs in the agent's usual folder. A program that acts
+  without asking could change files there.
+- The results shown on a waiting card are those of the last turn; a check that
+  passes later does not update the card.
 
 ## 0.4.2 — 2026-12-22
 

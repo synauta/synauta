@@ -149,7 +149,7 @@ export class PairingStore {
       // claimed names, which connectors verify; the agent keeps its own.
       const match = existing.find(old => !old.used && old.kind === agent.kind && old.id === agent.localId)
         ?? existing.find(old => !old.used && old.kind === agent.kind && old.name === agent.name) ?? existing.find(old => !old.used && old.kind === agent.kind);
-      if (match) { match.used = true; await client.query('UPDATE participant_templates SET enabled=true WHERE id=$1', [match.id]); registrations.push({...agent, id: match.id}); continue; }
+      if (match) { match.used = true; await client.query('UPDATE participant_templates SET enabled=true,reply_check=NULL WHERE id=$1', [match.id]); registrations.push({...agent, id: match.id}); continue; }
       const instance = (await client.query<{id: string}>("INSERT INTO participant_templates(owner_id,name,kind,adapter,execution_target,provider_ref,model) VALUES($1,$2,'agent','external-agent',$3,'external','user-owned') RETURNING id", [this.store.ownerId, agent.name, 'runner:' + runner.id])).rows[0]!;
       registrations.push({...agent, id: instance.id});
     }

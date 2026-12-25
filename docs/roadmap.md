@@ -65,9 +65,17 @@ Released as 0.4.2 on 2026-12-22. See the [changelog](../CHANGELOG.md).
 - Decisions made where the Inbox shows them, and routine ones delegated per room.
 - Operating an agent's browser live is deferred: it needs a protected browser-side change and its own security review ([ADR-0021](adr/0021-live-browser-operation.md)). It stays disabled.
 
+## v0.4.3 released: one view of the work, and advice before deciding
+
+Released as 0.4.3 on 2026-12-24. See the [plan](specs/v0.4.3-plan.md) and the [changelog](../CHANGELOG.md).
+
+- One decision card in the room, on the work and in the Inbox, with links to the exact plan, item or turn.
+- Asking a connected agent about a decision before making it, on a computer or a phone.
+- Standing approvals and exemptions for a room, and requests that start their time limit when they are opened.
+- Hermes profiles, and separate sign-in and memory per agent, in setup.
+
 ## Direction after v0.4
 
-- **v0.4.3.** One model of the work across the web app, asking an agent before deciding, and fewer interruptions for the owner ([plan](specs/v0.4.3-plan.md)).
 - **v0.4.4.** Independent items run side by side in a room, and the owner's own assistant can run rooms for them: a complete CLI, narrower access and a skill ([plan](specs/v0.4.4-plan.md)).
 - **v0.4.5.** Simpler pages for rooms, work and the Inbox, previews published from the room, and an MCP server for assistants without a shell.
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
