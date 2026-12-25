@@ -24,6 +24,8 @@ const taskView = (r: Row) => TaskView.parse({...r.request as TaskInput,parentTas
 const scheduleView = (r: Row) => ScheduleView.parse({id:r.id,roomId:r.room_id,revision:r.revision,definition:r.definition,council:r.council??null,status:r.status,reason:r.reason,nextDueAt:r.next_due_at ? iso(r.next_due_at) : null,createdAt:iso(r.created_at)});
 const targetSql = `SELECT p.*, t.execution_target,t.id AS instance_id, (p.enabled AND t.enabled AND ${supportedSql('t')} AND runner.status='active') AS valid, (runner.last_heartbeat>now()-interval '45 seconds' AND runner.instances @> jsonb_build_array(jsonb_build_object('id',t.id))) AS online FROM room_participants p JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target WHERE p.id=$1 AND p.room_id=$2`;
 
+/** Told to the agent in every turn of an item that may run beside others, and in what it hands off (v0.4.4). */
+export const SIDE_BY_SIDE = 'Other items may be worked on at the same time as this one. Keep your work apart from theirs: in a repository or folder that others use, work in your own copy (your own clone or worktree, on your own branch), and do not change or clean up work that is not yours.';
 /** Whether turns of independent items may run beside others in the room: not at a limit of 1, or in a repository that one turn at a time uses. */
 const sharedRoomSql = (room: string) => `(${room}.parallel_items>1 AND NOT EXISTS (SELECT 1 FROM repository_bindings pb WHERE pb.id=${room}.repository_binding_id AND NOT pb.separate_copies))`;
 /** Whether a task is a turn of an independent plan item, or was handed off from one, except its integration (v0.4.4). */
@@ -411,7 +413,9 @@ export class TaskStore {
     const targets=await this.targets(c,id,task.request as TaskInput);if(targets.some(target=>!target?.valid || !target.online)) return null;
     await c.query('SAVEPOINT task_admission');
     const original=(await c.query<Row>('SELECT * FROM messages WHERE id=$1',[task.trigger_message_id])).rows[0]!;
-    const trigger=await this.store.append(c,id,'system','Task delivery',`Task attempt requested for ${iso(task.due_at)}. Start before ${iso(task.start_by)}.\n\n${String(original.body)}`,{replyTo:String(task.trigger_message_id)});
+    // A turn of the item itself is told in its work context.
+    const apart=(await c.query(`SELECT 1 FROM tasks task WHERE task.id=$1 AND ${parallelTaskSql('task.id')} AND NOT EXISTS (SELECT 1 FROM work_turns w WHERE w.task_id=task.id)`,[task.id])).rowCount ? `${SIDE_BY_SIDE}\n\n` : '';
+    const trigger=await this.store.append(c,id,'system','Task delivery',`Task attempt requested for ${iso(task.due_at)}. Start before ${iso(task.start_by)}.\n\n${apart}${String(original.body)}`,{replyTo:String(task.trigger_message_id)});
     const chain=randomUUID();
     const runs=[];
     for(const participantId of taskParticipantIds(task.request as TaskInput)) runs.push(await this.store.enqueue(c,id,participantId,trigger.id,chain,`task:${task.id}:${chain}:${participantId}`));
@@ -448,7 +452,7 @@ export class TaskStore {
       WHEN NOT (${allTargetsAcceptingSql}) THEN 'connector_draining'
       WHEN r.paused THEN 'room_paused'
       WHEN task.reason='runner_upgrade_required' AND NOT (coalesce(runner.features,'[]'::jsonb) ? 'execution-timing') AND ((r.limits->>'maxRunSeconds')::numeric>600 OR (r.limits->>'maxChainSeconds')::numeric>3600) THEN 'runner_upgrade_required'
-      WHEN task.reason IN ('waiting_for_fair_turn','waiting_for_plan_time') THEN task.reason WHEN NOT (${idleSql}) AND NOT (r.parallel_items>1 AND ${independentTaskSql('task.id')}) THEN 'room_busy' WHEN task.reason IN ('waiting_for_parallel_place','waiting_for_item','waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
+      WHEN task.reason IN ('waiting_for_fair_turn','waiting_for_plan_time') THEN task.reason WHEN NOT (${idleSql}) AND NOT (r.parallel_items>1 AND ${independentTaskSql('task.id')}) THEN 'room_busy' WHEN task.reason IN ('waiting_for_parallel_place','waiting_for_item','agent_on_item','waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
       FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target
       WHERE task.id=ANY($1::uuid[]) AND task.owner_id=$2`,[waiting,this.store.ownerId])).rows : [];
   }

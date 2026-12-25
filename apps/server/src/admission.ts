@@ -90,7 +90,7 @@ export class AdmissionStore {
     if(workItemId&&held.some(h=>h.work_item_id===workItemId))return 'waiting_for_item';
     if(independent&&held.filter(h=>h.parallel).length>=limit)return 'waiting_for_parallel_place';
     // An agent has one conversation per room, so it never runs two turns in the same room.
-    if(held.some(h=>h.instance_id===instanceId))return 'waiting_for_agent';
+    if(held.some(h=>h.instance_id===instanceId))return parallel?'waiting_for_agent':'agent_on_item';
     return this.capacityBlock(c,runner,instanceId);
   }
   async capacityBlock(c:PoolClient,runner:Row,instanceId:string) {

@@ -2,9 +2,10 @@
 // v0.4.4: independent items of a plan run at the same time in one room.
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
-import { CompletePost, EventPost, ScheduleDefinition, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { CompletePost, EventPost, ScheduleDefinition, TaskRequest, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { RoomStore } from '../../src/store.js';
 import { chatCapabilities } from './fixtures.js';
@@ -306,6 +307,9 @@ it('counts work that an independent item handed to another agent as that item', 
   expect(await agents.cy!.claim()).not.toBeNull();
   expect(await agents.di!.claim()).toBeNull();
   expect(await reason(room.id, 'Measure')).toBe('waiting_for_parallel_place');
+  await store.updateRoom(room.id, {parallelItems: 3});
+  // The agent it was handed to is told to keep its work apart as well.
+  expect(JSON.stringify(await agents.di!.claim())).toContain('work in your own copy');
   await store.postMessage(room.id, '@eve Status?', randomUUID());
   expect(await agents.eve!.claim()).not.toBeNull();
 });
@@ -363,4 +367,36 @@ it('answers with a free agent while an earlier message waits for one that is at 
   expect((await store.listRuns(room.id)).find(r => r.status === 'queued' && r.participantId === agents.ann!.seat)?.errorCode).toBe('agent_on_item');
   await send(venue, ready);
   expect((await agents.ann!.claim())?.task).toBeFalsy();
+});
+
+it('keeps the saved order of a task whose next agent is at work, and still answers in the conversation', async () => {
+  const {room, agents} = await setup(['ann', 'bo', 'cy', 'di', 'rev']);
+  await start(room, agents, [['Venue', 'bo', 'rev']]);
+  const venue = (await agents.bo!.claim())!;
+  const seats = ['ann', 'bo', 'cy'].map(name => agents[name]!.seat);
+  await store.tasks.create(room.id, {request: TaskRequest.parse({participantId: seats[0], participantIds: seats, title: 'Round', instructions: 'Add one line each.'})}, randomUUID());
+  await send((await agents.ann!.claim())!);
+  expect(await agents.cy!.claim()).toBeNull();
+  await store.postMessage(room.id, '@di Status?', randomUUID());
+  await send((await agents.di!.claim())!);
+  await send(venue, ready);
+  const [review, second] = [await agents.rev!.claim(), (await agents.bo!.claim())!];
+  expect([review?.task?.title, second.task?.title]).toEqual([expect.stringContaining('Venue'), 'Round']);
+  await send(second);
+  expect((await agents.cy!.claim())?.task?.title).toBe('Round');
+});
+
+it('counts independent turns that run or are held during the upgrade', async () => {
+  const {room, agents} = await setup(['ann', 'bo', 'cy', 'rev'], {parallelItems: 2});
+  await start(room, agents, [['Venue', 'ann', 'rev'], ['Travel', 'bo', 'rev'], ['Food', 'cy', 'rev']]);
+  const venue = (await agents.ann!.claim())!;
+  // As a server before 0.4.4 left it.
+  await pool.query('UPDATE runs SET parallel=false WHERE room_id=$1', [room.id]);
+  await pool.query('UPDATE execution_allocations SET parallel=false WHERE room_id=$1', [room.id]);
+  const migration = await readFile(new URL('../../migrations/0067_parallel_items.sql', import.meta.url), 'utf8');
+  const updates = migration.split('--> statement-breakpoint').filter(s => /^UPDATE /m.test(s));
+  expect(updates).toHaveLength(2);
+  for (const update of updates) await pool.query(update);
+  expect((await pool.query('SELECT q.parallel AS run,e.parallel AS hold FROM runs q JOIN execution_allocations e ON e.run_id=q.id WHERE q.id=$1', [venue.lease.runId])).rows).toEqual([{run: true, hold: true}]);
+  expect((await Promise.all([agents.bo!.claim(), agents.cy!.claim()])).filter(Boolean)).toHaveLength(1);
 });

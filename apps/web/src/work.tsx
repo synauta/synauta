@@ -91,6 +91,7 @@ const WAIT: Record<string, string> = {
   waiting_for_parallel_place: 'the room is at its limit of independent items at the same time', waiting_for_agent: 'its agent is working on something else',
   waiting_for_connector: 'its agent\'s computer is at its limit', waiting_for_repository: 'another turn uses the repository',
   waiting_for_item: 'its last turn is not known to have stopped', waiting_for_plan_time: 'running turns hold the rest of the plan\'s time',
+  agent_on_item: 'its agent is working on another item',
   room_busy: 'another turn runs in this room', waiting_for_room: 'another turn runs in this room', room_paused: 'the room is paused',
 };
 /** An item's state, and for a queued one what it waits for when that is known. */
