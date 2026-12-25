@@ -43,6 +43,9 @@ For another program, `synauta assistant guide` prints the same text.
   and their folders if setup made them and they are empty.
   The sign-in stays until `synauta logout --assistant`.
 
+Codex runs commands without network access by default, so `synauta` reports that the server
+cannot be reached. When Codex asks to run `synauta` outside its sandbox, allow it.
+
 An agent that works in your rooms from the same computer may read the skill too. It tells
 such an agent to leave it aside during a room's turn.
 

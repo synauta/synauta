@@ -1,40 +1,59 @@
 # Changelog
 
-## Unreleased
+## 0.4.4 — 2026-12-25
 
-- `synauta assistant setup` teaches the agent programs you already talk to, such as
-  Claude Code, Codex, Hermes, OpenCode and OpenClaw, to use rooms for you. It shows what it will
-  write, asks, installs a skill for each and signs an assistant in. `synauta upgrade`
-  updates the skill, `synauta assistant remove` takes it away, and `synauta assistant guide`
-  prints it for other programs. **Agents & connections** shows the command under **Let your
-  assistant use Synauta**. See [Access for your assistant](docs/assistant-access.md).
-  *(0.4.4 CLI and server)*
-- The command line covers the whole loop of a plan. `synauta inbox` lists what waits
-  for you with the command for each way out, `synauta plan` changes, starts, pauses,
-  answers and accepts a plan, and `synauta watch` returns when something needs a
-  person or the work ends. See [Plans from the command line](docs/command-line.md).
-  *(0.4.4 CLI and server)*
-- **Changed:** `synauta work` commands answer in short JSON with a link and the next
-  commands, and their errors are JSON with an exit code for each kind. Scripts that
-  read the earlier output of `work show --item ID` or `work list` need `--full`.
-- `synauta room …` and `synauta participant …` work as written. Before, they needed
-  `synauta rooms` in front, although messages named the short form. *(0.4.4 CLI)*
-- `synauta login --assistant` gives your own assistant narrower access than yours: the rooms you
-  choose, and separate permissions to start plans and to accept work, both off by
-  default. It can never approve an agent's steps, change settings or limits, or give
-  your approval to publish, deploy, delete or spend. What it does is recorded and
+Upgrade the server first, then the connectors. 0.4.x connectors keep working
+with this server without a new approval. Entries marked *(0.4.4 CLI)* or
+*(0.4.4 connector)* need the new version on that computer. The database
+changes add columns and two tables and replace a few indexes; no data is
+removed. To go back to 0.4.3, see the last known limit.
+
+### Your assistant can run rooms for you
+
+- `synauta assistant setup` teaches the agent programs you already talk to, such
+  as Claude Code, Codex, Hermes, OpenCode and OpenClaw, to use rooms for you. It
+  shows what it will write, asks, installs a skill for each and signs an
+  assistant in. `synauta upgrade` updates the skill, `synauta assistant remove`
+  takes it away, and `synauta assistant guide` prints it for other programs.
+  **Agents & connections** shows the command under **Let your assistant use
+  Synauta**. *(0.4.4 CLI)*
+- The assistant has narrower access than you: the rooms you choose, and separate
+  permissions to start plans and to accept work, both off by default. It can
+  never approve an agent's steps, change settings or limits, or give your
+  approval to publish, deploy, delete or spend. What it does is recorded and
   shown as its own, for you. Change or revoke it under **Account → Access**. See
   [Access for your assistant](docs/assistant-access.md). *(0.4.4 CLI)*
 - A plan has a **History** of what was done to it and by whom.
-- A live room stream opened with an access token stays open, and ends when the token
-  is revoked. Before, it ended right after connecting.
+
+### Plans from the command line
+
+- The command line covers the whole loop of a plan. `synauta inbox` lists what
+  waits for you with the command for each way out, `synauta plan` changes,
+  starts, pauses, answers and accepts a plan, and `synauta watch` returns when
+  something needs a person or the work ends. See
+  [Plans from the command line](docs/command-line.md). *(0.4.4 CLI)*
+- `synauta file list` and `synauta file get` list and save the files of a room.
+  *(0.4.4 CLI)*
+- **Changed:** `synauta work` commands answer in short JSON with a link and the
+  next commands, and their errors are JSON with an exit code for each kind.
+  Scripts that read the earlier output of `work show --item ID` or `work list`
+  need `--full`. *(0.4.4 CLI)*
+- `synauta room …` and `synauta participant …` work as written. Before, they
+  needed `synauta rooms` in front, although messages named the short form.
+  *(0.4.4 CLI)*
+
+### Several agents at the same time
+
 - Independent items of a plan are worked on at the same time in one room, by
   different agents. **Independent items at the same time** in the room settings
-  sets the limit: 3 by default, 1 for one at a time. Existing rooms get 3; it affects only
-  items marked **Can run independently**. Conversation replies, ordered items and
-  the finish of accepted items keep running one at a time.
+  sets the limit: 3 by default, 1 for one at a time. Existing rooms get 3; it
+  affects only items marked **Can run independently**. Conversation replies,
+  ordered items and the finish of accepted items keep running one at a time.
 - A repository binding can say that each agent works in its own copy, so several
   can use the repository at once. Off by default.
+
+### Agents and connections
+
 - Setup names a Hermes agent after its profile, for example `studio-hermes-dev`,
   instead of numbering it. The default profile stays `studio-hermes`. *(0.4.4
   connector)*
@@ -42,11 +61,25 @@
   but did not reply to setup's check, with what to do about it. Before, only the
   terminal said so and the page showed **Connected**. *(0.4.4 connector)*
 - Setup and `acp check --reply` name the agent in each result, so several agents
-  of one program can be told apart.
+  of one program can be told apart. *(0.4.4 connector)*
+
+### Fixes
+
+- A live room stream opened with an access token stays open, and ends when the
+  token is revoked. Before, it ended right after connecting.
 - The live browser relay no longer closes a session when a burst fills its
-  512 KiB limit exactly. It counted WebSocket frame headers as part of the data.
-- The live browser control no longer refuses a new sign-in when the database's
-  clock is slightly behind the server's.
+  512 KiB limit exactly, and its control no longer refuses a new sign-in when the
+  database's clock is slightly behind the server's. Operating an agent's browser
+  live stays disabled.
+
+### Known limits
+
+- All agent programs on one computer share one assistant sign-in, with its name,
+  rooms and permissions.
+- Codex runs commands without network access by default. Allow `synauta` when it
+  asks.
+- 0.4.3 starts on the upgraded database, but it refuses assistant sign-ins and works
+  on one turn per room. Let running turns finish before you go back.
 
 ## 0.4.3 — 2026-12-24
 

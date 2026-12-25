@@ -4,7 +4,7 @@
 import { testSoftware } from './software.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -315,4 +315,36 @@ it('uses its own exit code for each kind of error, and says what to do', {timeou
   await writeFile(join(home, 'key'), 'f'.repeat(64));
   expect(await run(['inbox'])).toMatchObject({code: 4});
   expect(await run(['inbox', '--assistant'])).toMatchObject({code: 4, error: {error: 'not_signed_in'}});
+});
+
+it('lists the files of a room and saves one, without replacing a file or reaching another room', {timeout: 60000}, async () => {
+  const r = await room(), other = await room(), auth = {authorization: `Bearer ${key}`};
+  const upload = async (at: string, name: string, text: string) => {
+    const sent = await workspaces.app.request(`/v1/rooms/${at}/attachments`, {method: 'POST', headers: {...auth, 'x-synauta-filename': encodeURIComponent(name), 'x-synauta-file-size': String(Buffer.byteLength(text))}, body: text}), file = await sent.json() as Json;
+    expect(sent.status, JSON.stringify(file)).toBe(200); return String(file.id);
+  };
+  const post = async (at: string, ...attachmentIds: string[]) => { const sent = await workspaces.app.request(`/v1/rooms/${at}/messages`, {method: 'POST', headers: {...auth, 'content-type': 'application/json', 'idempotency-key': randomUUID()}, body: JSON.stringify({body: 'Files.', attachmentIds})}); expect(sent.status, await sent.text()).toBe(200); };
+  expect(await ok('file', 'list', '--room', r.title)).toMatchObject({summary: 'No files.', files: [], next: []});
+  for (let i = 1; i <= 7; i++) {
+    const ids: string[] = [];
+    for (const k of ['a', 'b', 'c', 'd']) ids.push(await upload(r.id, `${k}${i}.md`, `Grüße ${k}${i}`));
+    await post(r.id, ...ids);
+  }
+  const secret = await upload(other.id, 'other.md', 'Elsewhere'); await post(other.id, secret);
+  // Twenty at a time and none left out, with an assistant that may use only this room.
+  await assistant([r.id]);
+  const first = await run(['file', 'list', '--room', r.id, '--assistant']); answered(first);
+  expect(first.json.files).toHaveLength(20); expect(first.json.files[0]).toMatchObject({name: expect.stringMatching(/7\.md$/), size: 10, from: expect.any(String)});
+  expect(first.json.next).toHaveLength(1); expect(first.json.next[0]).toContain('--assistant');
+  const rest = await run(['file', 'list', '--room', r.id, '--before', String(first.json.files[19].message), '--assistant']);
+  expect(rest.json).toMatchObject({next: []}); expect(new Set([...first.json.files, ...rest.json.files].map((f: Json) => f.name)).size).toBe(28);
+  const out = join(home, 'saved.md'), id = first.json.files[0].id as string;
+  const saved = await run(['file', 'get', '--id', id, '--out', out, '--assistant']); answered(saved);
+  expect(saved.json).toMatchObject({id, saved: out, size: 10}); expect(await readFile(out, 'utf8')).toBe(`Grüße ${String(first.json.files[0].name).slice(0, 2)}`);
+  expect(await run(['file', 'get', '--id', first.json.files[1].id, '--out', out, '--assistant'])).toMatchObject({code: 7, error: {error: 'file_exists'}});
+  expect(await readFile(out, 'utf8')).toContain(String(first.json.files[0].name).slice(0, 2));
+  expect(await run(['file', 'get', '--id', secret, '--out', join(home, 'no.md'), '--assistant'])).toMatchObject({code: 6});
+  expect(await run(['file', 'list', '--room', other.id, '--assistant'])).toMatchObject({code: 6});
+  expect(await run(['file', 'get', '--id', id, '--assistant'])).toMatchObject({code: 2});
+  await expect(readFile(join(home, 'no.md'))).rejects.toThrow();
 });

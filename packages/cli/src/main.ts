@@ -69,6 +69,8 @@ const help = `Synauta room and runner commands
   participant list --room ID
   participant add --room ID --model ID --handle HANDLE --name NAME [--position N]
   say --room ID --text TEXT [--request-id KEY] [--no-wait]
+  file list --room ROOM [--before SEQ]   the files in a room's messages, newest first
+  file get --id ID --out FILE   save one of them to a new file; never replaces a file
   history --room ID [--after SEQ] [--limit N]
   runs --room ID
   export --room ID
@@ -94,14 +96,14 @@ A failed request is never automatically resent.
 Persist the request key shown on stderr to safely retry a message after a lost response.`;
 
 /** Commands that answer in short JSON; see answer.ts. */
-const LOOP = ['inbox', 'watch', 'plan', 'work'];
+const LOOP = ['inbox', 'watch', 'plan', 'work', 'file'];
 async function main() {
   const {values, positionals} = parseArgs({allowPositionals: true, strict: true, options: {
     yes: {type:'boolean'}, assistant: {type:'boolean'}, version:{type:'boolean'}, help: {type: 'boolean'}, name: {type: 'string'}, model: {type: 'string'}, title: {type: 'string'}, room: {type: 'string'},
     handle: {type: 'string'}, position: {type: 'string'}, text: {type: 'string'}, run: {type: 'string'}, after: {type: 'string'}, limit: {type: 'string'},
     config:{type:'string'}, reply:{type:'boolean'}, mode:{type:'string'}, server:{type:'string'}, code:{type:'string'}, resume:{type:'string'}, foreground:{type:'boolean'}, approvals:{type:'string'}, check:{type:'boolean'}, runner: {type:'string'}, 'credential-out':{type:'string'}, 'request-id': {type: 'string'}, 'no-wait': {type: 'boolean'}, maker: {type: 'string'}, reviewer: {type: 'string'}, brief: {type: 'string'}, playbook: {type: 'string'}, 'plan-first': {type: 'boolean'}, finish: {type: 'string'}, 'finish-repository': {type: 'string'}, item: {type: 'string'}, plan: {type: 'string'}, planner: {type: 'string'}, goal: {type: 'string'}, 'turn-hours': {type: 'string'}, minutes: {type: 'string'},
     id: {type: 'string'}, choose: {type: 'string'}, page: {type: 'string'}, seen: {type: 'string'}, wait: {type: 'string'}, full: {type: 'boolean'}, asks: {type: 'string'}, items: {type: 'string'}, acceptance: {type: 'string'},
-    independent: {type: 'string'}, selected: {type: 'string'}, milestone: {type: 'string'}, hours: {type: 'string'}, cost: {type: 'string'}, rounds: {type: 'string'}, turns: {type: 'string'}, 'waive-checks': {type: 'boolean'}
+    independent: {type: 'string'}, selected: {type: 'string'}, milestone: {type: 'string'}, hours: {type: 'string'}, cost: {type: 'string'}, rounds: {type: 'string'}, turns: {type: 'string'}, 'waive-checks': {type: 'boolean'}, before: {type: 'string'}, out: {type: 'string'}
   }});
   if(values.version){console.info(BUILD_INFO.version);return;}
   if (values.help || positionals.length === 0) { console.info(help); return; }
@@ -220,6 +222,7 @@ async function main() {
     const answers = new Loop(async (path, body, options = {}) => {
       let response: Response, payload: unknown;
       try { response = await send(path, options.method ?? (body === undefined ? 'GET' : 'POST'), body, undefined, options.timeout); } catch { throw lost(); }
+      if (options.bytes && response.ok) try { return Buffer.from(await response.arrayBuffer()); } catch { throw lost(); }
       try { payload = JSON.parse(await response.text()); } catch (error) {
         if (!(error instanceof SyntaxError)) throw lost();
         if (response.ok) throw new CliError('The server gave an answer this command does not understand. Check the address.', EXIT.failed, 'bad_answer');
