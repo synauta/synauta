@@ -10,11 +10,14 @@ const help = `Synauta — shared rooms for people and their independent agents
 Usage:
   synauta connect URL   (connect or reconnect this computer)
   synauta login URL | logout
-  synauta work start | list | show | note | accept | send-back | answer | stop [options]
+  synauta inbox   (what needs you, with the command for each way out)
+  synauta work plan | show | start | list | note | accept | send-back | answer | stop [options]
+  synauta plan start | pause | resume | stop | accept | answer | item | add | edit | remove | rerun [options]
+  synauta watch --plan ID | --item ID | --room ROOM [--minutes N]
   synauta acp check | connect --config FILE   (acp check --reply also tests a reply)
   synauta upgrade [--yes]
   synauta runner list | create | rotate | revoke | upgrade [options]
-  synauta rooms --help
+  synauta rooms --help   (every room, plan and work command with its options and exit codes)
   synauta init [directory] [--name project-id] [--goal "Shared goal"]
   synauta validate [synauta.json] [--json]
   synauta --version
@@ -31,7 +34,7 @@ if (args.length === 0 || command === '--help' || command === '-h')
 else if (command === '--version' && args.length === 1) console.log(version);
 else if (command === 'init' || command === 'validate')
   await import('./legacy-cli.mjs');
-else if (command === 'runner' || command === 'rooms' || command === 'acp' || command === 'connect' || command === 'login' || command === 'logout' || command === 'work' || command === 'version' || command === 'upgrade') {
+else if (command === 'runner' || command === 'rooms' || command === 'acp' || command === 'connect' || command === 'login' || command === 'logout' || command === 'work' || command === 'plan' || command === 'inbox' || command === 'watch' || command === 'version' || command === 'upgrade') {
   if (!supportsNodeVersion(process.versions.node)) {
     console.error(
       `synauta: runner and room commands require ${supportedNodeDescription}. Detected ${process.version}.`,

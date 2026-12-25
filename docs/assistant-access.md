@@ -55,6 +55,10 @@ A plan that asks at milestones, has a lead, or has a proposal waiting lets work 
 accepted without you. In such a plan the assistant needs both permissions to start
 it, to select or change what runs, or to run an item again.
 
+It sees that a step, an action or a Council decision waits for you in its rooms,
+but not what it asks. The [command line](command-line.md) tells it which permission
+is missing and gives the link where you can do the step.
+
 A refusal is `403` with `error`, a `message` in plain words and, when a permission
 is missing, its name in `permission`.
 
@@ -89,6 +93,8 @@ plan. `GET /v1/plans/{id}/history` lists what was done to a plan and by whom.
   `computer` is shown beside the name.
 - `POST /v1/login-requests/{id}/approve` takes the `code`, `rooms` (at least one)
   and optionally `startPlans` and `acceptWork`.
+- `GET /v1/governance/waiting` lists the actions and Council decisions that wait for
+  the owner. An assistant gets those of its rooms, without what they ask.
 - `PATCH /v1/access-tokens/{id}` changes `rooms`, `startPlans` or `acceptWork`, and
   `DELETE` revokes. Both apply from the assistant's next request, and close its open
   streams.

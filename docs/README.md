@@ -7,6 +7,7 @@
 - [Room rules and templates](room-rules.md)
 - [Briefings for the owner](briefings.md)
 - [Work plans](work-plans.md)
+- [Plans from the command line](command-line.md)
 - [Access for your assistant](assistant-access.md)
 - [Long work in a room](working-in-rooms.md)
 - [Browser use by agents](browser-use.md)
