@@ -101,6 +101,9 @@ Items marked **Can run independently** are worked on at the same time in one roo
 - Conversation replies, items in the plan's order, planning and the finish of
   accepted items still run one at a time, beside the independent items. They do
   not count toward the limit, so a reply does not wait for the items.
+- A message to an agent that works on an independent item waits until that turn
+  ends. Messages to other agents are answered meanwhile.
+- Work that an independent item hands to another agent counts as that item.
 - Each agent is told to keep its work apart from the others: in a shared
   repository or folder, in its own clone or worktree and on its own branch.
   Synauta does not create copies and does not check this.

@@ -66,11 +66,12 @@ export class AdmissionStore {
     });
   }
   /**
-   * Why a turn cannot start now, or null. A `parallel` turn belongs to an independent plan item (v0.4.4): up to the
-   * room's limit of them run together. All other turns of a room run one at a time, beside them, and do not count
-   * toward that limit: a conversation reply never waits for items, whichever comes first.
+   * Why a turn cannot start now, or null. Up to the room's limit, turns of `independent` plan items run together
+   * (v0.4.4). All other turns of a room run one at a time, beside them, and do not count toward that limit: a
+   * conversation reply never waits for items, whichever comes first. `parallel` is false for an independent item
+   * too while its room runs one turn at a time. What was started so still counts when the limit rises.
    */
-  async blocked(c:PoolClient,runner:Row,instanceId:string,room:Row,{parallel=false,workItemId=null}:{parallel?:boolean;workItemId?:string|null}={}):Promise<string|null> {
+  async blocked(c:PoolClient,runner:Row,instanceId:string,room:Row,{parallel=false,independent=false,workItemId=null}:{parallel?:boolean;independent?:boolean;workItemId?:string|null}={}):Promise<string|null> {
     if(runner.accepting_work===false)return 'connector_draining';
     const cap=effectiveCapacity(runner,instanceId);
     if(room.repository_binding_id){
@@ -87,7 +88,7 @@ export class AdmissionStore {
     if(!parallel&&held.some(h=>!h.parallel||limit===1))return 'waiting_for_room';
     // One turn per item: the next one waits until the last is known to have stopped, also after a lost connection.
     if(workItemId&&held.some(h=>h.work_item_id===workItemId))return 'waiting_for_item';
-    if(parallel&&held.filter(h=>h.parallel).length>=limit)return 'waiting_for_parallel_place';
+    if(independent&&held.filter(h=>h.parallel).length>=limit)return 'waiting_for_parallel_place';
     // An agent has one conversation per room, so it never runs two turns in the same room.
     if(held.some(h=>h.instance_id===instanceId))return 'waiting_for_agent';
     return this.capacityBlock(c,runner,instanceId);
@@ -104,8 +105,8 @@ export class AdmissionStore {
     if(counts.connector>=cap.connector)return 'waiting_for_connector';
     return null;
   }
-  async allocate(c:PoolClient,runId:string,runnerId:string,instanceId:string,room:Row,parallel=false) {
-    await c.query('INSERT INTO execution_allocations(owner_id,run_id,room_id,runner_id,instance_id,repository_binding_id,parallel,shared_repository,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,coalesce((SELECT separate_copies FROM repository_bindings WHERE id=$6),false),clock_timestamp())',[this.store.ownerId,runId,room.id,runnerId,instanceId,room.repository_binding_id??null,parallel]);
+  async allocate(c:PoolClient,runId:string,runnerId:string,instanceId:string,room:Row,independent=false) {
+    await c.query('INSERT INTO execution_allocations(owner_id,run_id,room_id,runner_id,instance_id,repository_binding_id,parallel,shared_repository,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,coalesce((SELECT separate_copies FROM repository_bindings WHERE id=$6),false),clock_timestamp())',[this.store.ownerId,runId,room.id,runnerId,instanceId,room.repository_binding_id??null,independent]);
   }
   async resolve(runId:string,input:z.infer<typeof ResolveHold>) {
     await this.store.transaction(async c=>{

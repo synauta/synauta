@@ -164,7 +164,9 @@ retain their saved order. An earlier due task may run before a later ordinary
 request. The connector always supplies the current request even when its text was
 already visible as context in a previous turn.
 
-Each eligible room gets at most one successful dispatch per round. Room rotation
+Each eligible room gets at most one successful dispatch per round on each connector.
+Only independent plan items use more than one: the other turns of a room run one at
+a time. Room rotation
 is stored in the database and shared by the owner's connectors, so a restart or
 another claimant does not reset a busy room's turn. Newly eligible rooms join the
 next round with their original age. Blocked rooms hold no partial resources and

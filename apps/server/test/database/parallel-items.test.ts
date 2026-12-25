@@ -49,6 +49,15 @@ async function start(room: {id: string}, agents: Record<string, Agent>, items: [
 }
 const reason = async (roomId: string, title: string) => (await store.tasks.cards(roomId)).find(t => t.title.includes(title))?.reason;
 const expire = (w: RemoteWork) => pool.query("UPDATE runs SET lease_expires_at=now()-interval '1 second' WHERE id=$1", [w.lease.runId]);
+/** Makes a Skip schedule for the seat due now, and tells what became of the occurrence. */
+async function due(roomId: string, seat: string) {
+  const s = await store.tasks.saveSchedule(roomId, null, ScheduleDefinition.parse({unavailable: 'skip', calendar: {kind: 'once', timezone: 'UTC', localDateTime: new Date(Date.now() + 86400000).toISOString().slice(0, 16)},
+    request: {participantId: seat, title: 'Digest', instructions: 'Write it.'}}), randomUUID());
+  const at = new Date(); at.setUTCSeconds(0, 0);
+  await pool.query('UPDATE task_schedules SET definition=$2,next_due_at=$3 WHERE id=$1', [s.id, JSON.stringify({...s.definition, calendar: {kind: 'once', timezone: 'UTC', localDateTime: at.toISOString().slice(0, 16), offsetChoice: 'reject'}}), at]);
+  await store.tasks.tick();
+  return (await pool.query<{state: string}>('SELECT state FROM tasks WHERE schedule_id=$1', [s.id])).rows[0]?.state;
+}
 
 it('runs two independent items side by side to acceptance, while the conversation keeps going', async () => {
   const {room, agents} = await setup(['ann', 'bo', 'cy', 'di']);
@@ -255,17 +264,10 @@ it('skips a schedule when its agent is at work, or when the room now runs one tu
   const {room, agents} = await setup(['ann', 'di', 'rev']);
   await start(room, agents, [['Venue', 'ann', 'rev']]);
   expect(await agents.ann!.claim()).not.toBeNull();
-  const due = async (name: string) => {
-    const s = await store.tasks.saveSchedule(room.id, null, ScheduleDefinition.parse({unavailable: 'skip', calendar: {kind: 'once', timezone: 'UTC', localDateTime: new Date(Date.now() + 86400000).toISOString().slice(0, 16)},
-      request: {participantId: agents[name]!.seat, participantIds: [agents[name]!.seat], title: 'Digest', instructions: 'Write it.', messageIds: [], attachmentIds: []}}), randomUUID());
-    await pool.query("UPDATE task_schedules SET next_due_at=date_trunc('minute',now()),definition=jsonb_set(definition,'{calendar,localDateTime}',to_jsonb(to_char(date_trunc('minute',now()) AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI'))) WHERE id=$1", [s.id]);
-    await store.tasks.tick();
-    return (await pool.query<{state: string}>('SELECT state FROM tasks WHERE schedule_id=$1', [s.id])).rows[0]?.state;
-  };
-  expect(await due('ann')).toBe('skipped');
-  expect(await due('di')).toBe('waiting');
+  expect(await due(room.id, agents.ann!.seat)).toBe('skipped');
+  expect(await due(room.id, agents.di!.seat)).toBe('waiting');
   await store.updateRoom(room.id, {parallelItems: 1});
-  expect(await due('di')).toBe('skipped');
+  expect(await due(room.id, agents.di!.seat)).toBe('skipped');
 });
 
 it('waits for the plan\'s time without holding up another room', async () => {
@@ -280,4 +282,85 @@ it('waits for the plan\'s time without holding up another room', async () => {
   expect(await other.agents.di!.claim()).not.toBeNull();
   await send(venue, ready);
   expect((await agents.bo!.claim())?.task?.title).toContain('Travel');
+});
+
+it('counts a turn that started while the room ran one at a time once the limit rises', async () => {
+  const {room, agents} = await setup(['ann', 'bo', 'cy', 'di', 'rev'], {parallelItems: 1});
+  await start(room, agents, [['Venue', 'ann', 'rev'], ['Travel', 'bo', 'rev'], ['Food', 'cy', 'rev']]);
+  expect((await Promise.all([agents.ann!.claim(), agents.bo!.claim(), agents.cy!.claim()])).filter(Boolean)).toHaveLength(1);
+  await store.updateRoom(room.id, {parallelItems: 2});
+  expect((await Promise.all([agents.ann!.claim(), agents.bo!.claim(), agents.cy!.claim()])).filter(Boolean)).toHaveLength(1);
+  // It does not take the place of the conversation either.
+  await store.postMessage(room.id, '@di Status?', randomUUID());
+  expect(await agents.di!.claim()).not.toBeNull();
+});
+
+it('counts work that an independent item handed to another agent as that item', async () => {
+  const {room, agents} = await setup(['ann', 'bo', 'cy', 'di', 'eve', 'rev'], {parallelItems: 2});
+  await start(room, agents, [['Venue', 'ann', 'rev'], ['Travel', 'bo', 'rev'], ['Food', 'cy', 'rev']]);
+  const venue = (await agents.ann!.claim())!;
+  await runners.event(agents.ann!.runner, EventPost.parse({runId: venue.lease.runId, fencingToken: venue.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result: ready}}));
+  await runners.complete(agents.ann!.runner, CompletePost.parse({runId: venue.lease.runId, fencingToken: venue.lease.fencingToken, status: 'succeeded', text: 'Synthetic reply', quiescent: true,
+    handoffs: [{requestId: randomUUID(), target: 'di', title: 'Measure the hall', instructions: 'Measure it.'}]}));
+  expect(await agents.bo!.claim()).not.toBeNull();
+  expect(await agents.cy!.claim()).not.toBeNull();
+  expect(await agents.di!.claim()).toBeNull();
+  expect(await reason(room.id, 'Measure')).toBe('waiting_for_parallel_place');
+  await store.postMessage(room.id, '@eve Status?', randomUUID());
+  expect(await agents.eve!.claim()).not.toBeNull();
+});
+
+it('answers in the conversation while an ordered item waits for the plan\'s time', async () => {
+  const {room, agents} = await setup(['ann', 'bo', 'di', 'rev']);
+  const plan = await start(room, agents, [['Agenda', 'bo', 'rev'], ['Venue', 'ann', 'rev']], ['Agenda']);
+  await pool.query("UPDATE work_plans SET limits=jsonb_set(limits,'{seconds}','60') WHERE id=$1", [plan.id]);
+  const venue = (await agents.ann!.claim())!;
+  await store.postMessage(room.id, '@di Status?', randomUUID());
+  expect(await agents.bo!.claim()).toBeNull();
+  expect(await reason(room.id, 'Agenda')).toBe('waiting_for_plan_time');
+  await send((await agents.di!.claim())!);
+  await send(venue, ready);
+  expect((await agents.bo!.claim())?.task?.title).toContain('Agenda');
+});
+
+it('takes turns between rooms on one computer, however many independent items one of them has', async () => {
+  const {room, agents} = await setup(['ann', 'bo', 'cy', 'rev']);
+  // The same agent on a computer with one place, in both rooms.
+  const runner = agents.ann!.runner;
+  const model = (await pool.query<{id: string}>('SELECT template_id AS id FROM room_participants WHERE id=$1', [agents.ann!.seat])).rows[0]!.id;
+  await runners.register(runner, {protocol: 'v1', software: testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch', 'concurrent-execution'], instances: [{id: model, capabilities: chatCapabilities}], repositoryBindings: [],
+    capacity: {mappingRevision: randomUUID(), connector: 1, agents: [{id: model, maximum: 1, verified: 1, repositoryBindingIds: []}]}});
+  await start(room, agents, [['Venue', 'ann', 'rev'], ['Travel', 'ann', 'rev'], ['Food', 'ann', 'rev']]);
+  const other = await store.createRoom({title: 'Second', mode: 'collaborative', limits: {}, repositoryBindingId: null});
+  await store.addParticipant(other.id, {modelId: model, handle: 'ann', displayName: 'ann', position: 0});
+  await store.postMessage(other.id, '@ann One?', randomUUID());
+  const order: string[] = [];
+  for (let n = 0; n < 3; n++) {
+    const work = (await agents.ann!.claim())!;
+    order.push(work.task ? 'item' : 'reply');
+    await (work.task ? send(work, {type: 'question', question: 'Which one?', options: []}) : send(work));
+  }
+  expect(order).toEqual(['item', 'reply', 'item']);
+});
+
+it('skips a schedule for another seat of an agent that is at work', async () => {
+  const {room, agents} = await setup(['ann', 'rev']);
+  await start(room, agents, [['Venue', 'ann', 'rev']]);
+  const model = (await pool.query<{id: string}>('SELECT template_id AS id FROM room_participants WHERE id=$1', [agents.ann!.seat])).rows[0]!.id;
+  const second = await store.addParticipant(room.id, {modelId: model, handle: 'ann2', displayName: 'ann2', position: 5});
+  expect(await agents.ann!.claim()).not.toBeNull();
+  expect(await due(room.id, second.id)).toBe('skipped');
+});
+
+it('answers with a free agent while an earlier message waits for one that is at work', async () => {
+  const {room, agents} = await setup(['ann', 'di', 'rev']);
+  await start(room, agents, [['Venue', 'ann', 'rev']]);
+  const venue = (await agents.ann!.claim())!;
+  await store.postMessage(room.id, '@ann How far are you?', randomUUID());
+  await store.postMessage(room.id, '@di Status?', randomUUID());
+  expect(await agents.ann!.claim()).toBeNull();
+  await send((await agents.di!.claim())!);
+  expect((await store.listRuns(room.id)).find(r => r.status === 'queued' && r.participantId === agents.ann!.seat)?.errorCode).toBe('agent_on_item');
+  await send(venue, ready);
+  expect((await agents.ann!.claim())?.task).toBeFalsy();
 });
