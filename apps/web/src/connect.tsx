@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { ConnectorInstall, CopyCommand } from './connector-install.js';
 
-const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+export const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 export function connectCommand(connector: string, origin: string) { return `${connector} connect ${quote(origin)}`; }
 export function ConnectComputer({replaces = null, connector: initial = 'synauta', origin = window.location.origin}: {replaces?: {id: string; name: string} | null; connector?: string; origin?: string}) {
   const [connector, setConnector] = useState(initial);

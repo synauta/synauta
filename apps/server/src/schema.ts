@@ -457,6 +457,8 @@ export const accessTokens = pgTable('access_tokens', {
   expiresAt: timestamp('expires_at', {withTimezone: true}), revokedAt: timestamp('revoked_at', {withTimezone: true}),
   // v0.4.4: the permissions of an assistant; its rooms are in access_token_rooms.
   startPlans: boolean('start_plans').default(false).notNull(), acceptWork: boolean('accept_work').default(false).notNull(),
+  // The computer an assistant signed in on.
+  computer: text('computer'),
 }, t => [index('access_tokens_owner').on(t.ownerId),
   check('access_tokens_scope', sql`${t.scope} IN ('manage','assistant')`),
   check('access_tokens_permissions', sql`${t.scope} = 'assistant' OR NOT (${t.startPlans} OR ${t.acceptWork})`),
@@ -474,6 +476,7 @@ export const loginRequests = pgTable('login_requests', {
   // v0.4.4: what the approved token will be, chosen by the owner when approving.
   scope: text('scope').default('manage').notNull(), roomIds: jsonb('room_ids').default([]).notNull(),
   startPlans: boolean('start_plans').default(false).notNull(), acceptWork: boolean('accept_work').default(false).notNull(),
+  computer: text('computer'),
   expiresAt: timestamp('expires_at', {withTimezone: true}).notNull(), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
 }, t => [index('login_requests_expiry').on(t.expiresAt),
   check('login_requests_scope', sql`${t.scope} IN ('manage','assistant')`),

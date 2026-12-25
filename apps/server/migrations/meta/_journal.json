@@ -484,6 +484,13 @@
       "when": 1798182449873,
       "tag": "0068_assistant_access",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1798187862032,
+      "tag": "0069_assistant_computer",
+      "breakpoints": true
     }
   ]
 }
