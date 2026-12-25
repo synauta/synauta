@@ -127,6 +127,8 @@ export const participantTemplates = pgTable('participant_templates', {
   imageInput: boolean('image_input').default(false).notNull(), fileInput: boolean('file_input').default(false).notNull(),
   /** v0.4.1 (P4): the agent's browser tool as its connector reported it; null when none or not reported. */
   browser: jsonb('browser'),
+  /** v0.4.4: the agent's last one-word reply check, {result, checkedAt}; null when none was reported. */
+  replyCheck: jsonb('reply_check'),
   /** v0.4.1 (P5): how the owner pays for the agent, and for a metered agent its estimated price per hour of work. */
   billing: text('billing').default('unknown').notNull(), estimatedHourlyUsd: numeric('estimated_hourly_usd', {precision: 18, scale: 8}),
   name: text('name').notNull(), kind: text('kind').default('model').notNull(), adapter: text('adapter').default('openai-compatible').notNull(),

@@ -19,6 +19,9 @@ describe('agent and connection directory state', () => {
     expect(agentStatus(agent,[{...connection,online:false}])).toBe('Offline');
     expect(agentStatus({...agent,available:false},[connection])).toBe('Waiting for agent');
     expect(agentStatus(agent,[connection])).toBe('Connected');
+    const failed = {...agent,replyCheck:{result:'failed' as const,checkedAt:new Date().toISOString()}};
+    expect(agentStatus(failed,[connection])).toBe('Did not reply');
+    expect(agentStatus(failed,[{...connection,online:false}])).toBe('Offline');
   });
   it('never labels revoked or missing connections as connected using a stale agent flag', () => {
     const revoked = {...connection,status:'revoked' as const};

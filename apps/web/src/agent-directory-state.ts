@@ -14,7 +14,20 @@ export function agentStatus(agent: Model, connections: RunnerInfo[]) {
   if (!connection) return 'Connection unavailable';
   if (connection.status === 'revoked') return 'Disconnected';
   if (!connection.online) return 'Offline';
-  return agent.available ? 'Connected' : 'Waiting for agent';
+  if (!agent.available) return 'Waiting for agent';
+  return replyProblem(agent) ? 'Did not reply' : 'Connected';
+}
+const REPLY_FIX = {
+  sign_in: 'It is not signed in. On its computer, start the program in a terminal and sign in.',
+  model: 'Its model is not available to its account. On its computer, update the program or choose another model.',
+  outdated: 'Its program is too old. Update it on its computer.',
+  timeout: 'It did not answer in time. On its computer, start the program in a terminal and check that it works.',
+  failed: 'It returned an error. The terminal that ran the check shows it. On its computer, check the program and its ACP adapter.',
+} as const;
+/** Why the agent could not reply when its computer last checked it, and what to do; null when nothing is known to be wrong. */
+export function replyProblem(agent: Pick<Model, 'replyCheck'> | undefined) {
+  const result = agent?.replyCheck?.result;
+  return !result || result === 'replied' ? null : REPLY_FIX[result];
 }
 export function connectionAgents(connection: RunnerInfo, agents: Model[]) {
   return agents.filter(agent => agent.adapter === 'external-agent' && agent.executionTarget === 'runner:' + connection.id);

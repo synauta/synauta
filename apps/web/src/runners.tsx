@@ -8,7 +8,7 @@ import {RUNNER_UPGRADE, runnerCompatibility, UPGRADE_GUIDE} from '@synauta/contr
 import type { Model, RunnerInfo } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 import {CapacitySettings,HoldSummary,RepositorySettings} from './concurrency.js';
-import { agentStatus, connectionAgents } from './agent-directory-state.js';
+import { agentStatus, connectionAgents, replyProblem } from './agent-directory-state.js';
 
 /** A name with an inline Rename action. */
 export function RenameField({value, label, save}: {value: string; label: string; save: (name: string) => Promise<void>}) {
@@ -78,7 +78,7 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     const compatibility=connection.versionStatus ?? runnerCompatibility(connection.software);
     return <section className="runner-card" key={connection.id} aria-label={connection.name}>
       <div className="connection-heading"><RenameField value={connection.name} label="Connection name" save={async name => {await api(`/v1/runners/${connection.id}`,'PATCH',{name});await refresh();}}/><span className={`agent-state ${connection.status==='active' && connection.online?'ready':''}`}>{connection.status === 'revoked' ? 'Disconnected' : connection.online ? connection.acceptingWork===false ? 'Finishing work before upgrade' : 'Online' : 'Offline'}</span></div>
-      {members.length ? <ul className="connection-agent-list">{members.map(agent=><li key={agent.id} className={agent.enabled?'':'retired'}><RenameField value={agent.name} label="Agent name" save={async name => {await api(`/v1/models/${agent.id}`,'PATCH',{name});await refresh();await changed();}}/><span>{agent.enabled ? agentStatus(agent,connections) : 'Not used by this connection'}</span>{agent.enabled && <small className="agent-browser">{browserLabel(agent.browser)}</small>}{agent.enabled && <BillingField model={agent} save={async patch => {await api(`/v1/models/${agent.id}`,'PATCH',patch);await refresh();await changed();}}/>}</li>)}</ul> : <p>No agents through this connection yet.</p>}
+      {members.length ? <ul className="connection-agent-list">{members.map(agent=><li key={agent.id} className={agent.enabled?'':'retired'}><RenameField value={agent.name} label="Agent name" save={async name => {await api(`/v1/models/${agent.id}`,'PATCH',{name});await refresh();await changed();}}/><span>{agent.enabled ? agentStatus(agent,connections) : 'Not used by this connection'}</span>{agent.enabled && replyProblem(agent) && <small className="agent-browser">{replyProblem(agent)}</small>}{agent.enabled && <small className="agent-browser">{browserLabel(agent.browser)}</small>}{agent.enabled && <BillingField model={agent} save={async patch => {await api(`/v1/models/${agent.id}`,'PATCH',patch);await refresh();await changed();}}/>}</li>)}</ul> : <p>No agents through this connection yet.</p>}
       <p className="small-note">Agents using the same program on this computer share that program’s account and usage limits, even with separate memory folders.</p>
       {connection.status==='active' && compatibility.status==='unsupported' && <div className="notice" role="status">{RUNNER_UPGRADE}<CopyCommand command="npm install -g synauta@0.4" label="Copy upgrade command"/></div>}
       {connection.status === 'active' && compatibility.status!=='unsupported' && !connection.online && !staleToken(connection) && <div className="notice">Offline. On that computer, run <CopyCommand command={command+' acp start'} label="Copy start command"/>No new approval is needed.</div>}
