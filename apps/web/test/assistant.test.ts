@@ -35,7 +35,7 @@ it('gives the command that signs an assistant in', () => {
 });
 it('shows the setup command for the owner\'s assistant with a copy button', () => {
   const html = renderToStaticMarkup(createElement(AssistantSetup, {command: 'synauta', origin: 'https://rooms.example.invalid'}));
-  expect(html).toContain('<h3>Let your assistant use Synauta</h3>'); expect(html).toContain('Copy setup command</button>');
+  expect(html).toContain('<summary>Let your assistant use Synauta</summary>'); expect(html).toContain('Copy setup command</button>');
   expect(text(html)).toContain('synauta assistant setup &#x27;https://rooms.example.invalid&#x27;'); expect(text(html)).toContain('share one sign-in');
 });
 it('names the assistant and the owner, and leaves the owner\'s own work as before', () => {
