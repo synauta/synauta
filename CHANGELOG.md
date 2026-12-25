@@ -27,6 +27,8 @@
   of one program can be told apart.
 - The live browser relay no longer closes a session when a burst fills its
   512 KiB limit exactly. It counted WebSocket frame headers as part of the data.
+- The live browser control no longer refuses a new sign-in when the database's
+  clock is slightly behind the server's.
 
 ## 0.4.3 — 2026-12-24
 
