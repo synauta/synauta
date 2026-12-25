@@ -2,12 +2,13 @@
 
 ## Unreleased
 
-- The server can give your own assistant narrower access than yours: the rooms you
+- `synauta login --assistant` gives your own assistant narrower access than yours: the rooms you
   choose, and separate permissions to start plans and to accept work, both off by
   default. It can never approve an agent's steps, change settings or limits, or give
-  your approval to publish, deploy, delete or spend. What it does is recorded as its
-  own, for you. This is the server part; the sign-in page and the CLI follow. See
-  [Access for your assistant](docs/assistant-access.md).
+  your approval to publish, deploy, delete or spend. What it does is recorded and
+  shown as its own, for you. Change or revoke it under **Account → Access**. See
+  [Access for your assistant](docs/assistant-access.md). *(0.4.4 CLI)*
+- A plan has a **History** of what was done to it and by whom.
 - A live room stream opened with an access token stays open, and ends when the token
   is revoked. Before, it ended right after connecting.
 - Independent items of a plan are worked on at the same time in one room, by

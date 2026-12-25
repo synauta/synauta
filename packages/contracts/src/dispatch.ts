@@ -938,6 +938,8 @@ export const CriterionView = z.strictObject({
   criterion: z.string(), status: CriterionStatus, reason: z.string(),
   /** reviewer: the last verdict; owner: the owner accepted the work with it unmet or unchecked; synauta: no verdict reported it. */
   by: z.enum(['reviewer', 'owner', 'synauta']),
+  /** The assistant that accepted the work for the owner (v0.4.4). */
+  actor: AssistantActor.optional(),
 });
 /** A report of a check as the room refers to it: who reported which status, when, in which turn (Q2). */
 export const CheckReportRef = z.strictObject({

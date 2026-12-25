@@ -34,6 +34,8 @@ export function actorOf(row: Row) {
   const by = row.assistant as Stamp | null | undefined;
   return by?.id ? {actor: {kind: 'assistant' as const, id: by.id, name: by.name}} : {};
 }
+/** The assistant acting now, as a view shows it; undefined when the owner or the server acts. */
+export const actor = () => { const a = assistant(); return a && {kind: 'assistant' as const, id: a.id, name: a.name}; };
 export const textBy = (row: Row) => (row.assistant as Stamp | null | undefined)?.text ?? null;
 /** Who acts, in a room message about it. */
 export const who = () => { const a = assistant(); return a ? `the assistant "${a.name}" (for the owner)` : 'the owner'; };

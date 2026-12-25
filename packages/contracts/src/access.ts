@@ -16,14 +16,17 @@ export const TokenScope = z.enum(['manage', 'assistant']);
 export const AssistantPermission = z.enum(['start_plans', 'accept_work']);
 const roomIds = z.array(EntityId).max(100).refine(v => new Set(v).size === v.length, 'Duplicate room');
 
-export const LoginRequestCreate = z.strictObject({name: z.string().trim().min(1).max(80), secretHash: hex64, scope: TokenScope.default('manage')});
+/** The computer an assistant runs on, shown beside its name; its name alone signs what it does. */
+const computer = z.string().trim().min(1).max(120);
+
+export const LoginRequestCreate = z.strictObject({name: z.string().trim().min(1).max(80), secretHash: hex64, scope: TokenScope.default('manage'), computer: computer.optional()});
 export const LoginRequestCreated = z.strictObject({id: EntityId, code: z.string(), expiresAt: z.iso.datetime()}).openapi('LoginRequestCreated');
 export const LoginPoll = z.strictObject({id: EntityId});
 export const LoginPolled = z.strictObject({status: z.enum(['waiting', 'approved', 'rejected', 'expired', 'delivered']), token: z.string().regex(ACCESS_TOKEN_PATTERN).optional()}).openapi('LoginPolled');
-export const LoginRequestView = z.strictObject({id: EntityId, name: z.string(), code: z.string(), status: z.enum(['waiting', 'approved', 'delivered', 'rejected', 'expired']), scope: z.literal('assistant').optional(), expiresAt: z.iso.datetime(), createdAt: z.iso.datetime()}).openapi('LoginRequest');
+export const LoginRequestView = z.strictObject({id: EntityId, name: z.string(), code: z.string(), status: z.enum(['waiting', 'approved', 'delivered', 'rejected', 'expired']), scope: z.literal('assistant').optional(), computer: z.string().optional(), expiresAt: z.iso.datetime(), createdAt: z.iso.datetime()}).openapi('LoginRequest');
 /** `rooms` and the permissions are for a request with scope `assistant`, which needs at least one room. */
 export const LoginApprove = z.strictObject({code: z.string().trim().min(1).max(20), rooms: roomIds.optional(), startPlans: z.boolean().optional(), acceptWork: z.boolean().optional()});
-export const AccessTokenView = z.strictObject({id: EntityId, name: z.string(), scope: TokenScope, rooms: z.array(EntityId).optional(), startPlans: z.boolean().optional(), acceptWork: z.boolean().optional(), createdAt: z.iso.datetime(), lastUsedAt: z.iso.datetime().nullable(), expiresAt: z.iso.datetime().nullable(), current: z.boolean()}).openapi('AccessToken');
+export const AccessTokenView = z.strictObject({id: EntityId, name: z.string(), scope: TokenScope, computer: z.string().optional(), rooms: z.array(EntityId).optional(), startPlans: z.boolean().optional(), acceptWork: z.boolean().optional(), createdAt: z.iso.datetime(), lastUsedAt: z.iso.datetime().nullable(), expiresAt: z.iso.datetime().nullable(), current: z.boolean()}).openapi('AccessToken');
 /** Changes what an assistant may do, from its next request on. */
 export const AccessTokenUpdate = z.strictObject({rooms: roomIds.optional(), startPlans: z.boolean().optional(), acceptWork: z.boolean().optional()})
   .refine(v => Object.values(v).some(x => x !== undefined), 'Change the assistant');

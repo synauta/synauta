@@ -30,6 +30,8 @@ it('records the owner\'s acceptance on criteria not met or not checked', () => {
   const accepted = acceptedCriteria([{criterion: 'A', status: 'met', reason: 'Yes.', by: 'reviewer'}, {criterion: 'B', status: 'not_met', reason: 'Late.', by: 'reviewer'}]);
   expect(accepted[0]).toEqual({criterion: 'A', status: 'met', reason: 'Yes.', by: 'reviewer'});
   expect(accepted[1]).toEqual({criterion: 'B', status: 'met', reason: 'Accepted by the owner. Before that: not met. Late.', by: 'owner'});
+  const actor = {kind: 'assistant' as const, id: '00000000-0000-4000-8000-000000000001', name: 'Hermes'};
+  expect(acceptedCriteria([{criterion: 'B', status: 'not_checked', reason: 'Late.', by: 'reviewer'}], actor)[0]).toEqual({criterion: 'B', status: 'met', reason: 'Accepted by the assistant "Hermes" for the owner. Before that: not checked. Late.', by: 'owner', actor});
 });
 
 it('combines outcomes for a plan or a split item', () => {
