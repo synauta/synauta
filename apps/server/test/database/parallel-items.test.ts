@@ -84,6 +84,9 @@ it('keeps to the limit of the room, says what a waiting item waits for, and star
   for (const agent of [agents.ann!, agents.bo!, agents.cy!]) expect(await agent.claim()).toBeNull();
   const left = ['Venue', 'Travel', 'Food'][claims.findIndex(c => !c)]!;
   expect(await reason(room.id, left)).toBe('waiting_for_parallel_place');
+  const items = await store.work.list(room.id);
+  expect(items.find(i => i.title === left)).toMatchObject({state: 'queued', waitReason: 'waiting_for_parallel_place'});
+  expect(items.filter(i => i.waitReason)).toHaveLength(1);
   await store.updateRoom(room.id, {parallelItems: 3});
   expect((await [agents.ann!, agents.bo!, agents.cy!][claims.findIndex(c => !c)]!.claim())?.task?.title).toContain(left);
 });

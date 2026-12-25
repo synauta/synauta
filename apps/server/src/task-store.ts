@@ -432,9 +432,9 @@ export class TaskStore {
     const rows=(await c.query<Row>(`SELECT * FROM ${table} WHERE ${column}=$1${where} AND ($2::timestamptz IS NULL OR (created_at,id)<($2,$3::uuid)) ORDER BY created_at DESC,id DESC LIMIT $4`,[id,cursor?.created_at ?? null,cursor?.id ?? null,q.limit+1])).rows;
     return {rows:rows.slice(0,q.limit),nextCursor:rows.length>q.limit ? String(rows[q.limit-1]!.id) : null};
   }
-  private async explainMany(c: PoolClient, rows: Row[]) {
-    const waiting=rows.filter(r=>r.state==='waiting').map(r=>r.id);
-    const reasons=waiting.length ? (await c.query<{id:string;reason:string}>(`SELECT task.id, CASE
+  /** Why each of these waiting tasks has not started. */
+  async waitReasons(c: Pick<PoolClient,'query'>, waiting: unknown[]) {
+    return waiting.length ? (await c.query<{id:string;reason:string}>(`SELECT task.id, CASE
       WHEN NOT (${allTargetsOnlineSql}) THEN 'agent_offline'
       WHEN NOT (${allTargetsAcceptingSql}) THEN 'connector_draining'
       WHEN r.paused THEN 'room_paused'
@@ -442,6 +442,9 @@ export class TaskStore {
       WHEN task.reason='waiting_for_fair_turn' THEN 'waiting_for_fair_turn' WHEN NOT (${idleSql}) AND NOT ${parallelTaskSql('task.id')} THEN 'room_busy' WHEN task.reason IN ('waiting_for_parallel_place','waiting_for_repository','repository_binding_required','repository_mapping_required','waiting_for_agent','waiting_for_connector','waiting_for_room') THEN task.reason ELSE 'waiting_for_agent_claim' END AS reason
       FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id JOIN participant_templates t ON t.id=p.template_id LEFT JOIN runners runner ON 'runner:'||runner.id::text=t.execution_target
       WHERE task.id=ANY($1::uuid[]) AND task.owner_id=$2`,[waiting,this.store.ownerId])).rows : [];
+  }
+  private async explainMany(c: PoolClient, rows: Row[]) {
+    const reasons=await this.waitReasons(c,rows.filter(r=>r.state==='waiting').map(r=>r.id));
     const targets = (row: Row) => row.state === 'waiting' ? taskParticipantIds(row.request as TaskInput) : [];
     const upgrades = await upgradesFor(c, this.store.ownerId, rows.flatMap(targets));
     return rows.map(row => {
