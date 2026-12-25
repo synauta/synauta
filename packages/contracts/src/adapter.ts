@@ -8,7 +8,7 @@ import { ActivityUpdate } from './turns.js';
 import { FailureReport } from './failures.js';
 
 export const API_VERSION = 'v1' as const;
-export const ROOMS_VERSION = '0.4.2' as const;
+export const ROOMS_VERSION = '0.4.3' as const;
 const id = z.uuid();
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const key = z.string().min(1).max(200);
@@ -48,7 +48,7 @@ export const RunEvent = z.discriminatedUnion('type', [
   // v0.4.1, with `long-turns`: the agent's steps during the turn, and which owner guidance it received.
   ActivityUpdate.extend({type: z.literal('activity')}),
   z.strictObject({type: z.literal('guidance_delivered'), ids: z.array(id).min(1).max(16)}),
-  // v0.4.2, with `failure-reports`: why the turn is failing, sent as soon as the connector knows. The latest valid one is kept.
+  // v0.4.3, with `failure-reports`: why the turn is failing, sent as soon as the connector knows. The latest valid one is kept.
   z.strictObject({type: z.literal('failure_report'), report: FailureReport}),
 ]);
 export const RunInput = z.strictObject({
