@@ -12,6 +12,7 @@ Usage:
   synauta login URL | logout
   synauta room list | participant list --room ID   (your rooms and who is in them)
   synauta inbox   (what needs you, with the command for each way out)
+  synauta file   (list the files of a room, or save one)
   synauta work plan | show | start | list | note | accept | send-back | answer | stop [options]
   synauta plan start | pause | resume | stop | accept | answer | item | add | edit | remove | rerun [options]
   synauta watch --plan ID | --item ID | --room ROOM [--minutes N]
@@ -36,7 +37,7 @@ if (args.length === 0 || command === '--help' || command === '-h')
 else if (command === '--version' && args.length === 1) console.log(version);
 else if (command === 'init' || command === 'validate')
   await import('./legacy-cli.mjs');
-else if (command === 'runner' || command === 'rooms' || command === 'acp' || command === 'connect' || command === 'login' || command === 'logout' || command === 'work' || command === 'plan' || command === 'inbox' || command === 'watch' || command === 'assistant' || command === 'room' || command === 'participant' || command === 'version' || command === 'upgrade') {
+else if (command === 'runner' || command === 'rooms' || command === 'acp' || command === 'connect' || command === 'login' || command === 'logout' || command === 'work' || command === 'plan' || command === 'inbox' || command === 'file' || command === 'watch' || command === 'assistant' || command === 'room' || command === 'participant' || command === 'version' || command === 'upgrade') {
   if (!supportsNodeVersion(process.versions.node)) {
     console.error(
       `synauta: runner and room commands require ${supportedNodeDescription}. Detected ${process.version}.`,

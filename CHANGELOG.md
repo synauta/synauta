@@ -14,6 +14,8 @@
   answers and accepts a plan, and `synauta watch` returns when something needs a
   person or the work ends. See [Plans from the command line](docs/command-line.md).
   *(0.4.4 CLI and server)*
+- `synauta file list` and `synauta file get` list and save the files of a room, so an
+  assistant can read what the agents made. *(0.4.4 CLI)*
 - **Changed:** `synauta work` commands answer in short JSON with a link and the next
   commands, and their errors are JSON with an exit code for each kind. Scripts that
   read the earlier output of `work show --item ID` or `work list` need `--full`.
