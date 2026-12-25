@@ -2,10 +2,10 @@
 // v0.4.4: `synauta inbox`, `plan`, `watch` and `work`: the whole loop of a plan from the command line.
 import { readFile } from 'node:fs/promises';
 import { EntityId, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
-import { CliError, commands, EXIT, pages, short, usage, type ExitCode } from './answer.js';
+import { CliError, commands, EXIT, fitting, pages, short, usage, type ExitCode } from './answer.js';
 import { planRequest, planSummary, seatId } from './plan.js';
 import { turnSeconds, withTimeLeft } from './turns.js';
-import { itemKey, nextFor, planKey, step, type Look, type Wait } from './waits.js';
+import { blockingNames, itemKey, nextFor, planKey, step, type Look, type Wait } from './waits.js';
 import { read, readInbox, readItem, readPlan, watch, watchMinutes, type Get, type Reading, type Target } from './watch.js';
 
 export type Values = Record<string, string | boolean | undefined>;
@@ -19,6 +19,8 @@ export const PER_PAGE = 6;
 /** Beside a plan's items. */
 export const WITH_ITEMS = 2;
 const LIST_PER_PAGE = 20;
+/** Characters for an item's outputs: their addresses are never cut, so those that do not fit are left out whole. */
+const OUTPUTS_MAX = 8000;
 
 export class Loop {
   private readonly run; private readonly page;
@@ -82,11 +84,12 @@ export class Loop {
   private async itemAnswer(item: WorkItem) {
     this.link = this.page.item(item.id, item.roomId);
     const reading = await readItem(this.get, await this.look(), item), time = withTimeLeft({item}).timeLeft;
+    const outputs = fitting(item.outputs, OUTPUTS_MAX), moreOutputs = item.outputs.length - outputs.length;
     return {id: item.id, title: item.title, state: item.state, outcome: item.outcome, ...step(item) ? {step: step(item)} : {}, ...item.planId ? {plan: {id: item.planId, ...item.planTitle ? {title: item.planTitle} : {}}} : {},
       ...time ? {timeLeft: time} : {}, ...item.waitReason ? {waitReason: item.waitReason} : {},
-      criteria: item.criteria, outputs: item.outputs, ...item.blockingChecks.length ? {blockingChecks: item.blockingChecks.slice(0, 20).map(c => `${c.name}: ${c.status}`)} : {},
+      criteria: item.criteria, outputs, ...moreOutputs ? {moreOutputs} : {}, ...item.blockingChecks.length ? {blockingChecks: blockingNames(item, 20)} : {},
       ...item.lastResult ? {lastResult: short(item.lastResult, 1500)} : {}, waiting: reading.waits, link: this.link,
-      next: this.next(reading.waits, reading.ended ? [] : ['--item', item.id], [...item.turn?.controls ? [this.run('work', 'guide', '--item', item.id, '--text', 'TEXT')] : [], ...item.planId ? [this.run('work', 'show', '--plan', item.planId)] : []])};
+      next: this.next(reading.waits, reading.ended ? [] : ['--item', item.id], [...moreOutputs || item.blockingChecks.length > 20 ? [this.run('work', 'show', '--item', item.id, '--full')] : [], ...item.turn?.controls ? [this.run('work', 'guide', '--item', item.id, '--text', 'TEXT')] : [], ...item.planId ? [this.run('work', 'show', '--plan', item.planId)] : []])};
   }
 
   async main(command: string, action: string): Promise<Answer> {

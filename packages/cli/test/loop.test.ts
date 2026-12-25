@@ -41,6 +41,23 @@ it('keeps commands whole and safe to paste, and answers bounded', () => {
   expect(JSON.parse(text)).toMatchObject({link: 'https://rooms.example.invalid/#inbox', items: expect.arrayContaining([expect.objectContaining({id: 'id-39', command: 'synauta inbox'})])});
 });
 
+it('never prints more than the limit, whatever cannot be shortened', () => {
+  const url = `https://example.com/${'x'.repeat(1900)}`, link = 'https://rooms.example.invalid/#inbox';
+  const text = printed({id: 'w1', outputs: Array.from({length: 40}, () => ({url})), link, next: ['synauta inbox']}), cut = JSON.parse(text);
+  expect(text.length).toBeLessThan(ANSWER_MAX);
+  expect(cut).toMatchObject({id: 'w1', link, next: ['synauta inbox'], leftOut: 40 - cut.outputs.length}); expect(cut.outputs[0]).toEqual({url});
+  expect(JSON.parse(printed({one: {url: 'x'.repeat(30000)}, link, next: ['synauta inbox']}))).toMatchObject({link, next: ['synauta inbox']});
+});
+
+it('names a wait after the blocking checks it shows', () => {
+  const check = (name: string, extra: object = {}) => ({outputKey: 'o', name, status: 'pending', observedAt: '2026-01-01T00:00:00.000Z', revision: null, ...extra});
+  const id = (...blockingChecks: object[]) => itemWait(item({blockingChecks}), look).id, one = id(check('Lint'));
+  expect(id(check('Lint'))).toBe(one); expect(id(check('Lint'), check('Build'))).toBe(id(check('Build'), check('Lint')));
+  for (const other of [id(), id(check('Lint'), check('Build')), id(check('Lint', {status: 'failing'})), id(check('Lint', {observedAt: '2026-01-02T00:00:00.000Z'})), id(check('Lint', {revision: 'a'})), id(check('Lint', {outputKey: 'p'}))]) expect(other).not.toBe(one);
+  // More than are listed are counted, never left unsaid.
+  expect(itemWait(item({blockingChecks: Array.from({length: 12}, (_, i) => check(`Check ${i}`))}), look)).toMatchObject({blockingChecks: expect.arrayContaining([expect.stringContaining('2 more')])});
+});
+
 it('fits a full page of the largest waits in an answer', () => {
   const long = 'x'.repeat(4000), id = '10000000-0000-4000-8000-000000000001', briefing = {done: long, problems: long, decision: long, next: long};
   const options = ['answer', 'answer', 'answer', 'stop', 'extend'].map(action => ({action, label: 'It costs more. '.repeat(20), leadsTo: long}));

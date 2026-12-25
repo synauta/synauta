@@ -56,12 +56,16 @@ export async function readInbox(get: Get, look: Look, room?: string) {
   return {items, plans, waits: [...waitingItems.map(i => itemWait(i, look, plans.find(p => p.id === i.planId))), ...waitingPlans.map(p => planWait(p, look)), ...steps.filter(here).map(s => stepWait(s, look)), ...asked.filter(here).map(r => requestWait(r, look))]};
 }
 
-/** A room's work ends when a plan or single item that was under way ended since the last reading, or none is under way. */
+/**
+ * A room's work ends when a plan or item that was under way ended since the last reading, or none is under way. Items
+ * that a stopped plan left running count by themselves, and the plan is not reported as ended before them.
+ */
 async function readRoom(get: Get, look: Look, id: string, before?: Reading): Promise<Reading> {
   const {items, plans, waits} = await readInbox(get, look, id), planning = new Set(items.filter(i => i.playbook === 'plan' && OPEN.has(i.state)).map(i => i.id));
-  const ours = [...plans.map(p => ({id: p.id, title: p.title, outcome: p.outcome, open: ['running', 'paused'].includes(p.state) || Boolean(p.planningItemId && planning.has(p.planningItemId)) || p.waitingFor === 'acceptance'})),
-    ...items.filter(i => !i.planId).map(i => ({id: i.id, title: i.title, outcome: i.outcome, open: OPEN.has(i.state)}))];
-  const open = ours.filter(w => w.open), over = ours.filter(w => !w.open && before?.open?.includes(w.id));
+  const planned = plans.map(p => ({id: p.id, title: p.title, outcome: p.outcome, open: ['running', 'paused'].includes(p.state) || Boolean(p.planningItemId && planning.has(p.planningItemId)) || p.waitingFor === 'acceptance'}));
+  const openPlans = new Set(planned.filter(p => p.open).map(p => p.id)), left = new Set(items.filter(i => OPEN.has(i.state)).map(i => i.planId));
+  const ours = [...planned, ...items.filter(i => !i.planId || !openPlans.has(i.planId)).map(i => ({id: i.id, title: i.title, outcome: i.outcome, open: OPEN.has(i.state)}))];
+  const open = ours.filter(w => w.open), over = ours.filter(w => !w.open && !left.has(w.id) && before?.open?.includes(w.id));
   return {title: look.rooms?.get(id) ?? 'Room', link: look.page.roomWork(id), waits, open: open.map(w => w.id),
     ended: over.length ? over.map(w => `"${w.title}" ${w.outcome ?? 'ended'}`).join(', ') : open.length ? null : 'no work is under way',
     progress: {underWay: open.slice(0, 20).map(w => w.title)}};

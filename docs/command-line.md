@@ -74,6 +74,8 @@ It prints one answer and ends, so it can run in the background. `result` is:
 - `time_limit`: nothing new within `--minutes` (30 by default, at most 1440). The
   exit code is 3.
 
+Items that a stopped plan leaves running still count as work of the room.
+
 It looks every four seconds. A lost connection does not end it: it goes on when the
 server is back, and `connectionLost` counts the interruptions. Only the first look
 must succeed.
@@ -85,13 +87,17 @@ its `--seen` names what was already reported.
 ## Answers
 
 `inbox`, `plan`, `watch` and `work` print one JSON answer of at most 24,000
-characters; long texts are shortened and say by how much. `link` is the page in
+characters. Long texts are shortened and say by how much. Addresses are never cut:
+outputs that do not fit are left out whole, `moreOutputs` counts them and `next` has
+the command that lists all. `link` is the page in
 Synauta, and `next` lists the commands that make sense now. In them, replace
 `TEXT`, `WHY`, `QUESTION` and `FILE`. For everything, uncut, use `work show --full`,
 `work list --full`, `plan item --full` or `inbox show`.
 
 Many of these commands have `--wait ID`. It names the wait you saw: if that was
-decided or changed meanwhile, the command does nothing and ends with exit code 7.
+decided or changed meanwhile, the command does nothing and ends with exit code 7. A
+change of the blocking checks counts too, so accepting with `--waive-checks` waives
+only the checks as you saw them.
 
 ## Errors and exit codes
 
