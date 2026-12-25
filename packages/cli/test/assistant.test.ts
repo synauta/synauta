@@ -38,7 +38,7 @@ async function older() {
   const record = join(home, '.local/share/synauta/cli/skills.json'), {createHash} = await import('node:crypto');
   await writeFile(claude, 'older text'); await writeFile(shared, 'older text');
   const hash = createHash('sha256').update('older text').digest('hex');
-  await writeFile(record, JSON.stringify({[claude]: hash, [shared]: hash}));
+  await writeFile(record, JSON.stringify({[claude]: {hash, folder: true}, [shared]: {hash, folder: true}}));
 }
 
 it('lists the programs and files, writes nothing before a yes, then installs for each; again changes nothing', async () => {
@@ -78,6 +78,22 @@ it('never overwrites or removes a file it did not write', async () => {
   await updateSkills(print); await removeSkills(print);
   expect(await read(claude)).toBe('mine'); expect(await read(join(dirname(shared), 'notes.md'))).toBe('my notes'); await expect(read(shared)).rejects.toThrow();
   expect(said.at(-1)).toContain('still signed in');
+});
+it('leaves a file that the user saved while the question was open, and says so', async () => {
+  await setup(); await older(); said = [];
+  await setup(async () => { expect(said.join('\n')).toContain(`${claude}: will be updated`); await writeFile(claude, 'mine, saved meanwhile'); return true; });
+  expect(await read(claude)).toBe('mine, saved meanwhile'); expect(await read(shared)).toBe(skillText());
+  expect(said).toContain(`Skipped: ${claude}: you changed it, so it stays as it is`); expect(said.join('\n')).not.toContain(`Updated: ${claude}`);
+  // The same for a file that was not there before the question.
+  await removeSkills(print); await rm(claude); await updateSkills(print); said = [];
+  await setup(async () => { await put(claude, 'new and mine'); return true; });
+  expect(await read(claude)).toBe('new and mine'); expect(await read(shared)).toBe(skillText()); expect(said).toContain(`Skipped: ${claude}: not written by Synauta, so it stays as it is`);
+});
+it('removes only the folders that setup made', async () => {
+  const mine = join(home, 'mine'); await mkdir(mine); await mkdir(join(home, '.claude/skills'), {recursive: true}); await symlink(mine, dirname(claude));
+  await setup(); expect(await read(join(mine, 'SKILL.md'))).toBe(skillText());
+  await removeSkills(print);
+  expect(await readdir(mine)).toEqual([]); expect(await realpath(dirname(claude))).toBe(mine); expect(await readdir(dirname(dirname(shared)))).toEqual([]);
 });
 it('updates an installed skill, and leaves one the user changed or removed', async () => {
   await setup(); await older(); await updateSkills(print);
