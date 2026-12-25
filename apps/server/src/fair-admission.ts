@@ -40,7 +40,8 @@ export class FairAdmissionStore {
         -- no longer holds back online agents in the same room.
         AND ${targetOnlineSql}
         -- The same for a reply of an agent that is at work on an independent item.
-        AND (${parallelTaskSql('a.task_id')} OR NOT ${agentOnItemSql})
+        -- A task's recipients keep their saved order, so there the later ones wait.
+        AND (a.task_id IS NOT NULL OR NOT ${agentOnItemSql})
     ), requests AS (
       SELECT q.room_id,q.id,'run' AS kind,q.participant_id,coalesce(q.due_at,q.created_at) AS age,(SELECT root.chain_state->'limits' FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state IS NOT NULL LIMIT 1) AS limits,q.side_by_side,q.chain_id,q.task_id FROM queued q WHERE lane=1
       UNION ALL
@@ -82,9 +83,10 @@ export class FairAdmissionStore {
       if(!blocked&&!disabled&&workItemId&&await this.store.work.plans.timeHeld(c,workItemId,row.kind==='run'?String(row.id):null,row.billing==='metered'))blocked='waiting_for_plan_time';
       // A blocked waiting task stays outside the queue. A blocked executable head
       // still prevents later work in this room from overtaking it, unless it waits
-      // for its plan's time: that can take hours and concerns only the plan.
+      // for its plan's time or for an agent at work on an independent item: that can
+      // take hours, and concerns only that plan or task.
       result.push({roomId:id,id:String(row.id),kind:row.kind as 'run'|'task',runnerId:runner?String(runner.id):'',instanceId:String(row.instance_id),age:String(row.priority),blocked,parallel,independent,workItemId});
-      if(!blocked||row.kind==='run'&&blocked!=='waiting_for_plan_time')chosen.add(lane);
+      if(!blocked||row.kind==='run'&&blocked!=='waiting_for_plan_time'&&blocked!=='agent_on_item')chosen.add(lane);
     }
     return result;
   }

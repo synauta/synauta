@@ -17,7 +17,7 @@ import { upgradesFor } from './runner-policy.js';
 import { storedFailureReport } from './failure-reports.js';
 import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, unevaluated, type GateOptions, type ReportedTurn } from './external-checks.js';
 import type { RoomStore } from './store.js';
-import { parallelTaskSql } from './task-store.js';
+import { parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { checkDecision, identifyDecision, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
@@ -138,8 +138,6 @@ const integrationPermission = (target: FinishTargetInput | null) => `Room delega
  * what only the owner may decide: their plans and acceptances are not the owner's (P10).
  */
 const OWNER_ONLY = 'This plan runs at milestones: plans and acceptances in it may come from the reviewers, not the owner. Unless the owner\'s notes approve it, do not publish, deploy to production, merge into a protected branch, delete data, spend beyond the plan, or send messages to other people: end with submit_turn_result type "blocked" saying what the owner must approve.';
-/** Told to the agent in every turn of an item that may run beside others (v0.4.4). */
-const SIDE_BY_SIDE = 'Other items may be worked on at the same time as this one. Keep your work apart from theirs: in a repository or folder that others use, work in your own copy (your own clone or worktree, on your own branch), and do not change or clean up work that is not yours.';
 /** Connector features a role needs: every role needs `dispatch`; a planner also proposes items with a briefing. */
 const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning'], lead: ['dispatch', 'owner-briefing', 'work-planning', 'plan-lead']};
 
