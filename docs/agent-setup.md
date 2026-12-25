@@ -59,6 +59,11 @@ fails is listed with the reason and, for common causes, the fix: for example
 `claude` then `/login`, or setting a model Codex can use. The connection is saved
 either way; after fixing, run `synauta acp check --reply --config FILE`.
 
+The page where you approved the computer, and **Agents & connections**, also show an
+agent that did not reply and what to do about it. Only the kind of problem is sent to
+Synauta, never the agent's own error text. The notice goes away when a later check
+succeeds or the agent replies in a room.
+
 ### Several agents from one program
 
 Enter a number twice, for example `2,2`, to run two agents. For Codex,
@@ -155,9 +160,10 @@ the numbers for the profiles you want, including **default** if desired. Setup
 runs each with `hermes --profile NAME acp` and leaves the active profile alone.
 With no named profiles it offers the usual `hermes acp` command.
 
-The profile names and folders stay in local setup. Approval and connection cards
-use public names such as `studio-hermes` and `studio-hermes-2`, in selection order.
-You can rename them in Synauta. For an unusual layout, choose **Custom ACP
+Each agent is named after its computer and profile: `studio-hermes-dev` for the
+profile `dev`, and `studio-hermes` for **default**. People in your rooms see that
+name; rename the agent in Synauta if the profile name should stay private. Profile
+folders and settings stay on the computer. For an unusual layout, choose **Custom ACP
 program** with the absolute path to Hermes and arguments such as
 `["--profile","marketing","acp"]`. Use a public agent name and choose **shared**
 to leave that profile's settings intact.

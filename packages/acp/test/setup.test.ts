@@ -60,6 +60,7 @@ it('rejects numbers outside the list and requires an installed custom program',a
 });
 it('offers only the custom program when nothing is detected, and labels machines safely',async()=>{
   expect(machineSlug('  ')).toBe('computer');expect(agentName('A/B','claude',['a-b-claude'])).toBe('a-b-claude-2');
+  expect(agentName('Studio','hermes-qa',['studio-hermes'])).toBe('studio-hermes-qa');
   const ask=answers({'ACP program':process.execPath,'Add another':'no'});
   expect((await chooseAgents(ask,'m',root,[]))[0]).toMatchObject({kind:'custom',name:'m-node'});
 });
@@ -333,7 +334,7 @@ it('keeps the local environment through pairing and approval changes and rejects
   for(const value of Object.values(env))expect(connection.includes(value)).toBe(false);
 });
 
-it('registers two Hermes agents with public numbers and starts each with its selected local profile',async()=>{
+it('names Hermes agents after their profiles and starts each with its selected local profile',async()=>{
   const command=join(root,'hermes'), events=join(root,'events'), fixture=fileURLToPath(new URL('./fixture.mjs',import.meta.url));
   await writeFile(command,`#!/bin/sh
 test "$1" = --profile && test "$3" = acp || exit 1
@@ -353,8 +354,7 @@ exec ${quoteArgument(process.execPath)} ${quoteArgument(fixture)} "" echo-local
   const selected=await chooseAgents(answers({'Connect which':'3,2'}),'studio',root,found);
   const directory=await startSetup('https://example.invalid','Studio',selected,root);
   const {pending}=await loadSetup(directory);
-  expect(pending.claim.agents.map(a=>a.name)).toEqual(['studio-hermes','studio-hermes-2']);
-  expect(JSON.stringify(pending.claim)).not.toContain('local-');
+  expect(pending.claim.agents.map(a=>a.name)).toEqual(['studio-hermes-local-beta','studio-hermes-local-alpha']);
   expect(JSON.stringify(pending.claim)).not.toContain(root);
   const {file}=await pollSetup(directory,await approvedAs(directory,()=>randomUUID()));
   const config=loadAcpConfig(file!);
@@ -397,7 +397,7 @@ it('keeps shared duplicates and separate folders through approval, restart, exte
     });
     const prior=loadAcpConfig(file!);
     const output:string[]=[];
-    await checkReplies(prior,{probe:async()=>{throw new Error('Authentication required');}},new AbortController().signal,1000,line=>output.push(line));
+    await checkReplies(prior,{probe:async()=>{throw new Error('Authentication required');}},new AbortController().signal,{timeoutMs:1000,print:line=>output.push(line)});
     expect(output.join(' ')).toContain('studio-codex-3 with CODEX_HOME');
     expect(output.join(' ')).not.toContain(root);
     const saved=savedAgents(prior,'studio');
