@@ -2,7 +2,7 @@
 // `synauta work plan` and `synauta work show --plan` (P1): planning a goal and listing a plan's items.
 
 type Seat = {id: string; handle: string; enabled: boolean};
-type PlanItem = {id: string; position: number; spec: {title: string; makerId?: string | null; reviewerIds: string[]}; status: string; dependsOn: string[]; independent: boolean; origin: string; blockedBy: string | null; workItemId: string | null; outcome?: string | null};
+type PlanItem = {id: string; position: number; spec: {title: string; makerId?: string | null | undefined; reviewerIds: string[]}; status: string; dependsOn: string[]; independent: boolean; origin: string; blockedBy: string | null; workItemId: string | null; outcome?: string | null};
 type Plan = {id: string; title: string; state: string; outcome?: string | null; waitingFor?: string | null; pending: string | null; briefing: unknown; items: PlanItem[]; totals: unknown; planningItemId: string | null};
 
 /** The participant id of an enabled room participant, by handle. */

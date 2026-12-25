@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// v0.4.4: the whole loop of a plan with only the command line. Runs the built CLI as its users do, against a server
+// on a loopback port; the agents are synthetic.
+import { testSoftware } from './software.js';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { serve, type ServerType } from '@hono/node-server';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import pg from 'pg';
+import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { LocalAttachmentStorage } from '../../src/attachment-storage.js';
+import { applyMigrations } from '../../src/database.js';
+import { GovernanceStore } from '../../src/governance-store.js';
+import { RunnerStore } from '../../src/runner-store.js';
+import { StepApprovals } from '../../src/step-approvals.js';
+import { createWorkspaces } from '../../src/workspaces.js';
+import { ProtocolRoomStore, chatCapabilities, governanceDocument } from './fixtures.js';
+
+const url = process.env.TEST_DATABASE_URL;
+if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
+const pool = new pg.Pool({connectionString: url, max: 12}), cli = fileURLToPath(new URL('../../../../js/cli.mjs', import.meta.url));
+const FEATURES = ['task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'long-turns', 'work-planning', 'criteria-status', 'plan-lead', 'step-approvals', 'tool-sign-in', 'external-checks'] as const;
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type Ran = {code: number | null; json: Json; error: Json; text: string; ms: number};
+let dir: string, home: string, owner: string, key: string, port: number, server: ServerType, workspaces: ReturnType<typeof createWorkspaces>, store: ProtocolRoomStore, runners: RunnerStore;
+
+beforeAll(async () => { await applyMigrations(pool); dir = await mkdtemp(join(tmpdir(), 'synauta-cli-loop-')); });
+afterAll(async () => { await pool.end(); await rm(dir, {recursive: true, force: true}); });
+const listen = (at: number) => new Promise<void>(resolve => { server = serve({fetch: workspaces.app.fetch, port: at, hostname: '127.0.0.1'}, info => { port = (info as AddressInfo).port; resolve(); }); });
+const hangUp = () => new Promise<void>(resolve => { server.close(() => resolve()); if ('closeAllConnections' in server) server.closeAllConnections(); });
+beforeEach(async () => {
+  owner = (await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Synthetic owner',$1) RETURNING id", [randomUUID()])).rows[0]!.id;
+  key = randomBytes(32).toString('hex'); home = await mkdtemp(join(dir, 'home-')); await writeFile(join(home, 'key'), key, {mode: 0o600});
+  workspaces = createWorkspaces({pool, bootstrapOwner: owner, storage: new LocalAttachmentStorage(dir), ownerToken: key, publicOrigin: 'https://rooms.example.invalid', ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
+  store = new ProtocolRoomStore(pool, owner); runners = new RunnerStore(store);
+  await listen(0);
+});
+afterEach(hangUp);
+
+function run(args: string[], as: 'owner' | 'assistant' = 'owner'): Promise<Ran> {
+  const env: NodeJS.ProcessEnv = {PATH: process.env.PATH, SYNAUTA_HOME: home, ...as === 'owner' ? {SYNAUTA_URL: `http://127.0.0.1:${port}`, SYNAUTA_OWNER_TOKEN_FILE: join(home, 'key')} : {}};
+  const started = Date.now(), child = spawn(process.execPath, [cli, ...args], {env}), out: Buffer[] = [], err: Buffer[] = [];
+  child.stdout.on('data', d => out.push(d)); child.stderr.on('data', d => err.push(d));
+  const json = (text: string) => { try { return JSON.parse(text) as Json; } catch { return {}; } };
+  return new Promise(resolve => child.on('close', code => { const text = Buffer.concat(out).toString(), error = Buffer.concat(err).toString(); resolve({code, json: json(text), error: json(error), text, ms: Date.now() - started}); }));
+}
+/** A command that must succeed. Every answer is bounded, and has a link and the next commands. */
+async function ok(...args: string[]) {
+  const r = await run(args);
+  expect(r.code, `${args.join(' ')}: ${JSON.stringify(r.error)}`).toBe(0);
+  answered(r); return r.json;
+}
+function answered(r: Ran) {
+  expect(r.text.length).toBeLessThanOrEqual(24000);
+  expect(r.json.link).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${port}/#`));
+  expect(Array.isArray(r.json.next)).toBe(true);
+}
+/** Runs a command that an answer offered, split into words by a shell, with its placeholder filled in. */
+function offered(command: string, text = 'Go on.') {
+  const words = spawnSync('/bin/sh', ['-c', `synauta() { printf '%s\\0' "$@"; }; ${command}`]).stdout.toString().split('\0').slice(0, -1);
+  return ok(...words.map(w => w === 'TEXT' ? text : w));
+}
+const exitOf = (wait: Json, does: string) => { const e = (wait.exits as Json[]).find(x => String(x.do).includes(does)); expect(e, `${does} in ${JSON.stringify(wait.exits)}`).toBeTruthy(); return e!; };
+
+const briefing = {done: 'Done.', problems: 'None.', decision: 'Decide.', next: 'Next.'};
+const ready: TurnResultInput = {type: 'ready_for_review', summary: 'Draft ready.', checks: '', outputs: []};
+const approve: TurnResultInput = {type: 'verdict', verdict: 'approve', summary: 'Looks good.', findings: [], outputs: [], criteria: [{criterion: 1, status: 'met', reason: 'Checked.'}], briefing};
+const question: TurnResultInput = {type: 'question', question: 'Which day?', options: ['Saturday', 'Sunday'], briefing};
+const proposed = (k: string, title: string, extra: object = {}) => ({key: k, title, brief: `${title} for the clean-up day.`, acceptance: [`${title} is confirmed`], maker: 'maker', reviewers: ['reviewer'], ...extra});
+const proposal = (...items: object[]): TurnResultInput => ({type: 'proposal', summary: 'Two steps.', items, briefing} as never);
+
+async function room(title = `Room ${randomUUID().slice(0, 8)}`) {
+  const made = await store.createRoom({title, mode: 'collaborative', limits: {}}), agents: Record<string, {id: string; runner: string}> = {};
+  for (const [position, handle] of ['maker', 'reviewer', 'planner'].entries()) {
+    const m = await store.createModel({name: `${title} ${handle}`, providerRef: 'mock', model: handle});
+    const p = await store.addParticipant(made.id, {modelId: m.id, handle, displayName: handle, position});
+    await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software: testSoftware, features: [...FEATURES] as never, instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+    agents[handle] = {id: p.id, runner: m.executionTarget.slice(7)};
+  }
+  const claim = async (handle: string) => { const w = (await runners.claim(agents[handle]!.runner, randomUUID())).work; expect(w, `${handle} has a turn`).toBeTruthy(); return w!; };
+  const finish = async (handle: string, w: RemoteWork, result: TurnResultInput) => {
+    const lease = {runId: w.lease.runId, fencingToken: w.lease.fencingToken};
+    await runners.event(agents[handle]!.runner, EventPost.parse({...lease, sequence: 1, event: {type: 'turn_result', result}}));
+    await runners.complete(agents[handle]!.runner, CompletePost.parse({...lease, status: 'succeeded', text: 'Synthetic turn reply'}));
+  };
+  const turn = async (handle: string, result: TurnResultInput) => finish(handle, await claim(handle), result);
+  const spec = (name: string, extra: object = {}) => WorkItemCreate.parse({title: name, brief: `${name} for the offsite.`, acceptance: ['Fits the budget'], makerId: agents.maker!.id, reviewerIds: [agents.reviewer!.id], ...extra});
+  return {id: made.id, title, agents, claim, finish, turn, spec};
+}
+const file = async (text: string) => { const path = join(home, `${randomUUID()}.md`); await writeFile(path, text); return path; };
+/** Signs an assistant in and stores its token where `synauta login --assistant` does. */
+async function assistant(rooms: string[], permissions: object = {}) {
+  const session = workspaces.auth.issue(owner), secret = randomBytes(32).toString('hex');
+  const call = async (path: string, body: object, headers: object) => (await workspaces.app.request(path, {method: 'POST', headers: {'content-type': 'application/json', ...headers}, body: JSON.stringify(body)})).json() as Promise<Json>;
+  const made = await call('/v1/login-requests', {name: 'Helper', scope: 'assistant', secretHash: createHash('sha256').update(secret).digest('hex')}, {});
+  await call(`/v1/login-requests/${made.id}/approve`, {code: made.code, rooms, ...permissions}, {cookie: session.cookie, origin: 'https://rooms.example.invalid', 'x-synauta-csrf': session.session.csrf});
+  const {token} = await call('/v1/login-requests/poll', {id: made.id}, {authorization: `Bearer ${secret}`});
+  await mkdir(join(home, 'share', 'cli'), {recursive: true});
+  await writeFile(join(home, 'share', 'cli', 'assistant.json'), JSON.stringify({server: `http://127.0.0.1:${port}`, token, name: 'Helper'}), {mode: 0o600});
+}
+
+it('takes a goal to an accepted plan with only the command line', {timeout: 90000}, async () => {
+  const r = await room();
+  const made = await ok('work', 'plan', '--room', r.title, '--planner', 'planner', '--goal', await file('# Clean-up day\n\nA clean park by spring.'), '--asks', 'every-step');
+  expect(made).toMatchObject({title: 'Clean-up day', state: 'draft', waiting: [], items: []});
+  const plan = String(made.id), watching = run(['watch', '--plan', plan, '--minutes', '1']);
+  await r.turn('planner', proposal(proposed('park', 'Book the park'), proposed('poster', 'Print posters'), proposed('band', 'Hire a band')));
+  const proposedNow = await watching; answered(proposedNow);
+  expect(proposedNow).toMatchObject({code: 0, json: {result: 'needs_person', plan, waiting: [{kind: 'item', needs: 'review_proposal'}]}});
+  // Review and change the items.
+  expect(await ok('plan', 'item', '--plan', plan, '--item', '1')).toMatchObject({position: 1, title: 'Book the park', brief: 'Book the park for the clean-up day.', acceptance: ['Book the park is confirmed'], maker: '@maker'});
+  expect(await ok('plan', 'edit', '--plan', plan, '--item', '2', '--title', 'Print and hang posters', '--brief', await file('Print twenty and hang them.'), '--acceptance', await file('- Twenty posters hang'), '--after', '1'))
+    .toMatchObject({title: 'Print and hang posters', brief: 'Print twenty and hang them.', acceptance: ['Twenty posters hang'], dependsOn: [1]});
+  await ok('plan', 'remove', '--plan', plan, '--item', '3');
+  expect(await ok('plan', 'add', '--plan', plan, '--title', 'Thank the volunteers', '--brief', await file('Write a note.'), '--reviewer', 'reviewer', '--after', '2', '--selected', 'no')).toMatchObject({title: 'Thank the volunteers', maker: null});
+  // Start two of the three, follow, answer the question, accept each item.
+  expect(await ok('plan', 'start', '--plan', plan, '--items', '1,2')).toMatchObject({state: 'running', items: [{status: 'queued'}, {status: 'selected'}, {status: 'proposed'}]});
+  await r.turn('maker', question);
+  const asked = await ok('watch', '--plan', plan, '--minutes', '1');
+  expect(asked.waiting[0]).toMatchObject({needs: 'question', question: 'Which day?', choices: ['Saturday', 'Sunday']});
+  await ok('plan', 'answer', '--plan', plan, '--text', 'Saturday');
+  const again = await r.claim('maker'); expect(again.task?.work?.carry).toContain('Saturday');
+  await r.finish('maker', again, ready); await r.turn('reviewer', approve);
+  const first = await ok('watch', '--plan', plan);
+  expect(first.waiting[0]).toMatchObject({needs: 'ready', title: 'Book the park'});
+  expect(await offered(exitOf(first.waiting[0], 'Accept').command)).toMatchObject({state: 'accepted', outcome: 'completed'});
+  await r.turn('maker', ready); await r.turn('reviewer', approve);
+  const item = (await ok('work', 'show', '--plan', plan)).items[1].workItemId as string;
+  expect(await ok('work', 'accept', '--item', item)).toMatchObject({state: 'accepted'});
+  const done = await ok('watch', '--plan', plan);
+  expect(done.waiting[0]).toMatchObject({kind: 'plan', needs: 'acceptance'});
+  expect(await ok('plan', 'accept', '--plan', plan)).toMatchObject({state: 'completed', outcome: 'completed', waiting: []});
+  expect(await ok('watch', '--plan', plan)).toMatchObject({result: 'ended', summary: '"Clean-up day" ended: completed.'});
+});
+
+it('pauses, resumes, runs again and stops a plan, and answers its lead', {timeout: 90000}, async () => {
+  const r = await room(), plans = store.work.plans;
+  const plan = await plans.create(r.id, {title: 'Offsite', autonomy: 'every_step', items: [r.spec('Venue'), r.spec('Food')]});
+  expect((await ok('watch', '--plan', plan.id)).waiting[0]).toMatchObject({needs: 'start', exits: [{command: expect.stringContaining('plan start --plan')}]});
+  await ok('plan', 'start', '--plan', plan.id);
+  expect(await ok('plan', 'pause', '--plan', plan.id)).toMatchObject({state: 'paused', waiting: [{kind: 'plan', needs: 'paused'}]});
+  expect(await ok('plan', 'resume', '--plan', plan.id)).toMatchObject({state: 'running'});
+  const venue = (await plans.get(plan.id)).items[0]!.workItemId!;
+  await ok('work', 'stop', '--item', venue);
+  const ended = (await ok('work', 'show', '--plan', plan.id)).waiting[0];
+  await offered(exitOf(ended, 'Run #1 again').command);
+  expect((await plans.get(plan.id)).items[0]!).toMatchObject({status: 'queued'});
+  // A lead that asks: the option itself is the command.
+  await plans.update(plan.id, {lead: {participantId: r.agents.planner!.id, integration: ''}});
+  await r.turn('maker', ready); await r.turn('reviewer', approve);
+  await ok('work', 'accept', '--item', (await plans.get(plan.id)).items[0]!.workItemId!);
+  await r.turn('planner', {type: 'lead', summary: 'Merged.', outputs: [], items: [], guidance: null, ask: {question: 'It\'s 80 euros. Pay?', options: ['Yes, it\'s fine', 'No'], recommendation: 'Yes.'}, briefing} as never);
+  const lead = (await ok('watch', '--plan', plan.id)).waiting[0];
+  expect(lead).toMatchObject({kind: 'plan', question: 'It\'s 80 euros. Pay?'});
+  const old = exitOf(lead, 'it\'s fine').command as string;
+  expect(await offered(old)).toMatchObject({state: 'running'});
+  expect((await r.claim('planner')).task?.work?.carry).toContain('Yes, it\'s fine');
+  // The same command again names a wait that is over.
+  const late = await run(['plan', 'pause', '--plan', plan.id, '--wait', 'aaaaaaaaaa']);
+  expect(late).toMatchObject({code: 7, error: {error: 'decision_closed_or_changed'}});
+  expect(await ok('plan', 'stop', '--plan', plan.id)).toMatchObject({state: 'stopped', outcome: 'ended_unmet'});
+  expect(await run(['plan', 'resume', '--plan', plan.id])).toMatchObject({code: 7, error: {error: 'work_plan_stopped', link: expect.stringContaining(`plan=${plan.id}`)}});
+});
+
+it('waives only the blocking checks that the owner saw', {timeout: 60000}, async () => {
+  const r = await room(), item = await store.work.create(r.id, r.spec('Site')), commit = 'a'.repeat(40);
+  const outputs = [{kind: 'commit' as const, repository: 'example/site', commit}], externalChecks = ['Lint', 'Build'].map(name => ({output: 1, name, status: 'pending' as const, revision: commit, observedAt: new Date().toISOString()}));
+  await r.turn('maker', {...ready, outputs, externalChecks} as never); await r.turn('reviewer', {...approve, outputs} as never);
+  await store.work.setChecksNotRequired(item.id, ['Build']);
+  const seen = (await ok('inbox')).waiting[0]; expect(seen.blockingChecks).toEqual(['Lint: pending']);
+  const words = (exitOf(seen, 'Waive').command as string).replace('WHY', 'Lint.').split(' ').slice(1);
+  // Build is required again: the old command does nothing, and a watch reports the changed list.
+  await store.work.setChecksNotRequired(item.id, []);
+  expect(await run(words)).toMatchObject({code: 7, error: {error: 'decision_closed_or_changed'}});
+  expect((await pool.query('SELECT state,check_waivers FROM work_items WHERE id=$1', [item.id])).rows[0]).toMatchObject({state: 'ready_for_you', check_waivers: []});
+  const now = (await ok('watch', '--item', item.id, '--seen', seen.id)).waiting[0]; expect([...now.blockingChecks].sort()).toEqual(['Build: pending', 'Lint: pending']);
+  expect(await ok(...(exitOf(now, 'Waive').command as string).replace('WHY', 'Both.').split(' ').slice(1))).toMatchObject({state: 'accepted'});
+});
+
+it('keeps watching a room while an item of a stopped plan goes on', {timeout: 60000}, async () => {
+  const r = await room(), plan = await store.work.plans.create(r.id, {title: 'Offsite', items: [r.spec('Venue')]});
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  const turn = await r.claim('maker'), before = run(['watch', '--room', r.id, '--minutes', '1']);
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  await ok('plan', 'stop', '--plan', plan.id);
+  expect(await run(['watch', '--room', r.id, '--minutes', '0.05'])).toMatchObject({code: 3, json: {result: 'time_limit', progress: {underWay: ['Venue']}}});
+  // A watch from before the stop goes on too, until the item needs a person.
+  await r.finish('maker', turn, question);
+  const asked = await before; expect(asked).toMatchObject({code: 0, json: {result: 'needs_person', waiting: [{needs: 'question', title: 'Venue'}]}});
+  const last = run(['watch', '--room', r.id, '--minutes', '1', '--seen', asked.json.waiting[0].id]);
+  await new Promise(resolve => setTimeout(resolve, 2500)); await ok('work', 'stop', '--item', (await store.work.plans.get(plan.id)).items[0]!.workItemId!);
+  expect(await last).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringContaining('"Venue" ended_unmet')}});
+});
+
+it('leaves out whole outputs that do not fit, and says where all of them are', {timeout: 60000}, async () => {
+  const r = await room(), item = await store.work.create(r.id, r.spec('Site'));
+  const links = (who: string) => Array.from({length: 8}, (_, i) => ({kind: 'link' as const, url: `https://example.com/${who}${i}/${'x'.repeat(1800)}`}));
+  await r.turn('maker', {...ready, outputs: links('m')} as never); await r.turn('reviewer', {...approve, outputs: links('r')} as never);
+  const shown = await ok('work', 'show', '--item', item.id), all = JSON.parse((await run(['work', 'show', '--item', item.id, '--full'])).text).item.outputs as Json[];
+  expect(all).toHaveLength(16); expect(shown.outputs.length).toBeGreaterThan(0);
+  expect(shown.outputs).toEqual(all.slice(0, shown.outputs.length)); expect(shown.moreOutputs).toBe(16 - shown.outputs.length);
+  expect(shown.next).toContain(`synauta work show --item ${item.id} --full`);
+});
+
+it('returns from watch within seconds, waits out a lost connection, skips what was seen and ends at its limit', {timeout: 90000}, async () => {
+  const r = await room(), item = await store.work.create(r.id, r.spec('Venue'));
+  // Time limit: its own result and exit code, close to the limit.
+  const limit = await run(['watch', '--item', item.id, '--minutes', '0.05']); answered(limit);
+  expect(limit).toMatchObject({code: 3, json: {result: 'time_limit', item: item.id, progress: {state: 'queued'}}});
+  expect(limit.ms).toBeLessThan(12000);
+  // The server goes away and comes back; the change meanwhile is reported.
+  const watching = run(['watch', '--item', item.id, '--minutes', '1']);
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  await hangUp(); await new Promise(resolve => setTimeout(resolve, 5000));
+  await r.turn('maker', question); await listen(port);
+  const changed = Date.now(), back = await watching;
+  expect(back).toMatchObject({code: 0, json: {result: 'needs_person', connectionLost: 1, waiting: [{needs: 'question'}]}});
+  expect(Date.now() - changed).toBeLessThan(10000);
+  // What was reported is skipped; the next thing is not.
+  const seen = back.json.waiting[0].id as string;
+  expect(back.json.next).toContainEqual(expect.stringContaining(`--seen ${seen}`));
+  expect(await run(['watch', '--item', item.id, '--minutes', '0.05', '--seen', seen])).toMatchObject({code: 3, json: {stillWaiting: 1}});
+  await ok('work', 'answer', '--item', item.id, '--text', 'Sunday'); await r.turn('maker', question);
+  expect(await ok('watch', '--item', item.id, '--seen', seen)).toMatchObject({result: 'needs_person'});
+  // A room: ends when its work ends.
+  const other = run(['watch', '--room', r.title, '--minutes', '1', '--seen', (await ok('inbox')).waiting[0].id]);
+  await new Promise(resolve => setTimeout(resolve, 2500)); await store.work.decide(item.id, 'stop', '');
+  expect(await other).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringContaining('"Venue" ended_unmet')}});
+  // Without a server there is nothing to wait for.
+  await hangUp(); expect(await run(['watch', '--item', item.id])).toMatchObject({code: 8, error: {error: 'unreachable'}}); await listen(port);
+});
+
+it('lists in the inbox what the page lists, with a way out for each, and decides it', {timeout: 90000}, async () => {
+  const r = await room(), one = await store.work.create(r.id, r.spec('Venue'));
+  expect(await ok('inbox')).toMatchObject({total: 0, waiting: [], summary: 'Nothing needs the owner.'});
+  // A step inside a running turn.
+  const w = await r.claim('maker'), steps = new StepApprovals(runners);
+  const step = await steps.request(r.agents.maker!.runner, w.lease.runId, {fencingToken: w.lease.fencingToken, requestKey: randomUUID(), title: 'Run make deploy', detail: 'make deploy', options: [{optionId: 'yes', name: 'Allow', kind: 'allow_once'}, {optionId: 'no', name: 'Refuse', kind: 'reject_once'}]});
+  const stepped = await ok('watch', '--item', one.id);
+  expect(stepped.waiting[0]).toMatchObject({kind: 'step', title: 'Run make deploy'});
+  // Approving is a way out, but never the next command: that is to read it.
+  expect(stepped.next[0]).toBe(`synauta inbox show --id ${step.id}`); expect(stepped.next.join()).not.toContain('decide');
+  // An action and a Council decision, as their agents leave them.
+  await new GovernanceStore(store).save(governanceDocument, null);
+  const {action, decision} = await governance(r);
+  await store.work.plans.create(r.id, {title: 'Paused', items: [r.spec('Food')]}).then(async p => { await store.work.plans.start(p.id, [p.items[0]!.id]); await store.work.plans.control(p.id, 'pause'); });
+  const inbox = await ok('inbox');
+  expect(inbox.waiting.map((x: Json) => x.kind).sort()).toEqual(['action', 'decision', 'plan', 'step']);
+  for (const x of inbox.waiting as Json[]) { expect(x.link).toContain('/#'); for (const e of x.exits as Json[]) expect(e.command, `${x.kind} ${e.do}`).toMatch(/^synauta /); }
+  // Read, then decide, with the owner's own sign-in.
+  expect(await ok('inbox', 'show', '--id', action)).toMatchObject({kind: 'action', summary: 'Publish the note', action: {operation: 'publish'}});
+  await ok('inbox', 'decide', '--id', action, '--choose', 'reject', '--text', 'Not yet.');
+  await ok('inbox', 'decide', '--id', decision, '--choose', 'reject');
+  await ok('inbox', 'decide', '--id', step.id, '--choose', '2');
+  expect((await pool.query('SELECT option_id FROM step_approvals WHERE id=$1', [step.id])).rows[0]).toEqual({option_id: 'no'});
+  expect((await ok('inbox', '--room', r.id)).waiting.map((x: Json) => x.kind)).toEqual(['plan']);
+});
+/** One pending action approval and one pending Council decision, copied into the tables their agents fill. */
+async function governance(r: Awaited<ReturnType<typeof room>>) {
+  const revision = (await pool.query<{id: string}>('SELECT active_revision_id AS id FROM workspace_governance WHERE owner_id=$1', [owner])).rows[0]!.id;
+  const run = (await pool.query<{id: string; task_id: string}>('SELECT r.id,a.task_id FROM runs r JOIN task_attempts a ON a.chain_id=r.chain_id WHERE r.room_id=$1 LIMIT 1', [r.id])).rows[0]!;
+  const said = {statement: 'Publish the note', rationale: 'It is ready.', goal: 'next-release', category: 'governance', estimatedCostUsd: 0, changesGovernance: true, dissent: []};
+  const request = {requestId: randomUUID(), decision: said, action: {operation: 'publish', parameters: {note: 'note.md'}}, urgency: 'normal', continuation: 'Publish it.'};
+  const action = (await pool.query<{id: string}>(`INSERT INTO approval_requests(owner_id,room_id,task_id,root_task_id,requester_id,participant_id,source_run_id,revision_id,request_key,request_hash,request,payload_hash,rule,urgency,expires_at,requester_name)
+    SELECT $1,$2,$3,$3,p.template_id,p.id,$4,$5,$6,$7,$8,$7,'rule','normal',now()+interval '1 day','maker' FROM room_participants p WHERE p.id=$9 RETURNING id`, [owner, r.id, run.task_id, run.id, revision, request.requestId, 'a'.repeat(64), JSON.stringify(request), r.agents.maker!.id])).rows[0]!.id;
+  const session = (await pool.query<{id: string}>(`INSERT INTO council_sessions(owner_id,room_id,revision_id,task_id,request_key,request_hash,agenda,agents,reserved_budget_usd,created_at) VALUES ($1,$2,$3,$4,$5,$6,'{}','[]',0,now()) RETURNING id`, [owner, r.id, revision, run.task_id, randomUUID(), 'b'.repeat(64)])).rows[0]!.id;
+  const decision = (await pool.query<{id: string}>(`INSERT INTO governance_decisions(owner_id,session_id,revision_id,room_id,run_id,request_key,goal,statement,rationale,dissent,level,rule,status,malformed,classification_input)
+    VALUES ($1,$2,$3,$4,$5,$6,'next-release','Choose the slower plan','It is safer.','[]','L2','rule','pending',false,$7) RETURNING id`, [owner, session, revision, r.id, run.id, randomUUID(), JSON.stringify({...said, statement: 'Choose the slower plan'})])).rows[0]!.id;
+  return {action, decision};
+}
+
+it('tells an assistant which permission is missing and where the owner can do it', {timeout: 90000}, async () => {
+  const mine = await room(), other = await room(), plan = await store.work.plans.create(mine.id, {title: 'Offsite', autonomy: 'every_step', items: [mine.spec('Venue')]});
+  await assistant([mine.id]);
+  const as = (...args: string[]) => run([...args, '--assistant'], 'assistant'), link = `http://127.0.0.1:${port}/#room=${mine.id}&plan=${plan.id}`;
+  const start = await as('plan', 'start', '--plan', plan.id);
+  expect(start).toMatchObject({code: 5, text: '', error: {error: 'assistant_permission_required', permission: 'start_plans', message: expect.stringContaining('start_plans'), link}});
+  // It can prepare the plan. What it may not do is offered as the owner's, with the link.
+  expect(await as('plan', 'edit', '--plan', plan.id, '--item', '1', '--title', 'Book the venue')).toMatchObject({code: 0, json: {title: 'Book the venue'}});
+  expect((await as('watch', '--plan', plan.id)).json.waiting[0].exits).toEqual([{do: 'Start the plan', needs: expect.stringContaining('start_plans'), link}]);
+  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await mine.turn('maker', ready); await mine.turn('reviewer', approve); await store.work.create(other.id, other.spec('Secret')); await other.turn('maker', question);
+  const inbox = await as('inbox');
+  expect(inbox.json).toMatchObject({total: 1, waiting: [{title: 'Book the venue'}]});
+  expect(inbox.text).not.toContain('Secret');
+  expect(inbox.json.waiting[0].exits.map((e: Json) => [Boolean(e.command), e.needs ?? null])).toEqual([[false, expect.stringContaining('accept_work')], [true, null], [true, null]]);
+  expect(inbox.json.waiting[0].exits[1].command).toMatch(/ --assistant$/);
+  const item = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
+  expect(await as('work', 'accept', '--item', item)).toMatchObject({code: 5, error: {permission: 'accept_work', link: expect.stringContaining(item)}});
+  expect(await as('work', 'extend', '--item', item)).toMatchObject({code: 5, error: {error: 'assistant_not_allowed', link: expect.stringContaining(item)}});
+  // Something in another room does not exist for it.
+  expect(await as('watch', '--room', other.id)).toMatchObject({code: 6});
+  // It learns that an action and a Council decision wait, not what they are, and cannot decide them.
+  await new GovernanceStore(store).save(governanceDocument, null);
+  const {action} = await governance(mine), waiting = await as('inbox');
+  expect(waiting.json.waiting.map((x: Json) => x.kind)).toEqual(['item', 'action', 'decision']);
+  expect(waiting.text).not.toContain('Publish the note'); expect(waiting.text).not.toContain('slower plan');
+  expect(await as('inbox', 'decide', '--id', action, '--choose', 'approve')).toMatchObject({code: 5, error: {error: 'assistant_not_allowed', link: expect.stringContaining(`approval=${action}`)}});
+  // With the permission, the same command works.
+  await pool.query("UPDATE access_tokens SET accept_work=true WHERE owner_id=$1 AND scope='assistant'", [owner]);
+  expect(await as('work', 'accept', '--item', item)).toMatchObject({code: 0, json: {state: 'accepted'}});
+});
+
+it('uses its own exit code for each kind of error, and says what to do', {timeout: 60000}, async () => {
+  const r = await room(), item = await store.work.create(r.id, r.spec('Venue'));
+  expect(await run(['plan', 'start'])).toMatchObject({code: 2, text: '', error: {message: 'Missing --plan'}});
+  expect(await run(['work', 'start', '--room', r.id, '--maker', 'nobody', '--reviewer', 'reviewer', '--brief', await file('Brief')])).toMatchObject({code: 2, error: {message: expect.stringContaining('It has: @maker, @reviewer, @planner')}});
+  expect(await run(['watch', '--plan', randomUUID()])).toMatchObject({code: 6, error: {error: 'work_plan_not_found'}});
+  expect(await run(['work', 'accept', '--item', item.id])).toMatchObject({code: 7, error: {error: 'work_decision_not_allowed', link: expect.stringContaining(item.id)}});
+  await writeFile(join(home, 'key'), 'f'.repeat(64));
+  expect(await run(['inbox'])).toMatchObject({code: 4});
+  expect(await run(['inbox', '--assistant'])).toMatchObject({code: 4, error: {error: 'not_signed_in'}});
+});
