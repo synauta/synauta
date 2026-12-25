@@ -85,7 +85,7 @@ Released as 0.4.4 on 2026-12-25. See the [plan](specs/v0.4.4-plan.md) and the [c
 
 ## Direction after v0.4
 
-- **v0.4.5.** Simpler pages for rooms, work and the Inbox, previews published from the room, and an MCP server for assistants without a shell.
+- **v0.4.5.** A room keeps its Contitext project up to date, Grok Build and Grok Bot, simpler pages for rooms, work and the Inbox, and an MCP server for assistants without a shell ([draft plan](specs/v0.4.5-plan.md)).
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 
