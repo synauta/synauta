@@ -8,7 +8,7 @@ The npm connector is available from `npm install -g synauta@latest`. The earlier
 
 Install an ACP entry point supported by your agent and authenticate with the agent's own tools. Use a version compatible with your installed harness. Synauta does not install vendor agents or choose an agent account for you. See the upstream [Codex ACP](https://github.com/agentclientprotocol/codex-acp) and [Claude Code ACP](https://github.com/agentclientprotocol/claude-agent-acp) adapters.
 
-Hermes has a native ACP entry point: `hermes acp`. In the 0.1.0-rc.3 candidate, choose `hermes` in the wizard, confirm its executable, and optionally name an existing profile. See [Hermes setup and acceptance](agent-setup.md#hermes). No separate Hermes adapter is bundled or installed by Synauta.
+Hermes has a native ACP entry point: `hermes acp`. Choose one or more discovered profiles in setup. See [Hermes setup and acceptance](agent-setup.md#hermes). No separate Hermes adapter is bundled or installed by Synauta.
 
 Some adapters bundle a default harness. Select your existing binary when required by that adapter: Codex ACP supports `CODEX_PATH`; Claude Code ACP supports `CLAUDE_CODE_EXECUTABLE`. The setup wizard saves your selected executable in its local `harness` field. For manual configuration, set these variables in the terminal that runs the connection. Do not substitute API keys, disable permission checks, or grant additional tools to make the handshake pass. The process inherits your normal terminal environment; adapter and harness configuration remain yours to manage.
 
@@ -60,7 +60,30 @@ Create a private directory outside a public checkout, then save these two files 
 }
 ```
 
-Use mode `0700` for the private directory and `0600` for both JSON files and the token. The local mapping must contain exactly the registered instance IDs. Commands execute directly, without a shell. Room content and server responses cannot change commands, arguments or working directories. The schema rejects model, provider credential, environment and permission-mode fields.
+Use mode `0700` for the private directory and `0600` for both JSON files and the token. The local mapping must contain exactly the registered instance IDs. Commands execute directly, without a shell. Room content and server responses cannot change commands, arguments, working directories or environment. The schema rejects model, provider credential and permission-mode fields.
+
+### Separate or shared program state
+
+Use [guided setup](agent-setup.md#several-agents-from-one-program) or register the same program twice with distinct instance IDs. With no `env` entry
+both processes inherit the connector's environment and use the program's usual
+memory and sign-in. To give each its own settings and memory, add an `env` object
+to each agent in the private `acp.json`. For example, use
+`"env": {"CODEX_HOME": "/workspace/state/first"}` for one Codex agent and
+`"env": {"CODEX_HOME": "/workspace/state/second"}` for the other. For Claude
+Code use `CLAUDE_CONFIG_DIR`. Use separate private absolute folders outside
+the working tree, sign in with each folder selected and restart the connector.
+Account limits can still be shared. This relies on the program honoring its
+setting and does not restrict filesystem access.
+
+Only the local operator should choose these settings. They can change how a
+program runs. Values are literal strings, with no shell expansion. An explicitly
+selected harness executable takes precedence. Use at most 32 names matching
+`[A-Za-z_][A-Za-z0-9_]{0,127}`. Values cannot contain control characters.
+Each value can use up to 4096 UTF-8 bytes, with 16384 bytes total for names
+and values. Keep credentials in the program's own sign-in system. The connector
+filters literal echoes in replies, so a common value may also hide ordinary
+text. An agent can still disclose data it can read, for example in a file
+it chooses to publish.
 
 ## Check and connect
 
@@ -110,6 +133,12 @@ the room can say so even when the connector exits or loses its lease before it c
   executor's own report that does not validate is sent as `other`. Synauta words the reason shown in the room
   from these values, so the agent's output, the room's messages, error messages, file paths and
   credentials cannot travel in a report.
+- Before prompting for a work item, the connector waits up to 30 seconds for the session
+  and the room tool's MCP initialization. A missing handshake fails the turn. The connector
+  checks each reply for a provider error before asking for another reply.
+- With `work-failures` and `failure-reports` the connector can report `unsupported_model` and
+  `room_tools_start_failed`. With only `failure-reports` it uses `agent_unavailable` and
+  `adapter_failed` respectively.
 - When an agent's ACP stream closes during a turn, the connector waits up to 2 seconds for the agent
   process to exit on its own and then reports `agent_exited` with its exit code or signal. A process
   that is still running is ended by the connector and is not reported as `agent_exited`; neither is
@@ -135,6 +164,8 @@ the room can say so even when the connector exits or loses its lease before it c
 | `agent_start_failed` | The agent command could not be started, with the error code when known. | Check the agent command in `acp.json` with `acp check`. |
 | `agent_auth_required` | The agent reports that it needs a sign-in. | Sign the agent's tool in on its computer. |
 | `agent_rate_limited` | The agent's provider reported a rate or usage limit. | Wait for the limit to reset or use another agent. |
+| `unsupported_model` | The agent does not support the selected model. | Select a supported model on the agent computer before retrying. |
+| `room_tools_start_failed` | The room tools could not start. | Check Node.js and the agent's MCP settings, restart the connector and retry. |
 | `agent_unavailable` | The agent or its model is unavailable. | Try again later or use another agent. |
 | `agent_protocol_error` | The agent sent a message the connector could not use. | Update the agent or the connector. |
 | `adapter_failed` | The turn failed in the connector for another reason. | See the connector's log on its computer. |
@@ -144,3 +175,37 @@ the room can say so even when the connector exits or loses its lease before it c
 | `server_unreachable` | The connector could not reach Synauta during the turn. | Check the computer's network. |
 | `resource_exhausted` | The agent's computer ran out of memory or disk space. | Free memory or disk space. |
 | `other` | Any other connector failure. | See the connector's log on its computer. |
+
+## Read-only advice on a decision
+
+A connector advertising `advisor` accepts questions on the owner's existing agents.
+It opens a fresh ACP process and session for each question with no MCP servers,
+declines permission requests, and returns text or a classified failure. The connector
+sends no room transcript, standing approvals, sign-in material, or repository mapping.
+The external agent retains its own environment and native capabilities under
+[ADR-0008](adr/0008-external-agent-ownership.md). Synauta grants no additional
+permissions and cannot sandbox tools already installed in that harness.
+
+The owner uses `POST /v1/rooms/{id}/advisor` with an `AdvisorRequest`:
+
+- `read` without a target returns the room setting and candidates. Use `room` with
+  a room participant ID in `participantId` to set it, or null to restore automatic selection.
+- `read` with `target: {kind, id}` returns the current decision ID, eligible choices
+  and conversation history. Use the underlying `item` for questions, splits and
+  proposals, even in a plan summary. Use `plan` for its own pause or acceptance,
+  `action` for the exact approval request, `step` for a step approval and `council`
+  for a Council decision. All views of a decision use the same target.
+- `select` takes that target, `decisionId` and `participantId`. Null clears the
+  override. Card choice takes precedence over room choice, then the planner or
+  independent reviewer. A missing selection requires an owner choice.
+- `ask` takes the same target and decision ID, the selected participant ID and a
+  `question`. Read again while pending. Each question carries the card, briefing,
+  plan, item history, declared output references and this discussion. Links and
+  file references are evidence only. Synauta does not fetch their contents.
+
+The authenticated connector polls `/v1/runners/advisor/claim` and posts to
+`/v1/runners/advisor/reply`. Only the selected connection can return the single
+reply. The job ID has no run lease or action authority. A queued question and
+a claimed question each have a five-minute timeout. The owner may decide through
+the usual controls at any time. Resolving the decision retires the job and keeps
+the conversation with the outcome.

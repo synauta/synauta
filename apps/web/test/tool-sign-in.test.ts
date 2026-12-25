@@ -18,6 +18,7 @@ it('shows the tool, the computer, the page in a new tab, the code to copy, the t
   expect(html).toMatch(/<a class="sign-in-open button primary" href="https:\/\/github.com\/login\/device" target="_blank" rel="noopener noreferrer">Open sign-in page<\/a>/);
   expect(html).toContain('<code class="sign-in-code">WXYZ-1234</code>');
   expect(html).toContain('aria-label="Copy the code"');
+  expect(html).toContain('role="timer"');
   expect(html).toContain('Expires in 4 min 05 s');
   expect(html).toContain(SIGN_IN_WARNING);
   expect(html).not.toContain('<textarea');
@@ -25,7 +26,7 @@ it('shows the tool, the computer, the page in a new tab, the code to copy, the t
 
 it('hides the page and code once expired, and asks for a new code (3a)', () => {
   const html = renderToStaticMarkup(createElement(SignInPanel, {signIn: device, now: now + 5 * 60000}));
-  expect(html).toContain('Expired: ask for a new code.');
+  expect(html).toContain('Sign-in expired.');
   expect(html).not.toContain('WXYZ-1234');
   expect(html).not.toContain('Open sign-in page');
   expect(timeLeftText('2026-12-20T10:00:30Z', now)).toBe('30 s');

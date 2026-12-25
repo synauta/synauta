@@ -67,3 +67,19 @@ it('keeps going past an item waiting for the owner, except for the items that de
   expect(schedule([waiting, at('b', {started: true, state: 'working'}), at('c')], true).startable).toEqual([]);
   expect(schedule([waiting, at('b', {started: true, state: 'ready_for_you'}), at('c')], true).startable).toEqual(['c']);
 });
+
+it('ignores an unselected replacement in the order and in dependencies rewired by the split', () => {
+  const split = at('a', {started: true, state: 'stopped', waived: true, replacedBy: ['first', 'later']});
+  const first = at('first', {started: true, state: 'accepted'});
+  const later = at('later', {selected: false});
+  for (const dependsOn of [[], ['a'], ['first', 'later']]) {
+    const next = at('next', {dependsOn});
+    expect(schedule([split, first, later, next])).toEqual({startable: ['next'], blocked: new Map()});
+    expect(schedule([split, first, at('later'), next]).startable).toEqual(['later']);
+    for (const state of ['working', 'waiting_for_you', 'failed']) {
+      const held = schedule([split, {...first, state}, later, next]);
+      expect(held.startable).toEqual([]);
+      expect(held.blocked.get('next')).toBe(state === 'failed' ? '"first" ended as failed' : undefined);
+    }
+  }
+});

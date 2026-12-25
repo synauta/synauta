@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { expect, it } from 'vitest';
+import { itemCard, planCard, type PlanFacts, type ItemFacts } from '../../src/decision-card.js';
+
+// Independent inventory from the work audit. Order also determines the two visible choices.
+const itemActions = {
+  approve_plan: 'accept send_back stop', ready: 'accept send_back stop',
+  question: 'answer accept stop', blocked: 'answer accept stop', turn_failed: 'answer accept stop',
+  limit: 'extend accept stop', repeated_finding: 'answer accept stop',
+  review_proposal: 'accept send_back stop', approve_split: 'accept send_back stop',
+  checks_blocking: 'send_back accept stop', finish_unassigned: 'answer stop',
+  finish_no_source: 'send_back stop', finish_conflict: 'answer send_back stop',
+  sign_in: 'signed_in decline_sign_in stop', approval_pending: '', with_lead: '',
+};
+const facts = (kind: keyof typeof itemActions): ItemFacts => ({
+  title: 'Report', state: 'waiting_for_you', playbook: 'make_and_review', finishing: false,
+  pending: {kind, detail: 'Review this'}, finishInstruction: null, unmet: 0, planner: true,
+  signIn: {tool: 'Example', computer: null, flow: 'browser', expired: false},
+});
+for (const kind of Object.keys(itemActions) as (keyof typeof itemActions)[]) {
+  it('preserves the audited actions for ' + kind, () => {
+    for (const language of ['en', 'zh-CN']) {
+      const card = itemCard(facts(kind), language);
+      expect((card?.options ?? []).map(o => o.action).join(' ')).toBe(itemActions[kind]);
+    }
+  });
+}
+it('keeps waiver, finish recovery and expiry rules', () => {
+  expect(itemCard({...facts('checks_blocking'), blocking: 2}, 'en')?.options[1]?.label).toContain('Waive 2');
+  expect(itemCard({...facts('finish_conflict'), finishing: true, held: true, finishRequired: true}, 'en')?.options.map(o => o.action)).toEqual(['send_back','answer','stop']);
+  const signIn = facts('sign_in');
+  expect(itemCard({...signIn, signIn: {...signIn.signIn!, expired: true}}, 'en')?.options.map(o => o.action)).toEqual(['renew_sign_in','decline_sign_in','stop']);
+});
+it('keeps milestone, pause, allowance, acceptance and lead choices distinct', () => {
+  const base = {state: 'paused', waitingFor: 'paused', planner: true, pending: null, milestone: null};
+  for (const [extra, expected] of [
+    [{}, 'resume stop'], [{milestone: 'Try it'}, 'resume revise stop'], [{limit: true}, 'extend stop'],
+    [{state: 'done', waitingFor: 'acceptance'}, 'accept'],
+    [{ask: {question: 'Which?', options: ['A','B','C'], recommendation: 'B'}}, 'answer answer answer stop'],
+  ] satisfies [Partial<PlanFacts>, string][]) {
+    expect(planCard({...base, ...extra}, 'en')?.options.map(o => o.action).join(' ')).toBe(expected);
+  }
+});

@@ -30,7 +30,7 @@ it('requires versioned registration and re-registration before admitting heartbe
   expect((await post('runners/register',{},'b'.repeat(64))).status).toBe(401);
   const bad=[undefined,null,{},{...testSoftware,protocol:{min:2,max:2}},...[undefined,null,42,'','0.4','0.4.01','0.4.2+a..b','secret/path','0.2.9','0.3.9','0.5.0','1.0.0'].map(version=>({...testSoftware,version}))];
   for(const report of bad)await refused(await register(report));
-  for(const version of ['0.4.0','0.4.1','0.4.2','0.4.99']){
+  for(const version of ['0.4.0','0.4.1','0.4.2','0.4.3','0.4.99']){
     const result=RunnerRegistered.parse(await (await register({...testSoftware,version})).json());
     expect(result.runner.software?.version).toBe(version);
     expect((await beat()).status).toBe(200);

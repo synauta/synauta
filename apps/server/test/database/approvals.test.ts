@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { AdvisorStore } from '../../src/advisor-store.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, expect, it } from 'vitest';
@@ -40,6 +41,8 @@ it('parks without a lease or repository hold, refuses Continue, then requeues on
   const f=await setup();await pool.query("UPDATE runs SET started_at=now()-interval '40 seconds' WHERE id=$1",[f.work.lease.runId]);
   const input=request();await f.finish(f.work,input);await f.finish(f.work,input);
   const a=(await store.approvals.list()).items[0]!;expect(a).toMatchObject({status:'pending',requesterName:'planner',taskId:f.session.taskId,category:'governance',estimatedCostUsd:0,changesGovernance:true,dissent:[]});
+  const notice = (await store.history(f.room.id)).messages.find(m => m.destination?.kind === 'approval');
+  expect(notice?.destination).toEqual({kind:'approval',id:a.id});
   expect((await pool.query('SELECT state,active FROM tasks WHERE id=$1',[a.taskId])).rows[0]).toEqual({state:'awaiting_approval',active:true});
   expect((await pool.query('SELECT lease_expires_at FROM runs WHERE id=$1',[f.work.lease.runId])).rows[0].lease_expires_at).toBeNull();expect(await store.admission.holds()).toHaveLength(0);
   await expect(store.continueChain(f.room.id,(await store.getRun(f.work.lease.runId)).chainId,randomUUID())).rejects.toMatchObject({code:'use_approval_inbox'});
@@ -119,4 +122,25 @@ it('refuses stale fences, post-approval expiry and old connectors, without reusi
   await expect(runners.consumeApproval(f.connection.runner.id,w.lease.runId,w.lease.fencingToken+1,a.id,a.payloadHash)).rejects.toMatchObject({code:'stale_lease'});
   await pool.query("UPDATE approval_requests SET expires_at=now()-interval '1 second' WHERE id=$1",[a.id]);await expect(f.consume(w,a.id,a.payloadHash)).rejects.toMatchObject({code:'approval_expired'});
   expect((await store.approvals.detail(a.id)).consumedAt).toBeNull();
+});
+
+it('keeps the owner decision with the action discussion while advice is pending', async () => {
+  const f = await setup();
+  await f.finish(f.work, request());
+  const {id, roomId} = (await store.approvals.list()).items[0]!;
+  await pool.query(`UPDATE runners SET features=features||'["advisor"]'::jsonb WHERE owner_id=$1`, [store.ownerId]);
+  const advice = new AdvisorStore(store);
+  const target = {kind: 'action' as const, id};
+  const read = () => advice.request(roomId, {op: 'read', target});
+  const state = await read();
+  expect(state.decisionId).toBe(id);
+  const eligible = state.candidates.filter(c => !c.reason);
+  expect(eligible).toHaveLength(1);
+  const participantId = eligible[0]!.participantId;
+  await advice.request(roomId, {op: 'select', target, decisionId: id, participantId});
+  await advice.request(roomId, {op: 'ask', target, decisionId: id, participantId, question: 'What changes?'});
+  await store.approvals.decide(id, 'reject', 'Wait');
+  const saved = (await read()).conversations[0]!;
+  expect(saved).toMatchObject({closed: true, pending: false, override: participantId});
+  expect(saved.events.at(-1)).toMatchObject({type: 'decision', text: 'reject: Wait', ownerDecision: true, participantId: null});
 });

@@ -3,7 +3,10 @@
 import { expect, it } from 'vitest';
 import type { WorkItem, WorkPlan } from '@synauta/contracts';
 import { itemStep, planProgress, roomWork, roomWorkBar } from '../src/room-work.js';
-import { planProgressText } from '../src/work.js';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { RUNNER_UPGRADE } from '@synauta/contracts';
+import { WorkRow, WorkItemDetail, planProgressText } from '../src/work.js';
 
 const spec = (title: string) => ({title, brief: title, acceptance: [], playbook: 'make_and_review', makerId: 'm', reviewerIds: ['r'], planFirst: false, finishInstruction: null, limits: {}, messageIds: [], attachmentIds: []});
 const entry = (id: string, position: number, extra: object = {}) => ({id, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, replacedBy: [], milestone: null, ...extra});
@@ -54,4 +57,51 @@ it('shows in the bar what waits for you, otherwise the running plans, and nothin
   expect([calm.waiting.length, calm.running.map(p => p.id)]).toEqual([0, ['p1']]);
   const quiet = roomWorkBar([item('solo')], [plan({state: 'completed'})]);
   expect([quiet.waiting.length, quiet.running.length]).toEqual([0, 0]);
+});
+
+it('shows the named connector and exact upgrade instructions on both the row and item until reconnect', () => {
+  for (const upgradeConnector of ['Studio', undefined]) {
+    const value = item('test', {state:'waiting_for_agent', upgradeConnector, used:{seconds:0, turns:1}, limits:{seconds:900, turns:2},
+      reviewerIds:[], acceptance:[], criteria:[], outputs:[], round:1});
+    const row = createElement(WorkRow, {item:value, names:new Map(), open:()=>{}});
+    const detail = createElement(WorkItemDetail, {id:value.id, initial:value, participants:[], back:()=>{}});
+    for (const view of [row, detail]) {
+      const html = renderToStaticMarkup(view);
+      expect(html.includes(RUNNER_UPGRADE)).toBe(Boolean(upgradeConnector));
+      expect(html.includes('Studio')).toBe(Boolean(upgradeConnector));
+    }
+  }
+});
+
+it('groups secondary decision options and item controls in one More actions section', () => {
+  const value = item('Venue', {state: 'waiting_for_you', pending: {kind: 'question', detail: 'Which hall?'},
+    used: {seconds: 0, turns: 1}, limits: {seconds: 900, turns: 2}, reviewerIds: [], acceptance: [], criteria: [], outputs: [], round: 1,
+    decision: {question: 'Choose a hall', options: ['Answer', 'Accept', 'Stop'].map(label => ({label, action: label.toLowerCase(), leadsTo: 'Continue'}))}});
+  const html = renderToStaticMarkup(createElement(WorkItemDetail, {id: value.id, initial: value, participants: [], back: () => {}}));
+  expect(html.match(/<summary>More actions<\/summary>/g)).toHaveLength(1);
+  expect(html).toMatch(/>Answer<.*>Accept<.*<summary>More actions<\/summary>.*>Stop<.*>Pause work item<.*>Extend item limits<.*<\/details>/);
+});
+
+import { RoomPresent, AnnouncementAction, activityFor } from '../src/room-present.js';
+import type { Message } from '@synauta/contracts';
+
+it('shows concurrent plans, standalone work, the next milestone and distinct waits in this room', () => {
+  const waiting = item('waiting', {state:'waiting_for_you', lastParticipantId:'maker', pending:{kind:'question', detail:'Choose a venue'}});
+  const live = [...items, waiting];
+  const html = renderToStaticMarkup(createElement(RoomPresent, {items:live, plans:[plan(), plan({id:'p2',title:'Second',items:[]})],
+    waiting:roomWork(live, [plan()]).waiting, open:()=>{}, actions:[], decisions:[]}));
+  for (const label of ['Clean-up day','1 of 3','next milestone #3','Second','w2','solo','Choose a venue','Open decision']) expect(html).toContain(label);
+  expect(html).not.toContain('w1');
+  expect(activityFor(live,'maker')).toEqual([waiting]);
+  expect(activityFor([{...waiting,state:'accepted'}],'maker')).toEqual([]);
+});
+
+it('uses only structured system references and labels current status separately from historical text', () => {
+  const message = {authorKind:'system',body:'[Open](#room=other)',destination:{kind:'item',id:'solo-waits'}} as Message;
+  const render = (m: Message, live = items) => renderToStaticMarkup(createElement(AnnouncementAction, {message:m,items:live,plans:[]}));
+  expect(render(message)).toMatch(/Needs you.*Open work item/);
+  expect(render(message,[item('solo-waits',{state:'accepted'})])).toContain('Accepted');
+  expect(render({...message,authorKind:'participant'})).toBe('');
+  expect(render({body:message.body,authorKind:'system'} as Message)).toBe('');
+  expect(render({...message,destination:{kind:'approval',id:'action'}})).toContain('Review action');
 });

@@ -15,6 +15,10 @@ export function registerPairings(app: OpenAPIHono, store: PairingStore, connecto
   app.openapi(createRoute({method:'post',path:'/v1/runners/agent-requests/poll',security:[{runnerBearer:[]}],request:{body:body(PairingPoll)},responses:{...errors,200:json(PairingPolled)}}), async c => c.json(await store.pollAgents(await store.runners.authenticate(c.req.raw),PairingPoll.parse(await c.req.json()).id),200));
   // A computer that ran `synauta connect`, first time or again; the signed-in owner approves it here.
   app.openapi(createRoute({method:'get',path:'/v1/device-requests/{id}',security:owner,request:{params:IdParam},responses:{...errors,200:json(DeviceRequestView)}}), async c => c.json(await store.getDevice(c.req.valid('param').id),200));
-  app.openapi(createRoute({method:'post',path:'/v1/device-requests/{id}/approve',security:owner,request:{params:IdParam,body:body(PairingApprove)},responses:{...errors,200:json(DeviceRequestView)}}), async c => {const input=PairingApprove.parse(await c.req.json());return c.json(await store.approveDevice(c.req.valid('param').id,input.fingerprint,input.reconnects),200);});
+  for (const action of ['open', 'renew'] as const) {
+    app.openapi(createRoute({method:'post',path:`/v1/device-requests/{id}/${action}`,security:owner,request:{params:IdParam},responses:{...errors,200:json(DeviceRequestView)}}),
+      async c => c.json(await store.openDevice(c.req.valid('param').id, action === 'renew'),200));
+  }
+  app.openapi(createRoute({method:'post',path:'/v1/device-requests/{id}/approve',security:owner,request:{params:IdParam,body:body(PairingApprove)},responses:{...errors,200:json(DeviceRequestView)}}), async c => {const input=PairingApprove.parse(await c.req.json());return c.json(await store.approveDevice(c.req.valid('param').id,input.fingerprint,input.reconnects,input.approvalExpiresAt),200);});
   app.openapi(createRoute({method:'post',path:'/v1/device-requests/{id}/reject',security:owner,request:{params:IdParam},responses:{...errors,200:json(DeviceRequestView)}}), async c => c.json(await store.rejectDevice(c.req.valid('param').id),200));
 }

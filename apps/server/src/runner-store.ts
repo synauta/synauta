@@ -3,7 +3,7 @@ import { isSupportedAdapter } from './integrations.js';
 import { deadlineReason } from './execution.js';
 import {admissionLock} from './admission.js';
 import {requireRegisteredSoftware, unsupportedRunner} from './runner-policy.js';
-import { RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary, FAILURE_REPORTS_PER_RUN } from '@synauta/contracts';
+import { type GrantUseInput, RunnerSoftware, runnerCompatibility, WorkReport, publicWorkSummary, FAILURE_REPORTS_PER_RUN } from '@synauta/contracts';
 import { keepFailureReport } from './failure-reports.js';
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes } from 'node:crypto';
@@ -360,14 +360,16 @@ export class RunnerStore {
       cancellations: row.cancel_requested ? [claim.run.id] : [],
     };
   }
-  async consumeApproval(id:string,runId:string,fence:number,approvalId:string,payloadHash:string) {
+  async consumeApproval(id:string,runId:string,fence:number,approvalId:string | GrantUseInput,payloadHash?:string) {
     return this.store.transaction(async client=>{
       await client.query('SELECT owner_id FROM workspace_governance WHERE owner_id=$1 FOR SHARE',[this.store.ownerId]);
       const hint=(await client.query<Row>('SELECT q.room_id FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND r.owner_id=$2',[runId,this.store.ownerId])).rows[0];
       if(!hint)throw new DomainError('stale_lease',409);
-      await this.store.room(client,String(hint.room_id),true);
+      const room = await this.store.room(client,String(hint.room_id),true);
       const row=await this.held(client,id,runId,fence);
       if(row.cancel_requested || !(row.lease_expires_at instanceof Date) || row.lease_expires_at.getTime()<=Date.now() || !(row.deadline_at instanceof Date) || row.deadline_at.getTime()<=Date.now())throw new DomainError('stale_lease',409);
+      if (typeof approvalId !== 'string') return this.store.work.useGrant(client, room, row, approvalId);
+      if (!payloadHash) throw new DomainError('invalid_approval', 409);
       return this.store.approvals.consume(client,row,approvalId,payloadHash);
     });
   }

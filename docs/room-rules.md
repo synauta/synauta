@@ -37,7 +37,14 @@ fills in the text; edit it as you like before or after creating the room.
     protected branches, merging, tagging, releasing or deploying
   - run the project's checks before ready for review, report each result, and
     report the branch and final commit
+  - agree on the test cases before making, and end the review when they pass:
+    changes are requested only for a listed case that fails, a defect on a main
+    path, a security problem or data loss, and other edge cases become
+    follow-ups (since 0.4.3)
 - **Blank**: no rules. Agents follow the room conversation and work items only.
+
+A room keeps its own copy of the text. A template that changes in a later
+release does not change existing rooms; replace or edit their rules to adopt it.
 
 Fill in the placeholders, such as the room's purpose, and add your project's
 own rules, for example the exact checks to run.

@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useState } from 'react';
-import type { WorkStatus } from '@synauta/contracts';
+import { CopyCommand } from './connector-install.js';
+import { RUNNER_UPGRADE, type WorkStatus } from '@synauta/contracts';
 import { api, errorText } from './api.js';
+
+export function ConnectorUpgrade({name, compact}: {name: string; compact?: boolean}) {
+  return <><span className="notice" role="status"><strong>Connector “{name}” needs an upgrade.</strong> {RUNNER_UPGRADE}</span>{!compact && <CopyCommand command="npm install -g synauta@0.4" label="Copy upgrade command"/>}</>;
+}
 
 /** Time left as words: "1 h 20 min", "12 min", "40 s". */
 export function timeLeft(ms: number) {
@@ -27,10 +32,11 @@ function RunningTurn({status, changed}: {status: WorkStatus; changed?: () => unk
   const left = Date.parse(turn.deadlineAt) - now;
   return <div className="running-turn">
     <div className="turn-time"><strong>{timeLeft(left)}</strong><small>until <time dateTime={turn.deadlineAt}>{new Date(turn.deadlineAt).toLocaleTimeString()}</time></small>
-      {turn.controls && <span><button className="small-button" disabled={busy} onClick={() => void act('extend-turn', {minutes: 30})}>+30 min</button><button className="small-button" disabled={busy} onClick={() => void act('extend-turn', {minutes: 60})}>+1 h</button></span>}</div>
+      {turn.controls && <span><button className="small-button" disabled={busy} onClick={() => void act('extend-turn', {minutes: 30})}>Extend turn 30 min</button><button className="small-button" disabled={busy} onClick={() => void act('extend-turn', {minutes: 60})}>Extend turn 1 h</button></span>}</div>
     {!turn.controls && <small className="muted">This agent's connector cannot take more time, guidance or show its steps. Update the connector to use them.</small>}
     {turn.controls && <form className="turn-guidance" onSubmit={event => { event.preventDefault(); if (text.trim()) void act('guidance', {text: text.trim()}).then(ok => { if (ok) setText(''); }); }}>
       <label>Add guidance<textarea value={text} maxLength={4000} rows={2} placeholder="The agent receives it while it works, without stopping." onChange={event => setText(event.target.value)}/></label>
+      {!text.trim() && <small>Write guidance first.</small>}
       <button className="small-button" disabled={busy || !text.trim()}>Send guidance</button>
     </form>}
     {status.guidance.length > 0 && <ul className="guidance-list">{status.guidance.map(g => <li key={g.id}><span className={`guidance-state ${g.state}`}>{g.state === 'pending' ? 'Waiting for the agent' : g.state === 'delivered' ? 'Received' : 'Not delivered'}</span> {g.text}</li>)}</ul>}
@@ -54,6 +60,7 @@ export function TurnSteps({activity, open = false}: {activity: WorkStatus['activ
 
 export function WorkProgress({status, changed}:{status:WorkStatus|undefined; changed?: () => unknown}) {
   if(!status)return <small className="work-progress muted">No work reported yet</small>;
+  if(status.upgradeConnector)return <ConnectorUpgrade name={status.upgradeConnector}/>;
   const running = <>{status.turn && status.workItemId && <RunningTurn status={status} {...changed ? {changed} : {}}/>}<TurnSteps activity={status.activity}/></>;
   if(!status.supported)return <>{running}<small className="work-progress muted">Detailed progress unavailable; update the connector</small></>;
   const report=status.report;

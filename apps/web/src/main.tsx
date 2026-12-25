@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { Advisor } from './advisor.js';
 import {connectorNotice} from './agent-directory-state.js';
-import { DelegationField } from './delegation.js';
+import { RoomPatch, type GrantSettings } from '@synauta/contracts';
+import { GrantField, DelegationField } from './delegation.js';
 import { NumberInput } from './number-input.js';
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { billingLabel } from './billing.js';
@@ -11,10 +13,11 @@ import { Markdown } from './markdown.js';
 import { failureReportText } from './failure-report.js';
 import { ContitextBanner, ContitextRoomSettings, ContitextSettings } from './contitext.js';
 import { AccountMenu } from './account-menu.js';
-import { InboxPanel, useInboxCount } from './inbox.js';
-import { RoomWork, RoomWorkBar, WorkPage, useRoomWorkSteps } from './work.js';
+import { InboxPanel, useInbox, inboxCount } from './inbox.js';
+import { RoomPresent, ActivityLink, activityFor, AnnouncementAction } from './room-present.js';
+import { checkNames, RoomWork, RoomWorkBar, WorkPage, useRoomWorkSteps } from './work.js';
 import type { WorkTarget } from './room-work.js';
-import { firstWorkVisit, nextWorkVisit, workPageKey } from './work-navigation.js';
+import { destination, navigate, firstWorkVisit, nextWorkVisit, workPageKey } from './work-navigation.js';
 import { roomFeed } from './room-feed.js';
 import { TaskDiscussion } from './task-discussion.js';
 import { roomEntries } from './room-entries.js';
@@ -22,7 +25,7 @@ import { DEFAULT_ROOM_LIMITS } from '@synauta/contracts/defaults';
 import { describeRoomRules, roomTemplate, type RoomTemplateId } from '@synauta/contracts/room-templates';
 import { NEW_ROOM_TEMPLATE, RoomRulesField } from './room-rules.js';
 import { BriefingLanguageField } from './briefing.js';
-import type { Attachment, Chain, Limits, Message, Model, Room, RoomParticipant, Run, RunDetailView as RunDetail, RunnerInfo, StepApproval, Task, WorkStatus } from '@synauta/contracts';
+import type { Attachment, Chain, Limits, Message, Model, Room, RoomParticipant, Run, RunDetailView as RunDetail, RunnerInfo, Task, WorkStatus } from '@synauta/contracts';
 import { api, ApiError, errorText, request, setCsrf } from './api.js';
 import {About, VersionNotices, useVersions} from './version.js';
 import { NetworkStatus } from './network.js';
@@ -36,14 +39,14 @@ import { AgentDirectory } from './agent-directory.js';
 import { Login } from './auth.js';
 import { TurnSteps, WorkProgress } from './work-status.js';
 import { browserLabel } from './format.js';
-import { StepApprovalBanner, StepApprovalCard } from './step-approvals.js';
+import { StepApprovalBanner, openStep } from './step-approvals.js';
 import { GovernancePanel } from './governance.js';
 import { takeApprovalReturn } from './approval-navigation.js';
 import { RoomTasks } from './tasks.js';
 import type { Session } from './auth.js';
 import './style.css';
 
-type RoomState = {stepApprovals?:StepApproval[];workStatus?:WorkStatus[];room: Room; participants: RoomParticipant[]; runs: Run[]; chains: Chain[]; tasks?: Pick<Task,'id'|'title'|'participantId'|'triggerMessageId'|'state'|'reason'|'dueAt'|'startBy'|'scheduleId'>[]};
+type RoomState = {workStatus?:WorkStatus[];room: Room; participants: RoomParticipant[]; runs: Run[]; chains: Chain[]; tasks?: Pick<Task,'id'|'title'|'participantId'|'triggerMessageId'|'state'|'reason'|'upgradeConnector'|'dueAt'|'startBy'|'scheduleId'>[]};
 type Panel = 'about' | 'contitext' | 'tasks' | 'work' | 'login' | 'access' | 'room' | 'settings' | 'models' | 'participant' | 'pairing' | 'device' | null;
 const time = (date: string) => new Date(date).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
 const label = (value: string) => ({agent_offline:'Agent is offline; others in the room can reply first',council_connector_upgrade_required:'Council needs a connector with governance support',governance_tightened:'Stopped because governance became more restrictive',connector_draining:'Connector is finishing current work before an upgrade',waiting_for_fair_turn:'Waiting for this room’s turn',waiting_for_repository:'Waiting for repository',waiting_for_agent:'Waiting for agent capacity',waiting_for_connector:'Waiting for connection capacity',waiting_for_room:'Waiting for an unresolved run in this room',repository_mapping_required:'Waiting for a local repository mapping',repository_binding_required:'Repository binding needs owner configuration',runner_restarted:'Connector restarted — previous execution was not replayed',run_timeout:'Execution time limit reached',chain_duration_limit:'Workflow execution budget exhausted',task_family_duration_limit:'Workflow execution budget exhausted',runner_upgrade_required:'Connector upgrade required — run synauta runner upgrade on the agent computer',owner_stopped:'Stopped by owner',runner_stopped:'Connector stopped',connection_lost:'Connection lost — check the agent before retrying',runner_cancelled:'Connector cancelled without a specific reason',lease_expired:'Connection lease expired — outcome uncertain'}[value] ?? value.replaceAll('_', ' '));
@@ -61,17 +64,23 @@ function Modal({title, close, children, wide=false}: {title: string; close: () =
   return <dialog ref={ref} className={`modal${wide ? ' modal-wide' : ''}`} aria-label={title} onCancel={close}><header><h2>{title}</h2><button className="icon-button" aria-label="Close dialog" onClick={close}>×</button></header>{children}</dialog>;
 }
 
-function notificationRoom(hash: string) { const match = /^#room=([a-f0-9-]{36})$/.exec(hash); return match?.[1] ?? null; }
+
 function App() {
-  const [digestId,setDigestId]=useState<string|null>(()=>/^#digest=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1]??null);
-  const [approvalId,setApprovalId]=useState<string|null>(()=>/^#approval=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1]??null);
-  const [workVisit,setWorkVisit]=useState(firstWorkVisit);
-  const [page,setPage]=useState<null|'inbox'|'governance'|'work'>(()=>/^#approval=[a-f0-9-]{36}$/.test(window.location.hash)?'inbox':/^#digest=[a-f0-9-]{36}$/.test(window.location.hash)?'governance':null);
-  const [governanceTab,setGovernanceTab]=useState<'goals'|'council'|'digest'|'rules'>(()=>/^#digest=/.test(window.location.hash)?'digest':'goals');
+  const [route, setRoute] = useState(() => destination(location.hash));
+  const [workVisit,setWorkVisit] = useState(firstWorkVisit);
+  const kind = route?.kind;
+  const target = (name: string) => kind === name ? route?.id ?? null : null;
+  const digestId = target('digest'), approvalId = target('approval'), decisionId = target('decision');
+  const taskId = target('task'), scheduleId = target('schedule'), turnRun = target('turn');
+  const governanceTab = kind === 'digest' || kind === 'rules' || kind === 'goals' ? kind : null;
+  const page = governanceTab ? 'governance' : kind === 'inbox' || approvalId || decisionId ? 'inbox'
+    : kind === 'work' && !route?.room ? 'work' : null;
+  const workTarget: WorkTarget | null = (kind === 'plan' || kind === 'item') && route?.id ? {kind, id:route.id} : null;
 
   const [session, setSession] = useState<Session | null>(null);
   const [me,setMe]=useState('');
-  const waiting=useInboxCount(Boolean(session));
+  const inbox = useInbox(Boolean(session));
+  const waiting = inboxCount(inbox);
   useEffect(()=>{if(session)void api<{name:string}>('/v1/me').then(value=>setMe(value.name),()=>{});},[session]);
   const [authLoading, setAuthLoading] = useState(true);
   const versions = useVersions(Boolean(session));
@@ -79,7 +88,7 @@ function App() {
   const [models, setModels] = useState<Model[]>([]);
   const [connections, setConnections] = useState<RunnerInfo[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const workSteps = useRoomWorkSteps(selected);
+  const {plans: roomPlans, bar: workBar, items: roomItems} = useRoomWorkSteps(selected);
   const [state, setState] = useState<RoomState | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const feed = useRef<ReturnType<typeof roomFeed> | null>(null);
@@ -96,10 +105,8 @@ function App() {
   function closeDevice() { rememberDevice(null); setDeviceId(null); setPanel(null); if(window.location.hash.startsWith('#device=')) history.replaceState(null,'',window.location.pathname); }
   const [pairingReplaces, setPairingReplaces] = useState<{id: string; name: string} | null>(null);
   function connectAgent(replaces: {id: string; name: string} | null = null) { setPairingReplaces(replaces); setPanel('pairing'); }
-  const [taskId,setTaskId] = useState<string|null>(null);
-  // What the Work panel opens on: a plan or a work item from the bar above the conversation or the Inbox.
-  const [workTarget,setWorkTarget] = useState<WorkTarget|null>(null);
-  const openWork = (target: WorkTarget|null = null) => { setWorkTarget(target); setPanel('work'); };
+  const openWork = (target: WorkTarget|null = null) => navigate('#room='+selected+'&'+(target ? target.kind+'='+target.id : 'work'));
+  const leavePanel = () => navigate(selected ? '#room='+selected : '#rooms');
   const [runDetails, setRunDetails] = useState<RunDetail | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -125,18 +132,34 @@ function App() {
     return () => window.removeEventListener('synauta:unauthorized', expired);
   }, []);
   useEffect(() => {
-    const openApproval=()=>{const digest=/^#digest=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1];if(digest){setDigestId(digest);setApprovalId(null);setGovernanceTab('digest');setPage('governance');setPanel(null);}const id=/^#approval=([a-f0-9-]{36})$/.exec(window.location.hash)?.[1];if(id){setDigestId(null);setApprovalId(id);setPage('inbox');setPanel(null);}};
-    window.addEventListener('hashchange',openApproval);return()=>window.removeEventListener('hashchange',openApproval);
+    const visit = () => {
+      const next = destination(location.hash);
+      if (!next) return;
+      setRoute(next);
+      setMobileRooms(false);
+      setShowSeats(next.kind === 'participants' || next.kind === 'turn');
+      setPanel(null);
+      setRunDetails(null);
+      if (next.room) {
+        setSelected(next.room);
+        if (['item','plan','work'].includes(next.kind)) setPanel('work');
+        if (['tasks','schedules','task','schedule'].includes(next.kind)) setPanel('tasks');
+        if (next.kind === 'settings') setPanel('settings');
+      } else if (next.kind === 'work') setWorkVisit(v => nextWorkVisit(v, next.id ?? null));
+    };
+    if (location.hash) visit();
+    window.addEventListener('hashchange', visit);
+    return () => window.removeEventListener('hashchange', visit);
   },[]);
   useEffect(() => {
-    const open = () => { if(window.location.hash.startsWith('#login=')) { const pending=pendingLogin(); if(pending) {setLoginId(pending);setPanel('login');} } if(window.location.hash.startsWith('#device=')) { const pending=pendingDevice(); if(pending) {setDeviceId(pending);setPanel('device');} } const id = notificationRoom(window.location.hash); if (id) { setSelected(id); setMobileRooms(false); } };
+    const open = () => { if(window.location.hash.startsWith('#login=')) { const pending=pendingLogin(); if(pending) {setLoginId(pending);setPanel('login');} } if(window.location.hash.startsWith('#device=')) { const pending=pendingDevice(); if(pending) {setDeviceId(pending);setPanel('device');} } };
     window.addEventListener('hashchange', open);
     return () => window.removeEventListener('hashchange', open);
   }, []);
   async function refresh() {
     const [newRooms, newModels, newConnections] = await Promise.all([api<Room[]>('/v1/rooms'), api<Model[]>('/v1/models'), api<RunnerInfo[]>('/v1/runners')]);
     setRooms(newRooms); setModels(newModels); setConnections(newConnections);
-    const target = notificationRoom(window.location.hash);
+    const target = destination(location.hash)?.room;
     setSelected(current => target && newRooms.some(room => room.id === target) ? target : current ?? newRooms.find(room => room.status === 'active')?.id ?? newRooms[0]?.id ?? null);
   }
   useEffect(() => { if (session) void refresh().catch(e => setError(errorText(e))); }, [session]);
@@ -191,7 +214,7 @@ function App() {
   }
   function closeTasks(seq?: number) {
     if (seq !== undefined) { jumpToMessage.current = seq; stickToBottom.current = false; }
-    setPanel(null); feed.current?.refresh();
+    leavePanel(); feed.current?.refresh();
   }
   // Opening or refreshing a room lands on the latest message at once; only a short
   // step, such as a new reply, scrolls smoothly.
@@ -267,10 +290,18 @@ function App() {
     const timer=window.setInterval(update,15000);
     return ()=>{active=false;window.clearInterval(timer);};
   },[session,selected,hasOfflineAgent]);
+  const turnVisible = Boolean(turnRun && state?.room.id === selected && state.runs.some(run => run.id === turnRun && ['running','queued'].includes(run.status)));
+  useEffect(() => {
+    if (showSeats && !turnVisible) document.querySelector<HTMLElement>('.participants-panel.mobile-open .seats-close')?.focus();
+    if (!turnVisible) return;
+    const entry = document.getElementById('run-'+turnRun);
+    entry?.focus();
+    entry?.scrollIntoView({block:'center'});
+  }, [turnRun, turnVisible, showSeats]);
   if (authLoading) return <main className="login-screen"><Mark/><p>Opening your workspace…</p></main>;
   if (!session) return <main className="login-screen"><section className="login-card"><div className="brand"><Mark/><span>Synauta</span></div><h1>Think together.<br/>Keep the conversation.</h1><p className="muted">A shared room for your questions and independent perspectives.</p><Login onLogin={() => { window.location.replace('/'); }}/>{error && <p role="alert" className="error">{error}</p>}<p className="login-foot">Your workspace. Your agents. Your conversation.</p></section><div className="login-art" aria-hidden="true"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="orbit orbit-three"/><span>Different minds.<br/>One shared context.</span></div></main>;
 
-  const room = state?.room;
+  const room = state?.room.id === selected ? state.room : undefined;
   // A reply that has arrived replaces its live draft even before the next room state.
   const replied = new Set(messages.map(message => message.runId).filter(Boolean));
   const active = state?.runs.filter(run => (run.status === 'running' || run.status === 'queued') && !replied.has(run.id)) ?? [];
@@ -282,9 +313,13 @@ function App() {
   const offlineMentions = seats.filter(p => p.enabled && !p.available && (new RegExp(`(^|\\s)@(${p.handle}|all)(?![A-Za-z0-9_-])`).test(text)));
   const suggestions = fragment ? ['all', ...seats.filter(p => p.enabled).map(p => p.handle)].filter(handle => handle.startsWith(fragment[1] ?? '')) : [];
   const filtered = rooms.filter(item => (showArchived || item.status === 'active') && item.title.toLowerCase().includes(search.toLowerCase()));
-  const leavePage=()=>{setPage(null);setApprovalId(null);setDigestId(null);history.replaceState(null,'',selected?'#room='+selected:window.location.pathname);};
-  const openRoomFromPage=(id:string)=>{setSelected(id);window.location.hash="room="+id;setPage(null);setApprovalId(null);setDigestId(null);};
-  const governance=page==='governance'?<GovernancePanel key={governanceTab} rooms={rooms} digestId={digestId} initialTab={governanceTab} close={leavePage} openRoom={openRoomFromPage}/>:page==='inbox'?<InboxPanel approvalId={approvalId} close={leavePage} openRoom={openRoomFromPage} openWork={(id:string)=>{setWorkVisit(visit=>nextWorkVisit(visit,id));setPage('work');}} openPlan={(roomId:string,planId:string)=>{openRoomFromPage(roomId);openWork({kind:'plan',id:planId});}}/>:page==='work'?<WorkPage key={workPageKey(workVisit)} rooms={rooms} initialId={workVisit.id} close={leavePage} openRoom={openRoomFromPage}/>:null;
+  const openRoomFromPage = (id:string) => navigate('#room='+id);
+  const governance = governanceTab
+    ? <GovernancePanel key={governanceTab} rooms={rooms} digestId={digestId} initialTab={governanceTab} close={leavePanel} openRoom={openRoomFromPage}/>
+    : page === 'inbox'
+      ? <InboxPanel data={inbox} approvalId={approvalId} decisionId={decisionId} close={leavePanel} openRoom={openRoomFromPage}
+          openWork={id => navigate('#work='+id)} openPlan={(roomId,planId) => navigate('#room='+roomId+'&plan='+planId)}/>
+      : page === 'work' ? <WorkPage key={workPageKey(workVisit)} rooms={rooms} initialId={workVisit.id} close={leavePanel} openRoom={openRoomFromPage}/> : null;
   return <div className="workspace">
     <VersionNotices info={versions} hasDraft={Boolean(text || pending || uploading || busy || panel || Object.values(draftFiles).some(files=>files.length))}/>
     {mobileRooms && <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setMobileRooms(false)}/>}
@@ -293,16 +328,16 @@ function App() {
       <div className="sidebar-heading"><span>Rooms</span><span className="sidebar-actions"><button className="icon-button" aria-label="Refresh rooms" title="Refresh rooms" onClick={() => void action(refresh)}>↻</button><button className="icon-button new-room" aria-label="New room" title="New room" onClick={() => { setMobileRooms(false); setPanel('room'); }}>+</button></span></div>
       <label className="search"><span className="sr-only">Find a room</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Find a room"/></label>
       <nav aria-label="Rooms">{filtered.map(item => { const state = item.status === 'archived' ? 'Archived' : item.paused ? 'Paused' : item.mode === 'collaborative' ? 'Collaborative' : 'Human-led'; return <div key={item.id} className={`room-row ${item.id === selected ? 'selected' : ''} ${item.status === 'archived' || item.paused ? 'inactive' : ''}`}>
-        <button className="room-link" title={`${item.title} · ${state}`} aria-current={item.id === selected ? 'page' : undefined} onClick={() => { setPage(null); setSelected(item.id); window.location.hash = 'room=' + item.id; setMobileRooms(false); }}><span className="room-symbol">#</span><span className="room-title">{item.title}</span><span className="sr-only">, {state}</span>{item.paused && item.status === 'active' ? <span className="room-state" aria-hidden="true">Ⅱ</span> : <ModeIcon mode={item.mode}/>}</button>
+        <button className="room-link" title={`${item.title} · ${state}`} aria-current={item.id === selected ? 'page' : undefined} onClick={() => { openRoomFromPage(item.id); }}><span className="room-symbol">#</span><span className="room-title">{item.title}</span><span className="sr-only">, {state}</span>{item.paused && item.status === 'active' ? <span className="room-state" aria-hidden="true">Ⅱ</span> : <ModeIcon mode={item.mode}/>}</button>
         <button className={`room-pin ${item.pinned ? 'pinned' : ''}`} aria-label={item.pinned ? `Unpin ${item.title}` : `Pin ${item.title}`} title={item.pinned ? 'Unpin' : 'Pin to top'} aria-pressed={item.pinned} onClick={() => void action(async () => { await api(`/v1/rooms/${item.id}`, 'PATCH', {pinned: !item.pinned}); await refresh(); })}><PinIcon/></button>
       </div>; })}{!filtered.length && <p className="sidebar-empty">Your next conversation starts here.</p>}</nav>
       <div className="sidebar-bottom"><label className="check"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)}/> Show archived</label>
-        <button className="sidebar-tool" onClick={()=>{setMobileRooms(false);setApprovalId(null);setPage('inbox');}}>Inbox{waiting>0&&<span className="count">{waiting}</span>}</button>
-        <button className="sidebar-tool" onClick={()=>{setMobileRooms(false);setWorkVisit(visit=>nextWorkVisit(visit));setPage('work');}}>Work</button>
-        <button className="sidebar-tool" onClick={()=>{setMobileRooms(false);setGovernanceTab('goals');setPage('governance');}}>Goals &amp; Council</button>
+        <button className="sidebar-tool" onClick={()=>{navigate('#inbox');}}>Inbox{waiting>0&&<span className="count">{waiting}</span>}</button>
+        <button className="sidebar-tool" onClick={()=>{navigate('#work');}}>Work</button>
+        <button className="sidebar-tool" onClick={()=>{navigate('#goals');}}>Goals &amp; Council</button>
         <AccountMenu name={me || 'Workspace owner'} status={storageStatus} signOut={() => void action(async () => { await api('/auth/logout', 'POST'); setSession(null); setCsrf(''); })} items={[
           {label:'Agents & connections',onSelect:()=>setPanel('models')},
-          {label:'Governance rules',onSelect:()=>{setGovernanceTab('rules');setPage('governance');}},
+          {label:'Governance rules',onSelect:()=>{navigate('#rules');}},
           {label:'Contitext',onSelect:()=>setPanel('contitext')},
           {label:'Access',onSelect:()=>setPanel('access')},
           ...session.accountUrl?[{label:'Account settings',href:session.accountUrl}]:[],
@@ -311,36 +346,51 @@ function App() {
       </div>
     </aside>
     {governance ? <main className="room-main governance-shell">{governance}</main> : <main className="room-main">
-      <header className="room-header"><button className="mobile-only icon-button" aria-label="Open rooms" onClick={() => setMobileRooms(true)}>☰</button><div><div className="eyebrow">SHARED CONVERSATION</div><h1>{room?.title ?? (selected ? 'Opening room…' : 'A place to think together')}</h1></div><div className="header-actions">{room && <><span className={`connection ${connection}`} role="status">{connection === 'live' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Reconnecting'}</span><button onClick={() => void action(exportRoom)} disabled={busy}>Export</button><button onClick={() => openWork()}>Work</button><button onClick={() => setPanel('settings')}>Room settings</button><button className="seats-toggle" onClick={() => setShowSeats(!showSeats)}>Participants</button></>}</div></header>
+      <header className="room-header"><button className="mobile-only icon-button" aria-label="Open rooms" onClick={() => setMobileRooms(true)}>☰</button><div><div className="eyebrow">SHARED CONVERSATION</div><h1>{room?.title ?? (selected ? 'Opening room…' : 'A place to think together')}</h1></div><div className="header-actions">{room && <><span className={`connection ${connection}`} role="status">{connection === 'live' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Reconnecting'}</span><button onClick={() => void action(exportRoom)} disabled={busy}>Export</button><button onClick={() => openWork()}>Room work</button><button onClick={() => navigate('#room='+selected+'&settings')}>Room settings</button><button className="seats-toggle" onClick={() => navigate('#room='+selected+'&participants')}>Participants</button></>}</div></header>
       {error && <div className="notice error-notice" role="alert"><span>{error}</span><button className="text-button" onClick={() => setError('')}>Dismiss</button></div>}
       {!selected ? <section className="welcome"><div className="welcome-glyph"><Mark/></div><div className="eyebrow">MAKE ROOM FOR ANOTHER PERSPECTIVE</div><h2>Start with a question.<br/>Build on each answer.</h2><p>Create a room, connect your agents, and let the conversation stay in one place.</p><button className="primary" onClick={() => setPanel('room')}>Create your first room</button></section> : <>
         {room && <div className="room-toolbar"><span className={`mode-chip ${room.mode}`}>{room.mode === 'collaborative' ? 'Collaborative' : 'Human-led'}</span><span className="muted">{seats.filter(p => p.enabled).length} participants</span><div className="spacer"/>{room.status === 'archived' ? <span>Archived room</span> : <button className="small-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${room.id}`, 'PATCH', {paused: !room.paused}); })}>{room.paused ? 'Resume room' : 'Pause room'}</button>}{active.length > 0 && <button className="danger-outline" disabled={busy} onClick={() => void action(async () => { for (const chain of new Set(active.map(run => run.chainId))) await api(`/v1/rooms/${selected}/chains/${chain}/stop`, 'POST'); })}>Stop replies</button>}</div>}
         {room && <ContitextBanner room={room}/>}
-        {room && <RoomWorkBar key={room.id} room={room} open={openWork}/>}
+        {room && <RoomWorkBar key={room.id} bar={workBar} items={roomItems} open={openWork}/>}
         {room?.paused && <div className="notice pause-notice">Room paused. The current reply can finish; queued replies will wait.</div>}
         {pausedChains.map(chain => <div className="notice pause-notice" key={chain.id}><div><strong>Conversation limit reached</strong><span>{label(chain.reason ?? 'limit reached')} · {chain.invocations} calls · {chain.followups} follow-ups</span></div><button disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/chains/${chain.id}/continue`, 'POST', undefined, crypto.randomUUID()); })}>Continue with new allowance</button><button className="small-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/chains/${chain.id}/stop`, 'POST'); })}>Stop chain</button></div>)}
-        <NetworkStatus/><StepApprovalBanner openRoom={id=>{setSelected(id);setMobileRooms(false);setShowSeats(true);}}/><div className="transcript" ref={attachTranscript} onLoadCapture={toLatest} onScroll={() => { const element = transcript.current; if (element) { stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120; earlierOnScroll(element); } }} aria-label="Conversation transcript">
+        <NetworkStatus/><StepApprovalBanner items={inbox.steps} reload={inbox.reloadSteps} roomId={selected} openRoom={openRoomFromPage}/><div className="transcript" ref={attachTranscript} onLoadCapture={toLatest} onScroll={() => { const element = transcript.current; if (element) { stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120; earlierOnScroll(element); } }} aria-label="Conversation transcript">
           <div className="transcript-inner">{hasEarlier ? <p className="earlier-note" role="status">Scroll up for earlier messages</p> : <div className="room-intro"><span className="intro-hash">#</span><h2>{room?.title ?? 'Your conversation'}</h2><p>Everyone here shares the same conversation. Start a reply with a mention.</p></div>}
-          {roomEntries(messages).map(entry => entry.kind==='task' ? <TaskDiscussion key={`task-${entry.taskId}`} entry={entry} task={state?.tasks?.find(t=>t.id===entry.taskId)} openTask={()=>{setTaskId(entry.taskId);setPanel('tasks');}}/> : ((message: Message) => <article key={message.id} className={`message ${message.authorKind}`} id={`message-${message.seq}`}><div className={`avatar ${message.authorKind === 'human' ? 'owner-avatar' : message.authorKind === 'system' ? 'system-avatar' : 'model-avatar'}`}>{message.authorKind === 'human' ? 'Y' : message.authorKind === 'system' ? '·' : message.author.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{message.authorKind === 'human' ? 'You' : state?.participants.find(p => p.handle === message.author)?.displayName ?? message.author}</strong>{message.authorKind === 'participant' && <span className="kind-label">{models.find(m=>m.id===state?.participants.find(p=>p.handle===message.author)?.modelId)?.kind === 'agent' ? 'AGENT' : 'MODEL'}</span>}<time dateTime={message.createdAt}>{time(message.createdAt)}</time><a href={`#message-${message.seq}`} className="message-number" title={message.id}>#{message.seq}</a>{message.late && <span className="late-badge">Late reply</span>}{message.runId && <button className="small-button run-link" onClick={() => void action(async () => setRunDetails(await api<RunDetail>(`/v1/runs/${message.runId}`)))}>Run details</button>}</div><div className="markdown"><Markdown text={message.body}/></div>{message.authorKind==='system' && message.author==='Task' && <div className="task-transcript-card"><strong>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.state ?? 'task')}</strong><span>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.reason ?? '')}</span><button className="small-button" onClick={()=>{setTaskId(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.id ?? null);setPanel('tasks');}}>View task</button></div>}<AttachmentList files={message.attachments ?? []}/></div></article>)(entry.message))}
-          {active.filter(run => run.status === 'running').map(run => <article className="message participant streaming" key={run.id}><div className="avatar model-avatar">{state?.participants.find(p => p.id === run.participantId)?.handle.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{state?.participants.find(p => p.id === run.participantId)?.displayName}</strong><span className="thinking">{run.cancelRequested ? 'Stopping…' : 'Replying…'}</span><button className="small-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/runs/${run.id}/stop`, 'POST'); })}>Stop</button></div><div className="markdown">{drafts[run.id] ? <Markdown text={drafts[run.id]!}/> : <span className="typing" aria-label="Waiting for reply"><i/><i/><i/></span>}</div></div></article>)}
+          {roomEntries(messages).map(entry => entry.kind==='task' ? <TaskDiscussion key={`task-${entry.taskId}`} entry={entry} task={state?.tasks?.find(t=>t.id===entry.taskId)} openTask={()=>{navigate('#room='+selected+'&task='+entry.taskId);}}/> : ((message: Message) => <article key={message.id} className={`message ${message.authorKind}`} id={`message-${message.seq}`}><div className={`avatar ${message.authorKind === 'human' ? 'owner-avatar' : message.authorKind === 'system' ? 'system-avatar' : 'model-avatar'}`}>{message.authorKind === 'human' ? 'Y' : message.authorKind === 'system' ? '·' : message.author.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{message.authorKind === 'human' ? 'You' : state?.participants.find(p => p.handle === message.author)?.displayName ?? message.author}</strong>{message.authorKind === 'participant' && <span className="kind-label">{models.find(m=>m.id===state?.participants.find(p=>p.handle===message.author)?.modelId)?.kind === 'agent' ? 'AGENT' : 'MODEL'}</span>}<time dateTime={message.createdAt}>{time(message.createdAt)}</time><a href={`#message-${message.seq}`} className="message-number" title={message.id}>#{message.seq}</a>{message.late && <span className="late-badge">Late reply</span>}{message.runId && <button className="small-button run-link" onClick={() => void action(async () => setRunDetails(await api<RunDetail>(`/v1/runs/${message.runId}`)))}>Run details</button>}</div><div className="markdown"><Markdown text={message.body}/></div><AnnouncementAction message={message} items={roomItems} plans={roomPlans}/>{message.authorKind==='system' && message.author==='Task' && <div className="task-transcript-card"><strong>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.state ?? 'task')}</strong><span>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.reason ?? '')}</span><button className="small-button" onClick={()=>{const task=state?.tasks?.find(t=>t.triggerMessageId===message.id);navigate('#room='+selected+'&'+(task?'task='+task.id:'tasks'));}}>Open task</button></div>}<AttachmentList files={message.attachments ?? []}/></div></article>)(entry.message))}
+          {active.filter(run => run.status === 'running').map(run => <article className="message participant streaming" key={run.id}><div className="avatar model-avatar">{state?.participants.find(p => p.id === run.participantId)?.handle.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{state?.participants.find(p => p.id === run.participantId)?.displayName}</strong><span className="thinking">{run.cancelRequested ? 'Stopping…' : 'Replying…'}</span><button className="small-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/runs/${run.id}/stop`, 'POST'); })}>Stop reply</button></div><div className="markdown">{drafts[run.id] ? <Markdown text={drafts[run.id]!}/> : <span className="typing" aria-label="Waiting for reply"><i/><i/><i/></span>}</div></div></article>)}
           </div>
         </div>
         <form className="composer-wrap" onSubmit={event => void send(event)} onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void uploadFiles(Array.from(event.dataTransfer.files)); } }}><div className="composer-box">
           {suggestions.length > 0 && !pending && <div className="mentions" role="listbox" aria-label="Mention suggestions">{suggestions.map(handle => <button type="button" key={handle} role="option" aria-selected="false" onClick={() => mention(handle)}><strong>@{handle}</strong><span>{handle === 'all' ? 'Everyone, in room order' : state?.participants.find(p => p.handle === handle)?.displayName}</span></button>)}</div>}
           <div className="attachment-capabilities">{(draftFiles[selected]?.length ?? 0) > 0 && seats.filter(seat => seat.enabled).map(seat => { const model = models.find(model => model.id === seat.modelId); return <span key={seat.id}>@{seat.handle}: {model?.imageInput ? 'can view images' : 'cannot view images'} · {model?.fileInput ? 'can read text files' : 'cannot read files'}</span>; })}</div><div className="draft-attachments">{(draftFiles[selected] ?? []).map(file => <span key={file.id}>{file.filename}<button type="button" disabled={busy || !!pending || uploading} aria-label={`Remove ${file.filename}`} onClick={() => void action(async () => { draftRevision.current++; await api(`/v1/attachments/${file.id}`, 'DELETE'); setDraftFiles(previous => ({...previous, [selected]: (previous[selected] ?? []).filter(item => item.id !== file.id)})); })}>×</button></span>)}</div>
-          <label className="sr-only" htmlFor="composer">Message</label><textarea ref={composer} id="composer" onPaste={event => { const images = Array.from(event.clipboardData.files); if (images.length) { event.preventDefault(); void uploadFiles(images); } }} value={text} disabled={Boolean(pending) || room?.status === 'archived'} onChange={event => { setText(event.target.value); setCaret(event.target.selectionStart); }} onSelect={event => setCaret(event.currentTarget.selectionStart)} onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void send(); } }} placeholder="Ask or share a thought. Mention @someone, or @all to ask everyone…" maxLength={16000}/>
+          <label className="sr-only" htmlFor="composer">Message</label><textarea ref={composer} id="composer" onPaste={event => { const images = Array.from(event.clipboardData.files); if (images.length) { event.preventDefault(); void uploadFiles(images); } }} value={text} disabled={Boolean(pending) || room?.status === 'archived'} onChange={event => { setText(event.target.value); setCaret(event.target.selectionStart); }} onSelect={event => setCaret(event.currentTarget.selectionStart)} onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void send(); } }} placeholder="Message the room. Mention @someone or @all…" maxLength={16000}/>
           <div className="attachment-controls"><input className="sr-only" ref={picker} type="file" multiple aria-label="Choose attachments" onChange={event => { void uploadFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }}/><input className="sr-only" ref={camera} type="file" accept="image/*" capture="environment" aria-label="Take a photo" onChange={event => { void uploadFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }}/><button type="button" disabled={busy || !!pending || uploading || room?.status === 'archived'} onClick={() => picker.current?.click()}>Attach files</button><button type="button" disabled={busy || !!pending || uploading || room?.status === 'archived'} onClick={() => camera.current?.click()}>Camera</button><button type="button" disabled={busy || !!pending || uploading} onClick={() => void action(async () => { const revision = ++draftRevision.current; const files = await api<Attachment[]>(`/v1/rooms/${selected}/attachments`); if (revision === draftRevision.current) setDraftFiles(previous => ({...previous, [selected]: files})); })}>Recover uploads</button><small>{uploading ? 'Uploading…' : `Up to ${room?.limits.maxAttachmentMb ?? 20} MB each · paste or drop files`}</small></div>
           <div className="composer-footer"><span>{pending ? `Saved message for ${rooms.find(item => item.id === pending.room)?.title ?? 'another room'}. Retry uses its original destination.` : offlineMentions.length ? `${offlineMentions.map(p => '@' + p.handle).join(', ')} ${offlineMentions.length === 1 ? 'is' : 'are'} offline. Others will reply first; an offline agent's reply is skipped after 10 minutes.` : ''}</span><button className="primary" type="submit" disabled={busy || uploading || (!pending && !text.trim() && !draftFiles[selected]?.length) || room?.status === 'archived'}>{busy ? 'Sending…' : pending ? 'Retry saved message' : 'Send message'}</button></div>
         </div><div className="composer-hint"><span>{active.filter(run => run.status === 'queued').length ? `${active.filter(run => run.status === 'queued').length} replies queued` : 'A message without mentions is saved as a note.'}</span><span>⌘ / Ctrl + Enter to send</span></div></form>
       </>}
     </main>}
-    {selected && !governance && <aside className={`participants-panel ${showSeats ? 'mobile-open' : ''}`}><header><h2>In this room <span>{seats.length}</span></h2><button className="icon-button seats-close" aria-label="Close participants" onClick={() => setShowSeats(false)}>×</button></header><p className="muted">Independent perspectives.<br/>One shared conversation.</p><div className="seat-list"><div className="seat"><span className="avatar owner-avatar">Y</span><div><strong>You</strong><small>Workspace owner</small></div></div>{state && seats.map((participant, index) => { const notice=participant.enabled && !participant.available && connectorNotice(models.find(m=>m.id===participant.modelId),connections); const latest = state.runs.find(run => run.participantId === participant.id && run.status==='running') ?? state.runs.find(run => run.participantId === participant.id); return <div className={`seat ${!participant.enabled ? 'disabled' : ''}`} key={participant.id}><span className="avatar model-avatar">{participant.handle.slice(0, 2).toUpperCase()}</span><div><strong>{participant.displayName}</strong><small>@{participant.handle}</small>{notice && <small role="status">{notice}</small>}<small className="agent-browser">{browserLabel(models.find(model => model.id === participant.modelId)?.browser)}</small><small className="agent-billing-label">{billingLabel(models.find(model => model.id === participant.modelId))}</small><span className={`seat-status ${latest?.status ?? ''}`}>{!participant.enabled ? 'Disabled' : !participant.available ? 'Offline' : latest?.status === 'running' ? latest.cancelRequested ? 'Stopping' : 'Replying' : latest?.status === 'queued' ? latest.errorCode ? label(latest.errorCode) : 'Queued' : 'Ready'}{participant.enabled && workSteps.get(participant.id) ? ` · ${workSteps.get(participant.id)}` : ''}</span>{(latest?.status === 'running' || latest?.status === 'queued') && <WorkProgress status={state.workStatus?.find(w=>w.participantId===participant.id)} changed={refresh}/>}{state.stepApprovals?.filter(item=>item.participantId===participant.id).map(item=><StepApprovalCard key={item.id} item={item} done={refresh}/>)}<div className="seat-actions"><button className="small-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/participants/${participant.id}`, 'PATCH', {enabled: !participant.enabled}); })}>{participant.enabled ? 'Disable' : 'Enable'}</button><button className="small-button" disabled={busy || index === 0} onClick={() => void action(async () => { const previous = seats[index - 1]; if (previous) { await api(`/v1/rooms/${selected}/participants/${participant.id}`, 'PATCH', {position: Math.max(0, previous.position - 1)}); await api(`/v1/rooms/${selected}/participants/${previous.id}`, 'PATCH', {position: participant.position + 1}); } })}>Move earlier</button></div></div></div>; })}</div><button className="add-participant" onClick={() => { setPanel('participant'); void refresh().catch(() => undefined); }} disabled={room?.status === 'archived'}>+ Add agent</button><div className="room-info"><div className="eyebrow">HOW THIS ROOM WORKS</div><p>{room?.mode === 'collaborative' ? 'Participants may invite another response. Follow-ups share a limit, and you can stop the conversation at any time.' : 'You choose who replies. Mention a participant, or use @all to hear from everyone in order.'}</p><dl><div><dt>Follow-ups per allowance</dt><dd>{room?.limits.maxFollowups ?? 3}</dd></div><div><dt>Calls per allowance</dt><dd>{room?.limits.maxInvocations ?? 32}</dd></div><div><dt>Execution per reply</dt><dd>{(room?.limits.maxRunSeconds ?? 3600)/60} min</dd></div><div><dt>Workflow execution allowance</dt><dd>{(room?.limits.maxChainSeconds ?? 14400)/3600} h</dd></div><div><dt>Follow-up window</dt><dd>{room?.limits.maxChainMinutes ?? 120} min</dd></div><div><dt>Cost limit (metered agents)</dt><dd>{room?.limits.maxChainCostUsd == null ? 'None' : `$${room.limits.maxChainCostUsd}`}</dd></div></dl><p className="small-note">Subscription, own-hardware and unset agents use time and reply limits only. Provider charges may exceed estimates.</p></div></aside>}
+    {selected && !governance && <aside className={`participants-panel ${showSeats ? 'mobile-open' : ''}`}><header><h2>Room activity</h2><button className="icon-button seats-close" aria-label="Close participants" onClick={leavePanel}>×</button></header>
+      {turnRun && state?.room.id === selected && !turnVisible && <p role="status">This turn is no longer running.</p>}
+      <RoomPresent items={roomItems} plans={roomPlans} waiting={workBar.waiting} open={openWork}
+        actions={inbox.actions.filter(a => a.roomId === selected)} decisions={inbox.decisions.filter(d => d.roomId === selected)}/>
+      <h2>Participants <span>{seats.length+1}</span></h2>
+      <div className="seat-list"><div className="seat"><span className="avatar owner-avatar">Y</span><div><strong>You</strong><small>Workspace owner</small></div></div>{state && seats.map((participant, index) => { const notice=participant.enabled && !participant.available && connectorNotice(models.find(m=>m.id===participant.modelId),connections); const activity = activityFor(roomItems, participant.id);
+      const latest = active.find(run => run.participantId === participant.id && run.id === turnRun)
+        ?? active.find(run => run.participantId === participant.id && run.status === 'running')
+        ?? active.find(run => run.participantId === participant.id);
+      return <div className={`seat ${!participant.enabled ? 'disabled' : ''}`} key={participant.id}><span className="avatar model-avatar">{participant.handle.slice(0, 2).toUpperCase()}</span><div><strong>{participant.displayName}</strong><small>@{participant.handle}</small>{notice && <small role="status">{notice}</small>}<small className="agent-browser">{browserLabel(models.find(model => model.id === participant.modelId)?.browser)}</small><small className="agent-billing-label">{billingLabel(models.find(model => model.id === participant.modelId))}</small><span className={`seat-status ${latest?.status ?? ''}`}>{!participant.enabled ? 'Disabled' : !participant.available ? 'Offline' : latest?.status === 'running' ? latest.cancelRequested ? 'Stopping' : 'Replying' : latest?.status === 'queued' ? latest.errorCode ? label(latest.errorCode) : 'Queued' : activity.some(i => i.state === 'waiting_for_you' || i.state === 'ready_for_you') ? 'Waiting for you' : activity.length ? 'Assigned' : 'Idle'}</span>
+      {activity.map(item => <ActivityLink key={item.id} item={item} open={openWork}/>)}
+      {latest && <div tabIndex={-1} id={'run-'+latest.id}>
+        <button className="small-button" onClick={() => void action(async () => setRunDetails(await api<RunDetail>(`/v1/runs/${latest.id}`)))}>Run details</button>
+        <WorkProgress status={state.workStatus?.find(w=>w.runId===latest.id)} changed={refresh}/>
+      </div>}
+      {inbox.steps.filter(item=>item.roomId===selected && item.participantId===participant.id).map(item=><button key={item.id} className="small-button" onClick={()=>{leavePanel();openStep(item.id);}}>Open decision · {item.title}</button>)}<div className="seat-actions"><button className="small-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/participants/${participant.id}`, 'PATCH', {enabled: !participant.enabled}); })}>{participant.enabled ? 'Disable' : 'Enable'}</button><button className="small-button" disabled={busy || index === 0} onClick={() => void action(async () => { const previous = seats[index - 1]; if (previous) { await api(`/v1/rooms/${selected}/participants/${participant.id}`, 'PATCH', {position: Math.max(0, previous.position - 1)}); await api(`/v1/rooms/${selected}/participants/${previous.id}`, 'PATCH', {position: participant.position + 1}); } })}>Move earlier</button></div></div></div>; })}</div><button className="add-participant" onClick={() => { setPanel('participant'); void refresh().catch(() => undefined); }} disabled={room?.status === 'archived'}>+ Add agent</button><div className="room-info"><div className="eyebrow">HOW THIS ROOM WORKS</div><p>{room?.mode === 'collaborative' ? 'Participants may invite another response. Follow-ups share a limit, and you can stop the conversation at any time.' : 'You choose who replies. Mention a participant, or use @all to hear from everyone in order.'}</p><dl><div><dt>Follow-ups per allowance</dt><dd>{room?.limits.maxFollowups ?? 3}</dd></div><div><dt>Calls per allowance</dt><dd>{room?.limits.maxInvocations ?? 32}</dd></div><div><dt>Execution per reply</dt><dd>{(room?.limits.maxRunSeconds ?? 3600)/60} min</dd></div><div><dt>Workflow execution allowance</dt><dd>{(room?.limits.maxChainSeconds ?? 14400)/3600} h</dd></div><div><dt>Follow-up window</dt><dd>{room?.limits.maxChainMinutes ?? 120} min</dd></div><div><dt>Cost limit (metered agents)</dt><dd>{room?.limits.maxChainCostUsd == null ? 'None' : `$${room.limits.maxChainCostUsd}`}</dd></div></dl><p className="small-note">Subscription, own-hardware and unset agents use time and reply limits only. Provider charges may exceed estimates.</p></div></aside>}
     {panel === 'about' && <Modal title="About Synauta" close={()=>setPanel(null)}><About info={versions}/></Modal>}
     {panel === 'contitext' && <Modal title="Contitext" close={()=>setPanel(null)}><ContitextSettings/></Modal>}
-    {panel === 'room' && <Modal title="Create a room" close={() => setPanel(null)}><RoomForm save={async value => { const created = await api<Room>('/v1/rooms', 'POST', value); await refresh(); setSelected(created.id); setPanel(null); }}/></Modal>}
-    {panel === 'tasks' && room && <Modal title="One-off tasks and schedules" wide close={()=>closeTasks()}><RoomTasks back={()=>openWork()} key={room.id} initialTaskId={taskId} showMessage={closeTasks} room={room} participants={seats} messages={messages}/></Modal>}
-    {panel === 'work' && room && <Modal title="Work" wide close={()=>{setWorkTarget(null);setPanel(null);}}><RoomWork key={`${room.id}:${workTarget?.kind ?? ''}:${workTarget?.id ?? ''}`} room={room} participants={seats} initial={workTarget} openTasks={()=>{setTaskId(null);setPanel('tasks');}}/></Modal>}
-    {panel === 'settings' && room && <Modal title="Room settings" close={() => setPanel(null)}><RoomForm room={room} save={async value => { await api(`/v1/rooms/${room.id}`, 'PATCH', value); await refresh(); setPanel(null); }}/><RepositorySettings key={room.id} room={room} changed={refresh}/><ContitextRoomSettings key={'ct-'+room.id} room={room} changed={refresh}/></Modal>}
+    {panel === 'room' && <Modal title="Create a room" close={() => setPanel(null)}><RoomForm save={async value => { const created = await api<Room>('/v1/rooms', 'POST', value); await refresh(); openRoomFromPage(created.id); }}/></Modal>}
+    {panel === 'tasks' && room && <Modal title="One-off tasks and schedules" wide close={()=>closeTasks()}><RoomTasks back={()=>openWork()} key={room.id+(taskId??scheduleId??kind)} initialSchedules={kind==='schedules'} initialScheduleId={scheduleId} initialTaskId={taskId} showMessage={closeTasks} room={room} participants={seats} messages={messages}/></Modal>}
+    {panel === 'work' && room && <Modal title={"Room work · "+room.title} wide close={leavePanel}><RoomWork key={`${room.id}:${workTarget?.kind ?? ''}:${workTarget?.id ?? ''}`} room={room} participants={seats} initial={workTarget} openRoomMessage={leavePanel} openTasks={()=>navigate('#room='+selected+'&tasks')}/></Modal>}
+    {panel === 'settings' && room && <Modal title="Room settings" close={leavePanel}><RoomForm room={room} save={async value => { await api(`/v1/rooms/${room.id}`, 'PATCH', value); await refresh(); leavePanel(); }}/><Advisor key={"advisor-"+room.id} roomId={room.id} kind="room"/><RepositorySettings key={room.id} room={room} changed={refresh}/><ContitextRoomSettings key={'ct-'+room.id} room={room} changed={refresh}/></Modal>}
     {panel === 'models' && <Modal title="Agents & connections" close={() => setPanel(null)}><AgentDirectory changed={refresh} connect={replaces => connectAgent(replaces ?? null)} openRun={id=>void action(async()=>{setRunDetails(await api<RunDetail>(`/v1/runs/${id}`));setPanel(null);})}/></Modal>}
     {panel === 'participant' && selected && <Modal title="Add an agent" close={() => setPanel(null)}><ParticipantForm handles={state?.participants.map(p => p.handle) ?? []} models={models.filter(item => item.enabled && !item.retired && connections.some(c => c.status === 'active' && item.executionTarget === 'runner:'+c.id))} nextPosition={(state?.participants.at(-1)?.position ?? -10) + 10} save={async value => { await api(`/v1/rooms/${selected}/participants`, 'POST', value); setPanel(null); }} openModels={() => connectAgent()}/></Modal>}
     {panel === 'login' && loginId && <Modal title="Sign in a command line" close={closeLogin}><LoginApproval id={loginId} done={closeLogin}/></Modal>}
@@ -361,8 +411,12 @@ function DecideAfterField({value, onChange}: {value: number | null; onChange: (m
     {choices.map(([m, label]) => <option key={label} value={m === null ? 'wait' : String(m)}>{label}</option>)}</select>
     <small className="small-note">Unless you choose to always wait: while one item of a plan that asks at milestones waits for you, the items that do not depend on it go on, one at a time. After the time you choose, Synauta takes the default of a decision that can be undone: it runs a failed turn again once, approves a maker's plan, and continues after a milestone. Accepting work, extending limits, answering questions and approving actions always wait for you.</small></label>;
 }
-function RoomForm({room, save}: {room?: Room; save: (value: {delegation: Room['delegation']; title: string; mode: Room['mode']; limits: Limits; rules: string; rulesTemplate: RoomTemplateId | null; briefingLanguage: string; decideAfterMinutes: number | null; status?: Room['status']}) => Promise<void>}) {
+function RoomForm({room, save}: {room?: Room; save: (value: {standingGrants?: GrantSettings[]; checksNotRequired: string[]; delegation: Room['delegation']; title: string; mode: Room['mode']; limits: Limits; rules: string; rulesTemplate: RoomTemplateId | null; briefingLanguage: string; decideAfterMinutes: number | null; status?: Room['status']}) => Promise<void>}) {
   const [briefingLanguage, setBriefingLanguage] = useState(room?.briefingLanguage ?? 'en');
+  const [checks, setChecks] = useState((room?.checksNotRequired ?? []).join('\n'));
+  const [grantsEdited, setGrantsEdited] = useState(false);
+  const [standingGrants, setGrants] = useState<GrantSettings[]>(() =>
+    (room?.standingGrants ?? []).map(({repository, base, actions}) => ({repository, base, actions})));
   const [delegation, setDelegation] = useState(room?.delegation);
   const [decideAfter, setDecideAfter] = useState<number | null>(room ? room.decideAfterMinutes : 240);
   const [rules, setRules] = useState(room ? room.rules : roomTemplate(NEW_ROOM_TEMPLATE).rules);
@@ -370,8 +424,30 @@ function RoomForm({room, save}: {room?: Room; save: (value: {delegation: Room['d
   const [base, setBase] = useState<RoomTemplateId | null>(room ? room.rulesTemplate ?? describeRoomRules(room.rules, null).templateId : NEW_ROOM_TEMPLATE);
   const [title, setTitle] = useState(room?.title ?? ''); const [mode, setMode] = useState<Room['mode']>(room?.mode ?? 'human_only'); const [limits, setLimits] = useState<Limits>(room?.limits ?? {...DEFAULT_ROOM_LIMITS}); const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   const fields: {key: Exclude<keyof Limits, 'maxChainCostUsd'>; name: string; min: number; max: number; step?: string; scale?: number}[] = [{key:'maxAttachmentMb',name:'Attachment size (MB)',min:1,max:20},{key:'maxRunSeconds',name:'Execution minutes per reply',min:1/60,max:1440,step:'any',scale:60},{key:'maxChainSeconds',name:'Execution hours per workflow allowance',min:1/3600,max:24,step:'any',scale:3600},{key:'maxFollowups',name:'Agent follow-ups',min:0,max:20},{key:'maxChainMinutes',name:'Follow-up window (minutes)',min:1,max:1440},{key:'maxInvocations',name:'Total reply requests',min:1,max:100},{key:'maxInputTokens',name:'Input token limit',min:4096,max:200000},{key:'maxOutputTokens',name:'Output token limit',min:1,max:16000}];
-  async function submit(status?: Room['status']) { setBusy(true); setError(''); try { await save({delegation,title,mode,limits,rules,rulesTemplate:rules.trim()?base:null,briefingLanguage,decideAfterMinutes:decideAfter,...(status ? {status} : {})}); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } }
-  return <form onSubmit={event => { event.preventDefault(); void submit(); }} className="settings-form"><label>Room name<input value={title} onChange={event => setTitle(event.target.value)} required maxLength={200} autoFocus placeholder="A question worth exploring"/></label><label>Conversation mode<select value={mode} onChange={event => setMode(event.target.value as Room['mode'])}><option value="human_only">Human-led — you choose who replies</option><option value="collaborative">Collaborative — bounded agent replies</option></select></label><p className="small-note">Each agent keeps its own tools, credentials and permissions. Repository access is not required to join the conversation.</p><RoomRulesField rules={rules} setRules={setRules} base={base} setBase={setBase} existing={Boolean(room)}/><BriefingLanguageField value={briefingLanguage} onChange={setBriefingLanguage}/><DelegationField value={delegation} change={setDelegation}/>{!delegation?.enabled && <DecideAfterField value={decideAfter} onChange={setDecideAfter}/>}<details open={Boolean(room)}><summary>Conversation limits</summary><p className="small-note">Limits apply to each human-started chain. Continue grants another allowance. Tighter limits apply immediately and may stop an active reply. Higher limits apply to new chains and explicit continuations.</p><p className="small-note">Queueing, offline waiting and gaps between replies do not use execution time. Agent initialization and permission prompts in the agent terminal do. Task retries and handoffs share the original workflow budget. Long tasks require an updated connector.</p><button type="button" onClick={()=>setLimits(previous=>({...previous,maxRunSeconds:3600,maxChainSeconds:14400}))}>Apply development preset</button><p className="small-note">Sets 60 minutes per reply and 4 hours per workflow. Save changes to apply.</p><div className="field-grid">{fields.map(field => <label key={field.key}>{field.name}<NumberInput min={field.min} max={field.max} step={field.step ?? 1} value={limits[field.key]/(field.scale ?? 1)} required onValue={value => setLimits(previous => ({...previous,[field.key]:field.scale ? Math.round(value*field.scale) : value}))}/></label>)}<label>Cost limit for metered agents (USD)<input type="number" min={0.000001} max={100} step="any" value={limits.maxChainCostUsd ?? ''} placeholder="No limit" onChange={event => setLimits(previous => ({...previous,maxChainCostUsd:event.target.value.trim() ? Number(event.target.value) : null}))}/></label></div><p className="small-note">Agents may ask each other for follow-ups only within the window after a chain starts, and up to their number. A cost limit counts only agents you mark as metered, and applies only when you set one.</p></details>{error && <p role="alert" className="error">{error}</p>}<div className="modal-actions">{room && <button type="button" className="text-button danger" disabled={busy} onClick={() => void submit(room.status === 'archived' ? 'active' : 'archived')}>{room.status === 'archived' ? 'Restore room' : 'Archive room'}</button>}<button className="primary" disabled={busy}>{busy ? 'Saving…' : room ? 'Save changes' : 'Create room'}</button></div></form>;
+  async function submit(status?: Room['status']) {
+    if (grantsEdited && !RoomPatch.safeParse({standingGrants}).success) {
+      setError('Use a unique owner/repository name and select at least one action per repository.');
+      return;
+    }
+    const lines = checks.split('\n').map(line => line.trim()).filter(Boolean);
+    if (lines.length > 40 || lines.some(line => line.length > 200)) {
+      setError('Enter up to 40 check names, each up to 200 characters.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await save({...(grantsEdited ? {standingGrants} : {}), checksNotRequired: checkNames(checks), delegation, title, mode, limits, rules,
+        rulesTemplate: rules.trim() ? base : null, briefingLanguage, decideAfterMinutes: decideAfter, ...(status ? {status} : {})});
+    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  }
+  return <form onSubmit={event => { event.preventDefault(); void submit(); }} className="settings-form"><label>Room name<input value={title} onChange={event => setTitle(event.target.value)} required maxLength={200} autoFocus placeholder="A question worth exploring"/></label><label>Conversation mode<select value={mode} onChange={event => setMode(event.target.value as Room['mode'])}><option value="human_only">Human-led — you choose who replies</option><option value="collaborative">Collaborative — bounded agent replies</option></select></label><p className="small-note">Each agent keeps its own tools, credentials and permissions. Repository access is not required to join the conversation.</p><RoomRulesField rules={rules} setRules={setRules} base={base} setBase={setBase} existing={Boolean(room)}/><BriefingLanguageField value={briefingLanguage} onChange={setBriefingLanguage}/><DelegationField value={delegation} change={setDelegation}/>
+    <GrantField value={standingGrants} change={grants => { setGrantsEdited(true); setGrants(grants); }} enabled={!!delegation?.enabled} integrate={!!delegation?.integrate}/>
+    <label>External checks not required for this room
+      <small>One name per line, up to 40. Applies to new and existing work, including work awaiting acceptance. Plans and items can add their own exemptions.</small>
+      <textarea rows={3} maxLength={9000} value={checks} onChange={e => setChecks(e.target.value)}/>
+    </label>
+    {!delegation?.enabled && <DecideAfterField value={decideAfter} onChange={setDecideAfter}/>}<details open={Boolean(room)}><summary>Conversation limits</summary><p className="small-note">Limits apply to each human-started chain. Continue grants another allowance. Tighter limits apply immediately and may stop an active reply. Higher limits apply to new chains and explicit continuations.</p><p className="small-note">Queueing, offline waiting and gaps between replies do not use execution time. Agent initialization and permission prompts in the agent terminal do. Task retries and handoffs share the original workflow budget. Long tasks require an updated connector.</p><button type="button" onClick={()=>setLimits(previous=>({...previous,maxRunSeconds:3600,maxChainSeconds:14400}))}>Apply development preset</button><p className="small-note">Sets 60 minutes per reply and 4 hours per workflow. Save changes to apply.</p><div className="field-grid">{fields.map(field => <label key={field.key}>{field.name}<NumberInput min={field.min} max={field.max} step={field.step ?? 1} value={limits[field.key]/(field.scale ?? 1)} required onValue={value => setLimits(previous => ({...previous,[field.key]:field.scale ? Math.round(value*field.scale) : value}))}/></label>)}<label>Cost limit for metered agents (USD)<input type="number" min={0.000001} max={100} step="any" value={limits.maxChainCostUsd ?? ''} placeholder="No limit" onChange={event => setLimits(previous => ({...previous,maxChainCostUsd:event.target.value.trim() ? Number(event.target.value) : null}))}/></label></div><p className="small-note">Agents may ask each other for follow-ups only within the window after a chain starts, and up to their number. A cost limit counts only agents you mark as metered, and applies only when you set one.</p></details>{error && <p role="alert" className="error">{error}</p>}<div className="modal-actions">{room && <button type="button" className="text-button danger" disabled={busy} onClick={() => void submit(room.status === 'archived' ? 'active' : 'archived')}>{room.status === 'archived' ? 'Restore room' : 'Archive room'}</button>}<button className="primary" disabled={busy}>{busy ? 'Saving…' : room ? 'Save changes' : 'Create room'}</button></div></form>;
 }
 function ParticipantForm({models, handles, nextPosition, save, openModels}: {models: Model[]; handles: string[]; nextPosition: number; save: (value: {modelId: string; handle: string; displayName: string; position: number}) => Promise<void>; openModels: () => void}) {
   const suggestHandle = (name: string) => { const base=(name.toLowerCase().replace(/[^a-z0-9_-]/g,'').replace(/^[^a-z]+/,'').slice(0,24) || 'agent'); let handle=base; for(let n=2;handles.includes(handle) || handle==='all';n++)handle=base+'-'+n; return handle; };

@@ -13,7 +13,7 @@ it('shows the tool, the computer and the warning on every sign-in card, in Engli
     expect(device.question).toContain('gh');
     expect(device.question).toContain('build-laptop');
     expect(device.recommendation).toContain(warning);
-    expect(device.options.map(o => o.action)).toEqual(['signed_in', 'decline_sign_in', 'renew_sign_in', 'stop']);
+    expect(device.options.map(o => o.action)).toEqual(['signed_in', 'decline_sign_in', 'stop']);
     const command = itemCard(facts({tool: 'cloud-cli', computer: 'build-laptop', flow: 'command', expired: false}), lang)!;
     expect(command.question).toContain('build-laptop');
     expect(command.recommendation).toContain(warning);

@@ -4,6 +4,7 @@
 // briefing language where Synauta has text for it.
 import type { z } from '@hono/zod-openapi';
 import type { DecisionCard, WorkPending } from '@synauta/contracts';
+import { DomainError } from './errors.js';
 import { builtInLanguage } from './briefing.js';
 
 type Card = z.infer<typeof DecisionCard>;
@@ -16,12 +17,14 @@ export type ItemFacts = {title: string; state: string; playbook: string; finishi
   finishRequired?: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean;
   /** Required external checks that block completion (Q2): accepting waives them, and the card says so first. */
   blocking?: number;
+  proposalCount?: number;
+  question?: string;
   /** finish-recovery: required checks that block plus check failures reported on an integrated commit and not resolved. */
   unresolved?: number;
   /** finish-recovery: no finish can complete under the current pin until the owner acts; sending back starts new work. */
   held?: boolean;
   /** tool-sign-in: the sign-in the item waits for. */
-  signIn?: {tool: string; computer: string | null; flow: string; expired: boolean} | null};
+  signIn?: {tool: string; computer: string | null; flow: string; deferred?: boolean; expired: boolean} | null};
 /** Shown on every sign-in card (tool-sign-in): the room never takes passwords or codes. */
 export const SIGN_IN_WARNING = {en: 'Never post passwords or verification codes in the room.', zh: '不要把密码或验证码发到房间里。'} as const;
 /** The stops of a finish whose card offers new work while the finish is held (finish-recovery). */
@@ -34,8 +37,8 @@ export type PlanFacts = {state: string; waitingFor: string | null; pending: stri
 
 const T = {
   en: {
-    stop: ['Stop', 'The work ends here; what was done is kept.'],
-    accept: (finish: string | null, finishing: boolean) => ['Accept as it is', finishing ? 'The item is accepted as it is; the finish is not run again.' : finish ? `The maker carries out the finish: ${finish}` : 'The item is accepted and the plan goes on.'],
+    stop: ['Stop work item', 'The work ends here; what was done is kept.'],
+    accept: (finish: string | null, finishing: boolean) => ['Accept work item', finishing ? 'The item is accepted as it is; the finish is not run again.' : finish ? `The maker carries out the finish: ${finish}` : 'The item is accepted and the plan goes on.'],
     sendBack: ['Send back with a note', 'Another round: the maker works on your note.'],
     waive: (n: number, finish: string | null, finishing: boolean) => [`Waive ${n} blocking check${n === 1 ? '' : 's'} and accept`, `Accepted by your judgement with ${n === 1 ? 'a required check that does' : `${n} required checks that do`} not pass; each waiver is recorded with your note. ${finishing ? 'The finish is not run again.' : finish ? `The maker then carries out the finish: ${finish}` : 'The plan goes on.'}`],
     blockingRec: (n: number) => `${n} required check${n === 1 ? ' blocks' : 's block'} completion: read ${n === 1 ? 'it' : 'them'} first. Send the work back to fix or rerun ${n === 1 ? 'it' : 'them'}, or waive ${n === 1 ? 'it' : 'them'} with a note.`,
@@ -45,13 +48,13 @@ const T = {
     finish_conflict: (t: string) => ({q: `The finish of "${t}" stopped: it could not integrate the work as reviewed.`, answer: ['Retry the finish', 'The agent reads the target again and integrates the same reviewed commit, or reports an integration it finds there; it never merges twice.'], back: ['Send back for new work', 'The maker updates the branch so it integrates cleanly; it is reviewed again, and the next acceptance integrates the new commit.'], rec: 'Read what stopped it. A conflict or a changed source branch needs new work: send it back. A target that changed needs a check first, then retry. Nothing was resolved automatically.'}),
     finish_unassigned: (t: string) => ({q: `No agent can carry out the finish of "${t}".`, answer: ['Start the finish', 'Once the maker\'s agent is connected with an up-to-date connector, it integrates the accepted work.'], rec: 'Reconnect or update the maker\'s agent, or reassign the maker, then start the finish. The item is not completed until the finish reports its integration.'}),
     answer: ['Answer', 'The agent continues with your answer.'],
-    approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve the plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
+    approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve item plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
     ready: (t: string, unmet: number, reviews: boolean) => ({q: `Accept "${t}"?`, rec: reviews ? 'Read the reviews: accept if their findings need no more work, otherwise send it back with a note.' : unmet ? `${unmet} acceptance criteri${unmet === 1 ? 'on is' : 'a are'} not met or not checked: read ${unmet === 1 ? 'it' : 'them'} before accepting.` : 'Accept: the review found every acceptance criterion met.'}),
     repeated_finding: (t: string) => ({q: `The reviewer raised the same finding twice on "${t}". How should it go on?`, answer: ['Answer with guidance', 'The maker continues with your guidance.'], rec: 'Tell the maker how to settle the finding, or accept the work if the finding does not matter.'}),
     question: (t: string) => ({q: `The agent working on "${t}" asks you a question.`}),
     blocked: (t: string) => ({q: `The agent working on "${t}" cannot continue.`, answer: ['Answer when it has what it needs', 'The agent tries again.'], rec: 'Provide what it needs, or stop the work if it is not worth it.'}),
-    limit: (t: string) => ({q: `"${t}" reached a limit.`, extend: ['Extend the limits', 'The work continues where it stopped.'], rec: 'Extend if the work is close to done; otherwise accept it as it is or stop it.'}),
-    turn_failed: (t: string) => ({q: `A turn of "${t}" could not run.`, answer: ['Run it again', 'The same step starts over.'], rec: 'Check that the agent is connected, then run it again.'}),
+    limit: (t: string) => ({q: `"${t}" reached a limit.`, extend: ['Extend item limits', 'The work continues where it stopped.'], rec: 'Extend if the work is close to done; otherwise accept it as it is or stop it.'}),
+    turn_failed: (t: string) => ({q: `A turn of "${t}" could not run.`, answer: ['Retry turn', 'The same step starts over.'], rec: 'Check that the agent is connected, then run it again.'}),
     review_proposal: (t: string) => ({q: `The planner proposed the items of "${t}". Are they right?`, accept: ['Accept the proposal', 'Planning ends; select and start the items in the plan.'], back: ['Ask for a revision with a note', 'The planner proposes again.'], rec: 'Accept if the items reach the goal; select the ones to run.'}),
     approve_split: (t: string) => ({q: `The maker proposes to split "${t}" into smaller items.`, accept: ['Split it', 'The parts replace this item in the plan.'], back: ['Keep it whole', 'The maker continues the item as it is.'], rec: 'Split it if the parts are each small enough to review on their own.'}),
     approval_pending: () => ({q: 'An agent asks for your approval before an action.', rec: 'Approve or reject it in the Inbox.'}),
@@ -59,14 +62,14 @@ const T = {
       q: expired ? `The sign-in for ${tool}${computer ? ` on ${computer}` : ''} expired.` : command ? `${tool} needs you to sign in on ${computer ?? 'the agent\'s computer'}: run the command below there.` : `${tool}${computer ? ` on ${computer}` : ''} needs you to sign in: open the page below and enter the code if there is one.`,
       done: ['I\'ve signed in', 'The agent checks that the tool is signed in and continues the same work.'],
       decline: ['I can\'t sign in', 'The agent continues without it, or says it is blocked.'],
-      renew: ['Ask for a new code', 'The agent starts the sign-in again and sends a new request.'],
-      rec: expired ? 'Ask for a new code, then sign in before it expires.' : `Sign in yourself on the tool's own page. ${SIGN_IN_WARNING.en}`}),
+      renew: ['Renew sign-in', 'The agent starts a fresh sign-in on its computer.'],
+      rec: expired ? 'Renew sign-in, then sign in before it expires.' : `Sign in yourself on the tool's own page. ${SIGN_IN_WARNING.en}`}),
     plan: {
       milestone: (m: string) => ({q: `Milestone reached. Try this: ${m}`, resume: ['Continue the plan', 'The next items start.'], revise: ['Ask for changes', 'The planner revises the plan with your note.'], rec: 'Try it first; continue if it works as you expect.'}),
       paused: {q: 'The plan is paused. Why, and what to decide, is in the briefing below.', resume: ['Resume the plan', 'The next selected items start when their turn comes.']},
       limit: {q: 'The plan used up its allowance.', extend: ['Extend the allowance', 'The turns that waited start and the plan goes on.'], rec: 'Extend if the remaining work is worth it; otherwise stop the plan.'},
-      acceptance: {q: 'Every selected item is completed. Accept the plan?', accept: ['Accept the plan', 'The plan is completed.'], rec: 'Accept once you have tried the results.'},
-      stop: ['Stop the plan', 'No further items start.'],
+      acceptance: {q: 'Every selected item is completed. Accept the plan?', accept: ['Accept plan', 'The plan is completed.'], rec: 'Accept once you have tried the results.'},
+      stop: ['Stop plan', 'No further items start.'],
     },
   },
   zh: {
@@ -95,8 +98,8 @@ const T = {
       q: expired ? `${tool}${computer ? `（${computer}）` : ''}的登录已过期。` : command ? `${tool} 需要你在 ${computer ?? '代理的电脑'} 上登录：在那台电脑上运行下面的命令。` : `${tool}${computer ? `（${computer}）` : ''}需要你登录：打开下面的页面，如有代码请输入。`,
       done: ['我已登录', '代理确认工具已登录，然后继续同一项工作。'],
       decline: ['我无法登录', '代理在没有登录的情况下继续，或者报告受阻。'],
-      renew: ['重新获取代码', '代理重新发起登录，并发送新的请求。'],
-      rec: expired ? '先重新获取代码，在过期前完成登录。' : `请在工具自己的页面上登录。${SIGN_IN_WARNING.zh}`}),
+      renew: ['重新登录', '代理重新发起登录，并发送新的请求。'],
+      rec: expired ? '先重新登录，在过期前完成登录。' : `请在工具自己的页面上登录。${SIGN_IN_WARNING.zh}`}),
     plan: {
       milestone: (m: string) => ({q: `到达里程碑。请试用：${m}`, resume: ['继续计划', '接下来的项目开始。'], revise: ['要求修改', '规划者按你的说明修改计划。'], rec: '先试用；符合预期就继续。'}),
       paused: {q: '计划已暂停。原因和需要你决定的事见下面的简报。', resume: ['恢复计划', '轮到时，已选的项目会开始。']},
@@ -136,6 +139,11 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   // Accepting while required checks block waives them: the option says so, and the card recommends reading them first.
   const accept = opt('accept', blocking ? t.waive(blocking, f.finishInstruction, f.finishing) : t.accept(f.finishInstruction, f.finishing));
   const full = itemCardFor(f as ItemFacts & {pending: Pending}, t, accept, stop);
+  if (full && f.pending.kind === 'review_proposal' && f.proposalCount) {
+    const leads = lang === 'zh' ? '接受提议并开始所选工作。' : 'Accept the proposal and start the chosen work.';
+    full.options.unshift(opt('start_all', [lang === 'zh' ? `开始全部 ${f.proposalCount} 项` : `Start all ${f.proposalCount} item${f.proposalCount === 1 ? '' : 's'}`, leads]),
+      opt('start_selected', [lang === 'zh' ? '开始所选工作' : 'Start selected', leads]));
+  }
   const required = full && f.finishRequired ? {...full, options: full.options.filter(o => o.action !== 'accept'), byDefault: full.byDefault?.action === 'accept' ? null : full.byDefault} : full;
   // A held finish (finish-recovery): whatever stopped the latest attempt, sending back for new work is offered first.
   const held = Boolean(required && f.held && f.finishing && HELD_FINISH_STOPS.includes(f.pending.kind));
@@ -153,7 +161,7 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec, byDefault: null}; }
     case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
-    case 'question': { const c = t.question(f.title); return {question: c.q, options: [opt('answer', t.answer), accept, stop], recommendation: null, byDefault: null}; }
+    case 'question': { const c = t.question(f.title); return {question: f.question || f.pending.detail || c.q, options: [opt('answer', t.answer), accept, stop], recommendation: null, byDefault: null}; }
     case 'blocked': { const c = t.blocked(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
     case 'limit': { const c = t.limit(f.title); return {question: c.q, options: [opt('extend', c.extend), accept, stop], recommendation: c.rec, byDefault: null}; }
     case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
@@ -163,7 +171,8 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'sign_in': {
       if (!f.signIn) return null;
       const c = t.sign_in(f.signIn.tool, f.signIn.computer, f.signIn.flow === 'command', f.signIn.expired);
-      return {question: c.q, options: [f.signIn.expired ? opt('renew_sign_in', c.renew) : opt('signed_in', c.done), opt('decline_sign_in', c.decline), ...f.signIn.expired ? [] : [opt('renew_sign_in', c.renew)], stop], recommendation: c.rec, byDefault: null};
+      if (f.signIn.deferred) return {question: f.pending.detail, options: [opt('renew_sign_in', [t === T.zh ? '打开登录' : 'Open sign-in for ' + f.signIn.tool, c.renew[1]!]), opt('decline_sign_in', c.decline), stop], recommendation: null, byDefault: null};
+      return {question: c.q, options: [f.signIn.expired ? opt('renew_sign_in', c.renew) : opt('signed_in', c.done), opt('decline_sign_in', c.decline), stop], recommendation: c.rec, byDefault: null};
     }
   }
   return null;
@@ -184,4 +193,14 @@ export function planCard(f: PlanFacts, language: string): Card | null {
   if (f.state === 'paused') return {question: t.paused.q, options: [opt('resume', t.paused.resume), stop], recommendation: null, byDefault: null};
   if (f.waitingFor === 'acceptance') return {question: t.acceptance.q, options: [opt('accept', t.acceptance.accept)], recommendation: t.acceptance.rec, byDefault: null};
   return null;
+}
+
+/** Under the room lock, compare the owner's rendered wait with the current one.
+ * Older clients and controls outside a decision have no precondition. */
+export function checkDecision(row: { [key: string]: unknown }, expected?: string) {
+  if (expected !== undefined && expected !== row.decision_id) throw new DomainError('decision_closed_or_changed', 409);
+}
+
+export function identifyDecision(card: Card | null, id: unknown): Card | null {
+  return card && {...card, decisionId: String(id)};
 }

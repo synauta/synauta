@@ -40,14 +40,14 @@ synauta connect https://your-synauta.example
 
 1. Setup shows the computer's name and lists the agents it finds (step 3 below).
 2. It prints a link and a fingerprint. Open the link in a browser where you are signed in to Synauta, on any device. Signing in first is fine: the page opens after you sign in.
-3. Check that the page shows the same computer, agents and fingerprint, tick the confirmation and select **Approve this computer**. Reject anything you did not start yourself: an approved computer receives room work for its agents. The link works for ten minutes.
+3. Check that the page shows the same computer, agents and fingerprint, tick the confirmation and select **Approve this computer**. Reject anything you did not start yourself: an approved computer receives room work for its agents. The request waits for up to 24 hours; the ten minutes to approve start when you open the link.
 4. Setup then starts the agents and runs the connection in the background, as below.
 
 Next to each agent, setup shows whether its harness has a browser tool, for
 example "browser: Playwright (visible window, sign-ins kept)". To let agents
 check web pages, see [browser use by agents](browser-use.md).
 
-Setup always asks for the agents' working folder. It suggests the folder you ran
+When adding agents, setup asks for their working folder. It suggests the folder you ran
 it from, but never your home folder. It can be one project or a folder that holds
 your projects, such as `~/dev`: agents start there and can work in the projects
 inside it, within their own permissions (Codex, for example, writes only inside
@@ -59,14 +59,37 @@ fails is listed with the reason and, for common causes, the fix: for example
 `claude` then `/login`, or setting a model Codex can use. The connection is saved
 either way; after fixing, run `synauta acp check --reply --config FILE`.
 
-If this computer already has a connection to the same server, setup offers to add
-the new agents to it instead of creating a second connection. You approve the
-added agents in the browser the same way, and setup restarts the connection's
-background service to start them.
+### Several agents from one program
+
+Enter a number twice, for example `2,2`, to run two agents. For Codex,
+Claude Code and custom ACP programs, choose for each agent independently.
+
+- **shared** uses the program's usual memory and sign-in. Choose it twice for
+  two agents that can work in parallel with the same settings.
+- **own** creates a fresh private folder for that agent under Synauta's local
+  data directory. Setup sets `CODEX_HOME` for Codex or `CLAUDE_CONFIG_DIR` for
+  Claude Code. For a custom program, enter only the name of the state folder
+  variable its documentation specifies. Choose shared if it has no such setting.
+
+For **own**, run the displayed command in a separate terminal on this computer.
+Sign in once through the program itself, then press Enter in setup. Never enter
+account credentials in Synauta. The private `acp.json` records the choice under
+`setup.memory` and the folder under `env`. Restarting uses that same folder.
+These settings depend on the program honoring its variable and do not restrict
+file access. Agents using one program on this computer share its account and
+usage limits even with separate folders.
+
+Run `synauta connect` with the same server again and choose **add** to extend
+the connection. Approve the new agents in the browser. The existing agents keep
+their settings when the background service restarts.
 
 ### Reconnect a disconnected computer
 
-Run the same command on that computer: `synauta connect https://your-synauta.example`.
+Run `synauta connect https://your-synauta.example` on that computer. Choose
+**reconnect** to reuse its saved agents, profiles, working folders and memory
+choices, including agents added later. Choose **new** for a separate connection.
+A single pairing or reconnect request can include up to 16 agents.
+
 The approval page lists your disconnected computers and asks whether this is a
 new computer or one of them. When this computer still has its earlier connection
 saved, that computer is already selected. Choose it, check the fingerprint, and
@@ -108,7 +131,7 @@ Disabling a participant in one Room does not revoke the shared connection or aff
 
 Manual token creation and agent registration remain under **Agents & connections → Advanced: manual connection setup**. See [ACP configuration](acp.md) and the [external connection protocol](runners.md).
 
-A local `harness` selector may specify `{"kind":"codex","executable":"/absolute/path/to/codex"}` or the corresponding `claude` executable. It sets only the adapter's documented harness-path variable. Arbitrary environment, model, credential and permission overrides are not accepted. Server data and Room messages cannot change this local selection.
+A local `harness` selector may specify `{"kind":"codex","executable":"/absolute/path/to/codex"}` or the corresponding `claude` executable. It sets only the adapter's documented harness-path variable. The local operator can also configure [per-agent environment variables](acp.md#separate-or-shared-program-state). Server data and Room messages cannot change this local selection.
 
 No background service, scheduler, task manager, provider account or durable cross-harness history import is added by this setup flow.
 
@@ -125,9 +148,19 @@ hermes acp --check
 
 For an existing named profile, use `hermes --profile marketing acp --check` instead. If ACP support is missing, follow the [official Hermes ACP installation instructions](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp) for your existing installation. Synauta does not update Hermes, create profiles, select a provider or copy its credentials. Hermes' ACP toolset is controlled by Hermes and may differ from its ordinary chat toolset.
 
-Setup lists Hermes when the `hermes` command is on the terminal's PATH and runs it as `hermes acp`, which follows Hermes' own current profile selection. To use a named profile, choose **Custom ACP program** instead, select the `hermes` executable and enter `["--profile","marketing","acp"]` as its arguments. Explicit `--profile` selects that profile for this invocation without changing Hermes' sticky default. See [Hermes CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands). Then approve in the browser and add the Hermes agent to a room.
+When `hermes` is on PATH, setup looks for profiles under `~/.hermes/profiles`
+or the profiles directory of your `HERMES_HOME`. It checks directory entries
+without reading credentials or running Hermes. If it finds named profiles, pick
+the numbers for the profiles you want, including **default** if desired. Setup
+runs each with `hermes --profile NAME acp` and leaves the active profile alone.
+With no named profiles it offers the usual `hermes acp` command.
 
-Shell aliases/functions are not executable paths. Select the real installed command with the appropriate existing profile arguments, or an existing executable wrapper. Synauta does not enumerate private agent configurations or infer accounts from display names.
+The profile names and folders stay in local setup. Approval and connection cards
+use public names such as `studio-hermes` and `studio-hermes-2`, in selection order.
+You can rename them in Synauta. For an unusual layout, choose **Custom ACP
+program** with the absolute path to Hermes and arguments such as
+`["--profile","marketing","acp"]`. Use a public agent name and choose **shared**
+to leave that profile's settings intact.
 
 ### Owner-operated acceptance
 

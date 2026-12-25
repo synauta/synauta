@@ -42,3 +42,12 @@ it('keeps the running report ahead of newer queued work and accepts reply events
  await runners.event(x.runner,EventPost.parse({runId:x.work.lease.runId,fencingToken:x.work.lease.fencingToken,sequence:122,event:{type:'delta',text:'Final reply still streams'}}));
  expect((await pool.query("SELECT count(*)::int AS n FROM run_events WHERE run_id=$1 AND type='work_status'",[x.work.lease.runId])).rows[0].n).toBe(120);
 });
+
+it('marks queued runs on a refused connector without changing the active run', async () => {
+  const {room, runner, work} = await setup();
+  const queued = await store.postMessage(room.id, '@agent Another request', randomUUID());
+  await expect(runners.refuseVersion(runner)).rejects.toMatchObject({code:'runner_unsupported'});
+  const statuses = await workStatus(store, room.id);
+  expect(statuses.find(s => s.runId === work.lease.runId)?.upgradeConnector).toBeUndefined();
+  expect(statuses.find(s => s.runId === queued.runs[0]!.id)?.upgradeConnector).toBe('Synthetic external connection');
+});

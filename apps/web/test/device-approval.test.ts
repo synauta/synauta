@@ -52,6 +52,18 @@ it('adds agents and reconnects with the same connect command, with no setup code
   const html = renderToStaticMarkup(createElement(ConnectComputer, {replaces: studio, origin: 'https://example.com'}));
   expect(html).toContain('Connect <strong>Studio Mac</strong> again. The agents you choose again keep their places in your rooms; the ones you leave out stop working in rooms.');
   expect(html).toContain("synauta connect &#x27;https://example.com&#x27;");
+  expect(html).toContain('Choose <strong>reconnect</strong> to reuse');
   expect(html).toContain('Choose <strong>Reconnects Studio Mac</strong> there.');
   expect(html).not.toMatch(/--code|setup command|pairing code/i);
+});
+
+it('shows an accessible timer, then only renewal after the approval window closes', () => {
+  const live = render({...request, approvalExpiresAt: new Date(Date.now()+590000).toISOString()});
+  expect(live).toContain('role="timer"');
+  expect(live).toContain('Expires in 9 min');
+  const expired = render({...request, approvalExpiresAt: new Date(Date.now()-1000).toISOString()});
+  expect(expired).toContain('role="status"');
+  expect(expired).toContain('Renew approval');
+  expect(expired).not.toContain(request.fingerprint);
+  expect(expired).not.toContain('Approve this computer');
 });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { AdvisorStore } from '../../src/advisor-store.js';
 import { randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
@@ -51,8 +52,10 @@ it('creates one revision-bound task atomically and delivers decisions from the e
   expect((await pool.query('SELECT id FROM tasks WHERE owner_id=$1',[store.ownerId])).rowCount).toBe(1);
   const run=await reply();expect(run.limits.maxRunSeconds).toBeLessThanOrEqual(1200);
   const decisions=await council.decisions();expect(decisions.items).toHaveLength(1);expect(decisions.items[0]).toMatchObject({level:'L2',goal:'next-release',status:'pending',classificationInput:proposal,revisionId:sessions[0]!.revisionId,runId:run.run.id});
+  expect((await council.decisions(undefined,true)).items).toEqual(decisions.items);
   const outcomes=await Promise.allSettled([council.decide(decisions.items[0]!.id,'approve','Accepted'),council.decide(decisions.items[0]!.id,'reject','Declined')]);
   expect(outcomes.filter(row=>row.status==='fulfilled')).toHaveLength(1);
+  expect((await council.decisions(undefined,true)).items).toEqual([]);
   expect((await pool.query('SELECT id FROM decision_actions WHERE owner_id=$1',[store.ownerId])).rowCount).toBe(1);
 });
 it('keeps a rejected L3 decision immutable and returns Ask in the next agenda',async()=>{
@@ -216,4 +219,26 @@ it('keeps the last progress observation when one successful turn records two upd
  const input=await room();await council.start(input,randomUUID());const run=(await store.claim())!;
  await new RunnerStore(store,new RunStreams()).complete(run.model.executionTarget.slice(7),CompletePost.parse({runId:run.run.id,fencingToken:run.fence,status:'succeeded',text:'Progress corrected.',decisions:['First observation','Corrected observation'].map(note=>({requestId:randomUUID(),decision:{...proposal,category:'goal_progress',changesGovernance:false,progress:{status:'at_risk',note}}}))}));
  expect((await council.progressList())[0]?.note).toBe('Corrected observation');
+});
+
+it('keeps the owner decision with the council discussion while advice is pending', async () => {
+  const input = await room();
+  await council.start(input, randomUUID());
+  await reply();
+  const {id, roomId} = (await council.decisions()).items[0]!;
+  await pool.query(`UPDATE runners SET features=features||'["advisor"]'::jsonb WHERE owner_id=$1`, [store.ownerId]);
+  const advice = new AdvisorStore(store);
+  const target = {kind: 'council' as const, id};
+  const read = () => advice.request(roomId, {op: 'read', target});
+  const state = await read();
+  expect(state.decisionId).toBe(id);
+  const eligible = state.candidates.filter(c => !c.reason);
+  expect(eligible).toHaveLength(1);
+  const participantId = eligible[0]!.participantId;
+  await advice.request(roomId, {op: 'select', target, decisionId: id, participantId});
+  await advice.request(roomId, {op: 'ask', target, decisionId: id, participantId, question: 'What changes?'});
+  await council.decide(id, 'reject', 'Wait');
+  const saved = (await read()).conversations[0]!;
+  expect(saved).toMatchObject({closed: true, pending: false, override: participantId});
+  expect(saved.events.at(-1)).toMatchObject({type: 'decision', text: 'reject: Wait', ownerDecision: true, participantId: null});
 });

@@ -21,3 +21,4 @@ export * from './approvals.js';
 export * from './step-approvals.js';
 export * from './notifications.js';
 export * from './access.js';
+export * from './advisor.js';

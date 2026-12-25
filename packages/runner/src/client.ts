@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { userPaths } from './home.js';
 import { randomUUID, createHash } from 'node:crypto';
 import {
-  ClaimResponse,
+  AdvisorJob, ClaimResponse,
   RunnerWork,
   AttachmentView,
   RunnerRegistered,
@@ -25,7 +25,7 @@ import type { Config } from './config.js';
 import {computerName} from './computer-name.js';
 import {classifyFailure} from './failures.js';
 import {UpdateChecker} from '@synauta/contracts/updates';
-import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, RUNNER_UPGRADE, StepApprovalState, type StepApprovalOptionInput, type TurnResultInput, type FailureReportInput, failureReason, parseFailureReport} from '@synauta/contracts';
+import {BUILD_INFO, RUNNER_POLICY, RunnerSoftware, RUNNER_UPGRADE, StepApprovalState, type StepApprovalOptionInput, type GrantUseInput, type TurnResultInput, type FailureReportInput, failureReason, parseFailureReport} from '@synauta/contracts';
 import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
@@ -75,6 +75,7 @@ export type TurnChannel = {
 export type StepQuestion = {requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
 export type StepAnswer = {status:'selected'|'expired'|'cancelled';optionId:string|null};
 export interface Executor {
+  advise?(instanceId:string, context:string, signal:AbortSignal):Promise<string>;
   concurrency?(instanceId:string):number;
   repositoryMappingRevision?():string;
   repositoryBindings?():{id:string;name:string}[];
@@ -95,6 +96,7 @@ export interface Executor {
     submitResult?: (result:TurnResultInput)=>Promise<string|null>,
     /** Present only when the server negotiated `long-turns`. */
     turn?: TurnChannel,
+    useGrant?: (grant: GrantUseInput) => Promise<boolean>,
   ): Promise<AdapterResult>;
 }
 export class RunnerClient {
@@ -111,6 +113,7 @@ export class RunnerClient {
   private readonly active=new Map<string,AbortController>();
   private readonly inFlight=new Set<string>();
   private recovery=Promise.resolve();
+  private advice=false;
   private concurrent=false;
   private reportsReadiness=false;
   private recoversClaims=false;
@@ -252,7 +255,7 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'advisor','standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){
@@ -272,6 +275,7 @@ export class RunnerClient {
     }
     const response=RunnerRegistered.parse(data);
     this.runnerId = response.runner.id;
+    this.advice=response.features?.includes('advisor')===true;
     this.capacitySignature=signature;
     this.concurrent=response.features?.includes('concurrent-execution')===true;
     this.reportsReadiness=response.features?.includes('admission-readiness')===true;
@@ -346,7 +350,32 @@ export class RunnerClient {
     });
     this.recovery=operation.catch(()=>{});return operation;
   }
+  private async advisorOnce() {
+    if (!this.advice || !this.executor.advise) return false;
+    const job = AdvisorJob.nullable().parse(await this.request('/v1/runners/advisor/claim',{},this.lifecycle.signal));
+    if (!job) return false;
+    const signal = AbortSignal.any([this.lifecycle.signal,AbortSignal.timeout(270000)]);
+    this.inFlight.add(job.id);
+    const pulse = setInterval(()=>{
+      void this.request('/v1/runners/'+this.runnerId+'/heartbeat',{runnerId:this.runnerId,leases:[]},signal).catch(()=>{});
+    },15000);
+    try {
+      let result: {text:string} | {failure:FailureReportInput|'timeout'};
+      try {
+        const text = await this.executor.advise(job.instanceId,job.context,signal);
+        const secret = readSecret(this.config.credentialFile);
+        result = {text:(secret ? text.replaceAll(secret,'[redacted]') : text).slice(0,12000)};
+      } catch (error) {
+        const report = classifyFailure(error);
+        result = {failure:signal.aborted ? 'timeout' : report ?? {code:'other'}};
+      }
+      await this.retry('/v1/runners/advisor/reply',{id:job.id,...result},this.lifecycle.signal);
+      return true;
+    } finally { clearInterval(pulse); this.inFlight.delete(job.id); }
+  }
+
   async once(waitSeconds = 0) {
+    if (await this.advisorOnce()) return true;
     const requestId=randomUUID(),path=join(this.config.stateDirectory,`run-${requestId}.json`);
     this.inFlight.add(path);
     try {
@@ -525,6 +554,14 @@ export class RunnerClient {
           await next;return outcome;
         },
         channel,
+        async grant => {
+          if (!work.features?.includes('standing-grants') || controller.signal.aborted) return false;
+          try {
+            const response = await this.request('/v1/runs/'+work.lease.runId+'/consume-approval',
+              {grant, fencingToken: work.lease.fencingToken}, controller.signal);
+            return (response as {ok?: unknown})?.ok === true && !controller.signal.aborted;
+          } catch { return false; }
+        },
       );
       finished=true;
       if(!result.text)throw new Error('Agent returned no public reply');
@@ -572,7 +609,12 @@ export class RunnerClient {
       // logged nor sent.
       const classified = classifyFailure(error, controller.signal.aborted ? String(controller.signal.reason) : undefined);
       // Only a report that validates is logged or sent; anything else becomes the fixed code `other`.
-      const report = classified ? parseFailureReport(classified) ?? {code: 'other' as const} : null;
+      let report = classified ? parseFailureReport(classified) ?? {code: 'other' as const} : null;
+      // Older servers reject unknown codes on both the event and the terminal completion.
+      if (!work.features?.includes('work-failures')) {
+        if (report?.code === 'unsupported_model') report = {code: 'agent_unavailable'};
+        if (report?.code === 'room_tools_start_failed') report = {code: 'adapter_failed'};
+      }
       if (report && !controller.signal.aborted) console.error(`Reply ${work.lease.runId.slice(0, 8)} failed: ${report.code} (${failureReason(report)}).`);
       const reports = work.features?.includes('failure-reports') === true;
       // Sent as an event first, so the server keeps it even if this connector exits before completing.

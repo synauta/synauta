@@ -9,7 +9,7 @@
 
 /** Documented failure codes. Unknown codes are rejected, not passed through. */
 export const FAILURE_CODES = [
-  'agent_exited', 'agent_start_failed', 'agent_auth_required', 'agent_rate_limited', 'agent_unavailable',
+  'unsupported_model', 'room_tools_start_failed', 'agent_exited', 'agent_start_failed', 'agent_auth_required', 'agent_rate_limited', 'agent_unavailable',
   'agent_protocol_error', 'adapter_failed', 'repository_unavailable', 'connector_stopping',
   'connector_upgrading', 'server_unreachable', 'resource_exhausted', 'other',
 ] as const;
@@ -38,6 +38,7 @@ export const EXIT_CODE_MIN = -2147483648;
 export const EXIT_CODE_MAX = 4294967295;
 /** Which parameters each code may carry; any other combination is rejected. */
 export const FAILURE_PARAMETERS: Record<FailureCodeValue, readonly ('exitCode' | 'signal' | 'errno')[]> = {
+  unsupported_model: [], room_tools_start_failed: [],
   agent_exited: ['exitCode', 'signal'],
   agent_start_failed: ['errno'],
   resource_exhausted: ['errno'],
@@ -50,6 +51,8 @@ export interface FailureFacts { code: string; exitCode?: number | undefined; sig
 
 /** Short labels for the owner, by code. */
 export const FAILURE_LABELS: Record<FailureCodeValue, string> = {
+  unsupported_model: 'Unsupported model',
+  room_tools_start_failed: 'Room tools could not start',
   agent_exited: 'Agent process exited',
   agent_start_failed: 'Agent could not start',
   agent_auth_required: 'Agent needs a sign-in on its computer',
@@ -66,6 +69,8 @@ export const FAILURE_LABELS: Record<FailureCodeValue, string> = {
 };
 
 const REASONS: Record<FailureCodeValue, string> = {
+  unsupported_model: 'The agent does not support the selected model. Choose a supported model on the agent computer before retrying',
+  room_tools_start_failed: 'Room tools could not start. Check Node.js and the agent’s MCP settings on the agent computer, restart the connector, then retry',
   agent_exited: 'Agent process exited during the turn',
   agent_start_failed: 'Agent command could not be started',
   agent_auth_required: 'Agent reports that it needs a sign-in on its computer',

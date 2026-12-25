@@ -7,7 +7,8 @@ import {join} from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
-import {startSetup,loadSetup,claimSetup,pollSetup,retireSetups,chooseWorkingFolder,existingConnections,otherInstallation,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
+import {AcpExecutor} from '../dist/adapter.js';
+import {checkReplies,savedAgents,setApprovals,startSetup,loadSetup,claimSetup,pollSetup,retireSetups,chooseWorkingFolder,existingConnections,otherInstallation,extendConnection,setupOrigin,quoteArgument,chooseAgents,detectAgents,agentName,machineSlug,findExecutable,type DetectedAgent} from '../dist/setup.js';
 import {loadAcpConfig} from '../dist/config.js';
 let root:string;
 beforeEach(async()=>{root=await mkdtemp(join(tmpdir(),'synauta-setup-'));});
@@ -69,7 +70,7 @@ it('gives the command that installs a missing adapter',async()=>{
 });
 it('detects installed agents without running them',async()=>{
   const seen:string[]=[];
-  const found=await detectAgents(root,async name=>{seen.push(name);return name==='claude'||name==='hermes'?'/bin/'+name:null;});
+  const found=await detectAgents(root,async name=>{seen.push(name);return name==='claude'||name==='hermes'?'/bin/'+name:null;},root);
   expect(found.map(a=>[a.kind,!!a.config])).toEqual([['claude',false],['hermes',true]]);
   expect(found[0]!.missing).toContain('claude-agent-acp');
   expect(found[0]!.install).toBe('@agentclientprotocol/claude-agent-acp');
@@ -257,7 +258,7 @@ it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on
   const child=spawn(process.execPath,['--input-type=module','-e',`import {setupAcp} from ${JSON.stringify(moduleUrl)}; process.stdin.isTTY=true;process.stdout.isTTY=true;try{await setupAcp({server:'https://example.invalid',code:'ABCD-1234-EF56'});}catch{process.exitCode=1;}`],{stdio:['pipe','pipe','pipe']});
   let output='';child.stdout.on('data',chunk=>{output+=String(chunk);});child.stderr.resume();
   try{
-    await expect.poll(()=>output.includes('Working folder'),{timeout:5000}).toBe(true);
+    await expect.poll(()=>output.includes('Working folder')).toBe(true);
     const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));child.kill(signal);await exited;
     expect(child.exitCode).toBe(1);
   }finally{child.kill('SIGKILL');}
@@ -279,11 +280,11 @@ it('resumes a reconnect interrupted during the agent check, from the printed dir
   try{
     // The credential is saved before checkSetup installs its signal handlers.
     // Interrupt only once the agent has actually received initialize.
-    await expect.poll(()=>readFile(events,'utf8').catch(()=>''),{timeout:5000}).toContain('"type":"initialize"');
+    await expect.poll(()=>readFile(events,'utf8').catch(()=>'')).toContain('"type":"initialize"');
     expect((await readFile(join(dir,'credential'),'utf8')).trim()).toBe(token);
     const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));
     child.kill('SIGINT');
-    await expect.poll(()=>output.includes('Synthetic setup interrupted'),{timeout:5000}).toBe(true);
+    await expect.poll(()=>output.includes('Synthetic setup interrupted')).toBe(true);
     child.stdin.end();await exited;
   }finally{child.kill('SIGKILL');}
   expect(output).toContain(`--resume '${directory}'`);
@@ -305,8 +306,114 @@ it.each(['interrupt','end input'] as const)('cancels an in-flight approval poll 
     await expect.poll(()=>output.includes('Synthetic poll pending')).toBe(true);
     const exited=new Promise<void>(resolve=>child.once('exit',()=>resolve()));
     if(action==='interrupt')child.stdin.write('\u0003');else child.stdin.end();
-    await expect.poll(()=>output.includes('Synthetic wizard cancelled'),{timeout:3000}).toBe(true);
+    await expect.poll(()=>output.includes('Synthetic wizard cancelled')).toBe(true);
     // The test emulates a TTY over a pipe; close that pipe after cancellation.
     child.stdin.end();await exited;expect(child.exitCode).toBe(1);
   }finally{child.kill('SIGKILL');}
+});
+
+it('keeps the local environment through pairing and approval changes and rejects remote overrides',async()=>{
+  const env={CODEX_HOME:join(root,randomUUID()),LOCAL_MARKER:randomUUID()};
+  const [local]=agents();
+  const directory=await startSetup('https://example.invalid','Computer',[{...local!,config:{...local!.config,env}}],root);
+  const {pending}=await loadSetup(directory);
+  const fingerprint=pending.claim.credentialHash.slice(0,16).toUpperCase().match(/.{4}/g)!.join('-');
+  await claimSetup(directory,async(_,init)=>{
+    expect(JSON.parse(String(init?.body)).agents).toEqual([{name:local!.name,kind:local!.kind,localId:local!.config.instanceId}]);
+    return Response.json({id:randomUUID(),expiresAt:new Date().toISOString(),fingerprint});
+  });
+  const registration={...pending.claim.agents[0],id:randomUUID()};
+  const response={status:'approved',runnerId:randomUUID(),registrations:[registration]};
+  await expect(pollSetup(directory,async()=>Response.json({...response,registrations:[{...registration,env}]}))).rejects.toThrow();
+  await expect(readFile(join(directory,'acp.json'))).rejects.toMatchObject({code:'ENOENT'});
+  const {file}=await pollSetup(directory,async()=>Response.json(response));
+  await setApprovals(file!,'terminal');
+  expect(loadAcpConfig(file!).agents[0]!.env).toEqual(env);
+  const connection=await readFile(join(directory,'connection.json'),'utf8');
+  for(const value of Object.values(env))expect(connection.includes(value)).toBe(false);
+});
+
+it('registers two Hermes agents with public numbers and starts each with its selected local profile',async()=>{
+  const command=join(root,'hermes'), events=join(root,'events'), fixture=fileURLToPath(new URL('./fixture.mjs',import.meta.url));
+  await writeFile(command,`#!/bin/sh
+test "$1" = --profile && test "$3" = acp || exit 1
+cat "$HERMES_HOME/profiles/$2/config.yaml" >> ${quoteArgument(events)}
+export LOCAL_MARKER="$2"
+exec ${quoteArgument(process.execPath)} ${quoteArgument(fixture)} "" echo-local
+`,{mode:0o700});
+  for(const profile of ['local-alpha','local-beta','removed','bad name','empty']){
+    const dir=join(root,'profiles',profile);
+    await mkdir(dir,{recursive:true});
+    if(profile!=='empty')await writeFile(join(dir,'config.yaml'),profile+'\n');
+  }
+  await mkdir(join(root,'profiles','.deleted'));
+  await writeFile(join(root,'profiles','.deleted','removed'),'');
+  const found=await detectAgents(root,async name=>name==='hermes'?command:null,root);
+  expect(found.map(a=>a.label)).toEqual(['Hermes (profile default)','Hermes (profile local-alpha)','Hermes (profile local-beta)']);
+  const selected=await chooseAgents(answers({'Connect which':'3,2'}),'studio',root,found);
+  const directory=await startSetup('https://example.invalid','Studio',selected,root);
+  const {pending}=await loadSetup(directory);
+  expect(pending.claim.agents.map(a=>a.name)).toEqual(['studio-hermes','studio-hermes-2']);
+  expect(JSON.stringify(pending.claim)).not.toContain('local-');
+  expect(JSON.stringify(pending.claim)).not.toContain(root);
+  const {file}=await pollSetup(directory,await approvedAs(directory,()=>randomUUID()));
+  const config=loadAcpConfig(file!);
+  expect(config.agents.map(a=>a.args)).toEqual([['--profile','local-beta','acp'],['--profile','local-alpha','acp']]);
+  const executor=new AcpExecutor(config,async()=>({outcome:{outcome:'cancelled'}}));
+  try {
+    await executor.start();
+    expect(executor.reports().map(r=>r.instanceId)).toEqual(config.agents.map(a=>a.instanceId));
+    expect(JSON.stringify(executor.reports())).not.toContain('local-');
+    expect(await readFile(events,'utf8')).toBe('local-beta\nlocal-alpha\n');
+  } finally {await executor.close();}
+});
+
+it('keeps shared duplicates and separate folders through approval, restart, extension and reconnect',async()=>{
+  vi.stubEnv('SYNAUTA_HOME',root);
+  const info=vi.spyOn(console,'info').mockImplementation(()=>{});
+  try {
+    const found=await detectAgents(root,async name=>name==='hermes'?null:process.execPath,root);
+    const ask=answers({'Connect which':'2,2,2,1,3','studio-codex-3:':'own','studio-claude:':'own','studio-custom:':'own','ACP program':process.execPath,'Name':'studio-custom','State folder':'PROGRAM_STATE'});
+    const selected=await chooseAgents(ask,'studio',root,found);
+    expect(selected.slice(0,2).map(a=>a.config.env)).toEqual([undefined,undefined]);
+    const paths:string[]=[];
+    for(const [index,key] of ['CODEX_HOME','CLAUDE_CONFIG_DIR','PROGRAM_STATE'].entries()){
+      const config=selected[index+2]!.config;
+      expect(config.setup?.stateVariable).toBe(key);
+      const path=config.env![key]!;
+      expect((await stat(path)).mode & 0o777).toBe(0o700);
+      paths.push(path);
+      expect(info.mock.calls.flat().join('\n')).toContain(key+'='+quoteArgument(path));
+    }
+    expect(new Set(paths).size).toBe(3);
+    expect(info.mock.calls.filter(([line])=>String(line).includes('Sign in once'))).toHaveLength(3);
+    const dir=await startSetup('https://example.invalid','Studio',selected.slice(0,4),root);
+    const {file}=await pollSetup(dir,await approvedAs(dir,()=>randomUUID()));
+    const extra=selected[4]!,id=randomUUID();
+    await extendConnection(file!,[extra],()=>{},undefined,async(input,init)=>{
+      expect(String(init?.body)).not.toContain(root);
+      if(String(input).endsWith('/poll'))return Response.json({status:'approved',runnerId:randomUUID(),registrations:[{localId:extra.config.instanceId,id,name:extra.name,kind:extra.kind}]});
+      return Response.json({id:randomUUID(),expiresAt:new Date().toISOString(),fingerprint:'AAAA-BBBB-CCCC-DDDD'});
+    });
+    const prior=loadAcpConfig(file!);
+    const output:string[]=[];
+    await checkReplies(prior,{probe:async()=>{throw new Error('Authentication required');}},new AbortController().signal,1000,line=>output.push(line));
+    expect(output.join(' ')).toContain('studio-codex-3 with CODEX_HOME');
+    expect(output.join(' ')).not.toContain(root);
+    const saved=savedAgents(prior,'studio');
+    expect(saved.map(a=>a.config.setup?.memory)).toEqual(['shared','shared','own','own','own']);
+    expect(saved.map(a=>a.config.env)).toEqual(selected.map(a=>a.config.env));
+    expect(saved.map(a=>a.name)).toEqual(selected.map(a=>a.name));
+    const next=await startSetup('https://example.invalid','Studio',saved,root,'synauta',{agent:id,directory:dir});
+    expect(JSON.stringify((await loadSetup(next)).pending.claim)).not.toContain(root);
+    expect((await pollSetup(next,await approvedAs(next,localId=>localId))).file).toBe(file);
+    expect(loadAcpConfig(file!).agents).toEqual(prior.agents);
+  } finally {info.mockRestore();vi.unstubAllEnvs();}
+});
+
+it('rejects invalid memory choices and invalid custom state variables before pairing',async()=>{
+  for(const [choice,error] of [['typo','Choose shared or own'],['own','Invalid local agent environment']] as const){
+    const ask=answers({'ACP program':process.execPath,'m-node:':choice,'State folder':'BAD=VALUE'});
+    await expect(chooseAgents(ask,'m',root,[])).rejects.toThrow(error);
+  }
 });

@@ -3,8 +3,8 @@
 import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { WorkPlan } from '@synauta/contracts';
-import { PlanInboxItem, ProposedList, dependencies, planNeeds, planTotals } from '../src/work.js';
+import type { WorkItem, WorkPlan } from '@synauta/contracts';
+import { WorkInboxItem, PlanInboxItem, ProposedList, dependencies, planNeeds, planTotals } from '../src/work.js';
 
 const now = new Date().toISOString();
 const spec = (title: string) => ({title, brief: `${title} for the clean-up day.`, acceptance: [], playbook: 'make_and_review', makerId: 'm', reviewerIds: ['r'], planFirst: false, finishInstruction: null, limits: {}, messageIds: [], attachmentIds: []});
@@ -44,12 +44,19 @@ it('shows each proposed item in full before the owner approves a split, with dep
   expect(html).toContain('can run independently');
 });
 
-it('answers a proposal in the Inbox: start all proposed items, ask for a revision, or choose in the plan', () => {
+it('answers the planning item in the Inbox, including selecting fewer items without leaving the card', () => {
   const proposal = {...plan, waitingFor: 'proposal', items: [entry('a', 1, {selected: false, status: 'proposed'}), entry('b', 2, {selected: false, status: 'proposed'})]} as unknown as WorkPlan;
-  const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: proposal, openPlan: () => {}}));
+  const item = {id: 'w0', roomId: 'r1', title: 'Planner', state: 'waiting_for_you', playbook: 'plan', planId: proposal.id,
+    pending: {kind: 'review_proposal', detail: 'Choose items'}, decision: {decisionId: 'v', question: 'Proceed?', options:
+      ['Start all 2 items', 'Start selected', 'Accept the proposal', 'Ask for a revision', 'Stop work item'].map((label, i) =>
+        ({label, action: ['start_all', 'start_selected', 'accept', 'send_back', 'stop'][i], leadsTo: 'Review'}))},
+    updatedAt: now, reviewerIds: [], criteria: [], outputs: []} as unknown as WorkItem;
+  const html = renderToStaticMarkup(createElement(WorkInboxItem, {item, initialPlan: proposal, openWork: () => {}, openPlan: () => {}}));
+  expect(html).toContain('Ask advisor');
   expect(html).toContain('Start all 2 items');
   expect(html).toContain('Ask for a revision');
-  expect(html).toContain('Choose items in the plan');
+  expect(html).toContain('Open plan');
+  expect(html).toMatch(/Select an item first.*Start selected.*More actions.*Accept the proposal.*Write a note first.*Stop work item/);
   expect(html.indexOf('Step 1')).toBeGreaterThan(0);
 });
 
@@ -58,5 +65,16 @@ it('offers to run an ended item again right in the Inbox, as a button', () => {
   const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: paused, openPlan: () => {}}));
   expect(html).toMatch(/<button class="primary"[^>]*>Run #1 again…<\/button>/);
   expect(html).not.toContain('Run #2 again');
-  expect(html).toMatch(/<button class="small-button"[^>]*>Full plan<\/button>/);
+  expect(html).toMatch(/<button class="small-button"[^>]*>Open plan<\/button>/);
+});
+
+it('lets the owner consult an advisor and enter a revision before a milestone choice in Inbox', () => {
+  const milestone = {...plan, state: 'paused', waitingFor: 'paused', decision: {
+    question: 'Review the milestone', recommendation: null, byDefault: null, options: [
+      {action: 'resume', label: 'Continue the plan', leadsTo: 'Next item'},
+      {action: 'revise', label: 'Ask for changes', leadsTo: 'Planner revises'},
+      {action: 'stop', label: 'Stop plan', leadsTo: 'No further items'},
+    ]}} as WorkPlan;
+  const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: milestone}));
+  expect(html).toMatch(/Ask advisor.*Changes for the planner.*Continue the plan.*Ask for changes.*More actions.*Stop plan/);
 });

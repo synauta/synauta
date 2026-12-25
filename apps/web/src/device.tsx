@@ -2,6 +2,7 @@
 // Approving a computer that ran `synauta connect`, first time or to reconnect. The link survives signing in.
 import { useEffect, useState } from 'react';
 import type { DeviceRequest, Model } from '@synauta/contracts';
+import { timeLeftText, useCountdown } from './sign-in.js';
 import { api, errorText } from './api.js';
 
 const storageKey = 'synauta.pending-device';
@@ -22,10 +23,17 @@ export function consequence(request: DeviceRequest, reconnects: string | null) {
   return 'Connects a new computer. These agents can then receive room work you assign to them.';
 }
 /** A waiting request: the computer, its agents, the fingerprint, the choice of new computer or reconnect, and what approving does. */
-export function DeviceDecision({request, busy, approve, reject}: {request: DeviceRequest; busy: boolean; approve: (reconnects: string | null) => void; reject: () => void}) {
+export function DeviceDecision({request, busy, approve, reject, renew}: {request: DeviceRequest; busy: boolean; approve: (reconnects: string | null) => void; reject: () => void; renew?: () => void}) {
   const [confirmed, setConfirmed] = useState(false);
   const [reconnects, setReconnects] = useState<string | null>(request.reconnects?.id ?? null);
+  const now = useCountdown(request.approvalExpiresAt);
+  const left = request.approvalExpiresAt ? timeLeftText(request.approvalExpiresAt, now) : null;
+  if (request.status === 'expired' || (request.approvalExpiresAt && !left)) return <>
+    <p role="status">Approval for {request.deviceName} expired. Nothing was connected.</p>
+    <button type="button" className="primary owner-action" disabled={busy} onClick={renew}>Renew approval</button>
+  </>;
   return <>
+    {left && <p role="timer" aria-label="Approval time remaining">Expires in {left}</p>}
     {request.connectionId ? <p>Your connected computer <strong>{request.deviceName}</strong> asks to add these agents:</p> : <><p>A computer asks to connect these agents to your Synauta:</p><p>Computer: <strong>{request.deviceName}</strong></p></>}
     <ul>{request.agents.map(agent => <li key={agent.localId}>{agent.name} · {KIND[agent.kind]}</li>)}</ul>
     {!request.connectionId && request.reconnectable.length > 0 && <fieldset className="device-choice">
@@ -36,7 +44,7 @@ export function DeviceDecision({request, busy, approve, reject}: {request: Devic
     <p className="device-consequence"><strong>{consequence(request, reconnects)}</strong></p>
     <p>Compare this fingerprint with the one in that computer's terminal:</p><p className="pairing-fingerprint mono">{request.fingerprint}</p>
     <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>I ran the connect command on this computer, and the fingerprint matches its terminal.</label>
-    <p className="small-note">Approve only a computer you are setting up right now. Never approve a link someone else sent you: it would let their computer receive room work assigned to these agents. The request expires at {new Date(request.expiresAt).toLocaleTimeString()}.</p>
+    <p className="small-note">Approve only a computer you are setting up right now. Never approve a link someone else sent you: it would let their computer receive room work assigned to these agents.</p>
     <div className="modal-actions">
       <button className="primary" disabled={busy || !confirmed} onClick={() => approve(reconnects)}>{reconnects ? 'Approve and reconnect' : 'Approve this computer'}</button>
       <button disabled={busy} onClick={reject}>Deny</button>
@@ -49,21 +57,27 @@ export function DeviceApproval({id, done}: {id: string; done: () => Promise<void
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
   useEffect(() => {
     let active = true;
+    if (busy || error) return;
+    let timer: number;
+    let opening = true;
     async function load() {
       try {
-        const value = await api<DeviceRequest>(`/v1/device-requests/${id}`);
+        const path = `/v1/device-requests/${id}`;
+        const value = opening ? await api<DeviceRequest>(path + '/open', 'POST', {}) : await api<DeviceRequest>(path);
+        opening = false;
         const listed = value.status === 'approved' ? await api<Model[]>('/v1/models') : [];
-        if (active) { setRequest(value); setModels(listed); setError(''); }
+        if (active) { setRequest(value); setModels(listed); timer = window.setTimeout(() => void load(), 3000); }
       } catch (e) { if (active) setError(errorText(e)); }
     }
-    void load(); const timer = window.setInterval(() => void load(), 3000);
-    return () => { active = false; clearInterval(timer); };
-  }, [id]);
+    void load();
+    return () => { active = false; clearTimeout(timer); };
+  }, [id, busy, error]);
   async function action(fn: () => Promise<void>) { setBusy(true); setError(''); try { await fn(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); } }
-  if (!request) return <div className="settings-form pairing-flow">{error ? <p className="error" role="alert">{error === 'device request not found' ? 'This connection request was not found. It may belong to another account. Run the connect command again.' : error}</p> : <p role="status">Loading…</p>}</div>;
+  if (error || request?.id !== id) return <div className="settings-form pairing-flow">{error ? <p className="error" role="alert">{error === 'device request not found' ? 'This connection request was not found. It may belong to another account. Run the connect command again.' : error}</p> : <p role="status">Loading…</p>}{error && <button className="owner-action" onClick={() => setError('')}>Try again</button>}</div>;
   return <div className="settings-form pairing-flow">
-    {request.status === 'waiting' && <DeviceDecision request={request} busy={busy}
-      approve={reconnects => void action(async () => setRequest(await api<DeviceRequest>(`/v1/device-requests/${id}/approve`, 'POST', {fingerprint: request.fingerprint, reconnects})))}
+    {(request.status === 'waiting' || request.status === 'expired') && <DeviceDecision key={request.approvalExpiresAt} request={request} busy={busy}
+      renew={() => void action(async () => setRequest(await api<DeviceRequest>(`/v1/device-requests/${id}/renew`, 'POST', {})))}
+      approve={reconnects => void action(async () => setRequest(await api<DeviceRequest>(`/v1/device-requests/${id}/approve`, 'POST', {fingerprint: request.fingerprint, reconnects, approvalExpiresAt: request.approvalExpiresAt})))}
       reject={() => void action(async () => setRequest(await api<DeviceRequest>(`/v1/device-requests/${id}/reject`, 'POST', {})))}/>}
     {request.status === 'approved' && <>
       <p>{request.connectionId ? <>The agents were added to <strong>{request.deviceName}</strong>. The terminal restarts its connection to start them.</>
@@ -73,7 +87,6 @@ export function DeviceApproval({id, done}: {id: string; done: () => Promise<void
       <p>Add these agents to a room and mention one to check that it replies.</p>
       <button className="primary" disabled={busy} onClick={() => void action(done)}>Open agents &amp; connections</button>
     </>}
-    {(request.status === 'rejected' || request.status === 'expired') && <p role="status">This connection request is {request.status === 'rejected' ? 'denied' : 'expired'}. Nothing was connected. Run the connect command on that computer again.</p>}
-    {error && <p className="error" role="alert">{error}</p>}
+    {request.status === 'rejected' && <p role="status">This connection request was denied. Nothing was connected.</p>}
   </div>;
 }

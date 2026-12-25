@@ -195,3 +195,24 @@ it('reaches the milestone of a split item when every part is accepted', async ()
   expect(view.decision?.question).toBe('Milestone reached. Try this: Walk the park on the day.');
   expect(view.items.find(i => i.id === thanks!.id)!.status).toBe('selected');
 });
+
+it('retires milestone revision controls and refuses the earlier resume after a revision request', async () => {
+  const {room, a, b, organiser} = await setup();
+  const plans = store.work.plans;
+  const plan = await plans.create(room.id, {title: 'Clean-up day', goal: 'Clean the park', planner: {participantId: organiser.id}});
+  await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing, items: [
+    {key: 'park', title: 'Book the park', brief: 'Call the city.', acceptance: ['Booking confirmed'], maker: 'organiser', reviewers: ['checker'], milestone: 'Read the booking.'},
+    {key: 'team', title: 'Invite volunteers', brief: 'Prepare invitations.', acceptance: [], maker: 'organiser', reviewers: ['checker']},
+  ]} as never);
+  const proposal = await plans.get(plan.id);
+  await plans.start(plan.id, proposal.items.map(i => i.id));
+  await turn((await claim(a.executionTarget))!, ready);
+  await turn((await claim(b.executionTarget))!, approve);
+  const card = (await plans.get(plan.id)).decision!;
+  expect(card.options.map(o => o.action)).toEqual(['resume', 'revise', 'stop']);
+  const revised = await plans.revise(plan.id, 'Check the date', card.decisionId);
+  expect(revised.decision?.decisionId).not.toBe(card.decisionId);
+  expect(revised.decision?.options.map(o => o.action)).toEqual(['resume', 'stop']);
+  await expect(plans.control(plan.id, 'resume', false, card.decisionId)).rejects.toMatchObject({code: 'decision_closed_or_changed'});
+  expect((await claim(a.executionTarget))?.task?.work?.carry).toContain('Check the date');
+});

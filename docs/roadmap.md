@@ -65,9 +65,18 @@ Released as 0.4.2 on 2026-12-22. See the [changelog](../CHANGELOG.md).
 - Decisions made where the Inbox shows them, and routine ones delegated per room.
 - Operating an agent's browser live is deferred: it needs a protected browser-side change and its own security review ([ADR-0021](adr/0021-live-browser-operation.md)). It stays disabled.
 
+## v0.4.3 released: one view of the work, and advice before deciding
+
+Released as 0.4.3 on 2026-12-24. See the [plan](specs/v0.4.3-plan.md) and the [changelog](../CHANGELOG.md).
+
+- One decision card in the room, on the work and in the Inbox, with links to the exact plan, item or turn.
+- Asking a connected agent about a decision before making it, on a computer or a phone.
+- Standing approvals and exemptions for a room, and requests that start their time limit when they are opened.
+- Hermes profiles, and separate sign-in and memory per agent, in setup.
+
 ## Direction after v0.4
 
-- **v0.4.2.** Parallel work on a shared resource, and accepting only 0.4 connectors.
+- **v0.4.4.** Previews published from the room, and parallel work on a shared resource.
 - **v0.5 Autonomy.** Work triggered by events, not only the daily schedule, under the same governance rules.
 - A parallel Access track (BYOK models, more ACP agents, capability display) and a later Hosted Beta (managed models, installation-free onboarding, registration, billing) each need their own scope and owner approval.
 

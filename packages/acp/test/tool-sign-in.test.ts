@@ -73,3 +73,13 @@ it('refuses within the turn a briefing that carries a credential or asks for a c
     expect((await send({...signIn(), briefing: briefing('已在本机启动 gh 登录。')})).status).toBe(200);
   } finally { await tools.close(); }
 });
+
+it('defers the initial remote sign-in and issues material only in the owner-triggered turn', () => {
+  const features = [...FEATURES,'sign-in-on-open'];
+  const initial = workTurnPrompt(context(), features);
+  expect(initial).toContain('"deferred":true');
+  expect(initial).not.toContain(TOOL_SIGN_IN);
+  const opened = workTurnPrompt({...context(),issueSignIn:'gh'},features);
+  expect(opened).toContain('Do not defer again');
+  expect(opened).toContain(TOOL_SIGN_IN);
+});

@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput } from '@synauta/contracts';
 import { userPaths, computerName, commandName, failureText } from '@synauta/runner';
+import { agentEnvironment, privateValues, stateEnvironment } from './environment.js';
 import { ApprovalMode, agentConfigSchema, loadAcpConfig, type AcpConfig, type AgentConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
 import { terminalPermission } from './permissions.js';
@@ -64,8 +65,26 @@ export const ADAPTER_PACKAGES = {claude: '@agentclientprotocol/claude-agent-acp'
 async function adapter(name: string, find: typeof findExecutable) {
   return await find(name) ?? await find(join(userPaths().data,'acp-adapters/node_modules/.bin',name)) ?? await find(join(homedir(),'.local/share/synauta/acp-adapters/node_modules/.bin',name));
 }
+// Only inspect directory entries and marker names. Never read profile contents.
+async function hermesAgents(command: string, cwd: string, home: string): Promise<DetectedAgent[]> {
+  const root = basename(dirname(home)) === 'profiles' ? dirname(dirname(home)) : home;
+  const profiles = join(root, 'profiles');
+  const names: string[] = [];
+  const markers = ['config.yaml', '.env', 'SOUL.md', 'profile.yaml', 'auth.json', 'state.db'];
+  for (const name of (await readdir(profiles).catch(() => [])).sort()) {
+    if (name === 'default' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)) continue;
+    if (await lstat(join(profiles, '.deleted', name)).catch(() => null)) continue;
+    const entries = await readdir(join(profiles, name), {withFileTypes:true}).catch(() => []);
+    if (entries.some(entry => markers.includes(entry.name) && (entry.isFile() || entry.isSymbolicLink()))) names.push(name);
+  }
+  if (!names.length) return [{kind:'hermes', label:LABEL.hermes, config:{command,args:['acp'],cwd,env:{HERMES_HOME:home}}, missing:null}];
+  return ['default', ...names].map(name => ({
+    kind:'hermes', label:`Hermes (profile ${name})`, missing:null,
+    config:{command, args:['--profile', name, 'acp'], cwd, env:{HERMES_HOME:root}},
+  }));
+}
 // Detection is local. Finding a program does not run it or inspect its account.
-export async function detectAgents(cwd: string, find = findExecutable): Promise<DetectedAgent[]> {
+export async function detectAgents(cwd: string, find = findExecutable, hermesHome = process.env.HERMES_HOME || join(homedir(), '.hermes')): Promise<DetectedAgent[]> {
   const found: DetectedAgent[] = [];
   for (const kind of ['claude','codex'] as const) {
     const binary = await find(process.env[kind === 'codex' ? 'CODEX_PATH' : 'CLAUDE_CODE_EXECUTABLE'] ?? kind);
@@ -75,7 +94,7 @@ export async function detectAgents(cwd: string, find = findExecutable): Promise<
     found.push({kind, label: LABEL[kind], config: command ? {command, args: [], cwd, harness: {kind, executable: binary}} : null, missing: command ? null : `its ACP adapter ${name} is not installed`, ...(command ? {} : {install: ADAPTER_PACKAGES[kind]})});
   }
   const hermes = await find('hermes');
-  if (hermes) found.push({kind:'hermes', label: LABEL.hermes, config: {command: hermes, args: ['acp'], cwd}, missing: null});
+  if (hermes) found.push(...await hermesAgents(hermes, cwd, resolve(hermesHome)));
   return found;
 }
 /** Default names: machine-agent, with a number when one computer has two of a kind. */
@@ -94,7 +113,6 @@ async function customAgent(ask: Ask, machine: string, cwd: string, taken: string
   const name = z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u).parse(await ask('Name',agentName(machine,basename(command),taken)));
   return {name,kind:'custom',config:{instanceId:randomUUID(),command,args,cwd:directory}};
 }
-/** Lists the agents found on this computer and lets the person pick by number. */
 /**
  * The folder the agents start in. Asked every time; the current folder is the
  * default unless it is the home directory, which is never chosen by default.
@@ -112,7 +130,34 @@ export async function chooseWorkingFolder(ask: Ask, cwd: string, home = homedir(
   }
   throw new Error('Choose an existing working folder, then run setup again.');
 }
-export async function chooseAgents(ask: Ask, machine: string, cwd: string, detected: DetectedAgent[], find = findExecutable, browser: typeof detectBrowser = detectBrowser): Promise<SelectedAgent[]> {
+async function chooseMemory(ask: Ask, agent: SelectedAgent) {
+  const {name, kind, config} = agent;
+  if (kind === 'hermes') return;
+  const choice = (await ask(`${name}: shared (use existing memory and sign-in) or own (another agent with its own memory)?`, 'shared')).toLowerCase();
+  if (choice === 'shared') return;
+  if (choice !== 'own') throw new Error('Choose shared or own.');
+  const variable = kind === 'codex' ? 'CODEX_HOME' : kind === 'claude' ? 'CLAUDE_CONFIG_DIR'
+    : await ask('State folder environment variable supported by this program (name only)');
+  const parent = join(userPaths().data, 'agent-state');
+  const folder = join(parent, config.instanceId);
+  config.env = agentEnvironment.parse({[variable]:folder});
+  config.setup = {name,kind,memory:'own',stateVariable:variable};
+  await privateDirectory(parent);
+  await mkdir(folder, {mode:0o700});
+  const assignment = `${variable}=${quoteArgument(folder)}`;
+  const command = config.harness ? `${assignment} ${quoteArgument(config.harness.executable)}${kind === 'codex' ? ' login' : '\n    Then type /login.'}`
+    : `export ${assignment}\n    Then run the program’s sign-in command in that terminal.`;
+  console.info(`Sign in once for ${name} in a separate terminal before continuing. Never enter credentials here.\n    ${command}`);
+}
+
+function describeAgent({name,kind,config}: SelectedAgent) {
+  const variable = config.setup?.stateVariable;
+  const memory = kind === 'hermes' ? `profile ${config.args[0] === '--profile' ? config.args[1] : 'current'}`
+    : variable ? `own memory (${variable})` : 'shared memory and sign-in';
+  console.info(`  ${name}  ${LABEL[kind]} · ${memory} · ${config.command} · working in ${config.cwd}`);
+}
+
+export async function chooseAgents(ask: Ask, machine: string, cwd: string, detected: DetectedAgent[], find = findExecutable, browser: typeof detectBrowser = detectBrowser, existingNames: string[] = []): Promise<SelectedAgent[]> {
   const ready = detected.filter(agent => agent.config);
   console.info('Agents on this computer:');
   // With each agent, whether its own harness has a browser tool (P4).
@@ -125,18 +170,29 @@ export async function chooseAgents(ask: Ask, machine: string, cwd: string, detec
   for (const agent of missing) console.info(`  (${agent.label} was found, but ${agent.missing}.)`);
   const packages = missing.flatMap(agent => agent.install ? [agent.install] : []);
   if (packages.length) console.info(`  To include ${packages.length === 1 ? 'it' : 'them'}, run this, then run setup again (it uses the agent's existing sign-in):\n    npm install -g ${packages.join(' ')}`);
-  const fallback = ready.length ? ready.map((_, index) => index+1).join(',') : String(ready.length+1);
-  const answer = await ask('Connect which? Numbers separated by commas',fallback);
-  const picks = [...new Set(answer.split(/[\s,]+/).filter(Boolean).map(Number))];
+  // Explicit selection prevents accidentally connecting every private profile.
+  const hasProfiles = ready.some(a => a.kind === 'hermes' && a.config?.args[0] === '--profile');
+  const fallback = hasProfiles ? '' : ready.map((_, index) => index+1).join(',') || '1';
+  const answer = await ask('Connect which? Numbers separated by commas (repeat a number for another agent)',fallback);
+  const picks = answer.split(/[\s,]+/).filter(Boolean).map(Number);
+  if (picks.length > 16) throw new Error('Choose up to 16 agents at once.');
   if (!picks.length || picks.some(n => !Number.isInteger(n) || n < 1 || n > ready.length+1)) throw new Error(`Choose numbers from 1 to ${ready.length+1}.`);
   const selected: SelectedAgent[] = [];
-  const taken = () => selected.map(agent => agent.name);
-  for (const pick of picks.filter(n => n <= ready.length).sort((a,b) => a-b)) {
-    const agent = ready[pick-1]!;
-    selected.push({name:agentName(machine,agent.kind,taken()),kind:agent.kind,config:{...agent.config!,instanceId:randomUUID()}});
+  const taken = () => [...existingNames, ...selected.map(agent => agent.name)];
+  for (const pick of picks) {
+    const agent = ready[pick-1];
+    if (agent) {
+      selected.push({name:agentName(machine,agent.kind,taken()),kind:agent.kind,config:{...agent.config!,instanceId:randomUUID()}});
+    } else selected.push(await customAgent(ask,machine,cwd,taken(),find));
   }
-  if (picks.includes(ready.length+1)) do selected.push(await customAgent(ask,machine,cwd,taken(),find));
-  while (selected.length < 16 && (await ask('Add another custom program? yes/no','no')).toLowerCase() === 'yes');
+  while (picks.includes(ready.length+1) && selected.length < 16 && (await ask('Add another custom program? yes/no','no')).toLowerCase() === 'yes') {
+    selected.push(await customAgent(ask,machine,cwd,taken(),find));
+  }
+  for (const agent of selected) {
+    agent.config.setup = {name:agent.name,kind:agent.kind,memory:agent.kind === 'hermes' ? 'profile' : 'shared'};
+    await chooseMemory(ask, agent);
+  }
+  if (selected.some(agent => agent.config.setup?.memory === 'own')) await ask('Press Enter when sign-in is complete');
   return selected;
 }
 
@@ -146,6 +202,7 @@ export async function chooseAgents(ask: Ask, machine: string, cwd: string, detec
  * owner does, the new credential is written into that connection's directory.
  */
 export async function startSetup(server: string, deviceName: string, agents: SelectedAgent[], root: string, approvals: 'synauta' | 'terminal' = 'synauta', previous: {agent: string; directory: string} | null = null) {
+  if (agents.length > 16) throw new Error('Connect up to 16 agents at once.');
   const origin = setupOrigin(server);
   const token = randomBytes(32).toString('hex');
   const claim = DeviceRequestCreate.parse({deviceName, credentialHash:createHash('sha256').update(token).digest('hex'), agents:agents.map(a => ({localId:a.config.instanceId,name:a.name,kind:a.kind})), previousAgent:previous?.agent ?? null});
@@ -266,14 +323,17 @@ export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor
     try {
       await executor.probe(agent.instanceId, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
       print(`  ✓ ${label} replied.`);
-      const found = await browser(agent.harness?.kind, agent.cwd).catch(() => undefined);
+      const found = await browser(agent.harness?.kind, agent.cwd, stateEnvironment(agent)).catch(() => undefined);
       print(`    ${describeBrowser(found)[0]!.toUpperCase()}${describeBrowser(found).slice(1)}.${browserHint(found)}`);
     } catch (error) {
       failed++;
       const reason = failureText(error);
-      print(`  ✗ ${label} did not reply: ${reason}`);
+      // Agent errors can echo even a truncated value. Keep only the known fix.
+      print(`  ✗ ${label} did not reply: ${privateValues(agent).length ? 'Check the agent and its local settings.' : reason}`);
       const fix = agentFix(agent.harness?.kind, agent.harness?.executable ?? agent.command, reason);
-      if (fix) print(`    Fix: ${fix}`);
+      if (fix && agent.setup?.memory === 'own' && /sign in|login/i.test(fix)) {
+        print(`    Sign in to ${agent.setup.name} with ${agent.setup.stateVariable} set to its folder from acp.json. Use the program’s own terminal login.`);
+      } else if (fix) print(`    Fix: ${fix}`);
     }
   }
   return failed;
@@ -288,6 +348,17 @@ export function agentFix(kind: 'claude' | 'codex' | undefined, executable: strin
   if (/timed out/.test(text)) return "the agent did not answer within two minutes: start it in a terminal and check it works on its own.";
   return null;
 }
+/** Reuse local identities and launch settings, including agents added after pairing. */
+export function savedAgents(config: AcpConfig, machine: string): SelectedAgent[] {
+  const saved: SelectedAgent[] = [];
+  for (const agent of config.agents) {
+    const kind = agent.setup?.kind ?? agent.harness?.kind ?? (basename(agent.command) === 'hermes' ? 'hermes' : 'custom');
+    const name = agent.setup?.name ?? agentName(machine,kind,saved.map(a => a.name));
+    saved.push({name,kind,config:agent});
+  }
+  return saved;
+}
+
 /** The computer asks to connect, first time or again, and the owner approves it in a signed-in browser. */
 export async function setupAcp(options: {server?: string; resume?: string; approvals?: 'synauta' | 'terminal'}) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run setup in an interactive terminal on the agent computer.');
@@ -308,18 +379,32 @@ export async function setupAcp(options: {server?: string; resume?: string; appro
       const existing = (await existingConnections(join(userPaths().data,'connections'),server))[0];
       const other = await otherInstallation(server);
       if (other) console.info(`The ${other.command} command on this computer also connects to ${server} (${other.agents} ${other.agents === 1 ? 'agent' : 'agents'}). This connection is separate and appears as a second computer in Synauta: do not choose agents that connection already runs, or they appear twice. Rename one of the computers in Synauta to tell them apart.`);
-      const extend = existing ? (await ask(`This computer already connects to ${server} with ${existing.agents} ${existing.agents === 1 ? 'agent' : 'agents'}. Add the new agents to that connection instead of a second one? yes/no`,'yes')).toLowerCase() !== 'no' : false;
-      const folder = await chooseWorkingFolder(ask,process.cwd());
-      const agents = await chooseAgents(ask,deviceName,folder,await detectAgents(folder));
-      if (existing && extend) {
-        for (const agent of agents) console.info(`  ${agent.name}  ${LABEL[agent.kind]} · ${agent.config.command} · working in ${agent.config.cwd}`);
+      const action = existing ? (await ask(`This computer already connects to ${server} with ${existing.agents} ${existing.agents === 1 ? 'agent' : 'agents'}. Add agents, reconnect with saved agents, or start a new connection? add/reconnect/new`, 'add')).toLowerCase() : 'new';
+      if (!['add','reconnect','new'].includes(action)) throw new Error('Choose add, reconnect or new.');
+      const prior = existing && action !== 'new' ? loadAcpConfig(existing.file) : null;
+      const saved = prior ? savedAgents(prior,deviceName) : [];
+      const reconnect = () => {
+        if (prior?.unavailable?.length) throw new Error('Restore missing working folders before reconnecting so all saved agents keep their places.');
+        if (saved.length > 16) throw new Error('A reconnect request supports up to 16 agents.');
+        return saved;
+      };
+      let agents: SelectedAgent[];
+      if (action === 'reconnect') agents = reconnect();
+      else {
+        const folder = await chooseWorkingFolder(ask,process.cwd());
+        agents = await chooseAgents(ask,deviceName,folder,await detectAgents(folder),findExecutable,detectBrowser,saved.map(a => a.name));
+      }
+      if (existing && action === 'add') {
+        agents.forEach(describeAgent);
         let file: string | null = null;
         try {
-          file = await extendConnection(existing.file,agents,claim => console.info(`Open this link in a browser where you are signed in to Synauta, and approve adding these agents:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. The link works for ten minutes.`),cancelled.signal,fetcher);
+          file = await extendConnection(existing.file,agents,claim => console.info(`Open this link in a browser where you are signed in to Synauta, and approve adding these agents:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. Open within 24 hours. Approval lasts ten minutes from opening and can be renewed there.`),cancelled.signal,fetcher);
         } catch (error) {
           // A disconnected connection cannot ask with its old credential: ask to reconnect it instead.
           if (!(error instanceof Error && /^Pairing unauthorized /.test(error.message))) throw error;
-          console.info('That connection was disconnected in Synauta. This computer asks to connect again; approve it in the browser as reconnecting that computer, and its agents keep their places in your rooms.');
+          console.info('That connection was disconnected. Reconnect with the saved agents to keep their places in rooms.');
+          const include = (await ask('Also add the newly selected agents? yes/no','no')).toLowerCase() === 'yes';
+          agents = include ? [...reconnect(), ...agents] : reconnect();
         }
         if (file) {
           prompting=false;terminal.close();
@@ -328,26 +413,24 @@ export async function setupAcp(options: {server?: string; resume?: string; appro
         }
       }
       console.info('Connecting:');
-      for (const agent of agents) console.info(`  ${agent.name}  ${LABEL[agent.kind]} · ${agent.config.command} · working in ${agent.config.cwd}`);
-      console.info('They run with their own tools, permissions, accounts and billing. Synauta stores only its own connection credential. Rename agents later in Synauta.');
-      const approvals = options.approvals ?? 'synauta';
+      agents.forEach(describeAgent);
+      console.info('Agents using the same program on this computer share its account and usage limits. Synauta stores only its own connection credential. Rename agents later in Synauta.');
+      const approvals = options.approvals ?? prior?.approvals ?? 'synauta';
       console.info(approvals === 'synauta' ? 'Approvals: when an agent asks you to approve a step, answer in Synauta (room sidebar or Approval Inbox, also on your phone).' : 'Approvals: only in a terminal running this connection; in the background such steps are declined.');
-      directory = await startSetup(server,deviceName,agents,join(userPaths().data,'connections'),approvals,existing?.agent ? {agent:existing.agent,directory:dirname(existing.file)} : null);
+      directory = await startSetup(server,deviceName,agents,join(userPaths().data,'connections'),approvals,prior && existing?.agent ? {agent:existing.agent,directory:dirname(existing.file)} : null);
     }
     console.info(`If this stops, continue with: ${commandName()} acp setup --resume ${quoteArgument(directory)}`);
     const claim = await claimSetup(directory,fetcher);
-    console.info(`Open this link in a browser where you are signed in to Synauta, and approve this computer:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. The link works for ten minutes.`);
+    console.info(`Open this link in a browser where you are signed in to Synauta, and approve this computer:\n  ${claim.url}\nCheck that the page shows fingerprint ${claim.fingerprint}. Open within 24 hours. Approval lasts ten minutes from opening and can be renewed there.`);
     // The normal browser may be on another computer; no browser or shell is launched here.
     let file: string | null = null;
-    const deadline = Date.now()+10*60*1000;
-    while (Date.now() < deadline) {
+    while (!file) {
       if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved resume command when ready.');
       const result = await pollSetup(directory,fetcher);
       if (result.file) { file=result.file; break; }
       if (result.status !== 'waiting') throw new Error(`Connection request ${result.status}. Run ${commandName()} connect again.`);
       await new Promise(resolve => setTimeout(resolve,2000));
     }
-    if (!file) throw new Error(`Approval wait expired. Resume to recover a completed approval, or run ${commandName()} connect again.`);
     prompting=false;terminal.close();
     await checkSetup(file);
     if(cancelled.signal.aborted)throw new Error('Setup cancelled. Use the saved reconnect command when ready.');
@@ -383,12 +466,12 @@ export async function existingConnections(root: string, origin: string) {
  */
 export async function extendConnection(file: string, agents: SelectedAgent[], report: (claim: {url: string; fingerprint: string}) => void, signal?: AbortSignal, fetcher: typeof fetch = fetch) {
   const config = loadAcpConfig(file), server = config.connection.server;
+  if (config.agents.length + (config.unavailable?.length ?? 0) + agents.length > 32) throw new Error('A connection supports up to 32 agents.');
   const token = (await readPrivate(config.connection.credentialFile)).trim();
   const ask = {agents: agents.map(a => ({localId: a.config.instanceId, name: a.name, kind: a.kind}))};
   const created = DeviceRequestCreated.parse(await request(server, '/v1/runners/agent-requests', ask, token, fetcher));
   report({url: server + '/#device=' + created.id, fingerprint: created.fingerprint});
-  const deadline = Date.now() + 10*60*1000;
-  while (Date.now() < deadline) {
+  for (;;) {
     if (signal?.aborted) throw new Error('Cancelled. Nothing was added; run the command again when ready.');
     const result = PairingPolled.parse(await request(server, '/v1/runners/agent-requests/poll', {id: created.id}, token, fetcher));
     if (result.status === 'approved') {
@@ -406,7 +489,6 @@ export async function extendConnection(file: string, agents: SelectedAgent[], re
     if (result.status !== 'waiting') throw new Error(`Request ${result.status}. Nothing was added.`);
     await new Promise(resolve => setTimeout(resolve, 2000));
   }
-  throw new Error('Approval wait expired. Nothing was added; run the command again.');
 }
 /** Change where an existing connection's approval requests go. Takes effect when it restarts. */
 export async function setApprovals(file: string, mode: 'synauta' | 'terminal') {

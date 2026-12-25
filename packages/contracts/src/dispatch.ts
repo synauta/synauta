@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // v0.4 Dispatch: work items carried between agents by a built-in playbook.
 import { z } from '@hono/zod-openapi';
-import { EntityId, Handle } from './rooms.js';
+import { GrantUse, CHECKS_NOT_REQUIRED_MAX, ChecksNotRequired, checkNameKey, EntityId, Handle } from './rooms.js';
+import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
 import { publicText } from './public-text.js';
 
@@ -410,10 +411,6 @@ export function externalChecksProblem(outputs: z.infer<typeof OutputReference>[]
   }
   return null;
 }
-/** A check's name as the room compares it: cleaned for the room, whitespace collapsed, in lower case. */
-export function checkNameKey(name: string): string {
-  return publicText(name, 200).replace(/\s+/g, ' ').toLowerCase();
-}
 /** Query or fragment parameter names that carry credentials in links. */
 const CREDENTIAL_PARAM = /token|secret|passw|pwd|credential|signature|api[-_]?key|apikey|auth(?!or)|session|jwt|^key$|^sig$|^code$|^access[-_]?key/i;
 /**
@@ -441,11 +438,6 @@ export function checkCommit(output: z.infer<typeof OutputReference>, check: {rev
   if (!revision || (own && revision !== own)) return {ran: null, unknown: true};
   return {ran: revision, unknown: false};
 }
-/** At most this many check names the owner marks as not required, on a plan or an item (Q2). */
-export const CHECKS_NOT_REQUIRED_MAX = 40;
-/** Check names the owner does not require: cleaned, each at most 200 characters, each once. */
-export const ChecksNotRequired = z.array(z.string().trim().min(1).max(200)).max(CHECKS_NOT_REQUIRED_MAX)
-  .refine(v => new Set(v.map(checkNameKey)).size === v.length, 'Duplicate check name');
 /** Whether a check is required (Q2): every check is, unless the owner named it as not required. */
 export function checkRequired(name: string, notRequired: readonly string[]): boolean {
   const key = checkNameKey(name);
@@ -548,6 +540,7 @@ export const SignInRequest = z.strictObject({
   tool: text(100),
   /** device: a page and a code to enter there; browser: a page to sign in on; command: no remote flow, a command to run. */
   flow: z.enum(['device', 'browser', 'command']),
+  deferred: z.literal(true).optional(),
   url: z.string().trim().max(2000).optional(),
   code: z.string().trim().max(32).optional(),
   expiresAt: z.iso.datetime({offset: true}).optional(),
@@ -611,7 +604,10 @@ export function asksForSecret(text: string): boolean {
  * agent within its turn, and the server, which checks again before storing it.
  */
 export function signInProblem(r: SignInRequestInput, now = Date.now()): string | null {
-  if (r.flow === 'command') {
+  if (r.deferred) {
+    if (r.flow === 'command' || r.url !== undefined || r.code !== undefined || r.command !== undefined || r.expiresAt !== undefined)
+      return 'a deferred sign-in gives the tool and remote flow only, without a command, page, code or expiry';
+  } else if (r.flow === 'command') {
     if (!r.command) return 'a "command" sign-in gives the exact command to run in "command"';
     if (/[\r\n]/.test(r.command)) return '"command" is one line';
     if (r.url || r.code) return 'a "command" sign-in has no "url" or "code": use flow "device" or "browser" for a sign-in page';
@@ -647,6 +643,14 @@ export function signInResultProblem(result: {signIn: SignInRequestInput; briefin
   }
   return null;
 }
+// Only the turn scheduled by the owner may return short-lived material.
+export function signInStageProblem(r: SignInRequestInput, issue: string | undefined, onOpen: boolean) {
+  if (!onOpen) return r.deferred ? 'this connector does not support deferred sign-in' : null;
+  if (issue) return r.deferred || r.tool !== issue || r.flow === 'command'
+    ? 'start the requested tool sign-in now and return its page and expiry, or report why it failed' : null;
+  return !r.deferred && r.flow !== 'command' ? 'use deferred: true and omit url, code and expiresAt until the owner opens the card' : null;
+}
+
 /** A sign-in request after it ended (tool-sign-in): its code and the page's query are no longer kept. */
 export function endedSignIn(r: SignInRequestInput): SignInRequestInput {
   const {code, ...ended} = r;
@@ -833,6 +837,8 @@ export const StoredBriefing = Briefing.extend({
 /** Which results a turn may return at each stage. */
 /** What a connector that negotiated `dispatch` receives with a work item turn, in full. */
 export const WorkTurnContext = z.strictObject({
+  standingGrants: z.array(GrantUse).max(4).optional(),
+  issueSignIn: text(100).optional(),
   itemId: EntityId, turnId: EntityId, title: z.string().max(200), playbook: z.string().max(40),
   stage: WorkStage, role: WorkRole, round: z.number().int().min(1).max(100),
   allowedResults: z.array(z.string().max(40)).max(5),
@@ -866,7 +872,7 @@ export const WorkTurnContext = z.strictObject({
    * For connectors that negotiated `check-gates` (Q2): the check names the owner does not require, and the
    * required checks reported failing on the item's outputs, which an approval must report again.
    */
-  checks: z.strictObject({notRequired: z.array(z.string().max(200)).max(CHECKS_NOT_REQUIRED_MAX * 2), failing: z.array(KnownFailingCheck).max(80)}).optional(),
+  checks: z.strictObject({notRequired: z.array(z.string().max(200)).max(CHECKS_NOT_REQUIRED_MAX * 3), failing: z.array(KnownFailingCheck).max(80)}).optional(),
   /**
    * For a finish turn with a target, through connectors that negotiated `finish-integration` (Q2): where to
    * integrate, and the accepted commit of the reviewed branch, when one is known.
@@ -897,10 +903,12 @@ export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof Tur
  * A decision for the owner (P10): what to decide, the options with what each leads to, and a
  * recommendation. Item options name a work decision; plan options name a plan action.
  */
-export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in']);
+export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in', 'start_all', 'start_selected']);
 export const DecisionCard = z.strictObject({
+  /** Version of the wait, also used for advisor history and conditional owner actions. */
+  decisionId: EntityId.optional(),
   question: z.string(),
-  options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(4),
+  options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(5),
   recommendation: z.string().nullable(),
   /** P10: what Synauta does when the owner has not answered by `at`; null when the decision waits for the owner. */
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
@@ -912,6 +920,7 @@ export const WorkPending = z.strictObject({
   options: z.array(z.string().max(500)).max(8).optional(),
 });
 export const WorkTurnView = z.strictObject({
+  failureReport: FailureReportView.optional(),
   id: EntityId, round: z.number().int(), stage: WorkStage, role: WorkRole, participantId: EntityId, taskId: EntityId,
   state: z.enum(['open', 'done', 'failed', 'cancelled']), result: TurnResult.nullable(), reason: z.string().nullable(),
   createdAt: z.iso.datetime(), finishedAt: z.iso.datetime().nullable(),
@@ -995,7 +1004,7 @@ export const FinishStatusView = z.strictObject({
  * A sign-in request as the owner's card shows it (tool-sign-in): the request is the turn that asked for it. expired:
  * its code or page has expired, so confirming is refused and the owner asks for a new code.
  */
-export const SignInView = z.strictObject({requestId: EntityId, tool: z.string(), flow: SignInRequest.shape.flow,
+export const SignInView = z.strictObject({deferred: z.boolean().optional(), requestId: EntityId, tool: z.string(), flow: SignInRequest.shape.flow,
   url: z.string().nullable(), code: z.string().nullable(), expiresAt: z.iso.datetime({offset: true}).nullable(), command: z.string().nullable(),
   instructions: z.string(), computer: z.string().nullable(), expired: z.boolean()}).openapi('SignIn');
 export const WorkItemView = z.strictObject({
@@ -1008,7 +1017,9 @@ export const WorkItemView = z.strictObject({
   limits: WorkLimits,
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: WorkUsage,
-  currentParticipantId: EntityId.nullable(), lastResult: z.string().nullable(),
+  upgradeConnector: z.string().optional(),
+  approvalId: EntityId.optional(),
+  currentParticipantId: EntityId.nullable(), lastParticipantId: EntityId.optional(), turnAgent: z.string().optional(), planTitle: z.string().optional(), lastResult: z.string().nullable(),
   /** What the owner is asked to decide, as a decision card (P10); null when nothing. */
   decision: DecisionCard.nullable().default(null),
   /** The latest briefing for the owner, shown above the technical detail. */
@@ -1033,13 +1044,14 @@ export const WorkItemView = z.strictObject({
   externalChecksHiddenCurrent: z.number().int().min(0).default(0),
   /** Every check that stops the item from completing normally, in the order the owner sees them: failing first (Q2). */
   blockingChecks: z.array(ExternalCheckView).default([]),
-  /** Check names that are not required for this item: its own and its plan's (Q2). */
+  /** Check names that are not required for this item: the combined item, plan and room settings. */
   checksNotRequired: z.array(z.string()).default([]),
   /** Check names the owner marked as not required on this item itself (Q2). */
   itemChecksNotRequired: z.array(z.string()).default([]),
   /** The turn running now, with its deadline (P3); null when none runs. */
   turn: RunningTurnView.nullable().default(null),
   /** The sign-in the item waits for (tool-sign-in); null when it waits for none. */
+  preparingSignIn: text(100).optional(),
   signIn: SignInView.nullable().default(null),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkItem');
@@ -1049,7 +1061,7 @@ export const WorkDetail = z.strictObject({item: WorkItemView, turns: z.array(Wor
 export const CheckWaiver = z.strictObject({outputKey: z.string().max(2400), name: z.string().trim().min(1).max(200),
   /** The reading the owner saw, as the item listed it: a decision made on an older list is refused, not applied to newer readings. */
   status: ExternalCheckStatus, observedAt: z.iso.datetime({offset: true}), revision: z.string().max(64).nullable()});
-export const WorkDecision = z.strictObject({
+export const WorkDecision = z.strictObject({decisionId: EntityId.optional(),
   decision: z.enum(['accept', 'send_back', 'answer', 'stop']),
   note: z.string().trim().max(6000).default(''),
   /** Accepting while checks block (Q2): every blocking check, waived by the owner's judgement. Needs a note. */
@@ -1067,12 +1079,12 @@ export const WorkDecision = z.strictObject({
 /** The check names the owner does not require for one item (Q2). */
 export const WorkChecksUpdate = z.strictObject({notRequired: ChecksNotRequired});
 export const WorkNote = z.strictObject({note: text(6000)});
-export const WorkExtend = z.strictObject({rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional(),
+export const WorkExtend = z.strictObject({decisionId: EntityId.optional(), rounds: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.rounds).optional(), turns: z.number().int().min(1).max(WORK_LIMIT_MAXIMUMS.turns).optional(), seconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.seconds).optional(), turnSeconds: z.number().int().min(60).max(WORK_LIMIT_MAXIMUMS.turnSeconds).optional(), costUsd: z.number().min(0).max(10000).optional(),
   /** The owner's note for the agents, saved with the new limits so the next turn carries it. */
   note: text(6000).optional()})
-  .refine(v => Object.keys(v).some(k => k !== 'note'), 'Extend at least one limit');
-export const WorkReassign = z.strictObject({role: WorkRole, participantId: EntityId, previousId: EntityId.optional()});
-export const WorkControl = z.strictObject({paused: z.boolean()});
+  .refine(v => Object.keys(v).some(k => k !== 'note' && k !== 'decisionId'), 'Extend at least one limit');
+export const WorkReassign = z.strictObject({decisionId: EntityId.optional(), role: WorkRole, participantId: EntityId, previousId: EntityId.optional()});
+export const WorkControl = z.strictObject({decisionId: EntityId.optional(), paused: z.boolean()});
 
 export type WorkItem = z.infer<typeof WorkItemView>;
 export type WorkTurn = z.infer<typeof WorkTurnView>;

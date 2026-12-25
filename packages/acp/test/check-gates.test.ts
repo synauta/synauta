@@ -32,6 +32,11 @@ async function withTools(turn: WorkTurnContextInput, fn: (send: (result: object)
   try { tools.begin(w, async () => {}, async () => false, async result => { submitted.push(result); return null; }); await fn(send, submitted); } finally { await tools.close(); }
 }
 
+it('shows inherited optional checks to the maker', () => {
+  const turn = context({notRequired: ['Preview'], failing: []});
+  expect(workTurnPrompt({...turn, stage: 'make', role: 'maker', allowedResults: ['ready_for_review']}, FEATURES)).toContain('Not required here: Preview.');
+});
+
 it('tells reviewers how required checks decide completion, with what is known to fail', () => {
   const prompt = workTurnPrompt(context({notRequired: ['license/cla'], failing}), FEATURES);
   expect(prompt).toContain('You cannot approve while a required check is failing');

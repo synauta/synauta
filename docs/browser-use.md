@@ -9,7 +9,7 @@ profile with your sign-ins, and any screenshots stay on the agent's computer.
 The room receives only what the agent writes and the files it chooses to attach.
 
 Seeing and operating the agent's browser from the Synauta web app is planned for
-0.4.2.
+0.4.2 (see the [v0.4.2 plan](specs/v0.4.2-plan.md)).
 
 ## Add a browser tool to your agent
 
