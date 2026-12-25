@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Assistant } from './assistant.js';
 
 /** `id` is the SHA-256 of the cookie value; the cookie value itself is never stored. */
 interface BrowserSession { id: string; exp: number; csrf: string; refreshExp: number; authenticatedAt: number; ownerId?: string; saving?: Promise<boolean> | undefined }
@@ -40,9 +41,11 @@ export class RateLimit {
 export class BrowserAuth {
   private readonly sessions = new Map<string, BrowserSession>();
   /** Requests the router authenticated with a CLI access token. Only server code can add to it; no header can. */
-  private readonly tokens = new WeakMap<Request, {ownerId: string; tokenId: string}>();
-  grantToken(request: Request, ownerId: string, tokenId: string) { this.tokens.set(request, {ownerId, tokenId}); }
+  private readonly tokens = new WeakMap<Request, {ownerId: string; tokenId: string; assistant?: Assistant | undefined}>();
+  grantToken(request: Request, ownerId: string, tokenId: string, assistant?: Assistant) { this.tokens.set(request, {ownerId, tokenId, assistant}); }
   tokenId(request: Request) { return this.tokens.get(request)?.tokenId; }
+  /** The assistant whose token this request used (v0.4.4). */
+  assistant(request: Request) { return this.tokens.get(request)?.assistant; }
   private persistence: SessionPersistence | undefined;
   private readonly loginLimit = new RateLimit(10);
   readonly secure: boolean;

@@ -31,6 +31,7 @@ import type { RunStreams } from './live.js';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { HTTPException } from 'hono/http-exception';
 import type { IdentityResolver } from './oidc.js';
+import { assistantRequest } from './assistant-policy.js';
 
 export interface AppDependencies { contitext?: ContitextIntegration; notificationFactory?:NotificationFactory; ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; browserAuth?: BrowserAuth; resolveIdentity?: IdentityResolver; registerLogin?: boolean }
 export function createApp({contitext, notificationFactory, ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments, browserAuth, resolveIdentity, registerLogin = true}: AppDependencies) {
@@ -62,6 +63,8 @@ export function createApp({contitext, notificationFactory, ownerToken, ready, st
     // Later middleware may replace the request object; keep which CLI token (if any) was used.
     const tokenId = auth.tokenId(c.req.raw);
     if (tokenId) (c as unknown as {set(key: string, value: string): void}).set('accessTokenId', tokenId);
+    const assistant = auth.assistant(c.req.raw);
+    if (assistant) return store ? assistantRequest(c, next, assistant, store.pool) : c.json({error: 'forbidden'}, 403);
     await next();
   });
   const smallBody = bodyLimit({maxSize: 65536, onError: c => c.json({error: 'request_too_large'}, 413)});

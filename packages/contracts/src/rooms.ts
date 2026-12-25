@@ -144,7 +144,11 @@ export type Attachment = z.infer<typeof AttachmentView>;
 export const MessagePost = z.strictObject({body: z.string().trim().max(16000), attachmentIds: z.array(EntityId).max(8).default([])})
   .refine(value => value.body.length > 0 || value.attachmentIds.length > 0, 'Message or attachment required')
   .refine(value => new Set(value.attachmentIds).size === value.attachmentIds.length, 'Duplicate attachments');
+/** The owner's assistant that did something for the owner (v0.4.4). Only its records carry it, so older clients read all others as before. */
+export const AssistantActor = z.strictObject({kind: z.literal('assistant'), id: EntityId, name: z.string()}).openapi('AssistantActor');
 export const MessageView = z.strictObject({
+  /** Set when the owner's assistant made or changed this; absent for everything else (v0.4.4). */
+  actor: AssistantActor.optional(),
   destination: z.strictObject({kind: z.enum(['item', 'plan', 'approval']), id: EntityId}).optional(),
   taskId: EntityId.optional(), taskTitle: z.string().optional(), id: EntityId, roomId: EntityId, seq: z.number().int().positive(), authorKind: z.enum(['human', 'participant', 'system']), author: z.string(), body: z.string(), replyTo: EntityId.nullable(), runId: EntityId.nullable(), late: z.boolean(), attachments: z.array(AttachmentView).default([]), createdAt: z.iso.datetime()}).openapi('Message');
 export const ModelRunStatus = z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'interrupted']);

@@ -3,7 +3,7 @@
 // tool use, never its private reasoning), the owner's guidance to a running turn, and the turn's
 // time limit. Connectors and servers use these only after both negotiated `long-turns`.
 import { z } from '@hono/zod-openapi';
-import { EntityId, RunView } from './rooms.js';
+import { AssistantActor, EntityId, RunView } from './rooms.js';
 
 /** The kinds of tool use an ACP agent reports. Anything else is `other`. */
 export const ACTIVITY_KINDS = ['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other'] as const;
@@ -47,6 +47,8 @@ export const GuidanceView = z.strictObject({
   id: EntityId, text: z.string(),
   /** pending: not yet given to the agent; delivered: the agent received it; expired: the turn ended first. */
   state: z.enum(['pending', 'delivered', 'expired']),
+  /** Set when the owner's assistant made or changed this; absent for everything else (v0.4.4). */
+  actor: AssistantActor.optional(),
   createdAt: z.iso.datetime(), deliveredAt: z.iso.datetime().nullable(),
 }).openapi('TurnGuidance');
 /** Gives a running turn more time: the deadline moves by this many minutes, within the item's remaining time. */
