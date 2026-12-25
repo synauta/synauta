@@ -4,7 +4,7 @@
 // another unless the owner marks them independent; an item with dependencies starts
 // when they are accepted, and an item that ends unaccepted holds only its dependants.
 import { z } from '@hono/zod-openapi';
-import { EntityId, RoomDelegation, ChecksNotRequired } from './rooms.js';
+import { AssistantActor, EntityId, RoomDelegation, ChecksNotRequired } from './rooms.js';
 import { DecisionCard, StoredBriefing, WorkItemCreate, WorkOutcome, WorkState, WorkUsage } from './dispatch.js';
 
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
@@ -108,6 +108,8 @@ export const WorkPlanItemView = z.strictObject({
   blockedBy: z.string().nullable().default(null),
   /** The item's outcome; for an item replaced by a split, its parts' (P2). */
   outcome: WorkOutcome.nullable().default(null),
+  /** Set when the owner's assistant made or changed this; absent for everything else (v0.4.4). */
+  actor: AssistantActor.optional(),
 });
 export const WorkPlanView = z.strictObject({
   delegation: RoomDelegation.optional(),
@@ -148,8 +150,12 @@ export const WorkPlanView = z.strictObject({
   totals: WorkUsage.default({turns: 0, seconds: 0, costUsd: 0, estimatedUsd: 0, meteredUsd: 0, unpricedRuns: 0}),
   /** The plan's allowance (P5). */
   limits: WorkPlanLimits.default({seconds: WORK_PLAN_LIMIT_DEFAULTS.seconds, costUsd: null}),
+  /** Set when the owner's assistant made or changed this; absent for everything else (v0.4.4). */
+  actor: AssistantActor.optional(),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
 }).openapi('WorkPlan');
+/** What the owner, or an assistant for the owner, did to a plan (v0.4.4). Plans made before have no earlier entries. */
+export const WorkPlanEventView = z.strictObject({id: EntityId, type: z.string(), detail: z.record(z.string(), z.unknown()), actor: AssistantActor.optional(), createdAt: z.iso.datetime()}).openapi('WorkPlanEvent');
 
 export type WorkPlan = z.infer<typeof WorkPlanView>;
 export type WorkPlanItem = z.infer<typeof WorkPlanItemView>;

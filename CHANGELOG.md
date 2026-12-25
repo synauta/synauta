@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The server can give your own assistant narrower access than yours: the rooms you
+  choose, and separate permissions to start plans and to accept work, both off by
+  default. It can never approve an agent's steps, change settings or limits, or give
+  your approval to publish, deploy, delete or spend. What it does is recorded as its
+  own, for you. This is the server part; the sign-in page and the CLI follow. See
+  [Access for your assistant](docs/assistant-access.md).
+- A live room stream opened with an access token stays open, and ends when the token
+  is revoked. Before, it ended right after connecting.
 - Independent items of a plan are worked on at the same time in one room, by
   different agents. **Independent items at the same time** in the room settings
   sets the limit: 3 by default, 1 for one at a time. Existing rooms get 3; it affects only
