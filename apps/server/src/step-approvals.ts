@@ -5,6 +5,8 @@ import type { PoolClient } from 'pg';
 import { StepApprovalDecision, StepApprovalRequest, StepApprovalState, StepApprovalView, StepApprovalWait, type StepApproval } from '@synauta/contracts';
 import { DomainError } from './errors.js';
 import type { RunnerStore } from './runner-store.js';
+import { visibleRooms } from './assistant.js';
+import { withoutStep } from './assistant-policy.js';
 
 type Row = Record<string, unknown>;
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
@@ -87,7 +89,10 @@ export function registerStepApprovals(app: OpenAPIHono, approvals: StepApprovals
     async c => c.json(await approvals.request(await approvals.runners.authenticate(c.req.raw), c.req.valid('param').id, StepApprovalRequest.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/runs/{id}/step-approvals/{approval}', security: machine, request: {params: RunApprovalParam, body: body(StepApprovalWait)}, responses: {...errors, 200: json(StepApprovalState)}}),
     async c => {const p = c.req.valid('param'); return c.json(await approvals.state(await approvals.runners.authenticate(c.req.raw), p.id, p.approval, StepApprovalWait.parse(await c.req.json()).fencingToken), 200);});
-  app.openapi(createRoute({method: 'get', path: '/v1/step-approvals', security: owner, responses: {...errors, 200: json(z.array(StepApprovalView))}}), async c => c.json(await approvals.pending(), 200));
+  app.openapi(createRoute({method: 'get', path: '/v1/step-approvals', security: owner, responses: {...errors, 200: json(z.array(StepApprovalView))}}), async c => {
+    const rooms = visibleRooms(), waiting = await approvals.pending();
+    return c.json(rooms ? waiting.filter(s => rooms.includes(s.roomId)).map(withoutStep) : waiting, 200);
+  });
   app.openapi(createRoute({method: 'post', path: '/v1/step-approvals/{id}/decide', security: owner, request: {params: IdParam, body: body(StepApprovalDecision)}, responses: {...errors, 200: json(StepApprovalView)}}),
     async c => c.json(await approvals.decide(c.req.valid('param').id, StepApprovalDecision.parse(await c.req.json()).optionId), 200));
 }

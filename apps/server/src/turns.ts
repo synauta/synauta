@@ -3,6 +3,7 @@
 // stopping it. Steps arrive from the connector by kind, title and status; the owner's guidance goes back
 // to the connector with its heartbeat. Both need a connector that negotiated `long-turns`.
 import type { PoolClient } from 'pg';
+import { actorOf } from './assistant.js';
 import { ACTIVITY_STEP_LIMIT, GuidanceView, TurnActivity, publicWorkSummary, type ActivityUpdateInput, type Guidance, type TurnActivityView } from '@synauta/contracts';
 
 type Row = Record<string, unknown>;
@@ -58,7 +59,7 @@ export async function guidanceFor(c: Pick<PoolClient, 'query'>, runs: Row[]): Pr
   const rows = (await c.query<Row>('SELECT * FROM run_guidance WHERE run_id=ANY($1::uuid[]) ORDER BY created_at,id', [runs.map(r => r.id)])).rows;
   for (const g of rows) {
     const list = map.get(String(g.run_id)) ?? [];
-    list.push(GuidanceView.parse({id: g.id, text: g.text, state: g.state === 'pending' && !running.has(String(g.run_id)) ? 'expired' : g.state, createdAt: iso(g.created_at), deliveredAt: g.delivered_at ? iso(g.delivered_at) : null}));
+    list.push(GuidanceView.parse({...actorOf(g), id: g.id, text: g.text, state: g.state === 'pending' && !running.has(String(g.run_id)) ? 'expired' : g.state, createdAt: iso(g.created_at), deliveredAt: g.delivered_at ? iso(g.delivered_at) : null}));
     map.set(String(g.run_id), list.slice(-GUIDANCE_LIMIT));
   }
   return map;

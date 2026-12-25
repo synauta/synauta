@@ -9,6 +9,7 @@ import type { RoomStore } from './store.js';
 import { nextSlot } from './task-calendar.js';
 import { councilBudget, councilBudgetLock } from './council-budget.js';
 import { DomainError } from './errors.js';
+import { markedRow } from './assistant.js';
 import { buildCouncilAgenda, classifyDecision } from './governance-policy.js';
 type Row=Record<string,unknown>;
 const iso=(v:unknown)=>v instanceof Date?v.toISOString():String(v);
@@ -45,7 +46,7 @@ export class CouncilStore {
       if(!independentReview || templates.size!==input.agents.length || !roleNames.has('propose') || !roleNames.has('review'))throw new DomainError('council_requires_proposer_and_reviewer',409);
       const progress=(await c.query<Row>('SELECT DISTINCT ON (goal) goal,status,note FROM goal_progress WHERE owner_id=$1 AND goal=ANY($2::text[]) ORDER BY goal,created_at DESC,id DESC',[this.store.ownerId,snapshot.goals.map(g=>g.id)])).rows;
       const asks=(await c.query<Row>("SELECT d.id,d.goal,a.reason FROM decision_actions a JOIN governance_decisions d ON d.id=a.decision_id WHERE a.owner_id=$1 AND a.action='ask' AND NOT EXISTS(SELECT 1 FROM decision_question_resolutions q WHERE q.decision_id=d.id) ORDER BY a.created_at,d.id LIMIT 50",[this.store.ownerId])).rows;
-      const activity=(await c.query<Row>("SELECT seq,author,left(body,200) AS excerpt FROM messages WHERE room_id=$1 AND author_kind<>'system' ORDER BY seq DESC LIMIT 5",[input.roomId])).rows.reverse();
+      const activity=(await c.query<Row>("SELECT seq,author,left(body,200) AS excerpt,assistant FROM messages WHERE room_id=$1 AND author_kind<>'system' ORDER BY seq DESC LIMIT 5",[input.roomId])).rows.reverse().map(({assistant,...m}: Row): Row=>({...m,excerpt:markedRow({assistant},String(m.excerpt))}));
       const recent=(await c.query<Row>("SELECT id,goal,statement,status FROM governance_decisions WHERE owner_id=$1 ORDER BY created_at DESC,id DESC LIMIT 50",[this.store.ownerId])).rows;
       const openAskCount=(await c.query<{n:number}>("SELECT count(*)::int AS n FROM decision_actions a WHERE a.owner_id=$1 AND a.action='ask' AND NOT EXISTS(SELECT 1 FROM decision_question_resolutions q WHERE q.decision_id=a.decision_id)",[this.store.ownerId])).rows[0]!.n;
       const agenda={...buildCouncilAgenda(snapshot,progress,asks,activity),charter:snapshot.charter,policies:snapshot.policies,roles:snapshot.roles,selectedAgents:input.agents,recentDecisions:recent,additionalAsks:Math.max(0,openAskCount-asks.length)};
