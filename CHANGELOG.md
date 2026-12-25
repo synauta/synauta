@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `synauta assistant setup` teaches the agent programs you already talk to, such as
+  Claude Code, Codex, Hermes, OpenCode and OpenClaw, to use rooms for you. It shows what it will
+  write, asks, installs a skill for each and signs an assistant in. `synauta upgrade`
+  updates the skill, `synauta assistant remove` takes it away, and `synauta assistant guide`
+  prints it for other programs. **Agents & connections** shows the command under **Let your
+  assistant use Synauta**. See [Access for your assistant](docs/assistant-access.md).
+  *(0.4.4 CLI and server)*
 - The command line covers the whole loop of a plan. `synauta inbox` lists what waits
   for you with the command for each way out, `synauta plan` changes, starts, pauses,
   answers and accepts a plan, and `synauta watch` returns when something needs a
@@ -10,6 +17,8 @@
 - **Changed:** `synauta work` commands answer in short JSON with a link and the next
   commands, and their errors are JSON with an exit code for each kind. Scripts that
   read the earlier output of `work show --item ID` or `work list` need `--full`.
+- `synauta room …` and `synauta participant …` work as written. Before, they needed
+  `synauta rooms` in front, although messages named the short form. *(0.4.4 CLI)*
 - `synauta login --assistant` gives your own assistant narrower access than yours: the rooms you
   choose, and separate permissions to start plans and to accept work, both off by
   default. It can never approve an agent's steps, change settings or limits, or give
