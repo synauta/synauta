@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// v0.4.4: `synauta inbox`, `plan`, `watch` and `work`: the whole loop of a plan from the command line.
-import { readFile } from 'node:fs/promises';
-import { EntityId, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
+// v0.4.4: `synauta inbox`, `plan`, `watch`, `work` and `file`: the whole loop of a plan from the command line.
+import { readFile, writeFile } from 'node:fs/promises';
+import { EntityId, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
 import { CliError, commands, EXIT, fitting, pages, short, usage, type ExitCode } from './answer.js';
 import { planRequest, planSummary, seatId } from './plan.js';
 import { turnSeconds, withTimeLeft } from './turns.js';
@@ -9,7 +9,7 @@ import { blockingNames, itemKey, nextFor, planKey, step, type Look, type Wait } 
 import { read, readInbox, readItem, readPlan, watch, watchMinutes, type Get, type Reading, type Target } from './watch.js';
 
 export type Values = Record<string, string | boolean | undefined>;
-export type Request = (path: string, body?: object, options?: {method?: 'PATCH' | 'DELETE'; timeout?: number}) => Promise<unknown>;
+export type Request = (path: string, body?: object, options?: {method?: 'PATCH' | 'DELETE'; timeout?: number; bytes?: boolean}) => Promise<unknown>;
 type Seat = {id: string; handle: string; enabled: boolean};
 type PlanItem = WorkPlan['items'][number];
 /** `full` answers are printed as they are. */
@@ -19,6 +19,8 @@ export const PER_PAGE = 6;
 /** Beside a plan's items. */
 export const WITH_ITEMS = 2;
 const LIST_PER_PAGE = 20;
+/** `file list` looks through so many messages at once, in pages of the most the server gives. */
+const FILE_PAGES = 10, MESSAGES_PER_PAGE = 200;
 /** Characters for an item's outputs: their addresses are never cut, so those that do not fit are left out whole. */
 const OUTPUTS_MAX = 8000;
 
@@ -89,14 +91,43 @@ export class Loop {
       ...time ? {timeLeft: time} : {}, ...item.waitReason ? {waitReason: item.waitReason} : {},
       criteria: item.criteria, outputs, ...moreOutputs ? {moreOutputs} : {}, ...item.blockingChecks.length ? {blockingChecks: blockingNames(item, 20)} : {},
       ...item.lastResult ? {lastResult: short(item.lastResult, 1500)} : {}, waiting: reading.waits, link: this.link,
-      next: this.next(reading.waits, reading.ended ? [] : ['--item', item.id], [...moreOutputs || item.blockingChecks.length > 20 ? [this.run('work', 'show', '--item', item.id, '--full')] : [], ...item.turn?.controls ? [this.run('work', 'guide', '--item', item.id, '--text', 'TEXT')] : [], ...item.planId ? [this.run('work', 'show', '--plan', item.planId)] : []])};
+      next: this.next(reading.waits, reading.ended ? [] : ['--item', item.id], [...moreOutputs || item.blockingChecks.length > 20 ? [this.run('work', 'show', '--item', item.id, '--full')] : [], ...item.turn?.controls ? [this.run('work', 'guide', '--item', item.id, '--text', 'TEXT')] : [], ...item.outputs.some(o => o.kind === 'attachment' || o.kind === 'file') ? [this.run('file', 'list', '--room', item.roomId)] : [], ...item.planId ? [this.run('work', 'show', '--plan', item.planId)] : []])};
   }
 
   async main(command: string, action: string): Promise<Answer> {
     if (command === 'inbox') return action ? this.request_(action) : {answer: await this.inbox()};
     if (command === 'watch') { if (action) throw usage('Use watch --plan ID, --item ID or --room ROOM'); return this.watch(); }
     if (command === 'plan') return this.plans(action);
+    if (command === 'file') return {answer: await this.files(action)};
     return this.work(action);
+  }
+
+  /** The files in a room's messages, newest first, and one of them saved to a new file. */
+  private async files(action: string) {
+    if (action === 'get') {
+      this.allowed('file get', 'id', 'out');
+      const id = this.id('id'), out = this.text('out'), data = await this.request(`/v1/attachments/${id}`, undefined, {bytes: true, timeout: 120000}) as Buffer;
+      // wx: never replaces a file. The caller names the file, not the room: a name from a room could be one that a program here obeys.
+      try { await writeFile(out, data, {flag: 'wx'}); } catch (e) { throw (e as NodeJS.ErrnoException).code === 'EEXIST' ? new CliError('The file of --out exists already. Nothing was written; choose another name.', EXIT.conflict, 'file_exists') : usage('The file of --out could not be written'); }
+      return {id, saved: out, size: data.length, link: this.link, next: []};
+    }
+    if (action !== 'list') throw usage('Use file list --room ROOM, or file get --id ID --out FILE');
+    this.allowed('file list', 'room', 'before');
+    const room = await this.room(), files: object[] = [];
+    let before = this.has('before') ? this.number('before', 1, 2147483647) : 2147483647, more = true;
+    this.link = this.page.room(room);
+    for (let page = 0; more && page < FILE_PAGES && files.length < LIST_PER_PAGE; page++) {
+      const {messages, hasMore} = await this.get<{messages: Message[]; hasMore: boolean}>(`/v1/rooms/${room}/messages?before=${before}&limit=${MESSAGES_PER_PAGE}`);
+      more = hasMore;
+      // A message is listed with all its files (at most eight), so that --before leaves none out.
+      for (const m of messages.reverse()) {
+        if (files.length >= LIST_PER_PAGE) { more = true; break; }
+        before = m.seq;
+        files.push(...m.attachments.map((a: Attachment) => ({id: a.id, name: a.filename, size: a.size, from: m.author, message: m.seq, at: a.createdAt, command: this.run('file', 'get', '--id', a.id, '--out', 'FILE')})));
+      }
+    }
+    return {summary: files.length ? `${files.length} file${files.length === 1 ? '' : 's'}, newest first.` : more ? 'No file in the messages looked at so far.' : 'No files.', files, link: this.link,
+      next: more ? [this.run('file', 'list', '--room', room, '--before', before)] : []};
   }
 
   private paged<T>(list: T[], size: number) {
