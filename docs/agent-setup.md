@@ -40,7 +40,7 @@ synauta connect https://your-synauta.example
 
 1. Setup shows the computer's name and lists the agents it finds (step 3 below).
 2. It prints a link and a fingerprint. Open the link in a browser where you are signed in to Synauta, on any device. Signing in first is fine: the page opens after you sign in.
-3. Check that the page shows the same computer, agents and fingerprint, tick the confirmation and select **Approve this computer**. Reject anything you did not start yourself: an approved computer receives room work for its agents. The link works for ten minutes.
+3. Check that the page shows the same computer, agents and fingerprint, tick the confirmation and select **Approve this computer**. Reject anything you did not start yourself: an approved computer receives room work for its agents. The request waits for up to 24 hours; the ten minutes to approve start when you open the link.
 4. Setup then starts the agents and runs the connection in the background, as below.
 
 Next to each agent, setup shows whether its harness has a browser tool, for
