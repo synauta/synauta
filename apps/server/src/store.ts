@@ -512,11 +512,11 @@ export class RoomStore {
       // A connector recovering an interrupted claim learns whether that claim got a run;
       // it must not be handed work queued since, which it would only fail.
       if (remote.recover) return null;
-      const visited=new Set<string>();
+      const visited=new Map<string,string|null>();
       for(;;) {
       const candidate=await this.fairAdmission.next(client,remote.runnerId,visited);
       if(!candidate)return null;
-      visited.add(candidate.id);
+      visited.set(candidate.id,null);
       const room=await this.room(client,candidate.roomId,true);
       // Concurrent message/task mutations use the room lock. Re-read the selected
       // head after acquiring it instead of dispatching a stale round snapshot.
@@ -540,7 +540,7 @@ export class RoomStore {
         continue;
       }
       if (!(await client.query("SELECT 1 FROM runners WHERE id=$1 AND owner_id=$2 AND status='active' AND last_heartbeat>clock_timestamp()-interval '45 seconds' AND instances @> jsonb_build_array(jsonb_build_object('id',$3::text))",[remote.runnerId,this.ownerId,model.id])).rowCount) {if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');return null;}
-      const blocked=await this.admission.blocked(client,runner,String(model.id),room,parallel);
+      const blocked=await this.admission.blocked(client,runner,String(model.id),room,current);
       if(blocked){
         if(admittedTask)await this.tasks.deferUnsupportedAdmission(client,String(queued.chain_id),blocked);
         else if(queued.error_code!==blocked){await client.query('UPDATE runs SET error_code=$2 WHERE id=$1',[queued.id,blocked]);await this.event(client,String(queued.id),'waiting',{code:blocked});}
@@ -577,7 +577,10 @@ export class RoomStore {
       // other running turns. It waits while they hold all of it, and ends to wait for the plan when none is left,
       // or when its agent is metered and the plan's cost limit is used up.
       const plan=await this.work.planClaim(client,String(queued.chain_id),String(queued.id),metered);
-      if(plan&&'wait' in plan){if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');continue;}
+      if(plan&&'wait' in plan){
+        if(admittedTask)await client.query('ROLLBACK TO SAVEPOINT task_admission');
+        visited.set(candidate.id,'waiting_for_plan_time');await this.fairAdmission.passed(client,candidate);continue;
+      }
       if(plan&&'usedUp' in plan){await this.work.planUsedUp(client,room,String(queued.chain_id),plan.usedUp);continue;}
       const remainingSeconds = Math.min(family.remainingSeconds,plan?.seconds ?? Infinity,root.state.limits.maxChainSeconds - Math.max(0, await chainExecutionSeconds(client, String(queued.chain_id)) - root.state.executionBase));
       const chainCost = costs.spent + costs.reserved - root.state.costBase;
