@@ -11,7 +11,7 @@ import { GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
-import { actorOf, assistant, limitsWithin, marked, needs, NOT_APPROVAL, ownerOnly, repeatsNotice, says, stamp, visibleRooms, who, workTextNotice } from './assistant.js';
+import { actor, actorOf, assistant, limitsWithin, marked, needs, NOT_APPROVAL, ownerOnly, repeatsNotice, says, stamp, visibleRooms, who, workTextNotice } from './assistant.js';
 import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './turns.js';
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import { upgradesFor } from './runner-policy.js';
@@ -1205,7 +1205,7 @@ export class WorkStore {
   /** The owner accepts the work: criteria not met or not checked are met by the owner's judgement (P2). */
   private async acceptCriteria(c: PoolClient, item: Row) {
     const current = (item.criteria as unknown[] | undefined)?.length ? item.criteria as ReturnType<typeof uncheckedCriteria> : uncheckedCriteria(item.acceptance as string[]);
-    await this.set(c, item, {criteria: acceptedCriteria(current)});
+    await this.set(c, item, {criteria: acceptedCriteria(current, actor())});
   }
 
   /** Undo one transaction of automatic decisions, only while its consequences are still local and reversible. */

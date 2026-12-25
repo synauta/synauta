@@ -391,6 +391,8 @@ it('records what an assistant does as its own, for the owner, and leaves the own
   const events = ((await call(browser, 'GET', `/v1/work/${id}`)).json.events as Json[]).filter(e => ['created', 'note', 'reassigned', 'decision'].includes(String(e.type)));
   expect(events.map(e => [e.type, e.actor ? 'assistant' : null])).toEqual([['created', null], ['note', 'assistant'], ['note', null], ['reassigned', 'assistant'], ['decision', 'assistant']]);
   expect(events[4]).toMatchObject({actor, detail: {decision: 'accept'}});
+  // Criteria nobody had checked are met by whoever accepted.
+  for (const criterion of ((await call(browser, 'GET', `/v1/work/${id}`)).json.item as {criteria: Json[]}).criteria) if (criterion.by === 'owner') expect(criterion).toMatchObject({actor, reason: expect.stringContaining('Accepted by the assistant "Helper" for the owner.')});
   expect((await call(helper.headers, 'POST', `/v1/rooms/${a.id}/work`, a.spec('Alone'))).json.actor).toEqual(actor);
 });
 
@@ -559,6 +561,14 @@ it('signs an assistant in only as one, with rooms of this owner', async () => {
   const token = String((await plain.poll()).json.token);
   expect(token).toMatch(/^syn_[A-Za-z0-9_-]{43}$/);
   expect((await call({authorization: `Bearer ${token}`}, 'GET', '/v1/access-tokens')).json).toEqual({error: 'browser_required'});
+  // The page and the list name its computer when the CLI gives one; the assistant's name alone signs what it does.
+  const secret = randomBytes(32).toString('hex'), named = (await call({}, 'POST', '/v1/login-requests', {name: 'Hermes', computer: 'Studio', scope: 'assistant', secretHash: createHash('sha256').update(secret).digest('hex')})).json;
+  expect((await call(browser, 'GET', `/v1/login-requests/${String(named.id)}`)).json).toMatchObject({name: 'Hermes', computer: 'Studio', scope: 'assistant'});
+  await call(browser, 'POST', `/v1/login-requests/${String(named.id)}/approve`, {code: named.code, rooms: [a.id]});
+  await call({authorization: `Bearer ${secret}`}, 'POST', '/v1/login-requests/poll', {id: named.id});
+  const listed = (await call(browser, 'GET', '/v1/access-tokens')).json as unknown as Json[];
+  expect(listed.find(t => t.name === 'Hermes')).toMatchObject({computer: 'Studio', rooms: [a.id], startPlans: false, acceptWork: false});
+  expect(listed.find(t => t.id === helper.id)).not.toHaveProperty('computer');
   // A rolled-back server reads a token by this pattern: an assistant's is unknown to it, not the owner's.
   expect(helper.headers.authorization).not.toMatch(/^Bearer syn_[A-Za-z0-9_-]{43}$/);
   const manage = ((await call(browser, 'GET', '/v1/access-tokens')).json as unknown as Json[]).find(t => t.scope === 'manage')!;
