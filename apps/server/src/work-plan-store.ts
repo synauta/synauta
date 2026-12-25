@@ -358,6 +358,15 @@ export class WorkPlanStore {
     if (!row) throw new DomainError('work_plan_item_not_found', 404);
     return row;
   }
+  /**
+   * What an assistant needs to have items of the plan run: the permission to start, and the one to accept when that
+   * follows by itself. A plan that asks at milestones or has a lead accepts work without the owner, and running items
+   * accepts a proposal that waits.
+   */
+  private async needsToRun(c: PoolClient, plan: Row, runs = true) {
+    needs('start_plans');
+    if (runs && (plan.autonomy === 'milestones' || plan.lead_id || (plan.planning_item_id && ((await this.work.item(c, String(plan.planning_item_id), false)).pending as Row | null)?.kind === 'review_proposal'))) needs('accept_work');
+  }
   private open(plan: Row) {
     if (plan.state === 'stopped') throw new DomainError('work_plan_stopped', 409);
   }
@@ -464,7 +473,7 @@ export class WorkPlanStore {
       this.open(plan);
       const item = await this.item(c, plan, itemId);
       // Beyond a draft, selecting an item starts it, and changing or unselecting a selected one changes what runs.
-      if (plan.state !== 'draft' && (item.selected || change.selected !== undefined)) needs('start_plans');
+      if (plan.state !== 'draft' && (item.selected || change.selected !== undefined)) await this.needsToRun(c, plan, change.selected !== false);
       if (change.spec) limitsWithin(room, change.spec, item.spec as WorkItemInput);
       await this.record(c, plan, 'item_changed', {itemId, title: (change.spec ?? item.spec as WorkItemInput).title, fields: Object.keys(change).filter(k => change[k as keyof typeof change] !== undefined)});
       await this.touch(c, 'work_plan_items', item, Boolean(change.spec || change.milestone));
@@ -504,7 +513,7 @@ export class WorkPlanStore {
       this.open(plan);
       const item = await this.item(c, plan, itemId);
       const state = item.work_item_id ? String((await c.query<Row>('SELECT state FROM work_items WHERE id=$1', [item.work_item_id])).rows[0]?.state) : null;
-      needs('start_plans');
+      await this.needsToRun(c, plan);
       if (!state || !['stopped', 'failed'].includes(state)) throw new DomainError('work_plan_item_not_ended', 409);
       await this.record(c, plan, 'item_rerun', {itemId, title: (item.spec as WorkItemInput).title, ...agents});
       await this.touch(c, 'work_plan_items', item, false);
@@ -546,9 +555,7 @@ export class WorkPlanStore {
    */
   async start(id: string, itemIds: string[], decisionId?: string) {
     return this.locked(id, async (c, room, plan) => {
-      needs('start_plans');
-      // A plan that asks at milestones or has a lead accepts work by itself, and starting accepts a waiting proposal.
-      if (plan.autonomy === 'milestones' || plan.lead_id || (plan.planning_item_id && ((await this.work.item(c, String(plan.planning_item_id), false)).pending as Row | null)?.kind === 'review_proposal')) needs('accept_work');
+      await this.needsToRun(c, plan);
       if (decisionId) {
         const planning = plan.planning_item_id ? await this.work.item(c, String(plan.planning_item_id)) : null;
         if (!planning || (planning.pending as Row | null)?.kind !== 'review_proposal' || plan.state === 'paused') {

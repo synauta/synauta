@@ -78,12 +78,21 @@ export class RoomStore {
   private async event(client: PoolClient, runId: string, type: string, payload: object = {}) {
     await client.query<{id: string}>('INSERT INTO run_events(run_id,type,payload) VALUES ($1,$2,$3) RETURNING id', [runId, type, JSON.stringify(payload)]);
   }
-  async append(client: PoolClient, roomId: string, authorKind: 'human' | 'participant' | 'system', author: string, body: string, options: {destination?: Message['destination']; replyTo?: string; runId?: string; late?: boolean; key?: string; hash?: string} = {}): Promise<Message> {
+  /** The assistants that wrote text of this work item or plan, or of the plan the item belongs to. */
+  async assistantText(client: Pick<PoolClient, 'query'>, about: Message['destination']) {
+    if (about?.kind !== 'plan' && about?.kind !== 'item') return null;
+    return (await client.query<{names: string | null}>(`WITH plan AS (SELECT p.id,p.assistant FROM work_plans p WHERE CASE WHEN $2 THEN p.id=$1 ELSE p.id IN (SELECT plan_id FROM work_plan_items WHERE work_item_id=$1)
+        OR p."references"->'planningItemIds' ? $1::text OR p.id::text=(SELECT "references"->'lead'->>'planId' FROM work_items WHERE id=$1) END)
+      SELECT string_agg(DISTINCT name,', ') AS names FROM (SELECT "references"->>'by' AS name FROM work_items WHERE id=$1 UNION ALL SELECT assistant->>'text' FROM plan
+        UNION ALL SELECT i.assistant->>'text' FROM work_plan_items i JOIN plan ON plan.id=i.plan_id) t`, [about.id, about.kind === 'plan'])).rows[0]!.names;
+  }
+  async append(client: PoolClient, roomId: string, authorKind: 'human' | 'participant' | 'system', author: string, body: string, options: {destination?: Message['destination']; about?: Message['destination']; replyTo?: string; runId?: string; late?: boolean; key?: string; hash?: string} = {}): Promise<Message> {
     const next = await client.query<{next_seq: number}>('UPDATE rooms SET next_seq=next_seq+1 WHERE id=$1 RETURNING next_seq', [roomId]);
     // The owner's own messages are written only by an explicit request, so an assistant's request is the author here.
     const by = authorKind === 'human' ? assistant() : undefined;
+    const repeats = by ? null : await this.assistantText(client, options.about ?? options.destination);
     const result = await client.query<Row>('INSERT INTO messages(room_id,seq,author_kind,author,body,reply_to,run_id,late,request_key,request_hash,destination,assistant) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *',
-      [roomId, next.rows[0]!.next_seq, authorKind, by ? `${by.name} for ${author}` : author, body, options.replyTo ?? null, options.runId ?? null, options.late ?? false, options.key ?? null, options.hash ?? null, options.destination ?? null, by ? stamp() : null]);
+      [roomId, next.rows[0]!.next_seq, authorKind, by ? `${by.name} for ${author}` : author, body, options.replyTo ?? null, options.runId ?? null, options.late ?? false, options.key ?? null, options.hash ?? null, options.destination ?? null, by ? stamp() : repeats ? JSON.stringify({repeats}) : null]);
     return messageView(result.rows[0]!);
   }
   async enqueue(client: PoolClient, roomId: string, participantId: string, trigger: string, chain: string, key: string, parent: string | null = null): Promise<Run> {
