@@ -21,6 +21,7 @@ import type { z } from '@hono/zod-openapi';
 import type { RoomStore } from './store.js';
 import { hasLongTurns, mergeActivity } from './turns.js';
 import { DomainError } from './errors.js';
+import { markedRow } from './assistant.js';
 import type { RunStreams } from './live.js';
 import type { AttachmentService } from './attachments.js';
 // Released connectors parse the agent strictly; send only the fields they know.
@@ -322,7 +323,7 @@ export class RunnerStore {
         });
         if (hasLongTurns(row)) {
           deadlines.push({runId: String(row.id), deadlineAt: iso(row.deadline_at)});
-          if (!row.cancel_requested && !timedOut) for (const g of (await client.query<Row>("SELECT id,text FROM run_guidance WHERE run_id=$1 AND state='pending' ORDER BY created_at,id LIMIT 16", [row.id])).rows) guidance.push({id: String(g.id), runId: String(row.id), text: String(g.text)});
+          if (!row.cancel_requested && !timedOut) for (const g of (await client.query<Row>("SELECT id,text,assistant FROM run_guidance WHERE run_id=$1 AND state='pending' ORDER BY created_at,id LIMIT 16", [row.id])).rows) guidance.push({id: String(g.id), runId: String(row.id), text: markedRow(g, String(g.text))});
         }
       }
       // Older connectors reject unknown fields, so these go only to runs that negotiated long-turns.

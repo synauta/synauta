@@ -20,8 +20,8 @@ import { NotificationStore } from './notification-store.js';
 import { DomainError } from './errors.js';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-/** A CLI access token (v0.4), as opposed to the owner key or a connection credential. */
-const ACCESS_BEARER = /^Bearer syn_[A-Za-z0-9_-]{43}$/;
+/** An access token (v0.4) of a CLI or an assistant, as opposed to the owner key or a connection credential. */
+const ACCESS_BEARER = /^Bearer syn_(a_)?[A-Za-z0-9_-]{43}$/;
 const credential = (request: Request) => request.headers.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
 async function pairingBody(request: Request): Promise<unknown> {
   const reader = request.clone().body?.getReader();
@@ -116,8 +116,9 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
         if (!found) throw new DomainError('unauthorized', 401);
         // Tokens and sign-in approvals are managed in a signed-in browser only; a token may end itself.
         const selfRevoke = c.req.method === 'DELETE' && c.req.path === '/v1/access-tokens/current';
-        if (!selfRevoke && (c.req.path.startsWith('/v1/access-tokens') || /^\/v1\/login-requests\//.test(c.req.path))) throw new DomainError('browser_required', 403);
-        auth.grantToken(c.req.raw, found.ownerId, found.tokenId);
+        // An assistant is refused by its own route table, in words.
+        if (!found.assistant && !selfRevoke && (c.req.path.startsWith('/v1/access-tokens') || /^\/v1\/login-requests\//.test(c.req.path))) throw new DomainError('browser_required', 403);
+        auth.grantToken(c.req.raw, found.ownerId, found.tokenId, found.assistant);
         ownerId = found.ownerId;
       } else {
         if (auth.changed(c.req.raw)) throw new DomainError('session_changed', 409);

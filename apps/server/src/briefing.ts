@@ -24,7 +24,8 @@ export type SystemStop =
   | {reason: 'legacy_connector'; result: 'plan' | 'question' | 'blocked' | 'approve' | 'reviews_in' | 'finished' | 'repeated_finding'}
   | {reason: 'plan_item_ended'; item: string; state: 'stopped' | 'failed'}
   | {reason: 'plan_item_cannot_start'; item: string; number: number; code: string}
-  | {reason: 'plan_paused'}
+  /** `by`: the assistant that paused it for the owner (v0.4.4). */
+  | {reason: 'plan_paused'; by?: string | undefined}
   /** The plan's allowance across its items is used up (P5). */
   | {reason: 'plan_limit'; limit: 'time' | 'cost'; value: string}
   /** A milestone item was accepted: the owner tries the result (P10). */
@@ -161,7 +162,7 @@ function en(stop: SystemStop, title: string): Parts {
       next: 'If you extend, the turns that waited start at once and the plan goes on.',
     };
     case 'plan_paused': return {
-      done: 'You paused the plan. The current item continues; no further items start.',
+      done: `${stop.by ? `Your assistant "${stop.by}"` : 'You'} paused the plan. The current item continues; no further items start.`,
       problems: 'None.',
       decision: 'Resume the plan when you want the next item to start, or stop it.',
       next: 'When you resume, the next selected item starts after the current one is accepted.',
@@ -293,7 +294,7 @@ function zh(stop: SystemStop, title: string): Parts {
       next: '如果提高额度，等待中的回合会立即开始，计划继续。',
     };
     case 'plan_paused': return {
-      done: '你暂停了这个计划。当前项目会继续，后面的项目不会开始。',
+      done: `${stop.by ? `你的助手“${stop.by}”` : '你'}暂停了这个计划。当前项目会继续，后面的项目不会开始。`,
       problems: '无。',
       decision: '想让下一项开始时，恢复计划；或者停止计划。',
       next: '恢复后，当前项目被验收时，下一个已选的项目就会开始。',

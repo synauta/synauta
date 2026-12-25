@@ -13,6 +13,7 @@ import { attachmentView, hydrateAttachments } from './attachments.js';
 import { buildContext, markRetriedAttemptNotices } from './context.js';
 import type { FixedContext, PreparedContext } from './context.js';
 import { DomainError } from './errors.js';
+import { assistant, actorOf, markedRow, stamp, visibleRooms, who } from './assistant.js';
 import { routeHuman } from './routing.js';
 import { ChainState } from './chains.js';
 import { storedFailureReport, keepFailureReport, endSentence } from './failure-reports.js';
@@ -33,7 +34,9 @@ const iso = (value: unknown) => value instanceof Date ? value.toISOString() : St
 export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, retired: r.adapter == null ? false : !isSupportedAdapter(r.adapter), providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, browser: r.browser ?? null, replyCheck: r.reply_check ?? null, billing: r.billing ?? 'unknown', estimatedHourlyUsd: r.estimated_hourly_usd == null ? null : Number(r.estimated_hourly_usd), estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
 const roomView = (r: Row): Room => RoomView.parse({parallelItems: r.parallel_items ?? undefined, standingGrants: r.standing_grants ?? [], checksNotRequired: r.checks_not_required ?? [], delegation: r.delegation ?? {}, id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, rules: r.rules ?? '', rulesTemplate: r.rules_template ?? null, briefingLanguage: r.briefing_language ?? 'en', decideAfterMinutes: r.decide_after_minutes === undefined ? 240 : r.decide_after_minutes, status: r.status, paused: r.paused, pinned: r.pinned ?? false, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at), ...(r.last_activity_at ? {lastActivityAt: iso(r.last_activity_at)} : {})});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true, retired: r.retired ?? false});
-export const messageView = (r: Row): Message => MessageView.parse({...r.owner_destination ? {destination: r.owner_destination} : {}, ...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
+export const messageView = (r: Row): Message => MessageView.parse({...actorOf(r), ...r.owner_destination ? {destination: r.owner_destination} : {}, ...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
+/** A message as agents receive it: what an assistant wrote says so in its text. */
+const delivered = (r: Row) => messageView({...r, body: markedRow(r, String(r.body))});
 export const runView = (r: Row): Run => RunView.parse({...runTiming(r),id: r.id, roomId: r.room_id, participantId: r.participant_id, triggerMessageId: r.trigger_message_id, chainId: r.chain_id, parentRunId: r.parent_run_id, status: r.status, contextFromSeq: r.context_from_seq, contextUptoSeq: r.context_upto_seq, usage: r.usage, metering: r.metering, errorCode: r.error_code, resultMessageId: r.result_message_id, createdAt: iso(r.created_at), startedAt: r.started_at ? iso(r.started_at) : null, finishedAt: r.finished_at ? iso(r.finished_at) : null, cancelRequested: r.cancel_requested, reservedCostUsd: r.reserved_cost_usd == null ? null : Number(r.reserved_cost_usd), failureReport: r.status === 'succeeded' ? null : storedFailureReport(r)});
 export interface ClaimedRun { run: Run; fence: number; limits: Limits; model: Model; handle: string; context: PreparedContext; collaborative: boolean }
 export interface RunOutcome { status: 'succeeded' | 'failed' | 'cancelled' | 'interrupted'; text?: string; errorCode?: string; replyRequests?: z.infer<typeof ReplyRequest>[]; usage?: {inputTokens: number | null; outputTokens: number | null; costUsd: number | null} }
@@ -77,8 +80,10 @@ export class RoomStore {
   }
   async append(client: PoolClient, roomId: string, authorKind: 'human' | 'participant' | 'system', author: string, body: string, options: {destination?: Message['destination']; replyTo?: string; runId?: string; late?: boolean; key?: string; hash?: string} = {}): Promise<Message> {
     const next = await client.query<{next_seq: number}>('UPDATE rooms SET next_seq=next_seq+1 WHERE id=$1 RETURNING next_seq', [roomId]);
-    const result = await client.query<Row>('INSERT INTO messages(room_id,seq,author_kind,author,body,reply_to,run_id,late,request_key,request_hash,destination) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *',
-      [roomId, next.rows[0]!.next_seq, authorKind, author, body, options.replyTo ?? null, options.runId ?? null, options.late ?? false, options.key ?? null, options.hash ?? null, options.destination ?? null]);
+    // The owner's own messages are written only by an explicit request, so an assistant's request is the author here.
+    const by = authorKind === 'human' ? assistant() : undefined;
+    const result = await client.query<Row>('INSERT INTO messages(room_id,seq,author_kind,author,body,reply_to,run_id,late,request_key,request_hash,destination,assistant) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *',
+      [roomId, next.rows[0]!.next_seq, authorKind, by ? `${by.name} for ${author}` : author, body, options.replyTo ?? null, options.runId ?? null, options.late ?? false, options.key ?? null, options.hash ?? null, options.destination ?? null, by ? stamp() : null]);
     return messageView(result.rows[0]!);
   }
   async enqueue(client: PoolClient, roomId: string, participantId: string, trigger: string, chain: string, key: string, parent: string | null = null): Promise<Run> {
@@ -154,7 +159,7 @@ export class RoomStore {
     if (changes.length) await this.append(client, String(current.id), 'system', 'Room settings', changes.join(' '));
   }
   // Pinned rooms first, then the rooms with the most recent message.
-  async listRooms(): Promise<Room[]> { return (await this.pool.query<Row>('SELECT r.*, coalesce((SELECT max(m.created_at) FROM messages m WHERE m.room_id=r.id), r.created_at) AS last_activity_at FROM rooms r WHERE owner_id=$1 ORDER BY pinned DESC, last_activity_at DESC LIMIT 100', [this.ownerId])).rows.map(roomView); }
+  async listRooms(): Promise<Room[]> { return (await this.pool.query<Row>('SELECT r.*, coalesce((SELECT max(m.created_at) FROM messages m WHERE m.room_id=r.id), r.created_at) AS last_activity_at FROM rooms r WHERE owner_id=$1 AND ($2::uuid[] IS NULL OR r.id=ANY($2)) ORDER BY pinned DESC, last_activity_at DESC LIMIT 100', [this.ownerId, visibleRooms()])).rows.map(roomView); }
   async getRoom(id: string): Promise<Room> { return roomView(await this.room(this.pool, id)); }
   async addParticipant(roomId: string, input: {modelId: string; handle: string; displayName: string; position: number}): Promise<RoomParticipant> {
     return this.transaction(async client => {
@@ -316,7 +321,7 @@ export class RoomStore {
     await client.query("UPDATE runs SET cancel_requested=true,error_code=COALESCE(error_code,$2),deadline_at=CASE WHEN runner_id IS NOT NULL THEN LEAST(deadline_at,now()) ELSE deadline_at END WHERE chain_id=$1 AND status='running'", [id, reason]);
     await this.cancelSiblings(client, id);
     await this.event(client, root.id, 'chain_stopped', {reason});
-    await this.append(client, String(room.id), 'system', 'System', `Chain stopped: ${reason}. The external agent receives a cancellation request; stopping its own work is its responsibility.`, {runId: root.id});
+    await this.append(client, String(room.id), 'system', 'System', `Chain stopped: ${reason}${reason === 'owner_stopped' && assistant() ? `, by ${who()}` : ''}. The external agent receives a cancellation request; stopping its own work is its responsibility.`, {runId: root.id});
   }
   async stopChain(roomId: string, id: string) {
     await this.transaction(async client => { const room = await this.room(client, roomId, true); await this.stopLocked(client, id, room, 'owner_stopped'); });
@@ -390,7 +395,7 @@ export class RoomStore {
       const seats = (await client.query<Row>(`SELECT p.*, (p.enabled AND t.enabled AND ${supportedSql('t')}) AS enabled, NOT ${supportedSql('t')} AS retired, (t.enabled AND ${supportedSql('t')} AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM room_participants p JOIN participant_templates t ON t.id=p.template_id WHERE room_id=$1 ORDER BY position,handle`, [roomId])).rows.map(participantView);
       const targets = routeHuman(body, seats);
       if (attachmentIds.length > 8 || new Set(attachmentIds).size !== attachmentIds.length) throw new DomainError('invalid_attachments');
-      const files = attachmentIds.length ? (await client.query<Row>("SELECT * FROM attachments WHERE id=ANY($1::uuid[]) AND owner_id=$2 AND room_id=$3 AND message_id IS NULL AND state='ready' AND direction='in' AND run_id IS NULL FOR UPDATE", [attachmentIds, this.ownerId, roomId])).rows : [];
+      const files = attachmentIds.length ? (await client.query<Row>("SELECT * FROM attachments WHERE id=ANY($1::uuid[]) AND owner_id=$2 AND room_id=$3 AND message_id IS NULL AND state='ready' AND direction='in' AND run_id IS NULL AND assistant IS NOT DISTINCT FROM $4::jsonb FOR UPDATE", [attachmentIds, this.ownerId, roomId, stamp()])).rows : [];
       if (files.length !== attachmentIds.length) throw new DomainError('attachment_unavailable', 409);
       if (files.some(file => Number(file.size) > RoomLimits.parse(room.limits).maxAttachmentMb * 1024 * 1024)) throw new DomainError('attachment_too_large', 413);
       const message = await this.append(client, roomId, 'human', 'Owner', body, {key, hash});
@@ -594,13 +599,13 @@ export class RoomStore {
         continue;
       }
       if (reason) { await this.pauseChain(client, root, String(room.id), reason); return null; }
-      const trigger = messageView((await client.query<Row>('SELECT * FROM messages WHERE id=$1', [queued.trigger_message_id])).rows[0]!);
+      const trigger = delivered((await client.query<Row>('SELECT * FROM messages WHERE id=$1', [queued.trigger_message_id])).rows[0]!);
       // Only an explicit owner retry (and the retries before it) marks earlier attempts' notices.
       const retried = String(queued.idempotency_key ?? '').startsWith('retry:') && queued.parent_run_id ? new Set((await client.query<{id: string}>(`WITH RECURSIVE attempts(id,parent,key) AS (
           SELECT id,parent_run_id,idempotency_key FROM runs WHERE id=$1
           UNION ALL SELECT r.id,r.parent_run_id,r.idempotency_key FROM runs r JOIN attempts a ON r.id=a.parent WHERE a.key LIKE 'retry:%')
         SELECT id FROM attempts WHERE id<>$1`, [queued.id])).rows.map(row => String(row.id))) : new Set<string>();
-      const history = markRetriedAttemptNotices((await client.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND seq<=$2 ORDER BY seq DESC LIMIT 128', [room.id, room.next_seq])).rows.reverse().map(messageView), retried, trigger.seq);
+      const history = markRetriedAttemptNotices((await client.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND seq<=$2 ORDER BY seq DESC LIMIT 128', [room.id, room.next_seq])).rows.reverse().map(delivered), retried, trigger.seq);
       const limits = {...root.state.limits, maxRunSeconds: Math.max(0.01, Math.min(root.state.limits.maxRunSeconds, remainingSeconds))};
       let context: PreparedContext;
       try {

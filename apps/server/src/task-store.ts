@@ -13,6 +13,7 @@ import { CouncilScheduleBinding } from '@synauta/contracts';
 import { ChainState } from './chains.js';
 import { executionSecondsSql, meteredCostSql, overCostLimit, tighterLimits } from './execution.js';
 import { DomainError } from './errors.js';
+import { markedRow } from './assistant.js';
 import { latestSlot, nextSlot, previewCalendar } from './task-calendar.js';
 import { messageView, runView } from './store.js';
 import type { RoomStore } from './store.js';
@@ -189,7 +190,7 @@ export class TaskStore {
   private async newTask(c: PoolClient, roomId: string, request: TaskInput, due: Date, startBy: Date, schedule: Row | null, state='waiting', reason: string | null=null, parent?: {task:Row;runId:string;key:string}) {
     const refs=(await c.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND id=ANY($2::uuid[]) ORDER BY seq',[roomId,request.messageIds])).rows;
     const seats=await this.targets(c,roomId,request);
-    const body=[`Task: ${request.title}`,`Requested participants: ${seats.map(seat=>String(seat?.display_name ?? 'Unavailable participant')).join(', ')} · Due: ${due.toISOString()} · ${schedule ? `Schedule ${schedule.id}, revision ${schedule.revision}` : 'Manual request'}`,request.instructions,seats.length>1?'Each selected participant is already scheduled to reply once in the saved order. Do not invite them again merely to deliver this same request.':'',request.expectedResult ? `Expected result: ${request.expectedResult}` : '',...refs.map(m=>`Reference #${m.seq} (${m.author}; excerpt, up to 500 characters):\n${String(m.body).slice(0,500)}`)].filter(Boolean).join('\n\n');
+    const body=[`Task: ${request.title}`,`Requested participants: ${seats.map(seat=>String(seat?.display_name ?? 'Unavailable participant')).join(', ')} · Due: ${due.toISOString()} · ${schedule ? `Schedule ${schedule.id}, revision ${schedule.revision}` : 'Manual request'}`,request.instructions,seats.length>1?'Each selected participant is already scheduled to reply once in the saved order. Do not invite them again merely to deliver this same request.':'',request.expectedResult ? `Expected result: ${request.expectedResult}` : '',...refs.map(m=>`Reference #${m.seq} (${m.author}; excerpt, up to 500 characters):\n${markedRow(m,String(m.body).slice(0,500))}`)].filter(Boolean).join('\n\n');
     const trigger=await this.store.append(c,roomId,'system','Task',body);
     const row=(await c.query<Row>('INSERT INTO tasks(owner_id,room_id,participant_id,schedule_id,revision,request,state,reason,active,due_at,start_by,trigger_message_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *',[this.store.ownerId,roomId,request.participantId,schedule?.id ?? null,schedule?.revision ?? null,JSON.stringify(request),state,reason,state==='waiting',due,startBy,trigger.id])).rows[0]!;
     const room=await this.store.room(c,roomId);

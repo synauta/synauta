@@ -12,6 +12,9 @@ import type { StepApprovals } from './step-approvals.js';
 import { WorkStatusView } from '@synauta/contracts';
 import { markdownExport } from './export.js';
 import { RoomWatch, type RoomSnapshot } from './room-watch.js';
+import { tokenSees } from './access.js';
+import { assistant } from './assistant.js';
+import { forAssistant } from './assistant-policy.js';
 
 const error = {description: 'Request rejected', content: {'application/json': {schema: ErrorResponse}}};
 const errors = {400: error, 401: error, 403: error, 404: error, 409: error, 429: error};
@@ -24,9 +27,12 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
   app.openAPIRegistry.registerComponent('securitySchemes', 'browserSession', {type: 'apiKey', in: 'cookie', name: 'synauta_session'});
   const {store, streams} = deps;
   if (!store) return;
-  app.openapi(createRoute({method:'get',path:'/v1/me',security,responses:{...errors,200:json(z.strictObject({name:z.string()}))}}),async c=>{
+  app.openapi(createRoute({method:'get',path:'/v1/me',security,responses:{...errors,200:json(z.strictObject({name:z.string(),
+    /** Set when an assistant asks: which one it is and what it may do (v0.4.4). */
+    assistant:z.strictObject({id:EntityId,name:z.string(),startPlans:z.boolean(),acceptWork:z.boolean()}).optional()}))}}),async c=>{
     const row=(await store.pool.query<{display_name:string}>('SELECT display_name FROM owners WHERE id=$1',[store.ownerId])).rows[0];
-    return c.json({name:row?.display_name??'Workspace owner'},200);
+    const by=assistant();
+    return c.json({name:row?.display_name??'Workspace owner',...by?{assistant:{id:by.id,name:by.name,startPlans:by.startPlans,acceptWork:by.acceptWork}}:{}},200);
   });
   app.openapi(createRoute({method:'get',path:'/v1/rooms/{id}/work-status',security,request:{params:IdParam},responses:{...errors,200:json(z.array(WorkStatusView))}}),async c=>c.json(await workStatus(store,c.req.valid('param').id),200));
   app.openapi(createRoute({method: 'patch', path: '/v1/rooms/{id}', security, request: {params: IdParam, body: {required: true, content: {'application/json': {schema: RoomPatch}}}}, responses: {...errors, 200: json(RoomView)}}), async c => c.json(await store.updateRoom(c.req.valid('param').id, c.req.valid('json')), 200));
@@ -62,7 +68,19 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
     const bearer = auth.bearer(c.req.raw);
     const bearerExpiresAt = Date.now() + 2 * 60 * 60 * 1000;
     // A browser stream lives as long as its sign-in, not its short access window; logout ends it.
-    const alive = () => bearer ? Date.now() < bearerExpiresAt : auth.session(c.req.raw, true) !== null;
+    // A token's stream ends when the token does, or when the room is taken from an assistant: asked once a second, and
+    // before anything new is sent.
+    const token = (c as unknown as {get(key: string): string | undefined}).get('accessTokenId');
+    let asked = 0;
+    const alive = async (news: boolean) => {
+      if (!token) return bearer ? Date.now() < bearerExpiresAt : auth.session(c.req.raw, true) !== null;
+      if (!news && Date.now() - asked < 1000) return true;
+      asked = Date.now();
+      return tokenSees(store.pool, token, id);
+    };
+    // The state is shared by every reader of the room; an assistant gets its own view of it.
+    const by = assistant();
+    const stateFor = (state: string) => by ? JSON.stringify(forAssistant(JSON.parse(state))) : state;
     const response = streamSSE(c, async stream => {
       const pending = new Map<string, Draft>((streams?.current(id) ?? []).map(d => [d.runId, d]));
       const unsubscribe = streams?.subscribe(id, draft => pending.set(draft.runId, draft));
@@ -71,7 +89,7 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
       let sentState = ''; let heartbeat = 0;
       try {
         await stream.writeSSE({event: 'connected', data: '{}', retry: 1500});
-        while (!stream.aborted && alive()) {
+        while (!stream.aborted && await alive(pending.size > 0 || Boolean(snapshot && (snapshot.latestSeq > after || snapshot.state !== sentState)))) {
           const current = snapshot;
           if (current && current.latestSeq > after) {
             for (let page = 0; page < 10; page++) {
@@ -80,7 +98,7 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
               if (!history.hasMore) break;
             }
           }
-          if (current && current.state !== sentState) { await stream.writeSSE({event: 'state', data: current.state}); sentState = current.state; }
+          if (current && current.state !== sentState) { await stream.writeSSE({event: 'state', data: stateFor(current.state)}); sentState = current.state; }
           for (const draft of pending.values()) await stream.writeSSE({event: 'draft', data: JSON.stringify(draft)});
           pending.clear();
           if (Date.now() >= heartbeat) { await stream.writeSSE({event: 'heartbeat', data: '{}'}); heartbeat = Date.now() + 10000; }
