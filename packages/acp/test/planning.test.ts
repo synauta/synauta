@@ -74,6 +74,8 @@ it('confirms only an exact current grant without ending the work turn', async ()
   const prompt = workTurnPrompt(turn, w.features!);
   expect(prompt).toContain('use_standing_approval');
   expect(prompt).toContain(JSON.stringify(grant));
+  expect(prompt).toContain('Only the following current room approvals apply');
+  expect(prompt).not.toContain('neither forbids nor permits');
   const send = (value: object) => fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'},
     body: JSON.stringify({type: 'use_standing_approval', turnId: w.lease.runId, grant: value})});
   try {
@@ -85,4 +87,16 @@ it('confirms only an exact current grant without ending the work turn', async ()
     expect(calls).toEqual([grant, grant]);
     expect(tools.submitted()).toBe(false);
   } finally { await tools.close(); }
+});
+
+it('does not read a missing standing approval as a prohibition', () => {
+  for (const standingGrants of [[], undefined]) {
+    const prompt = workTurnPrompt({...context('make', ['ready_for_review']), standingGrants}, ['dispatch', 'standing-grants']);
+    expect(prompt).toContain('neither forbids nor permits anything');
+    expect(prompt).not.toContain('Only the following current room approvals apply');
+    expect(prompt).not.toContain('Stop for the owner if relying on an absent');
+  }
+  // Stages that never carry an approval say nothing about them, nor does a connector without the feature.
+  expect(workTurnPrompt({...context('make', ['verdict']), stage: 'review', role: 'reviewer', standingGrants: []}, ['dispatch', 'standing-grants'])).not.toContain('standing approval');
+  expect(workTurnPrompt(context('make', ['ready_for_review']), ['dispatch'])).not.toContain('standing approval');
 });
