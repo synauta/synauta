@@ -469,7 +469,7 @@ export class WorkPlanStore {
       const position = Number((await c.query<{n: number}>('SELECT coalesce(max(position),0)+1 AS n FROM work_plan_items WHERE plan_id=$1', [plan.id])).rows[0]!.n);
       await c.query('INSERT INTO work_plan_items(plan_id,position,spec,assistant) VALUES ($1,$2,$3,$4)', [plan.id, position, JSON.stringify(spec), restamp(null, true)]);
       const event = await this.record(c, plan, 'item_added', {title: spec.title});
-      await recordDecision(c,plan,'plan',event,'Added to scope: '+spec.title,spec.brief);
+      if (plan.state !== 'draft') await recordDecision(c,plan,'plan',event,'Added to scope: '+spec.title,spec.brief);
       await this.touch(c, 'work_plans', plan, false);
     });
   }
@@ -491,7 +491,7 @@ export class WorkPlanStore {
         revised && JSON.stringify(revised.acceptance) !== JSON.stringify(previous.acceptance) && 'Acceptance: '+revised.acceptance.join(', '),
         change.selected !== undefined && change.selected !== item.selected && (change.selected ? 'Selected' : 'Unselected')
       ].filter(Boolean);
-      if (scope.length) await recordDecision(c,plan,'plan',event,'Changed scope: '+previous.title,scope.join(' — '));
+      if (plan.state !== 'draft' && scope.length) await recordDecision(c,plan,'plan',event,'Changed scope: '+previous.title,scope.join(' — '));
       // A milestone can be set until the item ends: it applies when the item is accepted (P10).
       if (change.milestone !== undefined) {
         if (item.work_item_id && !OPEN.includes(String((await c.query<Row>('SELECT state FROM work_items WHERE id=$1', [item.work_item_id])).rows[0]?.state))) throw new DomainError('work_plan_item_ended', 409);
@@ -553,7 +553,7 @@ export class WorkPlanStore {
       if (item.work_item_id) throw new DomainError('work_plan_item_started', 409);
       const title = (item.spec as WorkItemInput).title;
       const event = await this.record(c, plan, 'item_removed', {itemId, title});
-      await recordDecision(c,plan,'plan',event,'Removed from scope',title);
+      if (plan.state !== 'draft') await recordDecision(c,plan,'plan',event,'Removed from scope',title);
       await this.touch(c, 'work_plans', plan, false);
       await c.query('DELETE FROM work_plan_items WHERE id=$1', [item.id]);
       await this.forget(c, plan, [String(item.id)]);

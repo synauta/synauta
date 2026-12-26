@@ -21,13 +21,28 @@ export async function recordDecision(c:PoolClient, row:Row, kind:'plan'|'item', 
 
 type Outcome = {title:string; state:string; summary:string|null; brief:Brief|null};
 async function outcomes(c:PoolClient, target:Entry['target']) {
+  // A selected plan item may not have started yet. Keep it in the unfinished list.
+  const source = target.kind==='plan'
+    ? "SELECT work_item_id AS id,spec->>'title' AS title,position FROM work_plan_items WHERE plan_id=$1 AND selected"
+    : "SELECT id,title,0 AS position FROM work_items WHERE id=$1";
   return (await c.query<Outcome>(`
-    SELECT w.title,w.state,t.result->>'summary' AS summary,t.result->'briefing' AS brief
-    FROM work_items w LEFT JOIN work_plan_items i ON i.work_item_id=w.id
-    LEFT JOIN LATERAL (SELECT result FROM work_turns WHERE work_item_id=w.id AND state='done'
-      AND result->>'type' IN ('ready_for_review','verdict')
-      ORDER BY stage='review',created_at DESC LIMIT 1) t ON true
-    WHERE ${target.kind==='plan' ? 'i.plan_id=$1 AND i.selected' : 'w.id=$1'} ORDER BY i.position`,[target.id])).rows;
+    WITH selected AS (${source})
+    SELECT s.title,coalesce(w.state,'not started') AS state,t.summary,t.brief
+    FROM selected s LEFT JOIN work_items w ON w.id=s.id
+    LEFT JOIN LATERAL (
+      SELECT (array_agg(result->>'summary' ORDER BY stage='review',created_at DESC))[1] AS summary,
+        (array_agg(result->'briefing' ORDER BY created_at DESC)
+          FILTER (WHERE result->>'briefing' IS NOT NULL))[1] AS brief
+      FROM work_turns WHERE work_item_id=w.id AND state='done' AND round=w.round
+        AND result->>'type' IN ('ready_for_review','verdict')
+    ) t ON true ORDER BY s.position`,[target.id])).rows;
+}
+
+// Share the field across items so one long result cannot hide the rest of the plan.
+function lines(items:string[],limit:number,fallback:string) {
+  if (!items.length) return fallback.slice(0,limit);
+  const width = Math.floor((limit+1)/items.length)-1;
+  return items.map(line=>line.length<=width ? line : line.slice(0,Math.max(0,width-1))+'…').join('\n');
 }
 
 async function handoff(c:PoolClient,row:Row,kind:'plan'|'item',state:string,reason:string,actor:Entry['actor'],brief?:Brief) {
@@ -35,12 +50,12 @@ async function handoff(c:PoolClient,row:Row,kind:'plan'|'item',state:string,reas
   const rows = await outcomes(c,target);
   const success = state==='accepted' || state==='completed';
   const done = rows.filter(r=>r.state==='accepted').map(r=>[r.title,r.summary,r.brief?.done].filter(Boolean).join(' — '));
-  const open = rows.flatMap(r=>r.state!=='accepted' ? [r.title+' ('+r.state+')'] : r.brief?.problems ? [r.brief.problems] : []);
+  const open = rows.flatMap(r=>r.state!=='accepted' ? [r.title+' ('+r.state+')'] : r.brief?.problems ? [r.title+' — '+r.brief.problems] : []);
   const nextAction = success ? rows.findLast(r=>r.brief?.next)?.brief?.next || brief?.next || 'No further action reported.'
     : 'Review the unfinished work before restarting.';
   const text = [`${row.title} — ${state}`,reason && 'Reason: '+reason.slice(0,800),
-    'Done: '+(done.join('\n') || brief?.done || 'No completed work reported.').slice(0,2200),
-    'Open: '+(open.join('\n') || brief?.problems || 'None reported.').slice(0,600)].filter(Boolean).join('\n');
+    'Done: '+lines(done,2200,brief?.done || 'No completed work reported.'),
+    'Open: '+lines(open,600,brief?.problems || 'None reported.')].filter(Boolean).join('\n');
   await enqueueContitext(c,String(row.room_id),{kind:'handoff',target,actor,text,nextAction,eventKey:`handoff:${kind}:${row.id}:${row.decision_id}`});
 }
 

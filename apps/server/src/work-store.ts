@@ -1291,8 +1291,14 @@ export class WorkStore {
       } else if (decision === 'accept' && !['approve_plan','approve_split','review_proposal'].includes(pending?.kind ?? '')) {
         const unmet = (item.criteria as {status:string;criterion:string}[]).filter(k=>k.status==='not_met').map(k=>k.criterion);
         const exceptions = [...waivers.map(w=>w.name),...unmet];
+        const objections = await c.query(`SELECT 1 FROM (
+          SELECT DISTINCT ON (participant_id) result FROM work_turns
+          WHERE work_item_id=$1 AND round=$2 AND stage='review' AND state='done' AND result->>'type'='verdict'
+          ORDER BY participant_id,created_at DESC
+        ) latest WHERE result->>'verdict'='changes_requested'`,[item.id,item.round]);
+        if (objections.rowCount) exceptions.push('Reviewer requested changes');
         if (exceptions.length) await recordDecision(c,item,'item',String(item.decision_id),'Accepted exception: '+exceptions.join(', ').slice(0,800),
-          note.trim() || 'Accepted despite unmet criteria. No reason supplied.');
+          note.trim() || 'No reason supplied.');
       }
       if (note) await this.postNote(c, item, note);
       const carry = note ? says('The owner says:\n', note) : '';
