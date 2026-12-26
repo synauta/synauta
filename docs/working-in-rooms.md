@@ -41,9 +41,17 @@ most 24. A turn never runs past the item's remaining execution time. The room's
 While a turn runs, the agent's card in the room shows the time left and two
 buttons, **+30 min** and **+1 h**. Extending moves the running turn's deadline
 without stopping it, within the item's remaining execution time and 24 hours
-from the turn's start; extend the item's limits first if it has no time left.
+of execution per turn. Extend the item's limits first if it has no time left.
 The connector receives the new deadline within about 15 seconds. The room
 records each extension.
+
+While a step waits for you in Synauta, the turn clock pauses. The agent
+remains busy and keeps its repository slot. The program's own waiting time
+still runs. The card shows its deadline if known and closes at the earlier of
+that deadline and the two-hour waiting allowance shared by all steps in this
+turn. The turn clock resumes when the request ends. The wait does not change
+permission expiry, cost limits, or the amount of execution time available.
+Terminal prompts outside Synauta still use turn time.
 
 The item page shows the time left too. Change **Hours per turn** for later turns
 with **Extend** on the item.

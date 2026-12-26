@@ -268,7 +268,7 @@ export class WorkPlanStore {
    */
   async committedSeconds(c: PoolClient, plan: Row, runId: unknown) {
     const ids = this.workItemIds((plan.references ?? {}) as References, await this.items(c, plan.id));
-    const row = (await c.query<{seconds: string}>(`SELECT coalesce(sum(greatest(0,extract(epoch FROM q.deadline_at-clock_timestamp()))),0)::text AS seconds
+    const row = (await c.query<{seconds: string}>(`SELECT coalesce(sum(greatest(0,extract(epoch FROM q.deadline_at-greatest(clock_timestamp(),q.step_pause_until)))),0)::text AS seconds
       FROM runs q WHERE q.status='running' AND q.id<>$2 AND q.deadline_at IS NOT NULL AND q.chain_id IN (SELECT a.chain_id FROM task_attempts a WHERE a.task_id IN (
         WITH RECURSIVE family AS (SELECT task_id AS id FROM work_turns WHERE work_item_id=ANY($1::uuid[]) UNION SELECT t.id FROM tasks t JOIN family f ON t.parent_task_id=f.id) SELECT id FROM family))`, [ids, runId])).rows[0]!;
     return Number(row.seconds);
