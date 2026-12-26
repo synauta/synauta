@@ -46,7 +46,7 @@ const help = `Synauta room and runner commands
   work signed-in|decline-sign-in|renew-sign-in --item ID   answer an agent's sign-in request
   connect URL [--approvals synauta|terminal] [--foreground]   connect or reconnect this computer; approve it in your browser
   acp connect --config FILE
-  acp check --config FILE [--reply]   --reply also asks each agent for a one-word reply
+  acp check --config FILE [--reply]   --reply tests work and read-only advice (up to two replies per agent)
   acp setup --resume DIRECTORY [--foreground]
   acp approvals synauta|terminal --config FILE
   acp start

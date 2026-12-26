@@ -255,13 +255,17 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'advisor','standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'program-checks','advisor','standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){
-      const instances=advertised.has('browser-tools') ? registration.instances : registration.instances.map(instance=>{
+      const instances=registration.instances.map(instance=>{
         const capabilities={...instance.capabilities};
-        delete capabilities.browser;
+        if (!advertised.has('browser-tools')) delete capabilities.browser;
+        if (!advertised.has('program-checks')) {
+          delete capabilities.permissionWaitSeconds;
+          delete capabilities.parallelAdvice;
+        }
         return {...instance,capabilities};
       });
       try {

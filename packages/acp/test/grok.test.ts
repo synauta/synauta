@@ -102,7 +102,9 @@ it('keeps own and shared sign-in and memory apart, using test folders only', asy
   await check(config);
   const seen = (await events()).filter(event => event.type === 'grok').map(({home, memory, args}) => ({home, memory, args}));
   const args = 'agent stdio';
-  expect(seen).toEqual([{home: shared, memory: '', args}, {home: homes[0], memory: '', args}, {home: shared, memory: '+', args}, {home: homes[0], memory: '+', args}]);
+  // Each check opens a work session and a separate advisor in that same test profile.
+  expect(seen).toEqual(['', '++'].flatMap(memory => [shared, homes[0]].flatMap(home =>
+    [{home, memory, args}, {home, memory:memory+'+', args}])));
 });
 
 it('keeps a shared folder chosen in the terminal when the background service starts without it', async () => {
@@ -121,7 +123,7 @@ it('keeps a shared folder chosen in the terminal when the background service sta
   expect(out.output).toContain('Sign in to studio-grok with GROK_HOME set to its folder from acp.json');
   await promisify(execFile)(grok, ['login'], {env: {...process.env, GROK_HOME: chosen}});
   expect((await check(loadAcpConfig(file))).results).toEqual(['replied']);
-  expect((await events()).filter(event => event.type === 'grok')).toMatchObject([{home: chosen, memory: 'selected-test'}]);
+  expect((await events()).filter(event => event.type === 'grok')).toMatchObject([{home: chosen, memory: 'selected-test'}, {home: chosen, memory: 'selected-test+'}]);
   expect(await readFile(join(shared, 'memory'), 'utf8')).toBe('other-test');
 });
 
