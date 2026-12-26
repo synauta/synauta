@@ -32,7 +32,7 @@ import type { z } from '@hono/zod-openapi';
 type Row = Record<string, unknown>;
 const iso = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
 export const modelView = (r: Row): Model => ModelView.parse({id: r.id, name: r.name, kind: r.kind, adapter: r.adapter, executionTarget: r.execution_target, available: r.available ?? true, retired: r.adapter == null ? false : !isSupportedAdapter(r.adapter), providerRef: r.provider_ref, model: r.model, enabled: r.enabled, imageInput: r.image_input ?? false, fileInput: r.file_input ?? false, browser: r.browser ?? null, replyCheck: r.reply_check ?? null, billing: r.billing ?? 'unknown', estimatedHourlyUsd: r.estimated_hourly_usd == null ? null : Number(r.estimated_hourly_usd), estimatedRunCostUsd: r.estimated_run_cost_usd == null ? null : Number(r.estimated_run_cost_usd)});
-const roomView = (r: Row): Room => RoomView.parse({parallelItems: r.parallel_items ?? undefined, standingGrants: r.standing_grants ?? [], checksNotRequired: r.checks_not_required ?? [], delegation: r.delegation ?? {}, id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, rules: r.rules ?? '', rulesTemplate: r.rules_template ?? null, briefingLanguage: r.briefing_language ?? 'en', decideAfterMinutes: r.decide_after_minutes === undefined ? 240 : r.decide_after_minutes, status: r.status, paused: r.paused, pinned: r.pinned ?? false, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at), ...(r.last_activity_at ? {lastActivityAt: iso(r.last_activity_at)} : {})});
+const roomView = (r: Row): Room => RoomView.parse({recordMilestones: r.record_milestones ?? null, parallelItems: r.parallel_items ?? undefined, standingGrants: r.standing_grants ?? [], checksNotRequired: r.checks_not_required ?? [], delegation: r.delegation ?? {}, id: r.id, title: r.title, repositoryBindingId: r.repository_binding_id ?? null, contitextProject: r.contitext_project ?? null, rules: r.rules ?? '', rulesTemplate: r.rules_template ?? null, briefingLanguage: r.briefing_language ?? 'en', decideAfterMinutes: r.decide_after_minutes === undefined ? 240 : r.decide_after_minutes, status: r.status, paused: r.paused, pinned: r.pinned ?? false, mode: r.mode, limits: r.limits, createdAt: iso(r.created_at), ...(r.last_activity_at ? {lastActivityAt: iso(r.last_activity_at)} : {})});
 const participantView = (r: Row): RoomParticipant => ParticipantView.parse({id: r.id, roomId: r.room_id, modelId: r.template_id, handle: r.handle, displayName: r.display_name, position: r.position, enabled: r.enabled, available: r.available ?? true, retired: r.retired ?? false});
 export const messageView = (r: Row): Message => MessageView.parse({...actorOf(r), ...r.owner_destination ? {destination: r.owner_destination} : {}, ...r.task_id ? {taskId:r.task_id,taskTitle:r.task_title} : {},id: r.id, roomId: r.room_id, seq: r.seq, authorKind: r.author_kind, author: r.author, body: r.body, replyTo: r.reply_to, runId: r.run_id, late: r.late, createdAt: iso(r.created_at)});
 /** A message as agents receive it: what an assistant wrote says so in its text. */
@@ -128,8 +128,18 @@ export class RoomStore {
     await this.admission.validateBinding(this.pool,input.repositoryBindingId);
     // Without an explicit choice a new room uses the workspace's default Contitext project, if any.
     return this.transaction(async client => {
-      const result = await client.query<Row>(`INSERT INTO rooms(owner_id,title,limits,mode,repository_binding_id,contitext_project,rules,rules_template,briefing_language,delegation,checks_not_required) VALUES ($1,$2,$3,$4,$5,
-        CASE WHEN $6::boolean THEN $7 WHEN $8::boolean THEN (SELECT default_project FROM contitext_links WHERE owner_id=$1) END,$9,$10,$11,$12,$13) RETURNING *`, [this.ownerId, input.title, JSON.stringify(RoomLimits.parse(input.limits ?? {})), input.mode ?? 'human_only', input.repositoryBindingId ?? null, input.contitextProject !== undefined, input.contitextProject ?? null, this.contitextDefaults, input.rules ?? '', input.rulesTemplate ?? null, input.briefingLanguage ?? 'en', input.delegation ?? null, JSON.stringify(input.checksNotRequired ?? [])]);
+      const link = input.contitextProject || (input.contitextProject === undefined && this.contitextDefaults)
+        ? (await client.query<{connection_id:string; default_project:string|null}>(
+          'SELECT connection_id,default_project FROM contitext_links WHERE owner_id=$1 FOR SHARE',[this.ownerId])).rows[0] : undefined;
+      const project = input.contitextProject === undefined ? link?.default_project ?? null : input.contitextProject;
+      if (input.contitextProject && !input.contitextProject.includes('/')) throw new DomainError('contitext_choice_required',409);
+      if (project && !link) throw new DomainError('contitext_not_linked',409);
+      const result = await client.query<Row>(`INSERT INTO rooms(owner_id,title,limits,mode,repository_binding_id,
+        contitext_project,contitext_connection,record_milestones,rules,rules_template,briefing_language,delegation,checks_not_required)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`, [
+        this.ownerId,input.title,JSON.stringify(RoomLimits.parse(input.limits ?? {})),input.mode ?? 'human_only',input.repositoryBindingId ?? null,
+        project,project ? link?.connection_id : null,project?.includes('/') ? true : null,input.rules ?? '',input.rulesTemplate ?? null,
+        input.briefingLanguage ?? 'en',input.delegation ?? null,JSON.stringify(input.checksNotRequired ?? [])]);
       if (input.decideAfterMinutes !== undefined) result.rows[0]!.decide_after_minutes = (await client.query<Row>('UPDATE rooms SET decide_after_minutes=$2 WHERE id=$1 RETURNING decide_after_minutes', [result.rows[0]!.id, input.decideAfterMinutes])).rows[0]!.decide_after_minutes;
       if (input.parallelItems !== undefined) result.rows[0]!.parallel_items = (await client.query<Row>('UPDATE rooms SET parallel_items=$2 WHERE id=$1 RETURNING parallel_items', [result.rows[0]!.id, input.parallelItems])).rows[0]!.parallel_items;
       const created = result.rows[0]!;
@@ -193,7 +203,25 @@ export class RoomStore {
       await admissionLock(client,this.ownerId);
       const current = await this.room(client, id, true);
       await this.admission.validateBinding(client,patch.repositoryBindingId);
-      if (patch.contitextProject !== undefined) await client.query('UPDATE rooms SET contitext_project=$2 WHERE id=$1', [id, patch.contitextProject]);
+      if (patch.contitextProject !== undefined) {
+        const project = patch.contitextProject;
+        if (project && !project.includes('/')) throw new DomainError('contitext_choice_required',409);
+        const connection = project ? (await client.query('SELECT connection_id FROM contitext_links WHERE owner_id=$1', [this.ownerId])).rows[0]?.connection_id : null;
+        if (project && !connection) throw new DomainError('contitext_not_linked',409);
+        if (project !== current.contitext_project || connection !== current.contitext_connection) {
+          // Clarifying a legacy name or reconnecting the same project is not consent.
+          const same = project && (project === current.contitext_project || project.split('/')[1] === current.contitext_project);
+          const enabled = same ? current.record_milestones : project ? true : null;
+          await client.query(`UPDATE rooms SET contitext_project=$2,contitext_connection=$3,contitext_binding=gen_random_uuid(),
+            record_milestones=$4 WHERE id=$1`, [id,project,connection,enabled]);
+        }
+      }
+      if (patch.recordMilestones !== undefined) {
+        const changed = await client.query(`UPDATE rooms SET record_milestones=$2 WHERE id=$1
+          AND contitext_project IS NOT NULL AND (NOT $2 OR (position('/' in contitext_project)>0 AND EXISTS
+            (SELECT 1 FROM contitext_links WHERE connection_id=rooms.contitext_connection)))`, [id,patch.recordMilestones]);
+        if (!changed.rowCount) throw new DomainError('contitext_choice_required',409);
+      }
       if (patch.pinned !== undefined) await client.query('UPDATE rooms SET pinned=$2 WHERE id=$1', [id, patch.pinned]);
       if (patch.rules !== undefined) await client.query('UPDATE rooms SET rules=$2 WHERE id=$1', [id, patch.rules]);
       if (patch.rulesTemplate !== undefined) await client.query('UPDATE rooms SET rules_template=$2 WHERE id=$1', [id, patch.rulesTemplate]);
@@ -619,7 +647,7 @@ export class RoomStore {
       let context: PreparedContext;
       try {
         const fixed: FixedContext = {participants: (await client.query<{handle: string}>('SELECT handle FROM room_participants WHERE room_id=$1 AND enabled ORDER BY position,handle', [room.id])).rows.map(seat => seat.handle)};
-        if (room.contitext_project && (runner.features as string[]).includes('contitext-project')) {
+        if (room.contitext_project && String(room.contitext_project).includes('/') && (runner.features as string[]).includes('contitext-project')) {
           const handoff = cachedHandoff(this.ownerId, String(room.contitext_project));
           fixed.contitext = {project: String(room.contitext_project), handoff: handoff ? [handoff.summary, handoff.nextAction ? `Next: ${handoff.nextAction}` : null].filter(Boolean).join('\n').slice(0, 4000) || null : null};
         }
