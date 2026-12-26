@@ -595,12 +595,12 @@ it.each(['yes','no'])('simulates a rules-allowed review push without a standing 
   expect((await events()).filter(e=>e.type==='push')).toEqual([{type:'push',pushed:optionId==='yes'}]);
 });
 
-it.each([['paired',2,true],['no-advice',2,false],['limited',1,false]] as const)(
+it.each([['paired',2,true],['serial',2,false],['buffered',2,false],['no-advice',2,false],['limited',1,false]] as const)(
   'records advice beside the probe without changing work capacity (%s)', async (mode, maximum, supported) => {
     await executor.close();
     config.connection.maximum = maximum;
     config.agents[0]!.args.push('--paired');
-    if (mode==='no-advice') config.agents[0]!.args.push('--no-advice');
+    if (mode!=='paired') config.agents[0]!.args.push('--'+mode);
     executor = new AcpExecutor(config,deny);
     await executor.start();
     const lines:string[] = [];
@@ -609,7 +609,12 @@ it.each([['paired',2,true],['no-advice',2,false],['limited',1,false]] as const)(
     const log = await events();
     expect(log.filter(e=>e.type==='work-finished')).toHaveLength(1);
     expect(log.filter(e=>e.type==='advisor')).toHaveLength(maximum===1?0:1);
-    if (supported) {
+    if (maximum===2) {
+      const requested = log.findIndex(e=>e.type==='advice-requested');
+      expect(requested).toBeGreaterThan(log.findIndex(e=>e.type==='work-started'));
+      expect(requested).toBeLessThan(log.findIndex(e=>e.type==='work-finished'));
+    }
+    if (supported || mode==='buffered') {
       expect(log.find(e=>e.type==='advisor')?.tools).toEqual([]);
       expect(log.find(e=>e.type==='advice')?.decision).toEqual({outcome:{outcome:'cancelled'}});
       expect(log.findIndex(e=>e.type==='advice')).toBeLessThan(log.findIndex(e=>e.type==='work-finished'));

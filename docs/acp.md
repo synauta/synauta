@@ -107,9 +107,13 @@ The JSON report stays on stdout. Comparisons and questions go to stderr.
 Setup and `check --reply` test up to two replies per agent, which can use the
 agent's allowance. A fresh advisor process has no room tools or saved session,
 receives read-only instructions and cannot obtain ACP permission. The connector
-records success only if the advice reply arrives during the work prompt and
-both replies match. A connector limit of one, a failed probe or unconfirmed
-overlap keeps advice queued. The test creates no work allocation.
+asks the work session to count from 1 to 100 and end with `ok`. It waits for
+the first work output before asking the advisor to reply `ready`. It records
+support only if the advisor finishes before further work output arrives and
+both answers match. A single buffered reply cannot prove overlap. A connector
+limit of one, a failed probe or unconfirmed overlap keeps advice queued.
+The test creates no work allocation. Older results based on reply order
+are ignored until a new check verifies overlap.
 Plain `check` reports the recorded result without repeating the prompts.
 
 The optional `program-checks` feature carries `permissionWaitSeconds` (null for
