@@ -8,6 +8,7 @@
 // can propose to split its item; once the owner approves, the new items take its
 // place. Each started item is an ordinary work item, so turns, gates, limits and
 // accounting are the work item's own; planning runs as a work item too.
+import {decidedBy, planTransition, recordDecision} from './milestones.js';
 import { closeAdvice } from './advisor-history.js';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -304,12 +305,15 @@ export class WorkPlanStore {
     const ids = this.workItemIds((plan.references ?? {}) as References, await this.items(c, plan.id));
     for (const id of ids) await this.work.restartHeld(c, room, id);
   }
-  private async set(c: PoolClient, plan: Row, state: string, pending: string | null = null, briefing: StoredBriefingValue | null = null) {
+  private async set(c: PoolClient, plan: Row, state: string, pending: string | null = null, briefing: StoredBriefingValue | null = null, decision?: {actor:ReturnType<typeof decidedBy>; reason?:string|undefined}) {
     if (plan.state === 'paused' || plan.state === 'done') await closeAdvice(c, plan.decision_id, state, '', false);
     // A pause for the owner ends: its time counts as time the plan waited for the owner (P10).
     const row = (await c.query<Row>(`UPDATE work_plans SET decision_id=gen_random_uuid(),state=$2,pending=$3,briefing=$4,updated_at=now(),
       paused_seconds=paused_seconds+CASE WHEN paused_at IS NOT NULL AND $2<>'paused' THEN extract(epoch FROM now()-paused_at) ELSE 0 END,
       paused_at=CASE WHEN $2='paused' THEN paused_at END WHERE id=$1 RETURNING decision_id,paused_at,paused_seconds`, [plan.id, state, pending, briefing ? JSON.stringify(briefing) : null])).rows[0]!;
+    if (state !== plan.state) {
+      await planTransition(c,plan,state,state === 'done' || (state === 'paused' && briefing?.reason !== 'plan_paused'), decision?.reason, decision?.actor);
+    }
     Object.assign(plan, {state, pending, briefing, ...row});
   }
   /**
@@ -327,7 +331,8 @@ export class WorkPlanStore {
   }
   /** Keeps what the owner, or an assistant for the owner, did to the plan (v0.4.4). */
   private async record(c: PoolClient, plan: Row, type: string, detail: object = {}) {
-    await c.query('INSERT INTO work_plan_events(plan_id,type,detail,assistant) VALUES ($1,$2,$3,$4)', [plan.id, type, JSON.stringify(detail), stamp()]);
+    const event = await c.query('INSERT INTO work_plan_events(plan_id,type,detail,assistant) VALUES ($1,$2,$3,$4) RETURNING id', [plan.id, type, JSON.stringify(detail), stamp()]);
+    return String(event.rows[0].id);
   }
   /** Marks a plan or one of its items as changed by an assistant; the owner's changes leave the mark. */
   private async touch(c: PoolClient, table: 'work_plans' | 'work_plan_items', row: Row, wroteText: boolean) {
@@ -463,7 +468,8 @@ export class WorkPlanStore {
       await this.work.validate(c, room, spec);
       const position = Number((await c.query<{n: number}>('SELECT coalesce(max(position),0)+1 AS n FROM work_plan_items WHERE plan_id=$1', [plan.id])).rows[0]!.n);
       await c.query('INSERT INTO work_plan_items(plan_id,position,spec,assistant) VALUES ($1,$2,$3,$4)', [plan.id, position, JSON.stringify(spec), restamp(null, true)]);
-      await this.record(c, plan, 'item_added', {title: spec.title});
+      const event = await this.record(c, plan, 'item_added', {title: spec.title});
+      await recordDecision(c,plan,'plan',event,'Added to scope: '+spec.title,spec.brief);
       await this.touch(c, 'work_plans', plan, false);
     });
   }
@@ -475,8 +481,17 @@ export class WorkPlanStore {
       // Beyond a draft, selecting an item starts it, and changing or unselecting a selected one changes what runs.
       if (plan.state !== 'draft' && (item.selected || change.selected !== undefined)) await this.needsToRun(c, plan, change.selected !== false);
       if (change.spec) limitsWithin(room, change.spec, item.spec as WorkItemInput);
-      await this.record(c, plan, 'item_changed', {itemId, title: (change.spec ?? item.spec as WorkItemInput).title, fields: Object.keys(change).filter(k => change[k as keyof typeof change] !== undefined)});
+      const event = await this.record(c, plan, 'item_changed', {itemId, title: (change.spec ?? item.spec as WorkItemInput).title, fields: Object.keys(change).filter(k => change[k as keyof typeof change] !== undefined)});
       await this.touch(c, 'work_plan_items', item, Boolean(change.spec || change.milestone));
+      const previous = item.spec as WorkItemInput;
+      const revised = change.spec;
+      const scope = [
+        revised && revised.title !== previous.title && 'Renamed to '+revised.title,
+        revised && revised.brief !== previous.brief && revised.brief,
+        revised && JSON.stringify(revised.acceptance) !== JSON.stringify(previous.acceptance) && 'Acceptance: '+revised.acceptance.join(', '),
+        change.selected !== undefined && change.selected !== item.selected && (change.selected ? 'Selected' : 'Unselected')
+      ].filter(Boolean);
+      if (scope.length) await recordDecision(c,plan,'plan',event,'Changed scope: '+previous.title,scope.join(' — '));
       // A milestone can be set until the item ends: it applies when the item is accepted (P10).
       if (change.milestone !== undefined) {
         if (item.work_item_id && !OPEN.includes(String((await c.query<Row>('SELECT state FROM work_items WHERE id=$1', [item.work_item_id])).rows[0]?.state))) throw new DomainError('work_plan_item_ended', 409);
@@ -536,7 +551,9 @@ export class WorkPlanStore {
       // Beyond a draft, removing an item that a selected one waits for lets that one start.
       if (plan.state !== 'draft' && (item.selected || (await this.items(c, plan.id)).some(i => i.selected && (i.depends_on as string[]).includes(itemId)))) needs('start_plans');
       if (item.work_item_id) throw new DomainError('work_plan_item_started', 409);
-      await this.record(c, plan, 'item_removed', {itemId, title: (item.spec as WorkItemInput).title});
+      const title = (item.spec as WorkItemInput).title;
+      const event = await this.record(c, plan, 'item_removed', {itemId, title});
+      await recordDecision(c,plan,'plan',event,'Removed from scope',title);
       await this.touch(c, 'work_plans', plan, false);
       await c.query('DELETE FROM work_plan_items WHERE id=$1', [item.id]);
       await this.forget(c, plan, [String(item.id)]);
@@ -564,15 +581,18 @@ export class WorkPlanStore {
         checkDecision(planning, decisionId);
       }
       this.open(plan);
+      const additions:string[] = [];
       for (const itemId of itemIds) {
         const item = await this.item(c, plan, itemId);
+        if (plan.state !== 'draft' && !item.selected && !item.work_item_id) additions.push((item.spec as WorkItemInput).title);
         if (!item.work_item_id) await c.query('UPDATE work_plan_items SET selected=true WHERE id=$1', [item.id]);
       }
       await this.checkCycle(c, plan);
       const selected = (await this.items(c, plan.id)).filter(i => i.selected && !i.work_item_id).length;
       // A completed plan stays completed unless something new is selected.
       if (plan.state === 'completed' && !selected) return;
-      await this.record(c, plan, 'started', {itemIds});
+      const event = await this.record(c, plan, 'started', {itemIds});
+      if (additions.length) await recordDecision(c,plan,'plan',event,'Expanded the plan',additions.join(', '));
       if (plan.state === 'paused') { await this.say(c, plan, `${who()} selected ${selected} item${selected === 1 ? '' : 's'}. The plan is paused; they start when it is resumed.`); return; }
       await this.say(c, plan, `${who()} selected ${selected} item${selected === 1 ? '' : 's'} to run. Each starts when the owner accepts the one before, or as soon as its dependencies are accepted when it can run independently.`);
       await this.set(c, plan, 'running');
@@ -608,7 +628,7 @@ export class WorkPlanStore {
         AND r.delegation->>'enabled' IS DISTINCT FROM 'true' AND r.decide_after_minutes IS NOT NULL AND p.paused_at <= now() - make_interval(mins => r.decide_after_minutes)`, [this.store.ownerId])).rows;
     for (const {id} of due) await this.control(id, 'resume', true).catch(error => { if (!(error instanceof DomainError)) throw error; });
   }
-  async control(id: string, action: 'pause' | 'resume' | 'stop' | 'accept', byDefault = false, decisionId?: string) {
+  async control(id: string, action: 'pause' | 'resume' | 'stop' | 'accept', byDefault = false, decisionId?: string, stopReason?: string) {
     return this.locked(id, async (c, room, plan) => {
       checkDecision(plan, decisionId);
       // A default is taken only while the plan still waits at the milestone it was due for.
@@ -617,16 +637,16 @@ export class WorkPlanStore {
       this.open(plan);
       if (action === 'resume') needs('start_plans');
       if (action === 'accept') needs('accept_work');
-      if (!byDefault) await this.record(c, plan, {pause: 'paused', resume: 'resumed', stop: 'stopped', accept: 'accepted'}[action]);
+      if (!byDefault) await this.record(c, plan, {pause: 'paused', resume: 'resumed', stop: 'stopped', accept: 'accepted'}[action], action === 'stop' && stopReason ? {reason:stopReason} : {});
       await closeAdvice(c, plan.decision_id, byDefault ? 'automatic resume' : action, '', !byDefault);
       if (action === 'accept') {
         // A plan completes only when every selected item is completed and the owner accepts it (P2).
         const items = await this.items(c, plan.id);
         if (plan.state !== 'done' || !this.complete(items, this.outcomes(items, this.scheduleOf(items).blocked))) throw new DomainError('work_plan_not_complete', 409);
-        await this.set(c, plan, 'completed');
+        await this.set(c, plan, 'completed', null, null, {actor:decidedBy()});
         await this.say(c, plan, `accepted by ${who()}. The plan is completed.`);
       } else if (action === 'stop') {
-        await this.set(c, plan, 'stopped');
+        await this.set(c, plan, 'stopped', null, null, {actor:decidedBy(),reason:stopReason});
         await this.release(c, plan);
         // Items already running continue; one held for its turn is among them (P10).
         await this.releaseHeld(c, room, plan);
@@ -670,7 +690,8 @@ export class WorkPlanStore {
       checkDecision(plan, decisionId);
       this.open(plan);
       if (!plan.planner_id) throw new DomainError('work_plan_no_planner', 409);
-      await this.record(c, plan, 'revision_asked', {note});
+      const event = await this.record(c, plan, 'revision_asked', {note});
+      await recordDecision(c,plan,'plan',event,'Requested plan changes',note);
       const planning = plan.planning_item_id ? await this.work.item(c, String(plan.planning_item_id)) : null;
       if (planning && OPEN.includes(String(planning.state))) {
         if (planning.state !== 'waiting_for_you') throw new DomainError('work_plan_planning_active', 409);
@@ -970,7 +991,8 @@ export class WorkPlanStore {
       needs('start_plans');
       // An answer given to an earlier question does not answer this one.
       if (questionId && ask.id && questionId !== ask.id) throw new DomainError('work_plan_question_changed', 409);
-      await this.record(c, plan, 'answered', {note});
+      const event = await this.record(c, plan, 'answered', {note});
+      await recordDecision(c,plan,'plan',event,'Answered: '+ask.question.slice(0,800),note);
       await closeAdvice(c, plan.decision_id, 'answer', note);
       const refs = {...(plan.references ?? {}) as References, answer: {carry: `The lead asked: ${ask.question}\n\n${says('The owner answered: ', note)}`.slice(0, 8000), itemId: ask.itemId ?? null, itemTitle: ask.itemTitle ?? ''}};
       await c.query('UPDATE work_plans SET lead_ask=NULL,"references"=$2 WHERE id=$1', [plan.id, JSON.stringify(refs)]);

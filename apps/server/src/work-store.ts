@@ -4,6 +4,7 @@
 // offline waiting, leases, cancellation and accounting are the task pipeline's.
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
+import {itemTransition, recordDecision} from './milestones.js';
 import { randomUUID } from 'node:crypto';
 import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
@@ -157,7 +158,7 @@ export class WorkStore {
   async event(c: PoolClient, item: Row, type: string, detail: object = {}, by: string | null = null) {
     await c.query('INSERT INTO work_events(work_item_id,type,detail,assistant) VALUES ($1,$2,$3,$4)', [item.id, type, JSON.stringify(detail), by]);
   }
-  private async set(c: PoolClient, item: Row, input: Partial<{state: string; stage: Stage | null; round: number; pending: Pending | null; next_turn: NextTurn | null; paused: boolean; limits: object; briefing: StoredBriefingValue | null; criteria: object[]}>) {
+  private async set(c: PoolClient, item: Row, input: Partial<{state: string; stage: Stage | null; round: number; pending: Pending | null; next_turn: NextTurn | null; paused: boolean; limits: object; briefing: StoredBriefingValue | null; criteria: object[]}>, reason = '', automatic = false) {
     // A briefing belongs to the stop it was made for: a state change without one clears it.
     let fields: Record<string, unknown> = input.state && input.briefing === undefined ? {...input, briefing: null} : input;
     if (input.pending) fields = {...fields, pending: fitPending(input.pending)};
@@ -173,6 +174,9 @@ export class WorkStore {
     if ((item.pending as Pending | null)?.kind === 'sign_in' && input.pending !== undefined && (input.pending?.kind !== 'sign_in')) await this.endSignIn(c, item, 'cancelled');
     const json = new Set(['pending', 'next_turn', 'limits', 'briefing', 'criteria']);
     await c.query(`UPDATE work_items SET ${entries.map(([k], i) => `${k}=$${i + 2}`).join(',')},updated_at=now() WHERE id=$1`, [item.id, ...entries.map(([k, v]) => json.has(k) && v !== null ? JSON.stringify(v) : v)]);
+    if (input.state && input.state !== item.state) {
+      await itemTransition(c, {...item, briefing:input.briefing ?? item.briefing}, input.state, reason, automatic);
+    }
     Object.assign(item, fields);
     if (fields.state) await this.event(c, item, 'state', {state: fields.state, ...(fields.pending ? {pending: fields.pending} : {}), ...(fields.outcome ? {outcome: fields.outcome} : {})});
     // A plan moves on when one of its items ends.
@@ -1106,7 +1110,7 @@ export class WorkStore {
         if (optional.length) await this.delegated(c, item, 'optionalChecks', {names: optional, readOnly: true});
       }
       const briefing = await this.resultBriefing(c, item, turn, result, 'finished');
-      await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null, briefing});
+      await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null, briefing}, '', true);
       await this.announce(c, item, 'done', briefing);
       return;
     }
@@ -1280,6 +1284,16 @@ export class WorkStore {
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
       if (signIn || (item.pending as Pending | null)?.kind === 'sign_in') { await this.answerSignIn(c, room, item, decision, signIn); return; }
       const pending = item.pending as Pending | null;
+      if (decision === 'answer' && pending?.kind === 'question' && note.trim()) {
+        await recordDecision(c,item,'item',String(item.decision_id),'Answered: '+pending.detail.slice(0,800),note);
+      } else if (decision === 'send_back' && item.playbook !== 'plan') {
+        await recordDecision(c,item,'item',String(item.decision_id),'Requested changes',note);
+      } else if (decision === 'accept' && !['approve_plan','approve_split','review_proposal'].includes(pending?.kind ?? '')) {
+        const unmet = (item.criteria as {status:string;criterion:string}[]).filter(k=>k.status==='not_met').map(k=>k.criterion);
+        const exceptions = [...waivers.map(w=>w.name),...unmet];
+        if (exceptions.length) await recordDecision(c,item,'item',String(item.decision_id),'Accepted exception: '+exceptions.join(', ').slice(0,800),
+          note.trim() || 'Accepted despite unmet criteria. No reason supplied.');
+      }
       if (note) await this.postNote(c, item, note);
       const carry = note ? says('The owner says:\n', note) : '';
       if (item.state === 'ready_for_you') {
@@ -1436,6 +1450,7 @@ export class WorkStore {
     const began = item.stage === 'finish' && Boolean((await c.query(`SELECT 1 FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN runs r ON r.chain_id=a.chain_id
       WHERE w.work_item_id=$1 AND w.stage='finish' AND r.runner_id IS NOT NULL LIMIT 1`, [item.id])).rowCount);
     if (item.finish_instruction && item.maker_id && !began) {
+      await this.event(c,item,'finish_authorized',{automatic:!byOwner},byOwner ? stamp() : null);
       const finish: NextTurn = {stage: 'finish', role: 'maker', participantId: String(item.maker_id), round: Number(item.round), carry};
       // Q2: the finish integrates the reviewed work; what it may integrate is pinned once, when the item is first accepted.
       if (item.finish_target && item.finish_sources == null) await this.pinAccepted(c, item, FinishTarget.parse(item.finish_target));
@@ -1450,7 +1465,7 @@ export class WorkStore {
       const {problem} = await this.finishOutcome(c, item);
       if (problem) throw new DomainError('work_finish_required', 409, {problem});
     }
-    await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null});
+    await this.set(c, item, {state: 'accepted', stage: null, pending: null, next_turn: null}, '', !byOwner);
   }
   private sourceCandidates(rows: Row[], target: FinishTargetInput) {
     const delivered = rows.find(r => r.stage === 'make');
@@ -1618,7 +1633,7 @@ export class WorkStore {
     if (note) await this.postNote(c, item, note);
     // A sign-in request ends with the item, also one its turn recorded before the turn completed (tool-sign-in).
     await this.endSignIn(c, item, 'cancelled');
-    await this.set(c, item, {state: 'stopped', pending: null, next_turn: null});
+    await this.set(c, item, {state: 'stopped', pending: null, next_turn: null}, note);
   }
   /** Every acceptance criterion is met by the latest verdicts (or the item has none). */
   private allMet(item: Row) {

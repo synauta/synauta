@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { ContitextProjectRef, ErrorResponse, IdParam } from '@synauta/contracts';
+import {saveMessage} from './milestones.js';
+import { EntityId, ContitextProjectRef, ErrorResponse, IdParam } from '@synauta/contracts';
 import type { ContitextIntegration } from './contitext.js';
 import type { RoomStore } from './store.js';
 import {DomainError} from './errors.js';
@@ -35,6 +36,12 @@ export function registerContitext(app: OpenAPIHono, store: RoomStore, contitext:
   app.openapi(createRoute({method: 'put', path: `${base}/default`, security, request: {body: {required: true, content: {'application/json': {schema: z.strictObject({project: ContitextProjectRef.nullable()})}}}}, responses: {...errors, 200: json(Status)}}), async c => {
     await contitext.setDefault(owner, c.req.valid('json').project); return c.json(await contitext.status(owner), 200);
   });
+  app.openapi(createRoute({method:'post',path:'/v1/rooms/{id}/contitext/save',security,request:{params:IdParam,
+    body:{required:true,content:{'application/json':{schema:z.strictObject({messageId:EntityId,kind:z.enum(['decision','question'])})}}}},
+    responses:{...errors,200:json(z.object({queued:z.boolean()}))}}), async c => {
+      const {messageId,kind} = c.req.valid('json');
+      return c.json(await saveMessage(store,c.req.valid('param').id,messageId,kind),200);
+    });
   const recording = z.object({
     reason:z.enum(['choice_required','sign_in_again','undecided','off','pending','empty','no_write_permission','project_unavailable','unavailable']).nullable(),
     last:z.object({id:z.string(),kind:z.string(),text:z.string(),at:z.string()}).nullable(),
