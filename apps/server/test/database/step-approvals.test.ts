@@ -21,10 +21,10 @@ beforeEach(async () => {
   store = new RoomStore(pool, owner.id); runners = new RunnerStore(store, new RunStreams()); approvals = new StepApprovals(runners);
 });
 afterAll(async () => { await pool.end(); });
-async function claimed(features: ('execution-timing' | 'step-approvals')[] = ['execution-timing', 'step-approvals']) {
+async function claimed(features: ('execution-timing' | 'step-approvals' | 'program-checks')[] = ['execution-timing', 'step-approvals']) {
   const runner = await runners.create('Agent computer');
   const instance = await store.createModel({name: 'External agent', kind: 'agent', adapter: 'external-agent', providerRef: 'local', model: 'synthetic', executionTarget: 'runner:' + runner.runner.id});
-  await runners.register(runner.runner.id, {protocol: 'v1', software:testSoftware, features, instances: [{id: instance.id, capabilities: caps}], repositoryBindings: []});
+  await runners.register(runner.runner.id, {protocol: 'v1', software:testSoftware, features, instances: [{id: instance.id, capabilities: features.includes('program-checks') ? {...caps, permissionWaitSeconds:300, parallelAdvice:true} : caps}], repositoryBindings: []});
   const room = await store.createRoom({title: 'Approval room'});
   await store.addParticipant(room.id, {modelId: instance.id, handle: 'remote', displayName: 'Remote', position: 0});
   await store.postMessage(room.id, '@remote Write the file', 'start');
@@ -34,6 +34,11 @@ async function claimed(features: ('execution-timing' | 'step-approvals')[] = ['e
 const ask = (fence: number, title = 'Approve edit: /tmp/file.txt') => ({fencingToken: fence, requestKey: randomUUID(), title, detail: '{"path":"/tmp/file.txt"}', options});
 
 describe('agent step approvals answered in Synauta', () => {
+  it('keeps the measured wait and advice support on the run for the step card', async () => {
+    const {runId} = await claimed(['execution-timing','step-approvals','program-checks']);
+    const row = (await pool.query('SELECT runner_capabilities FROM runs WHERE id=$1', [runId])).rows[0];
+    expect(row.runner_capabilities).toMatchObject({permissionWaitSeconds:300, parallelAdvice:true});
+  });
   it('lets only the owner answer with one of the agent\'s own options, once, and records it in the room', async () => {
     const {runnerId, room, runId, fence} = await claimed();
     const input = ask(fence);
