@@ -31,14 +31,19 @@ export function checkGatePrompt(work: WorkTurnContextInput): string {
   ].join(' ');
 }
 
+/** How a finish reports a check that does not run after a merge (check-applicability). The server decides what it settles. */
+export const NOT_APPLICABLE = 'Some checks do not run after a merge, for example those that run only for pull requests. A missing result alone does not show this. Read the check\'s own configuration at the integrated commit: when it does not run the check for the event of that commit, report the check with "status": "not_applicable", "revision" (the full integrated commit id), no "url", and "applicability": {"event" (what its system received for this commit, such as "push to next"), "runsFor" (the events it runs the check for, such as ["pull_request"]), "definition" (a link to that configuration with the full integrated commit id in it)}. If the check ran on the integrated commit, report that result, whatever the pull request showed. If you cannot tell, report "unavailable". Do not end with "blocked" or ask the owner because of such a check: report it with "ready_for_review", and Synauta compares it with what it stored about the reviewed commit at acceptance.';
+
 /** How a finish with a target integrates and reports (Q2). Synauta runs no Git and holds no credentials: the agent's own tools do the work. */
-export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>) {
+export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>, features: readonly string[] = []) {
   const {target, sources, requiredChecks} = finish;
   const what = sources.length === 1 ? `the accepted branch ${sources[0]!.branch} exactly at commit ${sources[0]!.revision}, the commit that was reviewed`
     : sources.length ? `one of the reviewed branches, exactly at its reviewed commit: ${sources.map(x => `${x.branch} at ${x.revision}`).join('; ')}` : 'nothing: no reviewed branch and commit is known, so end with "blocked"';
+  const done = finish.integrated?.[0];
   return [
-    `Integrate the accepted work into ${target.repository}, branch ${target.branch}, with your own tools and credentials. Synauta does not run Git and never receives credentials: do not put any in the result, in URLs or elsewhere.`,
-    `Integrate ${what}. Never push to or merge into main or any branch other than ${target.branch}.`,
+    ...done ? [`The accepted work is already merged into ${target.branch}: ${done.sourceRevision} is there as ${done.integratedRevision}. Skip the merge step of the finish instruction and merge nothing again; only what is left of the finish is yours to do.`] : [],
+    `${done ? 'What was asked: integrate' : 'Integrate'} the accepted work into ${target.repository}, branch ${target.branch}, with your own tools and credentials. Synauta does not run Git and never receives credentials: do not put any in the result, in URLs or elsewhere.`,
+    `${done ? 'The reviewed work was' : 'Integrate'} ${what}. Never push to or merge into main or any branch other than ${target.branch}.`,
     'If the integration cannot be done as reviewed (a conflict, the target moved in a way that needs new work, a protected branch refuses it), do not change the work: end with "blocked" and say what happened.',
     ...finish.attempts ? [
       'Never resolve a conflict, reset, rebase or force-push by yourself. When you stop, add "finishProblem" to the "blocked" result: {"kind": "conflict", "stale_target" (the target was rewritten or lost an earlier integration), "stale_source" (the source branch no longer holds the reviewed commit), "partial" (part of it happened, such as merged but not pushed), "checks_failed" (with "failedChecks": the names of the failing checks, at most 20, and "unlisted": how many more fail when they do not all fit; never leave a failing check out silently) or "other"; "detail" (one short sentence); "targetRevision" (the target head you read, full id); "conflicts" (conflicting paths, at most 20); "integratedRevision" (for a partial integration, with "pushed": true when it is on the target, false when only local, and "sourceBranch"/"sourceRevision" when several commits were reviewed)}. Names only: no file contents. A pushed commit binds every later attempt: it is reconciled, never merged again.',
@@ -50,6 +55,7 @@ export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>
     ] : [],
     `When it is done, end with "ready_for_review" and add "integration": {"target": ${JSON.stringify(target)}, "sourceBranch", "sourceRevision" (full id), "integratedRevision" (the full id of the commit on ${target.branch} that holds the result), "method" (merge, squash, rebase or fast_forward), "sameTreeAsSource" (true only when the integrated commit's tree is the source commit's tree), "pullRequest" (its URL, when one was merged)}.`,
     `List the integrated commit in "outputs" as {"kind": "commit", "repository": "${target.repository}", "branch": "${target.branch}", "commit": its full id}. Unless it is the source commit or holds the same tree, run every required check on it and report each in "externalChecks" for that output${requiredChecks.length ? `: ${requiredChecks.join(', ')}` : ''}. The item completes only when the integration is reported and no required check blocks.`,
+    ...features.includes('check-applicability') ? [NOT_APPLICABLE] : [],
   ].join(' ');
 }
 
@@ -73,7 +79,7 @@ export function workTurnPrompt(work: WorkTurnContextInput, features: readonly st
     ...(checks ? [EXTERNAL_CHECKS] : []),
     ...(work.checks?.notRequired.length && !work.allowedResults.includes('verdict') ? [`Not required here: ${work.checks.notRequired.join(', ')}.`] : []),
     ...(checks && features.includes('check-gates') && work.allowedResults.includes('verdict') ? [checkGatePrompt(work)] : []),
-    ...(work.finish && features.includes('finish-integration') ? [finishPrompt(work.finish)] : []),
+    ...(work.finish && features.includes('finish-integration') ? [finishPrompt(work.finish, features)] : []),
     ...(work.planning ? [planningPrompt(work)] : []),
     ...(outcomes && work.stage === 'review' && work.allowedResults.includes('verdict') && work.acceptance.length ? [criteriaPrompt(work)] : []),
     ...(work.briefingLanguage ? [briefingPrompt(work)] : []),

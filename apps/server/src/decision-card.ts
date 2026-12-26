@@ -23,10 +23,15 @@ export type ItemFacts = {title: string; state: string; playbook: string; finishi
   unresolved?: number;
   /** finish-recovery: no finish can complete under the current pin until the owner acts; sending back starts new work. */
   held?: boolean;
+  /** finish-recovery: where the item's reviewed work already is. The card says so first: nothing is merged again. */
+  merged?: {branch: string; revision: string} | null;
   /** tool-sign-in: the sign-in the item waits for. */
   signIn?: {tool: string; computer: string | null; flow: string; deferred?: boolean; expired: boolean} | null};
 /** Shown on every sign-in card (tool-sign-in): the room never takes passwords or codes. */
 export const SIGN_IN_WARNING = {en: 'Never post passwords or verification codes in the room.', zh: '不要把密码或验证码发到房间里。'} as const;
+/** What a card says before anything else once the work is on its target, in one text for every view (finish-recovery). */
+export const mergedNotice = (branch: string, revision: string, lang: Lang) => lang === 'zh' ? `工作已经合并到 ${branch}（${revision.slice(0, 12)}），不需要再次合并。`
+  : `The work is already merged into ${branch} (${revision.slice(0, 12)}). Nothing has to be merged again.`;
 /** The stops of a finish whose card offers new work while the finish is held (finish-recovery). */
 export const HELD_FINISH_STOPS = ['blocked', 'question', 'turn_failed', 'checks_blocking', 'finish_conflict'];
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
@@ -148,8 +153,9 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   // A held finish (finish-recovery): whatever stopped the latest attempt, sending back for new work is offered first.
   const held = Boolean(required && f.held && f.finishing && HELD_FINISH_STOPS.includes(f.pending.kind));
   const card = required && held ? {...required, options: [opt('send_back', t.held.back), ...required.options.filter(o => o.action !== 'send_back')], recommendation: t.held.rec} : required;
+  const said = card && f.merged ? {...card, notice: mergedNotice(f.merged.branch, f.merged.revision, lang)} : card;
   // Only where accepting accepts the work: approving a plan, a split or a proposal does not.
-  return card && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict', 'sign_in'].includes(f.pending.kind) ? {...card, recommendation: t.blockingRec(blocking)} : card;
+  return said && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict', 'sign_in'].includes(f.pending.kind) ? {...said, recommendation: t.blockingRec(blocking)} : said;
 }
 type Option = ReturnType<typeof opt>;
 function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accept: Option, stop: Option): Card | null {

@@ -745,8 +745,10 @@ export type CheckRow = {name: string; system?: string | null | undefined; status
   required?: boolean; blocking?: boolean; blockingReason?: string | null;
   supersedes?: {status: CheckRow['status']; observedAt: string; reportedBy: 'maker' | 'reviewer'; round: number} | null;
   supersededBy?: {status: CheckRow['status']; observedAt: string; reportedBy: 'maker' | 'reviewer'; round: number} | null;
-  waived?: {note: string; at: string; status: CheckRow['status']} | null};
-export const CHECK_STATUS: Record<CheckRow['status'], string> = {failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', passing: 'Passing'};
+  waived?: {note: string; at: string; status: CheckRow['status']} | null;
+  /** What the check's system says about when it runs the check, and why the check no longer blocks after a merge. */
+  applicability?: WorkItem['externalChecks'][number]['applicability'] | undefined; settled?: WorkItem['externalChecks'][number]['settled']};
+export const CHECK_STATUS: Record<CheckRow['status'], string> = {failing: 'Failing', unavailable: 'Unavailable', pending: 'Pending', cancelled: 'Cancelled', not_applicable: 'Does not run here', passing: 'Passing'};
 const CHECK_ORDER = Object.keys(CHECK_STATUS) as CheckRow['status'][];
 /** A result's external checks, by output. */
 export function resultChecks(result: Extract<TurnResultInput, {type: 'ready_for_review' | 'verdict'}>): CheckRow[][] {
@@ -794,6 +796,18 @@ export function BlockingChecks({checks}: {checks: WorkItem['blockingChecks']}) {
   return <div className="work-unmet work-blocking"><strong>{checks.length === 1 ? 'A required check blocks completion' : `${checks.length} required checks block completion`}. If you accept now, you waive {checks.length === 1 ? 'it' : 'them'} with your note:</strong>
     <ul>{checks.map((c, i) => { const url = safeCheckUrl(c.url); return <li key={i}><span className={`check-status ${c.status}`}>{c.current ? CHECK_STATUS[c.status] : 'Stale'}</span> {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="button">Open check Â· {c.name}</a> : c.name} <small className="muted">on {outputText(c.output)}: {c.blockingReason}</small></li>; })}</ul></div>;
 }
+/** When a check's system runs it, as its configuration at the commit says. */
+function Applicability({of: a}: {of: {event: string; runsFor: string[]; definition: string}}) {
+  const url = credentialInUrl(a.definition) ? null : safeCheckUrl(a.definition);
+  return <>This commit: {a.event}. The check runs for: {a.runsFor.join(', ')}.{url && <> <a href={url} target="_blank" rel="noopener noreferrer" className="button">Open check configuration</a></>}</>;
+}
+type SettledCheck = {name: string; integratedRevision: string; reviewedRevision: string; observedAt: string; reportedBy: string; event: string; runsFor: string[]; definition: string};
+/** The history of checks that do not run after a merge and were settled by their result on the reviewed commit. */
+export function SettledChecks({events}: {events: WorkEvent[]}) {
+  const shown = events.filter(e => e.type === 'checks_settled');
+  return shown.length ? <div className="work-notes"><strong>Checks settled after the merge</strong>
+    {shown.flatMap(e => (e.detail.checks as SettledCheck[]).map(c => <p key={`${e.id} ${c.name}`}>{c.name} does not run on the merged commit <code>{c.integratedRevision.slice(0, 12)}</code>. It passed on the reviewed commit <code>{c.reviewedRevision.slice(0, 12)}</code>, read {new Date(c.observedAt).toLocaleString()} by the {c.reportedBy} and stored at acceptance. <Applicability of={c}/> <small className="muted">{ago(e.createdAt)}</small></p>))}</div> : null;
+}
 /** External checks of one output: status, name, link, commit, when it was read, and what failed (Q2). */
 export function ExternalChecks({checks}: {checks: CheckRow[]}) {
   return <div className="external-checks"><small className="muted">Checks: {checksRollup(checks)}</small><ul>
@@ -805,6 +819,8 @@ export function ExternalChecks({checks}: {checks: CheckRow[]}) {
       {c.required === false && <> <span className="check-stale">Not required</span></>}
       {c.blocking && <> <span className="check-blocking">Blocks completion</span></>}
       {c.summary && <div className="muted pre">{c.summary}</div>}
+      {c.applicability && <div className="muted"><Applicability of={c.applicability}/></div>}
+      {c.settled && <div className="muted">Settled without asking you: it passed on the reviewed commit <code>{c.settled.reviewedRevision.slice(0, 12)}</code>, as stored when the work was accepted.</div>}
       {c.waived && <div className="muted">Waived by you {new Date(c.waived.at).toLocaleString()} while {c.waived.status}: {c.waived.note}</div>}
       {c.supersedes && <div className="muted">{supersedesText(c.supersedes)}</div>}
       {c.supersededBy && <div className="muted">{`Replaced by the ${CHECK_STATUS[c.supersededBy.status].toLowerCase()} report read ${new Date(c.supersededBy.observedAt).toLocaleString()} by the ${c.supersededBy.reportedBy} in round ${c.supersededBy.round}; it no longer blocks.`}</div>}
@@ -934,6 +950,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
   const chooseItems = (ids: Set<string>) => setChosen([...ids].join(','));
   // The owner's decision for this item: shown on the item page and, alone, in the Inbox.
   const itemGate = gate && <div className="work-gate">
+      {item.decision?.notice && <p className="decision-notice" role="status"><strong>{item.decision.notice}</strong></p>}
       {!sharedDecision && <strong>{pending ? PENDING[pending.kind] : 'Awaiting acceptance'}</strong>}
       {item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
       {pending && pending.kind !== 'approval_pending' && !repeatsQuestion && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
@@ -1017,6 +1034,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
       {decisions.at(-1)?.type === 'delegated' && !decisions.at(-1)?.detail.readOnly && decisions.at(-1)?.detail.rule !== 'standingApproval' && <><button type="button" disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/undo-delegation`, 'POST', {eventId: decisions.at(-1)!.id}))}>Undo latest decision</button>
         <small>Returns the last automatic step and its related rules to your Inbox if work has not moved on. External changes cannot be undone here.</small></>}
     </div>}
+    <SettledChecks events={events}/>
     <AssistantEvents events={events} name={name}/>
     {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}{n.actor && <> Â· <ActedBy actor={n.actor}/></>}</small></p>)}</div>}
     <ol className="work-timeline">{turns.slice().reverse().map(turn => <li key={turn.id} className={turn.state}>
