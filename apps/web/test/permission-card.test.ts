@@ -11,7 +11,7 @@ import { StepApprovalCard, closedText } from '../src/step-approvals.js';
 
 const missed = [{id: 's1', title: 'git push origin work/example', detail: '{"branch":"work/example"}', agentName: 'Maker', endedAt: '2026-12-26T10:00:00.000Z'}, {id: 's2', title: 'Send the notes', detail: '', agentName: 'Maker', endedAt: '2026-12-26T10:01:00.000Z'}];
 const item = (id: string, kind: string) => ({id, title: 'Report', pending: {kind, detail: ''}, missedSteps: missed}) as unknown as WorkItem;
-const step = (id: string, itemId: string | null) => ({id, itemId, itemTitle: itemId && 'Report', roomId: 'r', roomTitle: 'Room', runId: 'run', participantId: 'p', agentName: 'Maker', title: 'git push origin work/example', detail: '', status: 'pending', optionId: null, createdAt: '2026-12-26T10:00:00.000Z', expiresAt: '2026-12-26T12:00:00.000Z', decidedAt: null,
+const step = (id: string, itemId: string | null) => ({id, itemId, itemTitle: itemId && 'Report', roomId: 'r', roomTitle: 'Room', runId: 'run', participantId: 'p', agentName: 'Maker', title: 'git push origin work/example', detail: '', status: 'pending', optionId: null, createdAt: '2026-12-26T10:00:00.000Z', expiresAt: new Date(Date.now() + 300000).toISOString(), decidedAt: null,
   options: [{optionId: 'yes', name: 'Allow once', kind: 'allow_once'}, {optionId: 'no', name: 'Deny', kind: 'reject_once'}]}) as StepApproval;
 const html = (element: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(element);
 
@@ -38,4 +38,24 @@ it('names the item on an open request, and gives the reason when an answer came 
   const card = html(createElement(StepApprovalCard, {item: step('s3', 'i1'), done: () => {}}));
   expect(card).toContain('For “Report”'); expect(card).toContain('That is not a refusal'); expect(card).not.toContain('is declined');
   expect(closedText(new ApiError(409, 'step_approval_closed', {error: 'step_approval_closed', message: 'The agent stopped waiting before you answered.'}))).toBe('The agent stopped waiting before you answered.');
+});
+
+it('shows the actual program cutoff separately from an earlier cap, and no guessed program deadline', () => {
+  const open = step('s5','i1'), later = new Date(Date.now()+7200000).toISOString();
+  const render = (item: StepApproval) => html(createElement(StepApprovalCard,{item,done:()=>{}}));
+  const known = render({...open, programExpiresAt:open.expiresAt});
+  expect(known).toContain('The program stops waiting at');
+  expect(known).toContain(open.expiresAt);
+  expect(known).not.toContain('Synauta can wait');
+  const capped = render({...open, programExpiresAt:later});
+  expect(capped).toContain(later);
+  expect(capped).toContain(open.expiresAt);
+  const unknown = render({...open, programExpiresAt:null});
+  expect(unknown).toContain('may stop waiting at any time');
+  expect(unknown).not.toContain('The program stops waiting at');
+  expect(unknown).toContain('at most');
+  for (const closed of [{...open,expiresAt:new Date(Date.now()-1).toISOString()},{...open,status:'lapsed' as const}]) {
+    expect(render(closed)).not.toContain('Allow once');
+    expect(permissions([], [closed])).toEqual([]);
+  }
 });

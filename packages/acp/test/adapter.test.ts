@@ -217,15 +217,15 @@ it('reports a permission wait without granting permission or exposing request ar
 it('relays a permission request to Synauta when the connection answers there, and maps the owner\'s choice',async()=>{
  await executor.close();let terminal=0;
  executor=new AcpExecutor({...config,approvals:'synauta'},async()=>{terminal++;return {outcome:{outcome:'cancelled'}};});await executor.start();
- expect(executor.features()).toContain('step-approvals');
+ expect(executor.features()).toEqual(expect.arrayContaining(['step-approvals','step-clock']));
  const questions:unknown[]=[];const reports:unknown[]=[];const w={...work('fixture:permission'),features:['work-status' as const,'step-approvals' as const]};
  const allowed=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);},async()=>false,async question=>{questions.push(question);return {status:'selected',optionId:'yes'};});
  expect(allowed.text).toBe('Allowed by user');expect(terminal).toBe(0);
- expect(questions).toEqual([expect.objectContaining({title:'Synthetic operation',detail:'',options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]})]);
+ expect(questions).toEqual([expect.objectContaining({requestedAt:expect.any(String),title:'Synthetic operation',detail:'',options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]})]);
  expect(reports).toEqual([{state:'awaiting_permission',summary:'Waiting for your approval in Synauta.'},{state:'working',summary:'Approved in Synauta; agent turn resumed.'}]);
  reports.length=0;
  const expired=await executor.execute({...w,lease:{...w.lease,runId:randomUUID()}},new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);},async()=>false,async()=>({status:'expired',optionId:null}));
- expect(expired.text).toBe('Not approved');expect(reports.at(-1)).toEqual({state:'blocked',summary:'No answer before the turn time limit, so the step was not done.'});
+ expect(expired.text).toBe('Not approved');expect(reports.at(-1)).toEqual({state:'blocked',summary:'No answer before the waiting limit, so the step was not done.'});
  const unknown=await executor.execute({...w,lease:{...w.lease,runId:randomUUID()}},new AbortController().signal,async()=>{},noFiles,async()=>{},async()=>false,async()=>({status:'selected',optionId:'not-offered'}));
  expect(unknown.text).toBe('Not approved');
 });

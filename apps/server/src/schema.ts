@@ -65,6 +65,7 @@ export const stepApprovals = pgTable('step_approvals', {
   participantId:uuid('participant_id').notNull().references(()=>roomParticipants.id),runnerId:uuid('runner_id').notNull().references(()=>runners.id),
   fencingToken:integer('fencing_token').notNull(),requestKey:uuid('request_key').notNull(),
   title:text('title').notNull(),detail:text('detail').notNull(),options:jsonb('options').notNull(),
+  programExpiresAt:timestamp('program_expires_at',{withTimezone:true}),
   status:text('status').notNull().default('pending'),optionId:text('option_id'),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),expiresAt:timestamp('expires_at',{withTimezone:true}).notNull(),
   decidedAt:timestamp('decided_at',{withTimezone:true}),
@@ -173,6 +174,9 @@ export const runs = pgTable('runs', {
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id), participantId: uuid('participant_id').notNull().references(() => roomParticipants.id),
   triggerMessageId: uuid('trigger_message_id').notNull().references(() => messages.id), chainId: uuid('chain_id').notNull(), parentRunId: uuid('parent_run_id'),
   idempotencyKey: text('idempotency_key').notNull().unique(), queueSeq: integer('queue_seq').notNull(), status: text('status').default('queued').notNull(),
+  stepPausedAt: timestamp('step_paused_at', {withTimezone:true}),
+  stepPauseUntil: timestamp('step_pause_until', {withTimezone:true}),
+  stepWaitMs: numeric('step_wait_ms').default('0').notNull(),
   deadlineAt: timestamp('deadline_at', {withTimezone:true}), deadlineReason: text('deadline_reason'), runnerId: uuid('runner_id'), claimRequestId: uuid('claim_request_id'), completionHash: text('completion_hash'), runnerEventSeq: integer('runner_event_seq').default(0).notNull(), runnerCapabilities: jsonb('runner_capabilities'), runnerFeatures: jsonb('runner_features').default([]).notNull(),
   contextFromSeq: integer('context_from_seq'), contextUptoSeq: integer('context_upto_seq'), contextSnapshot: jsonb('context_snapshot'), workReport:jsonb('work_report'), workReportedAt:timestamp('work_reported_at',{withTimezone:true}),
   /** v0.4.4: a turn of an independent plan item, which may run beside the room's other turns. */

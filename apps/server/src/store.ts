@@ -17,6 +17,7 @@ import { assistant, actorOf, markedRow, stamp, visibleRooms, who } from './assis
 import { routeHuman } from './routing.js';
 import { ChainState } from './chains.js';
 import { storedFailureReport, keepFailureReport, endSentence } from './failure-reports.js';
+import { closeSteps } from './step-records.js';
 import { chainExecutionSeconds, meteredCostSql, overCostLimit, tighterLimits, deadlineReason, terminalExplanation, runTiming, expiredReason } from './execution.js';
 import { TaskStore } from './task-store.js';
 import { WorkStore } from './work-store.js';
@@ -359,6 +360,7 @@ export class RoomStore {
     root.state.status = 'stopped'; root.state.reason = reason; root.state.pending = [];
     await this.saveChain(client, root.id, root.state);
     await client.query("UPDATE runs SET cancel_requested=true,error_code=COALESCE(error_code,$2),deadline_at=CASE WHEN runner_id IS NOT NULL THEN LEAST(deadline_at,now()) ELSE deadline_at END WHERE chain_id=$1 AND status='running'", [id, reason]);
+    if (running?.step_paused_at) await closeSteps(this, client, String(room.id), 's.run_id=$2', [running.id]);
     await this.cancelSiblings(client, id);
     await this.event(client, root.id, 'chain_stopped', {reason});
     await this.append(client, String(room.id), 'system', 'System', `Chain stopped: ${reason}${reason === 'owner_stopped' && assistant() ? `, by ${who()}` : ''}. The external agent receives a cancellation request; stopping its own work is its responsibility.`, {runId: root.id});
@@ -721,6 +723,7 @@ export class RoomStore {
           if(run.runner_id)await client.query(`INSERT INTO execution_allocations(owner_id,run_id,room_id,runner_id,instance_id,repository_binding_id,parallel,shared_repository,created_at)
             SELECT r.owner_id,q.id,r.id,q.runner_id,p.template_id,b.id,q.parallel,coalesce(b.separate_copies,false),coalesce(q.started_at,q.created_at) FROM runs q JOIN rooms r ON r.id=q.room_id JOIN room_participants p ON p.id=q.participant_id LEFT JOIN repository_bindings b ON b.id=r.repository_binding_id AND b.owner_id=r.owner_id WHERE q.id=$1 ON CONFLICT(run_id) DO NOTHING`,[run.id]);
           await client.query("UPDATE runs SET status='interrupted',error_code=$2,finished_at=now() WHERE id=$1",[run.id,code]);
+          if (run.step_paused_at) await closeSteps(this, client, room.id, 's.run_id=$2', [run.id]);
           await client.query('DELETE FROM native_sessions WHERE participant_id=$1', [run.participant_id]);
           const report = storedFailureReport(run);
           await this.event(client, String(run.id), 'interrupted', {code, ...(report ? {failureCode: report.code} : {})});
@@ -774,6 +777,7 @@ export class RoomStore {
         const result = outcome.text ? await this.append(client, claim.run.roomId, 'participant', claim.handle, outcome.text, {replyTo: claim.run.triggerMessageId, runId: claim.run.id, late: true}) :
           await this.append(client, claim.run.roomId, 'system', 'System', terminalExplanation(code), {runId: claim.run.id});
         await client.query("UPDATE runs SET status=$6,error_code=$5,usage=$2,metering=$3,result_message_id=$4,finished_at=now(),lease_expires_at=NULL WHERE id=$1", [claim.run.id, outcome.usage ? JSON.stringify(outcome.usage) : null, outcome.usage?.costUsd != null ? 'metered' : 'unmetered', result.id, code, timedOut ? 'failed' : 'cancelled']);
+        if (current.step_paused_at) await closeSteps(this, client, claim.run.roomId, 's.run_id=$2', [claim.run.id]);
         await this.event(client, claim.run.id, outcome.text ? 'late_result' : timedOut ? 'failed' : 'cancelled', {code});
         await this.cancelSiblings(client,claim.run.chainId);
         root.state.pending=[];
@@ -786,6 +790,7 @@ export class RoomStore {
         if (current.status === 'running') {
           const code=expiredReason(current);
           await client.query("UPDATE runs SET status='interrupted',error_code=$2,finished_at=now() WHERE id=$1", [claim.run.id,code]);
+          if (current.step_paused_at) await closeSteps(this, client, claim.run.roomId, 's.run_id=$2', [claim.run.id]);
           await this.event(client, claim.run.id, 'interrupted', {code});
           await this.cancelSiblings(client, claim.run.chainId);
           root.state.status = 'stopped'; root.state.reason = code; root.state.pending = []; await this.saveChain(client, root.id, root.state);
@@ -802,6 +807,7 @@ export class RoomStore {
         await this.append(client, claim.run.roomId, 'system', 'System', terminalExplanation(outcome.errorCode ?? 'model_unavailable') + (remote ? endSentence(outcome.errorCode, storedFailureReport(current)) : ''), {runId: claim.run.id});
       if (outcome.status==='succeeded' && remote?.completion.attachmentIds.length) await client.query('UPDATE attachments SET message_id=$2 WHERE id=ANY($1::uuid[]) AND run_id=$3 AND message_id IS NULL', [remote.completion.attachmentIds, message.id, claim.run.id]);
       await client.query('UPDATE runs SET status=$2,usage=$3,metering=$4,error_code=$5,result_message_id=$6,finished_at=now(),lease_expires_at=NULL WHERE id=$1', [claim.run.id, outcome.status, outcome.usage ? JSON.stringify(outcome.usage) : null, outcome.usage?.costUsd != null ? 'metered' : 'unmetered', outcome.errorCode ?? null, message.id]);
+      if (current.step_paused_at) await closeSteps(this, client, claim.run.roomId, 's.run_id=$2', [claim.run.id]);
       // A reply in a room proves the agent works again after a failed check.
       if (outcome.status === 'succeeded') await client.query("UPDATE participant_templates SET reply_check=NULL WHERE id=$1 AND reply_check->>'result'<>'replied'", [claim.model.id]);
       if(outcome.status==='succeeded'&&remote?.completion.attachmentIds.length) {

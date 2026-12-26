@@ -10,6 +10,7 @@ import { EventPost, RunnerControl, WorkItemCreate, WorkItemView, type Feature, t
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
+import { StepApprovals } from '../../src/step-approvals.js';
 import { workStatus } from '../../src/work-status.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -140,4 +141,25 @@ it('leaves an older connector unchanged: no new control fields, no extension or 
   await expect(send(runner, work, 1, {type: 'activity', steps: []})).rejects.toMatchObject({code: 'feature_not_negotiated'});
   // The rejected event consumed no sequence.
   await send(runner, work, 1, {type: 'work_status', state: 'working', summary: 'Counting'});
+});
+
+it('shares the pause with work and room views and keeps an explicit extension within the original item allowance', async () => {
+  const {item, work, runner, room} = await setup([...CURRENT,'step-approvals','step-clock'], {seconds: 3 * 3600});
+  const steps = new StepApprovals(runners);
+  const request = await steps.request(runner,work.lease.runId,{
+    fencingToken:work.lease.fencingToken,requestKey:randomUUID(),title:'Write summary',detail:'',
+    options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}],
+  });
+  const [card] = await steps.pending(room.id);
+  expect(card).toMatchObject({itemId:item.id,programExpiresAt:null});
+  const turn = {runId:work.lease.runId,pausedUntil:card!.expiresAt,deadlineAt:request.deadlineAt};
+  expect((await store.work.get(item.id)).item.turn).toMatchObject(turn);
+  expect((await workStatus(store,room.id))[0]?.turn).toMatchObject(turn);
+  const extended = await store.work.extendTurn(item.id,240);
+  expect((Date.parse(extended.turn!.deadlineAt)-Date.parse(card!.expiresAt))/1000).toBeCloseTo(10800,0);
+  await steps.decide(request.id,'yes');
+  const resumed = (await store.work.get(item.id)).item.turn!;
+  expect(resumed.pausedUntil).toBeUndefined();
+  expect((Date.parse(resumed.deadlineAt)-Date.now())/1000).toBeCloseTo(10800,0);
+  await expect(store.work.extendTurn(item.id,30)).rejects.toMatchObject({code:'work_allowance_used_up'});
 });

@@ -117,20 +117,20 @@ export class AcpExecutor implements Executor {
     const detail = params.toolCall.rawInput === undefined ? '' : printable(JSON.stringify(params.toolCall.rawInput)).slice(0, APPROVAL_DETAIL_LIMIT);
     await active.report({state: 'awaiting_permission', summary: 'Waiting for your approval in Synauta.'});
     if (process.stderr.isTTY) console.error(`Approval requested in Synauta: ${printable(active.identity.agent)} · ${printable(active.identity.room)} · ${title}`);
-    const answer = await active.ask({requestKey: randomUUID(), title, detail, options}, AbortSignal.any([active.signal, step.gone.signal]));
+    const answer = await active.ask({requestedAt: new Date(step.since).toISOString(), requestKey: randomUUID(), title, detail, options}, AbortSignal.any([active.signal, step.gone.signal]));
     if (active.signal.aborted || !current()) return cancelled;
     step.unanswered = answer.status === 'lapsed' || answer.status === 'expired';
     const chosen = answer.status === 'selected' ? params.options.find(option => option.optionId === answer.optionId) : undefined;
     if (!chosen) {
       await active.report(answer.status === 'lapsed' ? {state: 'working', summary: 'The agent stopped waiting before anybody answered, so the step was not done.'}
-        : {state: 'blocked', summary: answer.status === 'expired' ? 'No answer before the turn time limit, so the step was not done.' : 'The approval request ended without an answer, so the step was not done.'});
+        : {state: 'blocked', summary: answer.status === 'expired' ? 'No answer before the waiting limit, so the step was not done.' : 'The approval request ended without an answer, so the step was not done.'});
       return cancelled;
     }
     // The program gets the answer at once: while a report is on its way it could stop waiting.
     void active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'}).catch(() => {});
     return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
   }
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','sign-in-on-open','work-failures','advisor','check-applicability','program-checks',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','sign-in-on-open','work-failures','advisor','check-applicability','program-checks',...this.config.approvals==='synauta'?['step-approvals' as const,'step-clock' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}

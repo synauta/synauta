@@ -137,7 +137,7 @@ export function stepWait(s: StepApproval, look: Look): Wait {
   return {id: key('step', s.id), kind: 'step', title: s.title, room: s.roomTitle, where: s.agentName, needs: 'approval of a step', ...look.access ? {} : {read: look.run('inbox', 'show', '--id', s.id)}, question: s.detail ? short(s.detail, 600) : 'The agent waits until the owner allows or refuses this step.',
     // An assistant does not see the agent's options.
     exits: s.options.length ? s.options.map((o, i) => decide(look, link, s.id, String(i + 1), o.name)) : [{do: 'Allow or refuse the step', needs: 'the owner', link}],
-    byDefault: `Not done if nobody answers by ${s.expiresAt}; the agent can ask again`, link, since: s.createdAt};
+    byDefault: `Answer by ${s.expiresAt} at the latest. ${s.programExpiresAt ? 'Program deadline: ' + s.programExpiresAt : 'The program may stop waiting earlier.'}`, link, since: s.createdAt};
 }
 export function requestWait(r: WaitingRequestItem, look: Look): Wait {
   const action = r.kind === 'action', link = action ? look.page.action(r.id) : look.page.decision(r.id), room = look.rooms?.get(r.roomId);
