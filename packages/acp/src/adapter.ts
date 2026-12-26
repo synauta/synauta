@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Readable, Writable } from 'node:stream';
 import { once } from 'node:events';
 import { mkdir, lstat, readFile, writeFile, rename } from 'node:fs/promises';
@@ -9,20 +10,40 @@ import {realpathSync} from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
-import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork, type GrantUseInput, type TurnResultInput } from '@synauta/contracts';
+import { ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork, type GrantUseInput, type TurnResultInput, type WorkflowFile } from '@synauta/contracts';
 import { continuationPrompt, guidancePrompt, ownershipPrompt, roomRulesPrompt, workTurnPrompt } from './work-prompt.js';
 import { commandName, classifyFailure, ReportedFailure, agentExited, type Executor, type AdapterResult, type StepQuestion, type StepAnswer, type TurnChannel } from '@synauta/runner';
 import { NoticeFilter } from './notices.js';
 import { ActivityRelay } from './activity.js';
 import { SessionStore, type SessionStart } from './sessions.js';
 import { browserCapability, configuredBrowsers, detectBrowser, profileExclusions } from './browser.js';
-import { attachScope } from './attach.js';
+import { AttachError, attachScope, sharedPath, type AttachScope } from './attach.js';
 import { SIGN_IN } from './work-prompt.js';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { containsPrivate, launchEnvironment, privateValues, redactPrivate, stateEnvironment } from './environment.js';
 import { RoomTools } from './room-tools.js';
 import { APPROVAL_DETAIL_LIMIT, printable, type PermissionHandler } from './permissions.js';
 import { GROK_PLAN_METHODS, MAX_DECLINES, declinedPrompt, planAnswer, planPermission, planRequest } from './grok.js';
+
+const git = promisify(execFile);
+/**
+ * The workflow files of one commit, read from the agent's own clone (check-applicability). Git finds content by its hash,
+ * so what it returns for a full commit id is that commit's. Only the object store is read: no network, no working files.
+ */
+export async function readWorkflows(checkout: string, revision: string, repository: string, scope: AttachScope): Promise<WorkflowFile[]> {
+  const cwd = await sharedPath(checkout, scope);
+  const env = {...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('GIT_'))), GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0'};
+  const run = async (args: string[], missing: string) => {
+    try { return (await git('git', args, {cwd, env, timeout: 10000, maxBuffer: 1024 * 1024, encoding: 'utf8'})).stdout; } catch { throw new AttachError(missing); }
+  };
+  const remotes = await run(['config', '--get-regexp', '^remote\\..*\\.url$'], 'that folder is no clone with a remote');
+  const bare = (s: string) => s.trim().toLowerCase().replace(/\/+$/, '').replace(/\.git$/, ''), wanted = bare(repository);
+  if (!remotes.split('\n').some(line => { const url = bare(line.slice(line.indexOf(' ') + 1)); return url === wanted || url.endsWith(`/${wanted}`) || url.endsWith(`:${wanted}`); })) throw new AttachError(`that clone has no remote for ${repository}`);
+  const listed = await run(['ls-tree', '-z', '--full-tree', `${revision}^{commit}`, '.github/workflows/'], 'that clone does not hold the integrated commit: fetch it');
+  const files = listed.split('\0').flatMap(entry => { const m = /^100(?:644|755) blob ([0-9a-f]+)\t(.+\.ya?ml)$/.exec(entry); return m ? [{blob: m[1]!, path: m[2]!}] : []; });
+  if (files.length > 100) throw new AttachError('the commit has more than 100 workflows');
+  return Promise.all(files.map(async f => ({...f, text: await run(['cat-file', 'blob', f.blob], `${f.path} cannot be read there`)})));
+}
 
 type Session = {id: string; delivered: number; tools: RoomTools;
   /** How this session started; the first turn reports it, later turns in it are `continued` (P6). */
@@ -82,7 +103,7 @@ export class AcpExecutor implements Executor {
     await active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'});
     return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
   }
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','sign-in-on-open','work-failures','advisor',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','sign-in-on-open','work-failures','advisor','check-applicability',...this.config.approvals==='synauta'?['step-approvals' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -240,6 +261,7 @@ export class AcpExecutor implements Executor {
     if (item && open.length >= OPEN_ITEM_SESSIONS) { const [oldest, session] = open[0]!; state.sessions.delete(oldest); await session.tools.close(); }
     if (state.sessions.size >= 64) throw new Error('ACP room limit reached; restart the connection');
     const tools = new RoomTools(privateValues(agent));
+    tools.workflows = readWorkflows;
     try { await tools.start(); }
     catch (cause) { await tools.close(); throw new ReportedFailure({code: 'room_tools_start_failed'}, {cause}); }
     // A work turn cannot submit without the room tool. Wait for the actual MCP handshake before prompting.
