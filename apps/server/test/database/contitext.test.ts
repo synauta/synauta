@@ -356,3 +356,36 @@ it('preserves ordinary development text and removes delimited paths and device c
     expect(value).not.toMatch(/938175|workspace|private\.md|draft\.txt/);
   }
 });
+
+it('saves only one chosen message, with a working room link, author and recorder',async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  const other=await store.createRoom({title:'Other'});
+  const adjacent=await store.postMessage(other.id,'Unrelated',randomUUID());
+  await store.postMessage(f.room.id,'Adjacent conversation',randomUUID());
+  const save=(messageId:string,kind:string,auth=true)=>f.app.request('/v1/rooms/'+f.room.id+'/contitext/save',{
+    method:'POST',headers:{'content-type':'application/json',...auth && {authorization:'Bearer '+f.key}},body:JSON.stringify({messageId,kind})});
+  expect((await save(adjacent.message.id,'decision')).status).toBe(404);
+  expect((await save(randomUUID(),'question')).status).toBe(404);
+  expect((await save(randomUUID(),'other')).status).toBe(400);
+  expect((await save(randomUUID(),'decision',false)).status).toBe(401);
+  for(const kind of ['decision','question']) {
+    const {message}=await store.postMessage(f.room.id,'Keep this '+kind+' /workspace/private.txt '+secretToken,randomUUID());
+    expect(await (await save(message.id,kind)).json()).toEqual({queued:true});
+    expect(await (await save(message.id,kind)).json()).toEqual({queued:false});
+    await f.send();
+    const call=f.calls.at(-1)!;
+    expect(call.path).toBe('/v1/projects/team/demo/events');
+    expect(call.body.kind).toBe(kind);
+    expect(call.body.text).toContain('Owner: Keep this '+kind);
+    expect(call.body.text).toContain('Synauta · person Room owner · '+origin+'/#room='+f.room.id+'&message='+message.seq);
+    expect(call.body.text).not.toMatch(/Adjacent|Unrelated|private.txt|ct_synthetic/);
+  }
+  expect(f.saved.size).toBe(2);
+  for(const state of [false,null,true]) {
+    await pool.query("UPDATE rooms SET record_milestones=$2,contitext_project=CASE WHEN $2 THEN NULL ELSE 'team/demo' END WHERE id=$1",[f.room.id,state]);
+    const {message}=await store.postMessage(f.room.id,'Do not record',randomUUID());
+    expect((await save(message.id,'question')).status).toBe(409);
+    await f.send();
+    expect(f.calls).toHaveLength(2);
+  }
+});

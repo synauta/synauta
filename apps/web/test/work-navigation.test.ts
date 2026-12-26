@@ -36,5 +36,7 @@ it('restores exact room destinations without accepting action parameters', () =>
   expect(destination('#room='+room+'&schedules')).toEqual({kind:'schedules',room});
   expect(destination('#room='+room+'&settings')).toEqual({kind:'settings',room});
   expect(destination('#approval='+id+'&action=approve')).toBeNull();
+  expect(destination('#room='+room+'&message=12')).toEqual({room,kind:'message',id:'12'});
+  expect(destination('#room='+room+'&message=12&action=stop')).toBeNull();
   expect(destination('#message-12')).toBeNull();
 });

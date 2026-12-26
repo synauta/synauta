@@ -194,13 +194,19 @@ function App() {
     return () => { current.close(); if (feed.current === current) feed.current = null; };
   }, [selected, session]);
   useEffect(() => {
-    if (panel || jumpToMessage.current === null) return;
+    if (route?.kind === 'message' && route.room === selected) {
+      jumpToMessage.current = Number(route.id);
+      stickToBottom.current = false;
+    }
+  }, [route, selected, session]);
+  useEffect(() => {
+    if (panel || jumpToMessage.current === null || state?.room.id !== selected) return;
     const element = document.getElementById(`message-${jumpToMessage.current}`);
     // A linked message older than the loaded page: load earlier pages until it appears.
     if (!element) { if (hasEarlier && messages.length && messages[0]!.seq > jumpToMessage.current) void feed.current?.earlier(); return; }
     const discussion = element.closest('details'); if (discussion) discussion.open = true;
     element.scrollIntoView({block:'center'}); jumpToMessage.current = null;
-  }, [messages, panel]);
+  }, [messages, panel, route, selected, state?.room.id, hasEarlier]);
   useLayoutEffect(() => {
     const element = transcript.current;
     if (keepPlace.current === null || !element) return;
