@@ -3,6 +3,7 @@
 // Unanswered, it ends the whole turn as cancelled. Here it becomes an ordinary approval of a step.
 import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import { z } from 'zod';
+import { APPROVAL_DETAIL_LIMIT } from './permissions.js';
 
 /** ACP puts an underscore before extension methods; both spellings are accepted. */
 export const GROK_PLAN_METHODS = ['_x.ai/exit_plan_mode', 'x.ai/exit_plan_mode'] as const;
@@ -11,11 +12,21 @@ const plan = z.object({sessionId: z.string(), toolCallId: z.string(), planConten
 /** The request's parameters, also when they are wrapped once more with the method name. */
 export const planRequest = z.union([plan, z.object({params: plan}).transform(value => value.params)]);
 
-/** The owner's approval view shows about 4,000 characters of a step. A longer plan says that it goes on. */
-const SHOWN = 3000;
+/** The owner sees the serialized input, where a quote or a line break takes two characters. */
+const fits = (plan: string) => APPROVAL_DETAIL_LIMIT - JSON.stringify({plan}).length;
+/** The whole plan if the approval view can show it; otherwise its start and a note that it goes on. */
+function shownPlan(text: string) {
+  if (fits(text) >= 0) return text;
+  for (let kept = Math.min(text.length, APPROVAL_DETAIL_LIMIT);;) {
+    const shown = `${text.slice(0, kept)}… [${text.length - kept} more characters are not shown. Choose "Keep planning" to get a shorter plan.]`;
+    const room = fits(shown);
+    if (room >= 0) return shown;
+    // One character takes at most six when serialized, so this does not cut more than it has to.
+    kept -= Math.ceil(-room / 6);
+  }
+}
 export function planPermission({sessionId, toolCallId, planContent}: z.infer<typeof plan>): RequestPermissionRequest {
-  const text = planContent?.trim() || 'The agent wrote no plan.';
-  const shown = text.length > SHOWN ? `${text.slice(0, SHOWN)}… [${text.length - SHOWN} more characters are not shown. Choose "Keep planning" to get a shorter plan.]` : text;
+  const shown = shownPlan(planContent?.trim() || 'The agent wrote no plan.');
   return {sessionId, toolCall: {toolCallId, title: 'Approve the plan and start the work', rawInput: {plan: shown}},
     options: [{optionId: 'approve', name: 'Approve the plan', kind: 'allow_once'}, {optionId: 'revise', name: 'Keep planning', kind: 'reject_once'}]};
 }

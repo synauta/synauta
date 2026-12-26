@@ -118,7 +118,7 @@ async function handle(message) {
     if(requested.includes('fixture:close-transport')) {await record({type:'closing',pid:process.pid});setInterval(()=>{},1000);process.stdout.end();return;}
     if(requested.includes('fixture:grok-plan')) {
       // Grok Build's own plan request. A client that does not answer it ends the turn as cancelled.
-      const planned={sessionId:params.sessionId,toolCallId:'plan-1',planContent:requested.includes('long')?'x'.repeat(5000):'1. Read the brief\n2. Write the summary'};
+      const planned={sessionId:params.sessionId,toolCallId:'plan-1',planContent:requested.includes('long')?'x'.repeat(5000):requested.includes('rows')?'# Plan\n'+'["a","b"],\n'.repeat(Number(/rows (\d+)/.exec(requested)[1]))+'Last step: publish the summary':'1. Read the brief\n2. Write the summary'};
       const wrapped=requested.includes('wrapped');
       const decision=await request(wrapped?'x.ai/exit_plan_mode':'_x.ai/exit_plan_mode',wrapped?{method:'x.ai/exit_plan_mode',params:planned}:planned);
       await record({type:'grok-plan',decision:decision??null});
