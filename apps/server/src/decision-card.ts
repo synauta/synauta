@@ -23,10 +23,15 @@ export type ItemFacts = {title: string; state: string; playbook: string; finishi
   unresolved?: number;
   /** finish-recovery: no finish can complete under the current pin until the owner acts; sending back starts new work. */
   held?: boolean;
+  /** finish-recovery: where the item's reviewed work already is. The card says so first: nothing is merged again. */
+  merged?: {branch: string; revision: string} | null;
   /** tool-sign-in: the sign-in the item waits for. */
   signIn?: {tool: string; computer: string | null; flow: string; deferred?: boolean; expired: boolean} | null};
 /** Shown on every sign-in card (tool-sign-in): the room never takes passwords or codes. */
 export const SIGN_IN_WARNING = {en: 'Never post passwords or verification codes in the room.', zh: '不要把密码或验证码发到房间里。'} as const;
+/** What a card says before anything else once the work is on its target, in one text for every view (finish-recovery). */
+export const mergedNotice = (branch: string, revision: string, lang: Lang) => lang === 'zh' ? `工作已经合并到 ${branch}（${revision.slice(0, 12)}），不需要再次合并。`
+  : `The work is already merged into ${branch} (${revision.slice(0, 12)}). Nothing has to be merged again.`;
 /** The stops of a finish whose card offers new work while the finish is held (finish-recovery). */
 export const HELD_FINISH_STOPS = ['blocked', 'question', 'turn_failed', 'checks_blocking', 'finish_conflict'];
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
@@ -45,6 +50,8 @@ const T = {
     checks_blocking: (t: string) => ({q: `Required checks block "${t}" from completing. Send it back to fix or rerun them, or waive them and accept?`, back: ['Send back with a note', 'The maker carries out the finish again with your note, and reports the checks again.']}),
     held: {back: ['Send back for new work', 'The finish stops here. The maker updates the work and hands in a new commit; it is reviewed again, and the next acceptance integrates it with every check read afresh.'], rec: 'The finish cannot complete as it stands, and a retry alone is refused: read why on the item. Send it back for new work, or stop.'},
     finish_no_source: (t: string) => ({q: `"${t}" names no branch at a known commit to integrate.`, back: ['Send back with a note', 'The maker hands in the branch with its full commit; after review and acceptance the finish integrates it.'], rec: 'Send it back so the maker hands in the branch with its commit.'}),
+    // The same stop once the reviewed work is on the target: the title must not say that it could not be integrated.
+    finish_merged: (t: string) => ({q: `"${t}" is already merged. Something else stopped its finish.`, answer: ['Retry the finish', 'The agent merges nothing again: it reads what is still open, such as a check that did not run, and completes the finish when that is done.'], back: ['Send back for new work', 'Only when the work itself must change: the maker hands in a new commit, which is reviewed again and then merged as well.'], rec: 'Read what is still open. When it only has to be run or read again, retry the finish; send it back only when the work itself must change.'}),
     finish_conflict: (t: string) => ({q: `The finish of "${t}" stopped: it could not integrate the work as reviewed.`, answer: ['Retry the finish', 'The agent reads the target again and integrates the same reviewed commit, or reports an integration it finds there; it never merges twice.'], back: ['Send back for new work', 'The maker updates the branch so it integrates cleanly; it is reviewed again, and the next acceptance integrates the new commit.'], rec: 'Read what stopped it. A conflict or a changed source branch needs new work: send it back. A target that changed needs a check first, then retry. Nothing was resolved automatically.'}),
     finish_unassigned: (t: string) => ({q: `No agent can carry out the finish of "${t}".`, answer: ['Start the finish', 'Once the maker\'s agent is connected with an up-to-date connector, it integrates the accepted work.'], rec: 'Reconnect or update the maker\'s agent, or reassign the maker, then start the finish. The item is not completed until the finish reports its integration.'}),
     answer: ['Answer', 'The agent continues with your answer.'],
@@ -81,6 +88,7 @@ const T = {
     checks_blocking: (t: string) => ({q: `必需检查阻止"${t}"完成。退回修复或重跑，还是豁免后验收？`, back: ['附说明退回', '制作者按你的说明重新执行收尾，并重新报告检查。']}),
     held: {back: ['退回做新的修改', '收尾到此为止。制作者更新工作并提交新的提交，再次评审；下次验收后收尾合并它，并重新读取每项检查。'], rec: '收尾按现状无法完成，单纯重试会被拒绝：原因见工作项。请退回做新的修改，或者停止。'},
     finish_no_source: (t: string) => ({q: `"${t}"没有指明可以合并的分支和提交。`, back: ['附说明退回', '制作者补交分支及其完整提交；评审和验收后，收尾会合并它。'], rec: '退回，让制作者补交分支及其提交。'}),
+    finish_merged: (t: string) => ({q: `"${t}"已经合并。收尾因为别的原因停下了。`, answer: ['重试收尾', '代理不会再次合并：它重新读取还没完成的部分，例如没有运行的检查，完成后收尾就结束。'], back: ['退回做新的修改', '仅在工作本身需要修改时使用：制作者提交新的提交，再次评审后也会合并。'], rec: '先看还有什么没完成。如果只需要重新运行或读取，就重试收尾；只有工作本身需要修改时才退回。'}),
     finish_conflict: (t: string) => ({q: `"${t}"的收尾停下了：无法按评审通过的版本合并。`, answer: ['重试收尾', '代理重新读取目标分支，合并同一个评审通过的提交，或报告目标上已有的合并结果；不会重复合并。'], back: ['退回做新的修改', '制作者更新分支使其能干净合并，再次评审；下次验收后收尾合并新的提交。'], rec: '先看停下的原因。合并冲突或源分支变化需要新的修改：请退回。目标分支变化请先检查，再重试。系统没有自动处理任何冲突。'}),
     finish_unassigned: (t: string) => ({q: `没有代理能执行"${t}"的收尾。`, answer: ['开始收尾', '制作者的代理连接并使用最新连接器后，会合并验收通过的工作。'], rec: '请重新连接或更新制作者的代理，或者更换制作者，然后开始收尾。收尾报告合并结果之前，这一项不会完成。'}),
     answer: ['回答', '代理根据你的回答继续。'],
@@ -148,14 +156,15 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   // A held finish (finish-recovery): whatever stopped the latest attempt, sending back for new work is offered first.
   const held = Boolean(required && f.held && f.finishing && HELD_FINISH_STOPS.includes(f.pending.kind));
   const card = required && held ? {...required, options: [opt('send_back', t.held.back), ...required.options.filter(o => o.action !== 'send_back')], recommendation: t.held.rec} : required;
+  const said = card && f.merged ? {...card, notice: mergedNotice(f.merged.branch, f.merged.revision, lang)} : card;
   // Only where accepting accepts the work: approving a plan, a split or a proposal does not.
-  return card && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict', 'sign_in'].includes(f.pending.kind) ? {...card, recommendation: t.blockingRec(blocking)} : card;
+  return said && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict', 'sign_in'].includes(f.pending.kind) ? {...said, recommendation: t.blockingRec(blocking)} : said;
 }
 type Option = ReturnType<typeof opt>;
 function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accept: Option, stop: Option): Card | null {
   switch (f.pending.kind) {
     case 'finish_no_source': { const c = t.finish_no_source(f.title); return {question: c.q, options: [opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
-    case 'finish_conflict': { const c = t.finish_conflict(f.title); return {question: c.q, options: [opt('answer', c.answer), opt('send_back', c.back), stop], recommendation: (f.unresolved ?? f.blocking) ? `${t.blockingRec(f.unresolved ?? f.blocking ?? 0).split(/[.。]/)[0]}. ${c.rec}` : c.rec, byDefault: null}; }
+    case 'finish_conflict': { const c = f.merged ? t.finish_merged(f.title) : t.finish_conflict(f.title); return {question: c.q, options: [opt('answer', c.answer), opt('send_back', c.back), stop], recommendation: (f.unresolved ?? f.blocking) ? `${t.blockingRec(f.unresolved ?? f.blocking ?? 0).split(/[.。]/)[0]}. ${c.rec}` : c.rec, byDefault: null}; }
     case 'finish_unassigned': { const c = t.finish_unassigned(f.title); return {question: c.q, options: [opt('answer', c.answer), stop], recommendation: c.rec, byDefault: null}; }
     case 'checks_blocking': { const c = t.checks_blocking(f.title); return {question: c.q, options: [opt('send_back', c.back), accept, stop], recommendation: null, byDefault: null}; }
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }

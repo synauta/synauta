@@ -94,7 +94,7 @@ it('starts one finish turn on acceptance, pinned to the reviewed commit, and com
   expect(view).toMatchObject({state: 'accepted', outcome: 'completed', integration: {target: TARGET, sourceRevision: A, integratedRevision: C, method: 'merge', pullRequest: PR.url}});
   expect(await finishTurns(id)).toEqual(['done']);
   const events = (await pool.query<{type: string; detail: Record<string, unknown>}>("SELECT type,detail FROM work_events WHERE work_item_id=$1 AND type IN ('finish_pinned','integrated') ORDER BY created_at", [id])).rows;
-  expect(events).toEqual([{type: 'finish_pinned', detail: {sources: [{branch: 'work/fair', revision: A, passing: ['CI / test']}], requiredChecks: ['CI / test']}}, expect.objectContaining({type: 'integrated', detail: expect.objectContaining({integratedRevision: C, sourceRevision: A})})]);
+  expect(events).toEqual([{type: 'finish_pinned', detail: {sources: [{branch: 'work/fair', revision: A, passing: ['CI / test'], reviewed: [expect.objectContaining({name: 'CI / test', passed: true, status: 'passing', reportedBy: 'reviewer'})]}], requiredChecks: ['CI / test']}}, expect.objectContaining({type: 'integrated', detail: expect.objectContaining({integratedRevision: C, sourceRevision: A})})]);
   // The room sees the structured result.
   const messages = (await pool.query<{body: string}>("SELECT body FROM messages WHERE room_id=$1 ORDER BY seq", [s.room.id])).rows.map(r => r.body).join('\n');
   expect(messages).toContain(`Finish target: ${REPO}, branch next`);
@@ -382,7 +382,7 @@ it('refuses outputs with credentials in any result, and in the finish', async ()
 });
 
 /** The owner's waiver of a blocking check as the item lists it. */
-const waiverOf = (v: {outputKey: string; name: string; status: 'pending' | 'passing' | 'failing' | 'cancelled' | 'unavailable'; observedAt: string; revision: string | null}) => ({outputKey: v.outputKey, name: v.name, status: v.status, observedAt: v.observedAt, revision: v.revision});
+const waiverOf = (v: {outputKey: string; name: string; status: 'pending' | 'passing' | 'failing' | 'cancelled' | 'unavailable' | 'not_applicable'; observedAt: string; revision: string | null}) => ({outputKey: v.outputKey, name: v.name, status: v.status, observedAt: v.observedAt, revision: v.revision});
 /** Reviewed with CI / test and CI / lint passing on A, accepted, and lint exempted: a finish merges C with test failing. */
 async function failingOnC(s: Awaited<ReturnType<typeof setup>>) {
   const created = await store.work.create(s.room.id, s.spec());
