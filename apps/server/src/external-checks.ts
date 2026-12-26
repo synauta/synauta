@@ -22,9 +22,8 @@ const short = (rev: string) => rev.slice(0, 12);
 export function publicChecks(checks: Check[]): Check[] {
   return checks.map(c => {
     const name = publicText(c.name, 200) || 'Unnamed check', system = c.system ? publicText(c.system, 100) : '', summary = c.summary ? publicText(c.summary, 500) : '';
-    const {system: _system, summary: _summary, applicability: a, ...rest} = c; void _system; void _summary;
-    const applicability = a ? {...a, event: publicText(a.event, 100) || 'unnamed event', runsFor: a.runsFor.map(e => publicText(e, 100) || 'unnamed event')} : undefined;
-    return {...rest, name, ...system ? {system} : {}, ...summary ? {summary} : {}, ...applicability ? {applicability} : {}};
+    const {system: _system, summary: _summary, ...rest} = c; void _system; void _summary;
+    return {...rest, name, ...system ? {system} : {}, ...summary ? {summary} : {}};
   });
 }
 
@@ -40,6 +39,8 @@ function outputSlot(o: Output): string {
   return o.kind === 'commit' && o.branch ? `branch:${o.repository.toLowerCase()}#${o.branch}` : o.kind === 'branch' ? `branch:${o.repository.toLowerCase()}#${o.branch}` : outputIdentity(o);
 }
 const runKey = (commit: string, name: string) => `${commit}\u0000${checkNameKey(name)}`;
+/** The systems named for each shown check on its commit. */
+const systemsOf = new WeakMap<CheckView, ReadonlySet<string>>();
 /** `not_applicable` reports whose check was reported as having run on the same commit, on another output. */
 const contradicted = new WeakMap<CheckView, Report>();
 type Report = {check: Check; output: Output; identity: string; key: string; turn: ReportedTurn; at: number; observed: number; replaced?: Report | undefined};
@@ -88,6 +89,8 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
   const outputs = new Map<string, Output>();
   /** The newest report of a run of each check on each commit, whatever output it was reported for (check-applicability). */
   const runs = new Map<string, Report>();
+  /** Every system named for a check on a commit, also in readings that newer ones replaced. */
+  const named = new Map<string, Set<string>>();
   const order = new Map<string, number>();
   turns.forEach((turn, at) => {
     const r = turn.result;
@@ -117,6 +120,7 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
       const {ran, unknown} = commitOf(output, check);
       const identity = outputIdentity(output), key = `${identity}\u0000${checkNameKey(check.name)}\u0000${unknown ? 'unknown' : ran ?? ''}`;
       const report: Report = {check, output, identity, key, turn, at, observed: Date.parse(check.observedAt)};
+      if (ran && check.system) { const k = runKey(ran, check.name); named.set(k, (named.get(k) ?? new Set()).add(check.system)); }
       const known = latest.get(key), run = ran && !NOT_A_RUN.includes(check.status) ? runKey(ran, check.name) : null;
       if (run && (!runs.has(run) || newer(report, runs.get(run)!))) runs.set(run, report);
       // A newer reading replaces the known one and keeps it as provenance: a passing rerun says which failure it replaced.
@@ -171,6 +175,7 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
       participantId: turn.participantId, round: turn.round, turnId: turn.turnId, current: !staleReason, staleReason, commitUnknown: unknown, outputKey: identity,
       required: true, blocking: false, blockingReason: null, supersedes: replaced ? refOf(replaced) : null, supersededBy: null, waived: null, applicability: check.applicability ?? null, settled: null} as CheckView, identity, observed, at, report, ran, unknown};
   });
+  for (const v of views) if (v.ran) systemsOf.set(v.view, named.get(runKey(v.ran, v.view.name)) ?? new Set());
   for (const v of views) { const run = ranElsewhere.get(v.report); if (run) contradicted.set(v.view, run); }
   decide(views, delivered);
   views.sort((a, b) => Number(b.view.current) - Number(a.view.current) || ORDER.indexOf(a.view.status) - ORDER.indexOf(b.view.status)
@@ -195,7 +200,7 @@ const wouldBlock = new WeakMap<CheckView, string | null>();
 const statusReason = (v: CheckView) => v.status === 'passing' ? null
   : v.status === 'failing' ? `Failing${v.summary ? `: ${v.summary}` : '.'}`
   : v.status === 'unavailable' ? `Could not be read${v.summary ? `: ${v.summary}` : '.'}`
-  : v.status === 'not_applicable' ? `Its system does not run it for this commit${v.applicability ? ` (${v.applicability.event}; it runs for ${v.applicability.runsFor.join(', ')})` : ''}.`
+  : v.status === 'not_applicable' ? `Its system does not run it for this commit${v.applicability ? ` (${v.applicability.workflow} runs it only for ${v.applicability.runsFor.join(', ')})` : ''}.`
   : v.status === 'cancelled' ? 'Cancelled before it finished.' : 'Not finished yet.';
 const staleBlock = (v: CheckView) => `${v.status === 'passing' ? 'Passed, but the result is stale' : `${capital(v.status)} and stale`}: ${v.staleReason ?? 'it no longer applies to the output.'}`;
 /** Which report decides each check of each output, which are history, and which block (see `externalCheckViews`). */
@@ -229,9 +234,10 @@ const refOf = (r: Report): CheckRef => ({status: r.check.status, observedAt: r.c
 export type GateOptions = {notRequired?: readonly string[]; waivers?: readonly Waiver[]; accepted?: readonly AcceptedWork[]};
 /**
  * How a check stood on a reviewed commit when the work was accepted, as Synauta stored it then (check-applicability).
- * passed: a current reading passed on that very commit, and no other reading of the check said otherwise.
+ * passed: a current reading passed on that very commit, and no other reading of the check said otherwise. system: the
+ * one system that every reading of the check there names; null when one names none or two differ.
  */
-export type ReviewedCheck = {name: string; passed: boolean; status: Check['status']; observedAt: string; reportedBy: 'maker' | 'reviewer'; round: number; turnId: string};
+export type ReviewedCheck = {name: string; system?: string | null; passed: boolean; status: Check['status']; observedAt: string; reportedBy: 'maker' | 'reviewer'; round: number; turnId: string};
 /** What a finish turn integrated, with the stored checks of the reviewed commit it came from. */
 export type AcceptedWork = {turnId: string; sourceRevision: string; integratedRevision: string; reviewed: readonly ReviewedCheck[]};
 /** How each check stands on a reviewed commit, to be stored as the work is accepted. Any doubt means it did not pass. */
@@ -243,7 +249,8 @@ export function reviewedChecks(views: readonly CheckView[], revision: string): R
     // A reading that blocks may be about this commit even when it does not name it; a waiver does not make it pass.
     const against = [...on.filter(v => !v.current || v.status !== 'passing'), ...group.filter(v => v.blockingReason)][0];
     const shown = against ?? on[0];
-    return shown && on.length ? [{name: shown.name, passed: !against, status: shown.status, observedAt: shown.observedAt, reportedBy: shown.reportedBy, round: shown.round, turnId: shown.turnId}] : [];
+    const systems = new Set(on.flatMap(v => [...systemsOf.get(v) ?? [], v.system ?? '']).map(checkNameKey));
+    return shown && on.length ? [{name: shown.name, system: systems.size === 1 ? shown.system : null, passed: !against, status: shown.status, observedAt: shown.observedAt, reportedBy: shown.reportedBy, round: shown.round, turnId: shown.turnId}] : [];
   });
 }
 /** Settles a check that its system does not run for the integrated commit, or says why it still blocks. */
@@ -255,7 +262,10 @@ function settle(v: CheckView, accepted: readonly AcceptedWork[]): {settled: Chec
   const on = `the reviewed commit ${short(work.sourceRevision)}`, before = work.reviewed.find(r => checkNameKey(r.name) === checkNameKey(v.name));
   if (!before) return {reason: `${own} It was never read on ${on}.`};
   if (!before.passed) return {reason: `${own} It did not pass on ${on} when the work was accepted${before.status === 'passing' ? '' : ` (${before.status.replace('_', ' ')})`}.`};
-  return {settled: {reviewedRevision: work.sourceRevision, observedAt: before.observedAt, reportedBy: before.reportedBy, round: before.round, turnId: before.turnId}};
+  // The same name in another system is another check.
+  if (!before.system) return {reason: `${own} The readings on ${on} do not name one system for it, so it may be another check.`};
+  if (!v.system || checkNameKey(before.system) !== checkNameKey(v.system)) return {reason: `${own} On ${on} it was a check of ${before.system}, not of ${v.system ?? 'a named system'}.`};
+  return {settled: {reviewedRevision: work.sourceRevision, system: before.system, observedAt: before.observedAt, reportedBy: before.reportedBy, round: before.round, turnId: before.turnId}};
 }
 /** How a blocking check is listed for the owner: failing first, then what could not be read, then what has not finished, then what no longer holds. */
 const BLOCKING_ORDER = ['failing', 'unavailable', 'cancelled', 'pending', 'not_applicable', 'stale'] as const;

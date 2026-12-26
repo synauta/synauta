@@ -132,13 +132,13 @@ it('puts each commit\'s checks under that commit only', () => {
 
 it('says why a check that does not run after a merge no longer blocks, on the check and in the history', async () => {
   const {SettledChecks} = await import('../src/work.js');
-  const A = 'a'.repeat(40), C = 'c'.repeat(40), applicability = {event: 'push to next', runsFor: ['pull_request'], definition: `https://example.com/fair/blob/${C}/checks.yml`};
-  const html = renderToStaticMarkup(createElement(ExternalChecks, {checks: [row('preflight', 'not_applicable', {revision: C, applicability, settled: {reviewedRevision: A, observedAt: at, reportedBy: 'reviewer', round: 1, turnId: 't1'}})]}));
+  const A = 'a'.repeat(40), C = 'c'.repeat(40), applicability = {workflow: '.github/workflows/checks.yml', blob: 'd'.repeat(40), job: 'preflight', runsFor: ['pull_request' as const]};
+  const html = renderToStaticMarkup(createElement(ExternalChecks, {checks: [row('preflight', 'not_applicable', {revision: C, applicability, settled: {reviewedRevision: A, system: 'GitHub Actions', observedAt: at, reportedBy: 'reviewer', round: 1, turnId: 't1'}})]}));
   expect(html).toContain('Does not run here');
   expect(html).toContain('Settled without asking you');
-  expect(html).toContain('The check runs for: pull_request.');
-  const events = [{id: 'e1', type: 'checks_settled', createdAt: at, detail: {checks: [{name: 'preflight', integratedRevision: C, reviewedRevision: A, observedAt: at, reportedBy: 'reviewer', ...applicability}]}}];
+  expect(html).toContain('The job preflight in <code>.github/workflows/checks.yml</code> at that commit runs only for: pull_request.');
+  const events = [{id: 'e1', type: 'checks_settled', createdAt: at, detail: {checks: [{name: 'preflight', system: 'GitHub Actions', integratedRevision: C, reviewedRevision: A, observedAt: at, reportedBy: 'reviewer', ...applicability}]}}];
   const history = renderToStaticMarkup(createElement(SettledChecks, {events}));
   expect(history).toContain('Checks settled after the merge');
-  expect(history).toContain(`preflight does not run on the merged commit <code>${C.slice(0, 12)}</code>. It passed on the reviewed commit <code>${A.slice(0, 12)}</code>`);
+  expect(history).toContain(`preflight (GitHub Actions) does not run on the merged commit <code>${C.slice(0, 12)}</code>. It passed on the reviewed commit <code>${A.slice(0, 12)}</code>`);
 });

@@ -25,10 +25,12 @@ const at = (minutes: number) => new Date(START + minutes * 60000).toISOString();
 const PR = {kind: 'pull_request', url: 'https://example.com/fair/pull/7'};
 const ON_A = {kind: 'commit', repository: REPO, branch: 'work/fair', commit: A};
 const PREVIEW = 'Contribution preflight';
-const check = (name: string, status: string, minute: number, revision = A, over: object = {}) => ({output: 1, name, status, observedAt: at(minute), revision,
+/** What the connector reads in the workflow at the integrated commit. */
+const SHOWN = {workflow: '.github/workflows/checks.yml', blob: 'd'.repeat(40), job: PREVIEW, runsFor: ['pull_request']};
+const check = (name: string, status: string, minute: number, revision = A, over: object = {}) => ({output: 1, name, system: 'GitHub Actions', status, observedAt: at(minute), revision,
   ...['failing', 'unavailable'].includes(status) ? {summary: 'Read by hand.'} : {}, ...over});
 const notRun = (minute: number, over: object = {}, revision = C) => check(PREVIEW, 'not_applicable', minute, revision,
-  {applicability: {event: 'push to next', runsFor: ['pull_request'], definition: `https://example.com/fair/blob/${revision}/checks.yml`}, ...over});
+  {applicability: SHOWN, ...over});
 const outputs = [PR, ON_A];
 const ready = (checks: object[]) => ({type: 'ready_for_review', summary: 'Built.', outputs, externalChecks: checks});
 const approve = (checks: object[]) => ({type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs, criteria: [{criterion: 1, status: 'met', reason: 'Built.'}], externalChecks: checks});
@@ -72,9 +74,9 @@ describe('settled', () => {
     const view = await item(id);
     expect(view).toMatchObject({state: 'accepted', pending: null, decision: null, blockingChecks: [], integration: {integratedRevision: C}});
     expect(view.externalChecks.find(c => c.status === 'not_applicable')).toMatchObject({name: PREVIEW, blocking: false, waived: null,
-      settled: {reviewedRevision: A, observedAt: at(2), reportedBy: 'reviewer'}, applicability: {event: 'push to next', runsFor: ['pull_request']}});
+      settled: {reviewedRevision: A, observedAt: at(2), reportedBy: 'reviewer', system: 'GitHub Actions'}, applicability: SHOWN});
     // The history names the check, the reading stored at acceptance and what the check's system says. Nobody waived anything.
-    expect(await events(id, 'checks_settled')).toMatchObject([{detail: {checks: [{name: PREVIEW, integratedRevision: C, reviewedRevision: A, observedAt: at(2), event: 'push to next', runsFor: ['pull_request']}]}}]);
+    expect(await events(id, 'checks_settled')).toMatchObject([{detail: {checks: [{name: PREVIEW, integratedRevision: C, reviewedRevision: A, observedAt: at(2), system: 'GitHub Actions', ...SHOWN}]}}]);
     expect(await events(id, 'checks_waived')).toEqual([]);
     // One finish, one integration, and nothing left to claim.
     expect((await store.work.get(id)).turns.filter(t => t.stage === 'finish')).toHaveLength(1);
@@ -136,6 +138,27 @@ describe('still blocks', () => {
     expect((await item(id)).blockingChecks.find(c => c.revision === C)?.blockingReason).toContain('never read on the reviewed commit');
   });
 
+  it.each([
+    ['its passing result came from another system', {system: 'Provider One'}, /was a check of Provider One, not of GitHub Actions/],
+    ['its passing result names no system', {system: undefined}, /do not name one system/],
+  ])('when %s', async (_name, over, reason) => {
+    const {id, finish} = await finishing([check('CI / test', 'passing', 2), check(PREVIEW, 'passing', 2, A, over)]);
+    await turn(finish, merged([test(10), notRun(10)]));
+    const view = await item(id);
+    expect(view.state).toBe('waiting_for_you');
+    expect(view.blockingChecks).toMatchObject([{name: PREVIEW, status: 'not_applicable', settled: null, blockingReason: expect.stringMatching(reason)}]);
+    expect(await events(id, 'checks_settled')).toEqual([]);
+  });
+
+  it('when two systems report the same name on the reviewed commit', async () => {
+    const s = await setup(), {id} = await store.work.create(s.room.id, s.input);
+    await turn(await claim(s.a.executionTarget), ready([check('CI / test', 'passing', 1), check(PREVIEW, 'passing', 1, A, {system: 'Provider One'})]));
+    await turn(await claim(s.b.executionTarget), approve([check('CI / test', 'passing', 2), check(PREVIEW, 'passing', 2)]));
+    await store.work.decide(id, 'accept', '');
+    await turn(await claim(s.a.executionTarget), merged([test(10), notRun(10)]));
+    expect((await item(id)).blockingChecks).toMatchObject([{name: PREVIEW, blockingReason: expect.stringContaining('do not name one system')}]);
+  });
+
   it('when nothing was stored at acceptance, such as for work accepted before this version', async () => {
     const {id, finish} = await finishing();
     await pool.query(`UPDATE work_events SET detail=jsonb_set(detail,'{sources}',(SELECT jsonb_agg(x - 'reviewed') FROM jsonb_array_elements(detail->'sources') x)) WHERE work_item_id=$1 AND type='finish_pinned'`, [id]);
@@ -157,15 +180,21 @@ describe('still blocks', () => {
 describe('refused reports', () => {
   it('takes no unsupported assertion that a check does not run', async () => {
     const {finish} = await finishing();
-    const applies = {event: 'push to next', runsFor: ['pull_request'], definition: `https://example.com/fair/blob/${C}/checks.yml`};
     for (const bad of [
       {applicability: undefined},
-      {applicability: {...applies, runsFor: ['pull_request', 'Push to next']}},
-      {applicability: {...applies, definition: 'https://example.com/fair/checks.yml'}},
-      {applicability: {...applies, definition: `https://example.com/fair/blob/${A}/checks.yml`}},
+      {applicability: {...SHOWN, job: 'Another job'}},
+      {system: undefined},
+      {system: 'Provider Two'},
       {url: 'https://example.com/fair/runs/9'},
       {revision: undefined},
     ]) await expect(submit(finish, merged([test(10), notRun(10, bad)]))).rejects.toMatchObject({code: 'external_checks_invalid'});
+    // An agent's own description is no evidence, whatever page it links to.
+    for (const applicability of [
+      {event: 'push to next', runsFor: ['push'], definition: `https://example.com/unrelated#${C}`},
+      {event: 'push', runsFor: ['pull_request'], definition: `https://example.com/unrelated/${C}`},
+      {...SHOWN, runsFor: ['push']}, {...SHOWN, runsFor: ['pull_request', 'push']}, {...SHOWN, runsFor: []},
+      {...SHOWN, workflow: 'docs/checks.yml'}, {...SHOWN, blob: undefined},
+    ]) await expect((async () => submit(finish, merged([test(10), notRun(10, {applicability})])))()).rejects.toThrow();
     // Leaving it out is no answer either.
     await expect(submit(finish, merged([test(10)]))).rejects.toMatchObject({code: 'finish_result_invalid', details: {problem: expect.stringContaining(PREVIEW)}});
   });
@@ -236,5 +265,18 @@ describe('already merged', () => {
     await store.work.decide(id, 'answer', 'Go on.');
     await turn(await claim(s.a.executionTarget), {type: 'blocked', reason: 'The merge is gone.', needed: 'A decision.', finishProblem: {kind: 'stale_target', detail: 'next was rewritten.'}});
     expect(await item(id)).toMatchObject({alreadyIntegrated: null});
+    expect((await item(id)).decision?.notice).toBeUndefined();
+    // The next attempt is told the same: look first, and merge nothing either way.
+    await store.work.decide(id, 'answer', 'Look again.');
+    const again = await claim(s.a.executionTarget);
+    const request = (await pool.query<{text: string}>("SELECT t.request->>'instructions' AS text FROM tasks t JOIN work_turns w ON w.task_id=t.id WHERE w.id=$1", [again.task!.work!.turnId])).rows[0]!.text;
+    expect(request).not.toContain('already merged');
+    expect(request).toContain(`a later one reported that next no longer holds it`);
+    expect(request).not.toContain('Integrate the accepted branch');
+    expect(again.task!.work!.finish).toMatchObject({lost: true, integrated: [{integratedRevision: C}]});
+    // Still no second merge; found there after all, it is on the target again.
+    await expect(submit(again, merged([check('CI / test', 'passing', 20, B), check(PREVIEW, 'passing', 20, B)], {}, B))).rejects.toMatchObject({code: 'finish_result_invalid'});
+    await turn(again, merged([test(20, 'failing'), notRun(20)], {reconciled: true}));
+    expect(await item(id)).toMatchObject({alreadyIntegrated: {integratedRevision: C}, decision: {notice: expect.stringContaining('already merged')}});
   });
 });

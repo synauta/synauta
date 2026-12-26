@@ -130,7 +130,7 @@ it('cleans agent text for the room', () => {
 
 it('gives a connector that does not know not_applicable a check that could not be read', () => {
   const result = TurnResult.parse({type: 'ready_for_review', summary: 'Merged.', outputs: [pr], externalChecks: [check(), check({name: 'preflight', status: 'not_applicable',
-    applicability: {event: 'push', runsFor: ['pull_request'], definition: 'https://example.com/checks.yml'}})]});
+    applicability: {workflow: '.github/workflows/checks.yml', blob: 'd'.repeat(40), job: 'preflight', runsFor: ['pull_request']}})]});
   const older = withoutApplicability(result);
   expect(older).toMatchObject({externalChecks: [{status: 'passing'}, {name: 'preflight', status: 'unavailable', summary: 'Its system does not run it for this commit.'}]});
   expect(JSON.stringify(older)).not.toContain('applicability');

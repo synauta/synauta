@@ -797,16 +797,15 @@ export function BlockingChecks({checks}: {checks: WorkItem['blockingChecks']}) {
     <ul>{checks.map((c, i) => { const url = safeCheckUrl(c.url); return <li key={i}><span className={`check-status ${c.status}`}>{c.current ? CHECK_STATUS[c.status] : 'Stale'}</span> {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="button">Open check · {c.name}</a> : c.name} <small className="muted">on {outputText(c.output)}: {c.blockingReason}</small></li>; })}</ul></div>;
 }
 /** When a check's system runs it, as its configuration at the commit says. */
-function Applicability({of: a}: {of: {event: string; runsFor: string[]; definition: string}}) {
-  const url = credentialInUrl(a.definition) ? null : safeCheckUrl(a.definition);
-  return <>This commit: {a.event}. The check runs for: {a.runsFor.join(', ')}.{url && <> <a href={url} target="_blank" rel="noopener noreferrer" className="button">Open check configuration</a></>}</>;
+function Applicability({of: a}: {of: {workflow: string; job: string; runsFor: string[]}}) {
+  return <>The job {a.job} in <code>{a.workflow}</code> at that commit runs only for: {a.runsFor.join(', ')}.</>;
 }
-type SettledCheck = {name: string; integratedRevision: string; reviewedRevision: string; observedAt: string; reportedBy: string; event: string; runsFor: string[]; definition: string};
+type SettledCheck = {name: string; integratedRevision: string; reviewedRevision: string; observedAt: string; reportedBy: string; system: string; workflow: string; job: string; runsFor: string[]};
 /** The history of checks that do not run after a merge and were settled by their result on the reviewed commit. */
 export function SettledChecks({events}: {events: WorkEvent[]}) {
   const shown = events.filter(e => e.type === 'checks_settled');
   return shown.length ? <div className="work-notes"><strong>Checks settled after the merge</strong>
-    {shown.flatMap(e => (e.detail.checks as SettledCheck[]).map(c => <p key={`${e.id} ${c.name}`}>{c.name} does not run on the merged commit <code>{c.integratedRevision.slice(0, 12)}</code>. It passed on the reviewed commit <code>{c.reviewedRevision.slice(0, 12)}</code>, read {new Date(c.observedAt).toLocaleString()} by the {c.reportedBy} and stored at acceptance. <Applicability of={c}/> <small className="muted">{ago(e.createdAt)}</small></p>))}</div> : null;
+    {shown.flatMap(e => (e.detail.checks as SettledCheck[]).map(c => <p key={`${e.id} ${c.name}`}>{c.name} ({c.system}) does not run on the merged commit <code>{c.integratedRevision.slice(0, 12)}</code>. It passed on the reviewed commit <code>{c.reviewedRevision.slice(0, 12)}</code>, read {new Date(c.observedAt).toLocaleString()} by the {c.reportedBy} and stored at acceptance. <Applicability of={c}/> <small className="muted">{ago(e.createdAt)}</small></p>))}</div> : null;
 }
 /** External checks of one output: status, name, link, commit, when it was read, and what failed (Q2). */
 export function ExternalChecks({checks}: {checks: CheckRow[]}) {

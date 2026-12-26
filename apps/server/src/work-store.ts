@@ -8,7 +8,7 @@ import {itemTransition, recordDecision} from './milestones.js';
 import { randomUUID } from 'node:crypto';
 import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
-import { NOT_A_RUN, notApplicableProblem, withoutApplicability, GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -47,10 +47,11 @@ const clip = (text: string, n: number) => text.length > n ? `${text.slice(0, n -
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, v: unknown) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : v);
 const targetText = (t: FinishTargetInput) => `${t.repository}, branch ${t.branch}`;
 /** The finish turn's instruction about its target (Q2): where to integrate, what, and never into a protected branch. */
-function finishTargetLine({target, sources, requiredChecks, integrated}: FinishSpec) {
-  const done = integrated?.[0];
+function finishTargetLine(spec: FinishSpec) {
+  const {target, sources, requiredChecks} = spec, done = onTarget(spec), lost = spec.lost ? spec.integrated?.[0] : undefined;
   const what = sources.length === 1 ? `the accepted branch ${sources[0]!.branch} at commit ${sources[0]!.revision}` : `one of the reviewed branches: ${sources.map(x => `${x.branch} at commit ${x.revision}`).join(', ')}`;
-  return [`Finish target: ${targetText(target)}.`, done ? `The work is already merged: ${target.branch} got ${done.sourceRevision} as ${done.integratedRevision} in an earlier attempt. Skip the merge step of the finish instruction and merge nothing again; do what is left. Never push to or merge into main.`
+  return [`Finish target: ${targetText(target)}.`, done ? `The work is already merged: ${target.branch} got ${done.sourceRevision} as ${done.integratedRevision} in an earlier attempt. Read ${target.branch} first and confirm that it still holds that commit; if it does not, end with "blocked" and a "finishProblem" of kind "stale_target". Skip the merge step of the finish instruction and merge nothing again; do what is left. Never push to or merge into main.`
+    : lost ? `An earlier attempt merged ${lost.sourceRevision} as ${lost.integratedRevision}, but a later one reported that ${target.branch} no longer holds it. Read ${target.branch} first. If it holds that commit after all, report that integration with "reconciled": true. If it does not, merge nothing and end with "blocked" and a "finishProblem" of kind "stale_target". Never push to or merge into main.`
     : `Integrate ${what} into ${target.branch} with your own tools. Never push to or merge into main.`,
     `End with ready_for_review: report in "integration" the target, the source branch and commit, the integrated commit on the target and the method; list the integrated commit in "outputs"; and unless it is the reviewed commit or has its tree, report on it in "externalChecks" every required check${requiredChecks.length ? ` (${requiredChecks.join(', ')})` : ''}.`].join(' ');
 }
@@ -1557,6 +1558,7 @@ export class WorkStore {
     const spec: FinishSpec = {target: FinishTarget.parse(item.finish_target), sources: ((item.finish_sources as FinishSpec['sources'] | null) ?? []).map(x => ({...x, passing: x.passing ?? []})),
       requiredChecks: ((item.finish_required_checks as string[] | null) ?? []).filter(n => !notRequired.has(checkNameKey(n))),
       integrated: await this.earlierIntegrations(c, item), failedChecks: await this.unresolvedFailures(c, item, exceptTurn)};
+    if (spec.integrated?.length && await this.targetLost(c, item, spec.integrated[0]!.integratedRevision)) spec.lost = true;
     const incomplete = await this.incomplete(c, item, spec, exceptTurn);
     return incomplete ? {...spec, incomplete} : spec;
   }
@@ -1653,18 +1655,21 @@ export class WorkStore {
    */
   private async alreadyIntegrated(c: PoolClient, item: Row) {
     if (!item.finish_target || item.state === 'accepted') return null;
-    const done = (await this.earlierIntegrations(c, item))[0];
-    if (!done) return null;
-    const lost = (await c.query(`SELECT 1 FROM work_events e WHERE e.work_item_id=$1 AND e.type='finish_problem' AND e.detail->>'kind'='stale_target'
-      AND e.created_at > (SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND detail->>'integratedRevision'=$2 AND type IN ('integrated','integration_reported','finish_problem')) LIMIT 1`, [item.id, done.integratedRevision])).rowCount;
-    return lost ? null : {target: FinishTarget.parse(item.finish_target), ...done};
+    const integrated = await this.earlierIntegrations(c, item);
+    const done = onTarget({integrated, lost: Boolean(integrated[0]) && await this.targetLost(c, item, integrated[0]!.integratedRevision)});
+    return done && {target: FinishTarget.parse(item.finish_target), ...done};
+  }
+  /** Whether an attempt reported the target without this integration after it was last recorded there. */
+  private async targetLost(c: PoolClient, item: Row, revision: string) {
+    return Boolean((await c.query(`SELECT 1 FROM work_events e WHERE e.work_item_id=$1 AND e.type='finish_problem' AND e.detail->>'kind'='stale_target'
+      AND e.created_at > (SELECT max(created_at) FROM work_events WHERE work_item_id=$1 AND detail->>'integratedRevision'=$2 AND type IN ('integrated','integration_reported','finish_problem')) LIMIT 1`, [item.id, revision])).rowCount);
   }
   /** The finish context for a connector: the spec, and with `finish-recovery` earlier integrations and attempts. */
   private async finishContext(c: PoolClient, item: Row, features: string[]) {
     const {integrated, ...spec} = await this.finishSpec(c, item);
-    const {failedChecks, incomplete, ...plain} = spec;
+    const {failedChecks, incomplete, lost, ...plain} = spec;
     // Every failure stays enforced on the server; the task carries as many as one result can read, oldest commit first.
-    return features.includes('finish-recovery') ? {...plain, integrated: integrated ?? [], failedChecks: (failedChecks ?? []).slice(0, FINISH_EXTERNAL_CHECKS_MAX).map(({ran, ...f}) => features.includes('check-applicability') && ran === false ? {...f, ran} : f), ...incomplete ? {incomplete: clip(incomplete, 1000)} : {}, attempts: (await this.finishAttempts(c, item.id)).recent} : plain;
+    return features.includes('finish-recovery') ? {...plain, integrated: integrated ?? [], failedChecks: (failedChecks ?? []).slice(0, FINISH_EXTERNAL_CHECKS_MAX).map(({ran, ...f}) => features.includes('check-applicability') && ran === false ? {...f, ran} : f), ...incomplete ? {incomplete: clip(incomplete, 1000)} : {}, ...lost && features.includes('check-applicability') ? {lost} : {}, attempts: (await this.finishAttempts(c, item.id)).recent} : plain;
   }
   /** Why a participant cannot carry out a finish with a target, or null (Q2): it must be an agent of the room whose connector reports integrations. */
   private async finishIneligible(c: PoolClient, roomId: string, participantId: string) {

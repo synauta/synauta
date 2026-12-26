@@ -122,7 +122,8 @@ remote CI jobs of a pull request. Makers report them when they hand in work
 and in the finish; reviewers report them in their verdict. Each check names:
 
 - the output it is about, by its number in the result's outputs;
-- its name, and optionally the system that ran it;
+- its name, and the system that ran it (optional, but a check that does not run
+  after a merge is matched by it);
 - its status, as that system reports it: **pending**, **passing**,
   **failing**, **cancelled**, or **unavailable** when the agent could not read
   it. After a merge, a finish may also report **not applicable**: the system
@@ -362,12 +363,26 @@ any result.
 **Checks that do not run after a merge.** Some checks run only for a pull
 request, so the integrated commit never gets a result for them. The agent then
 reports the check on that commit as `not_applicable` (needs a connector with
-`check-applicability`). This is not a guess from a missing result: it gives what
-the check's own system says, in `applicability`: the `event` of this commit, the
-events the system `runsFor`, and a link to that configuration (`definition`)
-with the integrated commit's full id in it. A report without this, one whose
-event is among those the check runs for, or one that links to a run is refused.
-So is one from another stage than a finish with a target, or about another commit.
+`check-applicability`) and names its own clone (`checkout`). Neither a missing
+result nor the agent's word shows that a check does not run. The connector shows
+it: it reads the workflow files of the integrated commit from the clone's Git
+objects, finds the job that is the check, and records the file, its Git object id,
+the job and the events it runs for (`applicability`). The clone must have a remote
+for the target's repository and lie where the agent may share files from.
+
+The report is refused, and the check then goes on blocking, unless:
+
+- the check belongs to GitHub Actions, the only system understood so far;
+- exactly one job in those files can have the check's name;
+- its workflow runs only for `pull_request` or `pull_request_target`, or the
+  job's `if` limits it to them by comparing `github.event_name`.
+
+Anything else is left open on purpose: a workflow that cannot be read, a job that
+calls another workflow, a condition with brackets or functions, a push limited to
+other branches, and a status that a script posts under a name of its own. The
+owner can mark such a check as not required. A report that links to a run is
+refused too, and so is one from another stage than a finish with a target, or
+about another commit.
 
 | Status | Means | After the merge |
 |---|---|---|
@@ -377,9 +392,10 @@ So is one from another stage than a finish with a target, or about another commi
 | not reported | nobody said what happened | the result is refused |
 
 When the owner or the review accepts the work, Synauta stores how each check
-stood on each reviewed commit (`reviewed` in the `finish_pinned` event). A
-`not_applicable` check is settled only when that record says that the same check
-passed on the very commit that was merged. A check that did not pass there, was
+stood on each reviewed commit, and which system it belongs to (`reviewed` in the
+`finish_pinned` event). A `not_applicable` check is settled only when that record
+says that the same check, in the same system, passed on the very commit that was
+merged. When the readings there name no system, or two, it still blocks. A check that did not pass there, was
 waived, was never read there, or passed only on another commit still blocks. So
 does one on work accepted before the server stored this record. Nothing is
 waived, and the owner is not asked.
@@ -389,9 +405,10 @@ A later `not_applicable` never replaces it, and the agent is told to read the
 result instead. The item's history lists what was settled and why
 (`checks_settled`), and the check shows it too.
 
-Synauta does not contact the check's system. The agent reads the configuration
-and Synauta keeps the link, so anybody can verify it. What it settles by, the
-reading on the reviewed commit, is Synauta's own record from acceptance.
+The server does not contact the check's system or run Git. It relies on the
+owner's connector for the workflow, and on its own record from acceptance for the
+reading on the reviewed commit. That record holds what agents reported then; a
+finish cannot add to it.
 
 **Completion.** The item is completed only when the finish reports a valid
 integration and no required check blocks. A finish that asks a question, is
@@ -478,9 +495,10 @@ target, the item says so in `alreadyIntegrated`: the target, the reviewed commit
 and the integrated one. The item's card then begins with it (`notice` of the
 decision), whatever stopped the finish, and says that nothing has to be merged
 again. So do the finish's next step and the agent's instructions, which skip the
-merge. It is worked out in one place on the server from recorded and pushed
+merge after confirming that the target still holds it. It is worked out in one place on the server from recorded and pushed
 integrations of the current pin; other views read it from there. It is not said
-once an attempt reported that the target lost the merge (`stale_target`), or
+once an attempt reported that the target lost the merge (`stale_target`; the next
+attempt is then told to look first and to merge nothing), or
 after the work was sent back for new work. A finish that stopped after its merge
 (such as `partial` with a pushed commit) is also titled as merged, and its options
 are about what is still open, not about merging.
