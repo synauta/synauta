@@ -28,10 +28,14 @@ one, how to write a goal and follow the work, and what to bring back to you.
 | Program | Where the skill goes |
 | --- | --- |
 | Claude Code | `~/.claude/skills/synauta/`, or below `CLAUDE_CONFIG_DIR` |
-| Codex, OpenCode, OpenClaw | `~/.agents/skills/synauta/`, which they share |
+| Codex, Grok Build, OpenCode, OpenClaw | `~/.agents/skills/synauta/`, which they share |
 | Hermes | `skills/synauta/` in its home folder, and in that of each profile |
 
 For another program, `synauta assistant guide` prints the same text.
+
+Grok Build reads the shared folder also when `GROK_HOME` gives it a folder of its own, so setup
+writes nothing in Grok's folder. It reads Claude Code's skills too; with the same skill in both
+places, it uses the one in the shared folder.
 
 - **One sign-in for all.** The programs on one computer share one assistant sign-in, with
   its name, rooms and permissions. What any of them does has the same name.
