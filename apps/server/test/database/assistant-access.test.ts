@@ -625,5 +625,6 @@ it('upgrades a 0.4.3 database: tokens, a waiting sign-in, messages and plans sta
     expect((await upgraded.app.request(`/v1/login-requests/${login}/approve`, {method: 'POST', headers, body: JSON.stringify({code: hash(secret).slice(0, 8)})})).status).toBe(200);
     const polled = await (await upgraded.app.request('/v1/login-requests/poll', {method: 'POST', headers: {authorization: `Bearer ${secret}`, 'content-type': 'application/json'}, body: JSON.stringify({id: login})})).json() as Json;
     expect((await get(String(polled.token), '/v1/rooms')).json).toMatchObject([{title: 'Kept room'}]);
-  } finally { await old.end(); await pool.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`); }
+    // Not forced: the pool's connections may still be closing. PostgreSQL waits for them; forcing would end one with an error.
+  } finally { await old.end(); await pool.query(`DROP DATABASE IF EXISTS "${name}"`); }
 });
