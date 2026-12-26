@@ -404,7 +404,7 @@ it('keeps shared duplicates and separate folders through approval, restart, exte
     });
     const prior=loadAcpConfig(file!);
     const output:string[]=[];
-    await checkReplies(prior,{probe:async()=>{throw new Error('Authentication required');}},new AbortController().signal,{timeoutMs:1000,print:line=>output.push(line)});
+    await checkReplies(prior,{saveAdviceCheck:async()=>{},probe:async()=>{throw new Error('Authentication required');}},new AbortController().signal,{timeoutMs:1000,print:line=>output.push(line)});
     expect(output.join(' ')).toContain('studio-codex-3 with CODEX_HOME');
     expect(output.join(' ')).not.toContain(root);
     const saved=savedAgents(prior,'studio');

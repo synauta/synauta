@@ -528,3 +528,100 @@ it('keeps local values out of diagnostics, setup failures, streamed and final re
     for(const value of Object.values(env))expect(output.join('').includes(value)).toBe(false);
   } finally {info.mockRestore();error.mockRestore();}
 });
+
+it('scopes the MCP list to Council even when the same room seat changes tasks', async () => {
+  const w = work('fixture:submit');
+  w.features = ['action-approvals'];
+  const council = {id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Council',depth:0,
+    governance:{sessionId:randomUUID(),revisionId:randomUUID()}};
+  for (const task of [undefined, council, undefined]) {
+    await executor.execute({...w, ...(task ? {task} : {}), lease:{...w.lease,runId:randomUUID()}},AbortSignal.timeout(15000),async()=>{},noFiles);
+  }
+  const log = await events();
+  const names = log.filter(e=>e.type==='tools').map(e=>e.names as string[]);
+  for (const tool of ['request_approval','consume_approval']) {
+    expect(names.map(list=>list.includes(tool))).toEqual([false,true,false]);
+  }
+  for (const prompt of log.filter(e=>e.type==='prompt')) {
+    expect(prompt.input).toContain('Never ask for permission in free text.');
+    expect(prompt.input).toContain('do not retry a refused step');
+  }
+});
+
+it('answers both cached Council tools exactly without consuming a grant or queued guidance', async () => {
+  const {Client} = await import('@modelcontextprotocol/sdk/client/index.js');
+  const {StdioClientTransport} = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const tools = new RoomTools();
+  await tools.start();
+  const client = new Client({name:'cached-fixture',version:'1'});
+  try {
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[fileURLToPath(new URL('../dist/mcp.js',import.meta.url))],
+      env:{SYNAUTA_ROOM_FEATURES:'["action-approvals"]',SYNAUTA_ROOM_TOOL_URL:tools.url,SYNAUTA_ROOM_TOOL_TOKEN:tools.token}}));
+    const w = work();
+    w.features = ['action-approvals'];
+    const turnId = w.lease.runId, action = {operation:'publish.note',parameters:{title:'Review'}};
+    const consume = vi.fn(async()=>true), guidance = vi.fn(()=>['Waiting note']);
+    tools.begin(w,async()=>{},consume,undefined,guidance);
+    for (const [name,args] of [
+      ['request_approval',{turnId,requestId:randomUUID(),decision:{statement:'Publish a note',rationale:'Review exact content.',goal:'release',category:'external_communication',estimatedCostUsd:0,changesGovernance:false,dissent:[]},action,continuation:'Report the outcome.'}],
+      ['consume_approval',{turnId,approvalId:randomUUID(),action}],
+    ] as const) {
+      const result = await client.callTool({name,arguments:args});
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([{type:'text',text:'Only for Council tasks. Do the step; your program asks the owner.'}]);
+    }
+    expect(consume).not.toHaveBeenCalled();
+    expect(guidance).not.toHaveBeenCalled();
+    expect(tools.finish().approval).toBeUndefined();
+  } finally { await client.close(); await tools.close(); }
+});
+
+it.each(['yes','no'])('simulates a rules-allowed review push without a standing grant and respects the program answer %s', async optionId => {
+  await executor.close();
+  executor = new AcpExecutor({...config,approvals:'synauta'},deny);
+  await executor.start();
+  const w = work('fixture:push');
+  w.context.rules = 'Room rule: push work/example only. Never push next.';
+  w.features = ['action-approvals','dispatch','standing-grants','step-approvals','room-rules'];
+  w.task = {id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,
+    work:{itemId:randomUUID(),turnId:randomUUID(),title:'Review push',playbook:'make_and_review',stage:'make',role:'maker',round:1,
+      allowedResults:['ready_for_review','blocked','question'],brief:'Push the review branch.',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:'',standingGrants:[]}};
+  const asks:string[] = [], results:string[] = [];
+  await executor.execute(w,AbortSignal.timeout(20000),async()=>{},noFiles,async()=>{},async()=>false,
+    async question=>{asks.push(question.title);return {status:'selected',optionId};},
+    async result=>{results.push(result.type);return null;});
+  expect(asks).toEqual(['git push origin work/example']);
+  expect(results).toEqual([optionId==='yes'?'ready_for_review':'blocked']);
+  expect((await events()).filter(e=>e.type==='push')).toEqual([{type:'push',pushed:optionId==='yes'}]);
+});
+
+it.each([['paired',2,true],['serial',2,false],['buffered',2,false],['no-advice',2,false],['limited',1,false]] as const)(
+  'records advice beside the probe without changing work capacity (%s)', async (mode, maximum, supported) => {
+    await executor.close();
+    config.connection.maximum = maximum;
+    config.agents[0]!.args.push('--paired');
+    if (mode!=='paired') config.agents[0]!.args.push('--'+mode);
+    executor = new AcpExecutor(config,deny);
+    await executor.start();
+    const lines:string[] = [];
+    expect(await checkReplies(config,executor,AbortSignal.timeout(15000),{print:line=>lines.push(line)})).toBe(0);
+    expect(lines.join(' ')).toContain(supported?'replied alongside work':'advice stays queued');
+    const log = await events();
+    expect(log.filter(e=>e.type==='work-finished')).toHaveLength(1);
+    expect(log.filter(e=>e.type==='advisor')).toHaveLength(maximum===1?0:1);
+    if (maximum===2) {
+      const requested = log.findIndex(e=>e.type==='advice-requested');
+      expect(requested).toBeGreaterThan(log.findIndex(e=>e.type==='work-started'));
+      expect(requested).toBeLessThan(log.findIndex(e=>e.type==='work-finished'));
+    }
+    if (supported || mode==='buffered') {
+      expect(log.find(e=>e.type==='advisor')?.tools).toEqual([]);
+      expect(log.find(e=>e.type==='advice')?.decision).toEqual({outcome:{outcome:'cancelled'}});
+      expect(log.findIndex(e=>e.type==='advice')).toBeLessThan(log.findIndex(e=>e.type==='work-finished'));
+    }
+    await executor.close();
+    executor = new AcpExecutor(config,deny);
+    await executor.start();
+    expect(executor.capabilities(instance.id).parallelAdvice).toBe(supported);
+    expect(executor.concurrency(instance.id)).toBe(1);
+  });

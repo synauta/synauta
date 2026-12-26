@@ -68,7 +68,21 @@ your projects, such as `~/dev`: agents start there and can work in the projects
 inside it, within their own permissions (Codex, for example, writes only inside
 it by default).
 
-Before it finishes, setup asks each agent for a one-word reply. An agent that
+Setup and `synauta acp check --config FILE` show the permission wait for each
+agent against the default two-hour work turn. Individual turns can differ.
+For Hermes the connector asks the selected profile for `approvals.timeout`.
+If it is shorter, type **yes** at the local prompt to raise it to 7200 seconds
+for that profile, including uses outside Synauta. Enter, no answer and any
+other response leave it alone. Restart running agents after changing it.
+An unknown wait means the program did not expose a usable value. It gives
+no assurance that the program will wait for a whole turn.
+
+With room for two concurrent calls, setup asks each agent to count to 100.
+Once the count starts streaming, a separate read-only advice session must
+reply before the count finishes. With room for one call, setup asks only
+for a one-word reply.
+These checks can use up to two replies per agent from your allowance.
+Advice stays queued when parallel replies cannot be verified. An agent that
 fails is listed with the reason and, for common causes, the fix: for example
 `brew upgrade --cask claude-code` for an outdated Claude Code, signing in with
 `claude` then `/login`, signing in to Grok Build with `grok login`, or setting a model Codex can use. The connection is saved
@@ -129,7 +143,7 @@ disconnected, it says so and asks to connect again instead.
 
 Some agents ask before a step, for example before writing a file outside their folder. Whether they ask is the agent's own setting; Synauta does not change it.
 
-When an agent asks, Synauta shows the request in the room's participant panel, in **Inbox** (sidebar) and as a notice at the top of the page, on a phone too. It shows the agent, the room, the step and its details, with the agent's own choices, such as **Allow once** or **Reject**. Only that agent's step waits; other agents keep working. If nobody answers before the turn's time limit (one hour by default), the step is declined and the agent is told. The room records who answered and what, without the step's details.
+When an agent asks, Synauta shows the request in the room's participant panel, in **Inbox** (sidebar) and as a notice at the top of the page, on a phone too. It shows the agent, the room, the step and its details, with the agent's own choices, such as **Allow once** or **Reject**. Only that agent's step waits; other agents keep working. The program may stop waiting before the turn ends. A written answer can express consent, but only the owner can allow a pending step on its active card. The room records who answered and what, without the step's details.
 
 Answering in Synauta lets your Synauta server approve steps on that computer, so setup asks the computer's owner, not the server, to allow it. It is on for new connections. To keep approvals only in a terminal on that computer instead, run setup with `--approvals terminal`, or change an existing connection with `synauta acp approvals terminal --config …/acp.json` and restart it (`synauta acp stop`, then `synauta acp start`). In terminal mode a background connection declines such steps; run `synauta acp connect --config …` in a terminal to answer them there. Connections set up before this option answer only in a terminal until you switch them with `synauta acp approvals synauta --config …`.
 

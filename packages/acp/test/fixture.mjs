@@ -4,7 +4,7 @@
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline';
-import {readFile, appendFile, access} from 'node:fs/promises';
+import {readFile, appendFile, access, mkdir, rmdir} from 'node:fs/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 const sessions = new Map(); const pending = new Map(); let next = 0;
@@ -13,6 +13,15 @@ const record = value => process.argv[2] ? appendFile(process.argv[2], JSON.strin
 const request = (method, params) => new Promise(resolve => {const id=++next;pending.set(id,resolve);write({id,method,params});});
 const update = (sessionId, update) => write({method:'session/update',params:{sessionId,update}});
 const text = (sessionId, text) => update(sessionId,{sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
+const tick = () => new Promise(resolve=>setTimeout(resolve,80));
+const lock = process.argv[2]+'.lock';
+async function acquire() {
+  if(!process.argv.includes('--serial'))return;
+  for(;;){
+    try { await mkdir(lock); return; }
+    catch(error){ if(error.code!=='EEXIST')throw error; await tick(); }
+  }
+}
 async function handle(message) {
   if (!message.method) {pending.get(message.id)?.(message.result);pending.delete(message.id);return;}
   const {id,method,params}=message;
@@ -60,10 +69,16 @@ async function handle(message) {
     const session=sessions.get(params.sessionId);session.prompt=id;
     const input=params.prompt.filter(c=>c.type==='text').map(c=>c.text).join('\n');
     if(session.advisor){
+      if(process.argv.includes('--paired')){
+        await record({type:'advice-requested'});
+        await acquire();
+        await tick();
+      }
+      if(process.argv.includes('--no-advice'))process.exit(7);
       if(input.includes('fixture:exit-advisor'))process.exit(7);
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]});
       await record({type:'advice',input,decision});
-      text(params.sessionId,'Compare cost and timing. I recommend option A.');
+      text(params.sessionId,input.includes('Connection check.')?'ready':'Compare cost and timing. I recommend option A.');
       write({id,result:{stopReason:'end_turn'}});return;
     }
     // Prompts that continue a work turn in the same conversation (P6).
@@ -84,6 +99,23 @@ async function handle(message) {
     // A setup check has no room context: answer as the third argument says.
     if(!input.includes('Shared room context follows as JSON:')){
       const mode=process.argv[3]??'ok';
+      if(process.argv.includes('--paired')){
+        await acquire();
+        await record({type:'work-started'});
+        if(input.includes('Count from 1 to 100')){
+          const numbers=Array.from({length:100},(_,i)=>i+1);
+          const size=process.argv.includes('--buffered')?100:20;
+          while(numbers.length){
+            await tick();
+            text(params.sessionId,numbers.splice(0,size).join(' ')+(numbers.length?' ':' ok'));
+          }
+          if(size===100) { await tick(); await tick(); }
+        } else text(params.sessionId,'ok');
+        await record({type:'work-finished'});
+        write({id,result:{stopReason:'end_turn'}});
+        if(process.argv.includes('--serial'))await rmdir(lock);
+        return;
+      }
       if(mode==='echo-local'){
         process.stderr.write(process.env.LOCAL_MARKER);
         write({id,error:{code:-32000,message:process.env.LOCAL_MARKER+' '+process.env.CODEX_HOME}});return;
@@ -126,7 +158,17 @@ async function handle(message) {
       text(params.sessionId,decision.outcome==='approved'?'Plan approved, work done.':'Here is my plan; I did not start.');
       session.prompt=null;write({id,result:{stopReason:'end_turn'}});return;
     }
-    if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
+    if(requested.includes('fixture:push')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
+      const allowed=input.includes('Room rule: push work/example only.')&&input.includes('This turn lists no standing approval, and none is needed')&&input.includes('Never ask for permission in free text.');
+      if(!allowed)throw new Error('Missing scope or no-grant instructions');
+      const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'push',title:'git push origin work/example'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
+      const pushed=decision.outcome.outcome==='selected'&&decision.outcome.optionId==='yes';
+      await record({type:'push',pushed});
+      const result=pushed?{type:'ready_for_review',summary:'Pushed work/example',checks:'Fixture',outputs:[]}:{type:'blocked',reason:'The owner refused the push.',needed:'A different delivery route.'};
+      await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result}});
+      text(params.sessionId,result.summary??result.reason);
+    } else if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
       if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
       await record({type:'permission',decision});

@@ -8,11 +8,11 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
-import { PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput, type ReplyResult } from '@synauta/contracts';
+import { WORK_LIMIT_DEFAULTS, PairingPolled, DeviceRequestCreate, DeviceRequestCreated, type PairingAgentInput, type ReplyResult } from '@synauta/contracts';
 import { userPaths, computerName, commandName, failureText } from '@synauta/runner';
 import { agentEnvironment, privateValues, stateEnvironment } from './environment.js';
 import { ApprovalMode, agentConfigSchema, loadAcpConfig, type AcpConfig, type AgentConfig } from './config.js';
-import { AcpExecutor } from './adapter.js';
+import { AcpExecutor, hermesTimeout } from './adapter.js';
 import { terminalPermission } from './permissions.js';
 
 // A `synauta connect` request, approved in a signed-in browser. Only the credential's hash leaves this computer.
@@ -333,28 +333,69 @@ async function reconnected(directory: string, replaces: string | undefined, ids:
     return connection.instances?.some(i => ids.includes(i.id)) ? replaces : null;
   } catch { return null; }
 }
+type Confirm = (question: string) => Promise<string>;
+
+export async function checkWaits(agents: AgentConfig[], confirm?: Confirm, print = console.error) {
+  const turn = WORK_LIMIT_DEFAULTS.turnSeconds;
+  const waits = new Map<string, number | null>();
+  for (const agent of agents) {
+    const name = agent.setup?.name ?? agent.instanceId;
+    let wait = await hermesTimeout(agent);
+    const comparison = wait === null ? 'unknown, cannot compare with' :
+      wait + 's, ' + (wait < turn ? 'shorter than' : wait === turn ? 'equal to' : 'longer than');
+    print(`${name}: permission wait ${comparison} the default work turn of ${turn}s.`);
+    if (wait !== null && wait < turn) {
+      if (!confirm) print('Run this check in a terminal to raise the wait. No setting changed.');
+      else if ((await confirm(`Raise Hermes approvals.timeout for ${name} from ${wait}s to ${turn}s for all uses of this profile? Type yes to change it`)).trim().toLowerCase() === 'yes') {
+        // Do not overwrite a different value set during the question.
+        if (await hermesTimeout(agent) === wait) await hermesTimeout(agent, true);
+        wait = await hermesTimeout(agent);
+        print(wait === turn ? `Verified approvals.timeout at ${turn}s. Restart running agents to use it.` :
+          `Could not confirm the change. Current wait: ${wait === null ? 'unknown' : wait + 's'}.`);
+      }
+    }
+    waits.set(agent.instanceId, wait);
+  }
+  return waits;
+}
+
+export async function terminalWaits(config: AcpConfig) {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) return checkWaits(config.agents);
+  const terminal = createInterface({input:process.stdin, output:process.stderr});
+  const closed = new AbortController();
+  terminal.on('close', () => closed.abort());
+  terminal.on('SIGINT', () => terminal.close());
+  try {
+    return await checkWaits(config.agents, question =>
+      terminal.question(question + ' [no]: ', {signal:closed.signal}).catch(() => ''));
+  } finally { terminal.close(); }
+}
+
 export async function checkSetup(file: string) {
   const config = loadAcpConfig(file); const executor = new AcpExecutor(config,terminalPermission);
   const cancelled = new AbortController();
   const stop = () => {cancelled.abort();void executor.close();};
   process.once('SIGINT',stop);process.once('SIGTERM',stop);process.once('SIGHUP',stop);
   try {
-    await executor.start(); console.info('Agents started. Asking each for a one-word reply to check it works…');
+    const waits = await terminalWaits(config);
+    await executor.start(true, waits);
+    console.info('Checking each agent with one work reply and, where capacity allows, one read-only advice reply. Both can use your allowance.');
     if(cancelled.signal.aborted)throw new Error('Connection check cancelled. Use the saved reconnect command when ready.');
     const failed = await checkReplies(config, executor, cancelled.signal, {report: reportReplies(config)});
     if (failed) console.info(`The connection is saved and the working agents are available. After fixing the above, check again with: ${commandName()} acp check --reply --config ${quoteArgument(file)}`);
   } finally { await executor.close();process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);process.removeListener('SIGHUP',stop); }
 }
 /** Asks every agent for a reply and prints the result with a fix for known problems. Returns the number that failed. */
-export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor, 'probe'>, signal: AbortSignal, {timeoutMs = 120000, print = console.info, browser = detectBrowser, report = async () => {}}: {timeoutMs?: number; print?: (line: string) => void; browser?: typeof detectBrowser; report?: ReportReply} = {}) {
+export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor, 'probe' | 'saveAdviceCheck'>, signal: AbortSignal, {timeoutMs = 120000, print = console.info, browser = detectBrowser, report = async () => {}}: {timeoutMs?: number; print?: (line: string) => void; browser?: typeof detectBrowser; report?: ReportReply} = {}) {
   let failed = 0;
   for (const agent of config.agents) {
     const kind = agent.harness?.kind ?? (agent.setup?.kind === 'grok' ? 'grok' : undefined);
     const program = kind ? LABEL[kind] : basename(agent.command);
     // Several agents can run one program, so name the agent too.
     const label = agent.setup?.name ? `${agent.setup.name} (${program})` : program;
+    let supported = false;
     try {
-      await executor.probe(agent.instanceId, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
+      await executor.probe(agent.instanceId, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]), ok => { supported = ok; });
       print(`  ✓ ${label} replied.`);
       await report(agent.instanceId, 'replied');
       const found = await browser(agent.harness?.kind, agent.cwd, stateEnvironment(agent)).catch(() => undefined);
@@ -371,6 +412,8 @@ export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor
         print(`    Sign in to ${agent.setup?.name ?? program} with ${variable} set to its folder from acp.json. Use the program’s own terminal login.`);
       } else if (fix) print(`    Fix: ${fix}`);
     }
+    await executor.saveAdviceCheck(agent, supported);
+    print(`    ${label}: ${supported ? 'read-only advice replied alongside work' : 'parallel advice unverified, advice stays queued'}.`);
   }
   return failed;
 }
