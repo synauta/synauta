@@ -8,6 +8,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { GrantUse, type GrantUseInput, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
+export const COUNCIL_ONLY = 'Only for Council tasks. Do the step; your program asks the owner.';
+
 // A session-scoped local tool endpoint, not a general Synauta credential.
 export class RoomTools {
   constructor(private readonly privateValues: string[] = []) {}
@@ -84,6 +86,12 @@ export class RoomTools {
         const value=z.union([z.strictObject({type:z.literal('use_standing_approval'),turnId:EntityId,grant:GrantUse}),z.strictObject({type:z.literal('submit_turn_result'),turnId:EntityId,result:TurnResult}),z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId}),z.strictObject({type:z.literal('attach_file'),turnId:EntityId,requestId:EntityId,path:z.string().min(1).max(4096),filename:ArtifactRequest.shape.filename.optional()})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         kind=('type' in value?String(value.type):'request_reply');
         if(this.active!==active || value.turnId!==active.work.lease.runId)throw new Error();
+        if ((value.type === 'request_approval' || value.type === 'consume_approval') && !active.work.task?.governance) {
+          // A cached tool must return exactly this message. Leave guidance queued.
+          res.writeHead(409, {'content-type': 'text/plain'});
+          send(COUNCIL_ONLY);
+          return;
+        }
         // Never silently change a structured decision, handoff or work result.
         if (containsPrivate(this.privateValues, value)) throw new Error();
         if (value.type === 'use_standing_approval') {
@@ -148,7 +156,7 @@ export class RoomTools {
           res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({page:value.page,totalPages:pages.length,content:pages[value.page],nextPage:value.page+1<pages.length?value.page+1:null}));return;
         }
         if(value.type==='request_approval') {
-          if(!active.work.features?.includes('action-approvals')||!active.work.task?.governance||active.requests.length||active.handoffs.length||active.decisions.length)throw new Error();
+          if(!active.work.features?.includes('action-approvals')||active.requests.length||active.handoffs.length||active.decisions.length)throw new Error();
           const {turnId:_turn,type:_type,...approval}=value;void _turn;void _type;
           if(active.approval&&canonicalApprovalJson(active.approval)!==canonicalApprovalJson(approval))throw new Error();
           active.approval=approval;
