@@ -6,7 +6,7 @@ import { containsPrivate, redactPrivate } from './environment.js';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { GrantUse, type GrantUseInput, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { GrantUse, type GrantUseInput, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, notApplicableProblem, pullRequestJob, checkNameKey, GITHUB_ACTIONS, type WorkflowFile, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 export const COUNCIL_ONLY = 'Only for Council tasks. Do the step; your program asks the owner.';
 
@@ -24,6 +24,30 @@ export class RoomTools {
   readonly token = randomBytes(32).toString('hex');
   /** Where attach_file may read from for the current agent (P4); unset means it is unavailable. */
   attach: AttachScope | undefined;
+  /** Reads the workflow files of a commit from the agent's own clone (check-applicability); unset means it is unavailable. */
+  workflows: ((checkout: string, revision: string, repository: string, scope: AttachScope) => Promise<WorkflowFile[]>) | undefined;
+  /**
+   * Fills in why each check reported as `not_applicable` does not run for the integrated commit, from its workflow there,
+   * or says why that is not shown. What the agent wrote about it is dropped.
+   */
+  private async readApplicability(result: TurnResultInput, repository: string, checkout: string | undefined): Promise<string | null> {
+    if (result.type !== 'ready_for_review' || !result.integration) return null;
+    const checks = result.externalChecks?.filter(c => c.status === 'not_applicable') ?? [];
+    for (const c of checks) { delete c.applicability; c.system ??= GITHUB_ACTIONS; }
+    const ours = checks.filter(c => checkNameKey(c.system!) === checkNameKey(GITHUB_ACTIONS) && c.revision?.toLowerCase() === result.integration!.integratedRevision);
+    if (!ours.length) return null;
+    const instead = 'If its result is only missing, report "unavailable" with a summary';
+    if (!this.attach || !this.workflows) return `"not_applicable" cannot be shown here. ${instead}`;
+    let files: WorkflowFile[];
+    try { files = await this.workflows(checkout ?? '.', result.integration.integratedRevision, repository, this.attach); }
+    catch (error) { return `the workflows of the integrated commit could not be read: ${error instanceof AttachError ? error.message : 'Git failed'}. Give "checkout", the path of your clone that holds that commit. ${instead}`; }
+    for (const c of ours) {
+      const found = pullRequestJob(files, c.name);
+      if ('problem' in found) return `check "${c.name}" is not shown to run only for pull requests: ${found.problem}. ${instead}`;
+      c.applicability = found.applicability;
+    }
+    return null;
+  }
   url = '';
   begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false,submit:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable',
     /** Owner guidance not yet given to the agent; it rides on the next room tool response (P6). `take` marks it delivered. */
@@ -83,7 +107,7 @@ export class RoomTools {
         }) as typeof res.end;
         const chunks: Buffer[] = []; let length = 0;
         for await (const bytes of req) { length += bytes.length; if (length > (active.work.features?.includes('artifacts')?29*1024*1024:128*1024)) throw new Error(); chunks.push(bytes); }
-        const value=z.union([z.strictObject({type:z.literal('use_standing_approval'),turnId:EntityId,grant:GrantUse}),z.strictObject({type:z.literal('submit_turn_result'),turnId:EntityId,result:TurnResult}),z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId}),z.strictObject({type:z.literal('attach_file'),turnId:EntityId,requestId:EntityId,path:z.string().min(1).max(4096),filename:ArtifactRequest.shape.filename.optional()})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const value=z.union([z.strictObject({type:z.literal('use_standing_approval'),turnId:EntityId,grant:GrantUse}),z.strictObject({type:z.literal('submit_turn_result'),turnId:EntityId,result:TurnResult,checkout:z.string().min(1).max(2000).optional()}),z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId}),z.strictObject({type:z.literal('attach_file'),turnId:EntityId,requestId:EntityId,path:z.string().min(1).max(4096),filename:ArtifactRequest.shape.filename.optional()})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         kind=('type' in value?String(value.type):'request_reply');
         if(this.active!==active || value.turnId!==active.work.lease.runId)throw new Error();
         if ((value.type === 'request_approval' || value.type === 'consume_approval') && !active.work.task?.governance) {
@@ -127,9 +151,15 @@ export class RoomTools {
           // A verdict gives every acceptance criterion a status and reason (P2).
           const criteria=result.type==='verdict'&&active.work.features?.includes('criteria-status')?criteriaProblem(result.criteria??[],turn.acceptance.length,result.verdict):null;
           // Each external check is about one of the result's outputs, with a summary when it fails (Q2).
-          const checks=(result.type==='ready_for_review'||result.type==='verdict')&&result.externalChecks?externalChecksProblem(result.outputs,result.externalChecks)
+          const known=active.work.features?.includes('check-applicability');
+          const unshown=!known&&(result.type==='ready_for_review'||result.type==='verdict')&&result.externalChecks?.some(c=>c.status==='not_applicable')?'"not_applicable" is not known to this server: report "unavailable" with a summary'
+            :turn.stage==='finish'&&turn.finish&&known?await this.readApplicability(result,turn.finish.target.repository,value.checkout):null;
+          if(this.active!==active)throw new Error();
+          const checks=unshown??((result.type==='ready_for_review'||result.type==='verdict')&&result.externalChecks?externalChecksProblem(result.outputs,result.externalChecks)
+            // Only for what a finish integrated (check-applicability).
+            ??notApplicableProblem(turn.stage==='finish'?turn.finish??null:null,result.type==='verdict'?{externalChecks:result.externalChecks}:result)
             // Only a finish may report more than EXTERNAL_CHECKS_MAX checks: every required check and failure fits (finish-recovery).
-            ??(result.externalChecks.length>EXTERNAL_CHECKS_MAX&&!(turn.stage==='finish'&&turn.finish&&active.work.features?.includes('finish-recovery'))?`at most ${EXTERNAL_CHECKS_MAX} external checks in one result`:null):null;
+            ??(result.externalChecks.length>EXTERNAL_CHECKS_MAX&&!(turn.stage==='finish'&&turn.finish&&active.work.features?.includes('finish-recovery'))?`at most ${EXTERNAL_CHECKS_MAX} external checks in one result`:null):null);
           // An approval cannot stand while a required check is known to fail (Q2); the server checks again.
           const gate=result.type==='verdict'&&turn.checks?approvalChecksProblem(result,turn.checks.failing,turn.checks.notRequired):null;
           // A sign-in request carries only what the tool shows in public (tool-sign-in); the server checks again.

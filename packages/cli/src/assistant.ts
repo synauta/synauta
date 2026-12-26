@@ -26,13 +26,14 @@ const LABELS: Record<State, string> = {
  * and checked with the programs (December 2026):
  * Claude Code https://code.claude.com/docs/en/skills, Codex https://learn.chatgpt.com/docs/build-skills,
  * Hermes https://hermesagent.com/docs/user-guide/features/skills (each profile has its own),
- * OpenCode https://opencode.ai/docs/skills and OpenClaw https://docs.openclaw.ai/tools/skills.
+ * OpenCode https://opencode.ai/docs/skills, OpenClaw https://docs.openclaw.ai/tools/skills and Grok Build
+ * https://docs.x.ai/build/overview (its guide 08-skills.md; the shared folder also with a GROK_HOME of its own).
  */
 export async function findPrograms(): Promise<Program[]> {
   const shared = join(homedir(), '.agents', 'skills');
   const found: Program[] = (await detectAgents(process.cwd())).map(({kind, label, config}) => {
     if (kind === 'claude') return {label, skills: join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'skills')};
-    if (kind === 'codex') return {label, skills: shared};
+    if (kind === 'codex' || kind === 'grok') return {label, skills: shared};
     const root = config!.env!.HERMES_HOME!, profile = config!.args[0] === '--profile' ? config!.args[1]! : 'default';
     return {label, skills: profile === 'default' ? join(root, 'skills') : join(root, 'profiles', profile, 'skills')};
   });

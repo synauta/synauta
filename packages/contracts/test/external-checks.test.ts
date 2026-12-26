@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Q2: external checks of a result's outputs, and results as connectors without them read them.
 import { expect, it } from 'vitest';
-import { ExternalCheck, TurnResult, WorkItemView, checkNameKey, credentialInUrl, externalChecksProblem, fullCommitId, outputIdentity, publicWorkSummary, publicText, checkCommit, withoutExternalChecks, withoutOutcomes } from '@synauta/contracts';
+import { ExternalCheck, TurnResult, WorkItemView, checkNameKey, credentialInUrl, externalChecksProblem, fullCommitId, outputIdentity, publicWorkSummary, publicText, checkCommit, withoutApplicability, withoutExternalChecks, withoutOutcomes } from '@synauta/contracts';
 
 const at = '2026-12-19T10:00:00Z';
 const pr = {kind: 'pull_request' as const, url: 'https://example.com/fair/pull/7'};
 const commit = {kind: 'commit' as const, repository: 'example/fair', branch: 'flyers', commit: 'abcdef1234567890'};
 const check = (over: object = {}) => ExternalCheck.parse({output: 1, name: 'CI / test', status: 'passing', observedAt: at, ...over});
 
-it('takes the five statuses and nothing else as a status', () => {
-  for (const status of ['pending', 'passing', 'failing', 'cancelled', 'unavailable']) expect(check({status}).status).toBe(status);
+it('takes the known statuses and nothing else as a status', () => {
+  for (const status of ['pending', 'passing', 'failing', 'cancelled', 'unavailable', 'not_applicable']) expect(check({status}).status).toBe(status);
   // Prose is not a status, and a status cannot hide in another field.
   expect(() => check({status: 'looks good'})).toThrow();
   expect(() => check({status: 'success'})).toThrow();
@@ -126,4 +126,12 @@ it('cleans agent text for the room', () => {
   expect(publicText('Token: ghp_abcdefghijklmnop failed in /var/tmp/x.log\nline', 500)).toBe('Token: [redacted] failed in [local path] line');
   expect(publicWorkSummary('   ')).toBe('Progress updated.');
   expect(publicText('a'.repeat(600), 500)).toHaveLength(500);
+});
+
+it('gives a connector that does not know not_applicable a check that could not be read', () => {
+  const result = TurnResult.parse({type: 'ready_for_review', summary: 'Merged.', outputs: [pr], externalChecks: [check(), check({name: 'preflight', status: 'not_applicable',
+    applicability: {workflow: '.github/workflows/checks.yml', blob: 'd'.repeat(40), job: 'preflight', runsFor: ['pull_request']}})]});
+  const older = withoutApplicability(result);
+  expect(older).toMatchObject({externalChecks: [{status: 'passing'}, {name: 'preflight', status: 'unavailable', summary: 'Its system does not run it for this commit.'}]});
+  expect(JSON.stringify(older)).not.toContain('applicability');
 });
