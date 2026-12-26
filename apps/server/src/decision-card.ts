@@ -18,6 +18,8 @@ export type ItemFacts = {title: string; state: string; playbook: string; finishi
   /** Required external checks that block completion (Q2): accepting waives them, and the card says so first. */
   blocking?: number;
   proposalCount?: number;
+  /** How many steps of the last turn nobody answered. */
+  missedSteps?: number;
   question?: string;
   /** finish-recovery: required checks that block plus check failures reported on an integrated commit and not resolved. */
   unresolved?: number;
@@ -33,7 +35,7 @@ export const SIGN_IN_WARNING = {en: 'Never post passwords or verification codes 
 export const mergedNotice = (branch: string, revision: string, lang: Lang) => lang === 'zh' ? `工作已经合并到 ${branch}（${revision.slice(0, 12)}），不需要再次合并。`
   : `The work is already merged into ${branch} (${revision.slice(0, 12)}). Nothing has to be merged again.`;
 /** The stops of a finish whose card offers new work while the finish is held (finish-recovery). */
-export const HELD_FINISH_STOPS = ['blocked', 'question', 'turn_failed', 'checks_blocking', 'finish_conflict'];
+export const HELD_FINISH_STOPS = ['blocked', 'question', 'turn_failed', 'checks_blocking', 'finish_conflict', 'permission'];
 export type PlanFacts = {state: string; waitingFor: string | null; pending: string | null; milestone: string | null; planner: boolean;
   /** The lead's question, when the lead paused the plan (P10). */
   ask?: {question: string; options: string[]; recommendation: string} | null;
@@ -60,6 +62,9 @@ const T = {
     repeated_finding: (t: string) => ({q: `The reviewer raised the same finding twice on "${t}". How should it go on?`, answer: ['Answer with guidance', 'The maker continues with your guidance.'], rec: 'Tell the maker how to settle the finding, or accept the work if the finding does not matter.'}),
     question: (t: string) => ({q: `The agent working on "${t}" asks you a question.`}),
     blocked: (t: string) => ({q: `The agent working on "${t}" cannot continue.`, answer: ['Answer when it has what it needs', 'The agent tries again.'], rec: 'Provide what it needs, or stop the work if it is not worth it.'}),
+    permission: (t: string, n: number) => ({q: `"${t}" needs your permission for ${n === 1 ? 'a step' : `${n} steps`}. Nobody answered in time, so ${n === 1 ? 'it was' : 'they were'} not done.`,
+      again: ['Ask me again', 'The agent tries again, and you see a new request to allow or deny.'], refuse: ['Do not allow', 'The agent is told that you refused. It finds another way or says that it cannot continue.'],
+      rec: null}),
     limit: (t: string) => ({q: `"${t}" reached a limit.`, extend: ['Extend item limits', 'The work continues where it stopped.'], rec: 'Extend if the work is close to done; otherwise accept it as it is or stop it.'}),
     turn_failed: (t: string) => ({q: `A turn of "${t}" could not run.`, answer: ['Retry turn', 'The same step starts over.'], rec: 'Check that the agent is connected, then run it again.'}),
     review_proposal: (t: string) => ({q: `The planner proposed the items of "${t}". Are they right?`, accept: ['Accept the proposal', 'Planning ends; select and start the items in the plan.'], back: ['Ask for a revision with a note', 'The planner proposes again.'], rec: 'Accept if the items reach the goal; select the ones to run.'}),
@@ -97,6 +102,9 @@ const T = {
     repeated_finding: (t: string) => ({q: `评审在"${t}"上连续两轮提出了同一个问题，接下来怎么办？`, answer: ['给出指导', '制作者按你的指导继续。'], rec: '告诉制作者如何解决这个问题；如果这个问题不重要，也可以直接验收。'}),
     question: (t: string) => ({q: `负责"${t}"的代理向你提了一个问题。`}),
     blocked: (t: string) => ({q: `负责"${t}"的代理无法继续。`, answer: ['提供所需后回答', '代理再试一次。'], rec: '提供它需要的东西；如果不值得，就停止这项工作。'}),
+    permission: (t: string, n: number) => ({q: `"${t}"有 ${n} 个步骤需要你的许可。没有人及时答复，所以没有执行。`,
+      again: ['再问我一次', '代理重新尝试这个步骤，你会看到新的请求，可以允许或拒绝。'], refuse: ['不允许', '代理会得知你拒绝了这个步骤，然后另找办法，或者说明无法继续。'],
+      rec: null}),
     limit: (t: string) => ({q: `"${t}"达到了限额。`, extend: ['提高限额', '工作从停下的地方继续。'], rec: '如果快做完了就提高限额；否则按现状验收或停止。'}),
     turn_failed: (t: string) => ({q: `"${t}"的一个回合没能运行。`, answer: ['重新运行', '同一步骤重新开始。'], rec: '先确认代理已连接，再重新运行。'}),
     review_proposal: (t: string) => ({q: `规划者为"${t}"提出了工作项，对吗？`, accept: ['接受提议', '规划结束；在计划里选择并开始工作项。'], back: ['附说明要求修改', '规划者重新提出。'], rec: '这些工作项能达成目标就接受，再选择要运行的项目。'}),
@@ -158,7 +166,7 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   const card = required && held ? {...required, options: [opt('send_back', t.held.back), ...required.options.filter(o => o.action !== 'send_back')], recommendation: t.held.rec} : required;
   const said = card && f.merged ? {...card, notice: mergedNotice(f.merged.branch, f.merged.revision, lang)} : card;
   // Only where accepting accepts the work: approving a plan, a split or a proposal does not.
-  return said && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict', 'sign_in'].includes(f.pending.kind) ? {...said, recommendation: t.blockingRec(blocking)} : said;
+  return said && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict', 'sign_in', 'permission'].includes(f.pending.kind) ? {...said, recommendation: t.blockingRec(blocking)} : said;
 }
 type Option = ReturnType<typeof opt>;
 function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accept: Option, stop: Option): Card | null {
@@ -172,6 +180,7 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
     case 'question': { const c = t.question(f.title); return {question: f.question || f.pending.detail || c.q, options: [opt('answer', t.answer), accept, stop], recommendation: null, byDefault: null}; }
     case 'blocked': { const c = t.blocked(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'permission': { const c = t.permission(f.title, f.missedSteps ?? 1); return {question: c.q, options: [opt('ask_again', c.again), opt('refuse_step', c.refuse), stop], recommendation: c.rec, byDefault: null}; }
     case 'limit': { const c = t.limit(f.title); return {question: c.q, options: [opt('extend', c.extend), accept, stop], recommendation: c.rec, byDefault: null}; }
     case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
     case 'review_proposal': { const c = t.review_proposal(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }

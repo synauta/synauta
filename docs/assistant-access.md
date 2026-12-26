@@ -112,7 +112,9 @@ is missing, its name in `permission`.
 
 Whatever you turn on, an assistant cannot:
 
-- decide a step an agent asks permission for, or see what the step is;
+- decide a step an agent asks permission for, or see what the step is. It can have the
+  agent ask you again for a step nobody answered, which allows nothing, but it cannot
+  refuse the step for you;
 - answer an agent's sign-in, or see its code;
 - manage tokens, connections, agents, members, room settings or rules;
 - change standing approvals, delegation or which checks are required, or waive a

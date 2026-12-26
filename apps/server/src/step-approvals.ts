@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { closeAdvice } from './advisor-history.js';
+import { closeAdvice, correctAdvice } from './advisor-history.js';
 import { createRoute, z, type OpenAPIHono } from '@hono/zod-openapi';
 import type { PoolClient } from 'pg';
 import { StepApprovalDecision, StepApprovalRequest, StepApprovalState, StepApprovalView, StepApprovalWait, type StepApproval } from '@synauta/contracts';
@@ -7,65 +7,106 @@ import { DomainError } from './errors.js';
 import type { RunnerStore } from './runner-store.js';
 import { visibleRooms } from './assistant.js';
 import { withoutStep } from './assistant-policy.js';
+import { allows, closeSteps, lapseSteps, STEP_OVER } from './step-records.js';
 
 type Row = Record<string, unknown>;
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
-const columns = `s.*,r.title AS room_title,p.display_name AS agent_name`;
-const joins = `step_approvals s JOIN rooms r ON r.id=s.room_id JOIN room_participants p ON p.id=s.participant_id`;
+const columns = `s.*,r.title AS room_title,p.display_name AS agent_name,i.id AS item_id,i.title AS item_title`;
+const joins = `step_approvals s JOIN rooms r ON r.id=s.room_id JOIN room_participants p ON p.id=s.participant_id
+  LEFT JOIN LATERAL (SELECT w.work_item_id AS id,wi.title FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id JOIN work_turns w ON w.task_id=a.task_id JOIN work_items wi ON wi.id=w.work_item_id WHERE q.id=s.run_id LIMIT 1) i ON true`;
+/** Why a request can no longer be answered, for the owner who tried. */
+const CLOSED: Record<string, string> = {
+  selected: 'This request was already answered. Your choice was not used.',
+  lapsed: 'The agent stopped waiting before you answered, so the step was not done and nothing was allowed. If it still needs the step, it can ask you again.',
+  expired: 'The turn ran out of time before you answered, so the step was not done and nothing was allowed. If it still needs the step, it can ask you again.',
+  cancelled: 'The turn was stopped before you answered, so the step was not done and nothing was allowed.',
+};
 function view(row: Row): StepApproval {
   return StepApprovalView.parse({id: row.id, roomId: row.room_id, roomTitle: row.room_title, runId: row.run_id, participantId: row.participant_id,
     agentName: row.agent_name, title: row.title, detail: row.detail, options: row.options, status: row.status, optionId: row.option_id ?? null,
-    createdAt: iso(row.created_at), expiresAt: iso(row.expires_at), decidedAt: row.decided_at ? iso(row.decided_at) : null});
+    createdAt: iso(row.created_at), expiresAt: iso(row.expires_at), decidedAt: row.decided_at ? iso(row.decided_at) : null,
+    itemId: row.item_id ?? null, itemTitle: row.item_title ?? null});
 }
 /**
  * Agent step approvals answered in Synauta. The connector chose to ask here (it
  * negotiated `step-approvals`); the agent's own options are relayed unchanged, and
- * a request ends with its run: a finished, cancelled or expired run cancels it.
+ * a request that nobody answers ends as `lapsed`, `expired` or `cancelled` and can never be allowed afterwards.
  */
 export class StepApprovals {
   constructor(readonly runners: RunnerStore) {}
   private get ownerId() { return this.runners.store.ownerId; }
-  /** Close requests whose run ended or whose time ran out. */
-  private async settle(c: Pick<PoolClient, 'query'>, where: string, params: unknown[]) {
-    await c.query(`UPDATE step_approvals s SET status=CASE WHEN q.status='running' AND q.cancel_requested=false THEN 'expired' ELSE 'cancelled' END,decided_at=clock_timestamp()
-      FROM runs q WHERE q.id=s.run_id AND s.owner_id=$1 AND s.status='pending' AND (s.expires_at<=clock_timestamp() OR q.status<>'running' OR q.cancel_requested OR q.fencing_token<>s.fencing_token) AND ${where}`, [this.ownerId, ...params]);
+  /** Closes requests that nobody can answer any more. Locks only rooms that have one. */
+  private async settle(where = 'true', params: unknown[] = []) {
+    const rooms = (await this.runners.store.pool.query<{room_id: string}>(`SELECT DISTINCT s.room_id FROM step_approvals s JOIN runs q ON q.id=s.run_id WHERE s.owner_id=$1 AND ${STEP_OVER} AND ${where}`, [this.ownerId, ...params])).rows;
+    for (const {room_id: id} of rooms) await this.runners.transaction(async c => { await this.runners.store.room(c, id, true); await closeSteps(this.runners.store, c, id); });
+  }
+  /** Locks in the order every writer uses: the room, then the run, then its requests. */
+  private async lockRoom(c: PoolClient, runId: string) {
+    const row = (await c.query<{room_id: string}>('SELECT q.room_id FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND r.owner_id=$2', [runId, this.ownerId])).rows[0];
+    if (!row) throw new DomainError('stale_lease', 409);
+    await this.runners.store.room(c, row.room_id, true);
+    return row.room_id;
   }
   async request(runnerId: string, runId: string, input: z.infer<typeof StepApprovalRequest>) {
     const row = await this.runners.transaction(async c => {
+      await this.lockRoom(c, runId);
       const run = await this.runners.held(c, runnerId, runId, input.fencingToken);
       if (!(run.runner_features as string[]).includes('step-approvals')) throw new DomainError('feature_not_negotiated', 409);
       if (run.cancel_requested) throw new DomainError('stale_lease', 409);
       const prior = (await c.query<Row>('SELECT id FROM step_approvals WHERE run_id=$1 AND request_key=$2', [runId, input.requestKey])).rows[0];
       if (prior) return prior;
       // One open request per run. A new question means the connector stopped waiting
-      // on the earlier one (it declined that step), so the earlier one is closed
-      // instead of blocking every later step in this run.
-      await c.query("UPDATE step_approvals SET status='cancelled',decided_at=clock_timestamp() WHERE run_id=$1 AND status='pending'", [runId]);
+      // on the earlier one, so nobody answered it: it is closed instead of blocking
+      // every later step in this run.
+      await lapseSteps(this.runners.store, c, 's.run_id=$1', [runId]);
       return (await c.query<Row>(`INSERT INTO step_approvals(owner_id,room_id,run_id,participant_id,runner_id,fencing_token,request_key,title,detail,options,expires_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [this.ownerId, run.room_id, runId, run.participant_id, runnerId, input.fencingToken, input.requestKey,
         input.title, input.detail, JSON.stringify(input.options), run.deadline_at])).rows[0]!;
     });
     return this.state(runnerId, runId, String(row.id), input.fencingToken);
   }
+  /**
+   * The connector says that the agent's program no longer waits for this step. An Allow that came too late to be used is
+   * withdrawn, so the room never shows a step as allowed that could not happen. A refusal stays one.
+   */
+  async lapse(runnerId: string, runId: string, id: string, fence: number) {
+    await this.runners.transaction(async c => {
+      await this.lockRoom(c, runId);
+      const run = await this.runners.held(c, runnerId, runId, fence);
+      if (run.cancel_requested) return;
+      await lapseSteps(this.runners.store, c, 's.id=$1 AND s.run_id=$2', [id, runId]);
+      const row = (await c.query<Row>(`SELECT s.*,p.display_name FROM step_approvals s JOIN room_participants p ON p.id=s.participant_id WHERE s.id=$1 AND s.run_id=$2 FOR UPDATE OF s`, [id, runId])).rows[0];
+      if (!row || !allows(row)) return;
+      const option = (row.options as {optionId: string; name: string}[]).find(item => item.optionId === row.option_id)!;
+      await c.query("UPDATE step_approvals SET status='lapsed',option_id=NULL,decided_at=clock_timestamp() WHERE id=$1", [id]);
+      await correctAdvice(c, id, `"${option.name}" was not used: it came after the agent stopped waiting, so the step was not done.`);
+      await this.runners.store.append(c, String(row.room_id), 'system', 'Approval', `Your answer "${option.name}" to ${String(row.display_name)} came after the agent stopped waiting: ${String(row.title).slice(0, 200)}. It was not used, so the step was not done.`, {runId});
+    });
+    return this.state(runnerId, runId, id, fence);
+  }
   /** The connector's poll. A stale lease answers cancelled so the agent never waits on a dead run. */
   async state(runnerId: string, runId: string, id: string, fence: number) {
-    await this.settle(this.runners.store.pool, 's.id=$2', [id]);
+    await this.settle('s.id=$2', [id]);
     const row = (await this.runners.store.pool.query<Row>('SELECT s.* FROM step_approvals s WHERE s.id=$1 AND s.run_id=$2 AND s.runner_id=$3 AND s.owner_id=$4', [id, runId, runnerId, this.ownerId])).rows[0];
     if (!row) throw new DomainError('step_approval_not_found', 404);
     if (Number(row.fencing_token) !== fence) return StepApprovalState.parse({id, status: 'cancelled', optionId: null});
     return StepApprovalState.parse({id, status: row.status, optionId: row.option_id ?? null});
   }
   async pending(roomId?: string) {
-    await this.settle(this.runners.store.pool, roomId ? 's.room_id=$2' : 'true', roomId ? [roomId] : []);
+    await this.settle(roomId ? 's.room_id=$2' : 'true', roomId ? [roomId] : []);
     const rows = (await this.runners.store.pool.query<Row>(`SELECT ${columns} FROM ${joins} WHERE s.owner_id=$1 AND s.status='pending'${roomId ? ' AND s.room_id=$2' : ''} ORDER BY s.created_at`, roomId ? [this.ownerId, roomId] : [this.ownerId])).rows;
     return rows.map(view);
   }
   async decide(id: string, optionId: string) {
-    return this.runners.transaction(async c => {
-      await this.settle(c, 's.id=$2', [id]);
-      const row = (await c.query<Row>(`SELECT ${columns} FROM ${joins} WHERE s.id=$1 AND s.owner_id=$2 FOR UPDATE OF s`, [id, this.ownerId])).rows[0];
-      if (!row) throw new DomainError('step_approval_not_found', 404);
-      if (row.status !== 'pending') throw new DomainError('step_approval_closed', 409);
+    const decided = await this.runners.transaction(async c => {
+      const found = (await c.query<{run_id: string}>('SELECT run_id FROM step_approvals WHERE id=$1 AND owner_id=$2', [id, this.ownerId])).rows[0];
+      if (!found) throw new DomainError('step_approval_not_found', 404);
+      // The run stays as it is until the answer is stored, so a turn that ends now ends before the answer or after it.
+      const roomId = await this.lockRoom(c, found.run_id);
+      await c.query('SELECT id FROM runs WHERE id=$1 FOR UPDATE', [found.run_id]);
+      await closeSteps(this.runners.store, c, roomId);
+      const row = (await c.query<Row>(`SELECT ${columns} FROM ${joins} WHERE s.id=$1 AND s.owner_id=$2 FOR UPDATE OF s`, [id, this.ownerId])).rows[0]!;
+      if (row.status !== 'pending') return String(row.status);
       if (!(row.options as {optionId: string}[]).some(option => option.optionId === optionId)) throw new DomainError('step_approval_option_unknown', 400);
       const updated = (await c.query<Row>("UPDATE step_approvals SET status='selected',option_id=$2,decided_at=clock_timestamp() WHERE id=$1 RETURNING decided_at", [id, optionId])).rows[0]!;
       const option = (row.options as {optionId: string; name: string}[]).find(item => item.optionId === optionId)!;
@@ -74,6 +115,9 @@ export class StepApprovals {
       await this.runners.store.append(c, String(row.room_id), 'system', 'Approval', `${String(row.agent_name)} asked: ${String(row.title).slice(0, 200)}. You answered: ${option.name}.`, {runId: String(row.run_id)});
       return view({...row, status: 'selected', option_id: optionId, decided_at: updated.decided_at});
     });
+    // Outside the transaction, so that what was closed stays closed.
+    if (typeof decided === 'string') throw new DomainError('step_approval_closed', 409, {message: CLOSED[decided] ?? CLOSED.lapsed!});
+    return decided;
   }
 }
 
@@ -88,7 +132,7 @@ export function registerStepApprovals(app: OpenAPIHono, approvals: StepApprovals
   app.openapi(createRoute({method: 'post', path: '/v1/runs/{id}/step-approvals', security: machine, request: {params: IdParam, body: body(StepApprovalRequest)}, responses: {...errors, 200: json(StepApprovalState)}}),
     async c => c.json(await approvals.request(await approvals.runners.authenticate(c.req.raw), c.req.valid('param').id, StepApprovalRequest.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/runs/{id}/step-approvals/{approval}', security: machine, request: {params: RunApprovalParam, body: body(StepApprovalWait)}, responses: {...errors, 200: json(StepApprovalState)}}),
-    async c => {const p = c.req.valid('param'); return c.json(await approvals.state(await approvals.runners.authenticate(c.req.raw), p.id, p.approval, StepApprovalWait.parse(await c.req.json()).fencingToken), 200);});
+    async c => {const p = c.req.valid('param'), input = StepApprovalWait.parse(await c.req.json()); return c.json(await approvals[input.lapsed ? 'lapse' : 'state'](await approvals.runners.authenticate(c.req.raw), p.id, p.approval, input.fencingToken), 200);});
   app.openapi(createRoute({method: 'get', path: '/v1/step-approvals', security: owner, responses: {...errors, 200: json(z.array(StepApprovalView))}}), async c => {
     const rooms = visibleRooms(), waiting = await approvals.pending();
     return c.json(rooms ? waiting.filter(s => rooms.includes(s.roomId)).map(withoutStep) : waiting, 200);

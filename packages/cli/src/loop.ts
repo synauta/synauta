@@ -374,6 +374,12 @@ export class Loop {
         if (!item.signIn) throw new CliError('The item does not wait for a sign-in.', EXIT.conflict, 'sign_in_ended');
         return {answer: await this.itemAnswer(await this.decide(item, 'answer', '', {signIn: {requestId: item.signIn.requestId, outcome: {'signed-in': 'completed', 'decline-sign-in': 'declined', 'renew-sign-in': 'renew'}[action]}}))};
       }
+      case 'ask-again': case 'refuse-step': {
+        this.allowed(name, 'item', 'text', 'wait');
+        if (this.assistant && action === 'refuse-step') throw new CliError('An assistant may not answer for a step. Only the owner can, in Synauta.', EXIT.notAllowed, 'assistant_not_allowed');
+        const {item} = await this.item(); this.same(itemKey(item));
+        return {answer: await this.itemAnswer(await this.decide(item, action.replace('-', '_'), typeof this.values.text === 'string' ? this.values.text : ''))};
+      }
       case 'accept': case 'send-back': case 'answer': {
         this.allowed(name, 'item', 'text', 'wait', ...action === 'accept' ? ['waive-checks'] : []);
         if (action === 'send-back' || this.values['waive-checks']) this.text('text');

@@ -208,6 +208,36 @@ the room can say so even when the connector exits or loses its lease before it c
 | `resource_exhausted` | The agent's computer ran out of memory or disk space. | Free memory or disk space. |
 | `other` | Any other connector failure. | See the connector's log on its computer. |
 
+## Permission requests that nobody answers
+
+With approvals in Synauta, the connector passes on each `session/request_permission`
+and waits for the owner. A request ends in one of these states:
+
+| State | Meaning |
+| --- | --- |
+| `selected` | The owner chose one of the program's options: an Allow or a Deny. |
+| `lapsed` | Nobody answered. The program stopped waiting, or the turn ended by itself. |
+| `expired` | Nobody answered before the turn's time ran out. |
+| `cancelled` | The turn was stopped. |
+
+Only `selected` is an answer. The connector reports `lapsed` as soon as the program
+
+- cancels its request (`$/cancel_request`),
+- finishes or fails the tool call it asked about,
+- writes or thinks again more than two seconds after it asked,
+- uses any tool after its own waiting time, where setup could read that time, or
+- ends its reply.
+
+The last four cover programs that send no cancellation. A new request replaces the
+one before it. An Allow that arrives when the program no longer waits is withdrawn,
+and the room says so. A Deny stays a refusal.
+
+An older connector does not report this. The server then closes what is still open
+when the turn ends. An older server refuses the new report, and the connector goes on.
+
+A connection with approvals in a terminal closes its prompt in the same cases, but the
+server has no record of the request, so the work item cannot offer to ask again.
+
 ## Read-only advice on a decision
 
 A connector advertising `advisor` accepts questions on the owner's existing agents.
