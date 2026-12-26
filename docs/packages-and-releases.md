@@ -80,7 +80,7 @@ All six product workspace packages, the root connector version, CLI `--version`,
 
 These prefixes identify artifacts, not different products. The external connection API remains `v1`; an API protocol version is independent of the product release version. The private operations repository records deployments by commit and public artifact digest, without its own product SemVer. The Homebrew tap records the packaged connector version and checksum; it does not introduce another runner version. The legacy Python utility stays at `0.1.0a1` until it receives a separately reviewed change.
 
-Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [roadmap](roadmap.md) and [release history](https://github.com/synauta/synauta/releases) distinguish accepted capabilities from published artifacts.
+Upgrade the server before onboarding a Hermes preset with the new connector: earlier servers reject the new `hermes` pairing kind. The same holds for Grok Build and the `grok` kind, new in 0.4.5. Existing Codex/Claude/custom connections remain valid. Patch releases can follow as `0.1.1`, `0.1.2`, and so on. The [roadmap](roadmap.md) and [release history](https://github.com/synauta/synauta/releases) distinguish accepted capabilities from published artifacts.
 
 ## Historical npm licensing
 
