@@ -174,7 +174,7 @@ export class ContitextIntegration {
     let token: string;
     try { token=this.open(link.token); } catch { return {failure:'sign_in_again'}; }
     const {target,text,next_action} = row.payload;
-    const url = `${this.origin}/#room=${row.room_id}&${target.kind}=${target.id}`;
+    const url = `${this.origin}/#room=${row.room_id}&${target.kind}=${target.kind === 'message' ? target.seq : target.id}`;
     const summary = `${text}\nSynauta · ${row.actor.kind} ${row.actor.name} · ${url}`;
     const handoff = row.kind === 'handoff';
     const body = handoff ? {summary,next_action:next_action || 'No further action.'} : {kind:row.kind,text:summary};

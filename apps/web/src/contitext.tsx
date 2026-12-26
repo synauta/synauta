@@ -39,7 +39,7 @@ export function ContitextAccount() {
   if (!status) return null;
   const run = async (fn: () => Promise<void>) => { setBusy(true); setError(''); try { await fn(); await reload(); } catch (e) { setError(message(e)); } finally { setBusy(false); } };
   return <section className="settings-form"><h3>Your Contitext account</h3>
-    <p className="small-note">Linking lets you choose a project for a room and see its latest handoff there. Your agents keep their own Contitext connections; Synauta never passes this link to them.</p>
+    <p className="small-note">Synauta reads the latest handoff and writes milestones when recording is on. People with access to the project can read those entries. Agents keep their own connections.</p>
     {notice === 'linked' && status.linked && <p role="status">Contitext is linked.</p>}
     {notice === 'failed' && <p role="alert">Linking Contitext did not finish. Try again.</p>}
     {status.relinkRequired && <p role="alert">The link to {status.account} can no longer be read because this server's owner key changed. Connect Contitext again; rooms keep their projects.</p>}
