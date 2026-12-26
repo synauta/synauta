@@ -225,7 +225,7 @@ it('relays a permission request to Synauta when the connection answers there, an
  expect(reports).toEqual([{state:'awaiting_permission',summary:'Waiting for your approval in Synauta.'},{state:'working',summary:'Approved in Synauta; agent turn resumed.'}]);
  reports.length=0;
  const expired=await executor.execute({...w,lease:{...w.lease,runId:randomUUID()}},new AbortController().signal,async()=>{},noFiles,async report=>{reports.push(report);},async()=>false,async()=>({status:'expired',optionId:null}));
- expect(expired.text).toBe('Not approved');expect(reports.at(-1)).toEqual({state:'blocked',summary:'No answer before the turn time limit, so the step was declined.'});
+ expect(expired.text).toBe('Not approved');expect(reports.at(-1)).toEqual({state:'blocked',summary:'No answer before the turn time limit, so the step was not done.'});
  const unknown=await executor.execute({...w,lease:{...w.lease,runId:randomUUID()}},new AbortController().signal,async()=>{},noFiles,async()=>{},async()=>false,async()=>({status:'selected',optionId:'not-offered'}));
  expect(unknown.text).toBe('Not approved');
 });

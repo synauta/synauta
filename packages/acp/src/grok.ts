@@ -39,6 +39,7 @@ export function planAnswer({outcome}: RequestPermissionResponse): {outcome: 'app
 
 /** How often one turn goes on after a declined step, so that an agent that keeps asking cannot run on. */
 export const MAX_DECLINES = 5;
-export function declinedPrompt(title: string) {
+export function declinedPrompt(title: string, unanswered = false) {
+  if (unanswered) return `Nobody answered the permission request for this step in time, so it did not run: ${JSON.stringify(title)}. This was not a refusal. Continue the rest of the work without it. If you cannot, end a work turn with a "blocked" result that names the step: the owner can then have you ask again.`;
   return `This step was not approved and did not run: ${JSON.stringify(title)}. Do not try it again or reach the same effect another way. Continue the rest of the work without it. If you cannot, say what you need from the owner; in a work turn, submit it as a "question" or "blocked" result.`;
 }

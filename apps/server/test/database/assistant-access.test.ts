@@ -244,6 +244,22 @@ it('shows an assistant that a step waits for the owner, not what it asks, and hi
   for (const decision of ['accept', 'answer', 'send_back']) expect((await call(helper, 'POST', `/v1/work/${item.id}/decision`, {decision, note: 'Done'})).json.error).toBe('assistant_not_allowed');
 });
 
+it('lets an assistant have the agent ask again for a missed step, but not see, allow or refuse it', async () => {
+  const a = await room('Alpha', [...FEATURES_043, 'step-approvals']);
+  const helper = (await assistant([a.id], {startPlans: true, acceptWork: true})).headers;
+  const item = await store.work.create(a.id, a.spec('One')), work = (await a.claim())!;
+  await new StepApprovals(runners).request(a.a.executionTarget.slice(7), work.lease.runId, {fencingToken: work.lease.fencingToken, requestKey: randomUUID(), title: 'Run secret-command', detail: 'secret-detail', options: [{optionId: 'yes', name: 'Allow', kind: 'allow_once'}]});
+  await a.turn(work, {type: 'blocked', reason: 'No permission.', needed: 'Permission.', briefing});
+  const seen = await call(helper, 'GET', `/v1/work/${item.id}`), path = `/v1/work/${item.id}/decision`;
+  expect(seen.json).toMatchObject({item: {pending: {kind: 'permission'}, missedSteps: [{title: 'An agent asks the owner for permission.', detail: ''}]}});
+  expect(JSON.stringify((seen.json.item as {missedSteps: unknown}).missedSteps)).not.toContain('secret-');
+  expect((await call(browser, 'GET', `/v1/work/${item.id}`)).text).toContain('secret-detail');
+  expect((await call(helper, 'POST', path, {decision: 'refuse_step'})).json.error).toBe('assistant_not_allowed');
+  expect((await call(helper, 'POST', path, {decision: 'answer', note: 'The owner allows it'})).json.error).toBe('work_decision_not_allowed');
+  expect((await call(helper, 'POST', path, {decision: 'ask_again'})).status).toBe(200);
+  expect((await call(browser, 'GET', '/v1/step-approvals')).json).toEqual([]);
+});
+
 it('starts and accepts only with the matching permission, and names it', async () => {
   const a = await room('Alpha');
   const none = await assistant([a.id]), start = await assistant([a.id], {startPlans: true}), accept = await assistant([a.id], {acceptWork: true}), both = await assistant([a.id], {startPlans: true, acceptWork: true});

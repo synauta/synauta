@@ -6,6 +6,7 @@ import { GITHUB_ACTIONS, jobHasCheck } from './workflow-checks.js';
 import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
 import { publicText } from './public-text.js';
+import { MissedStepView } from './step-approvals.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
@@ -974,7 +975,7 @@ export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof Tur
  * A decision for the owner (P10): what to decide, the options with what each leads to, and a
  * recommendation. Item options name a work decision; plan options name a plan action.
  */
-export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in', 'start_all', 'start_selected']);
+export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in', 'start_all', 'start_selected', 'ask_again', 'refuse_step']);
 export const DecisionCard = z.strictObject({
   /** Version of the wait, also used for advisor history and conditional owner actions. */
   decisionId: EntityId.optional(),
@@ -987,7 +988,7 @@ export const DecisionCard = z.strictObject({
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in', 'permission']),
   detail: z.string().max(4000).default(''),
   /** The answers an agent's question offers, so the owner can pick one; the detail lists them too. */
   options: z.array(z.string().max(500)).max(8).optional(),
@@ -1145,6 +1146,11 @@ export const WorkItemView = z.strictObject({
   /** The sign-in the item waits for (tool-sign-in); null when it waits for none. */
   preparingSignIn: text(100).optional(),
   signIn: SignInView.nullable().default(null),
+  /**
+   * Steps that nobody answered in the turn that just ended, while the item waits for the owner. With `pending.kind`
+   * "permission" they are what the card asks about; beside a question or another stop they are listed below it.
+   */
+  missedSteps: z.array(MissedStepView).default([]),
   /** Set when the owner's assistant made or changed this; absent for everything else (v0.4.4). */
   actor: AssistantActor.optional(),
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(),
@@ -1156,7 +1162,8 @@ export const CheckWaiver = z.strictObject({outputKey: z.string().max(2400), name
   /** The reading the owner saw, as the item listed it: a decision made on an older list is refused, not applied to newer readings. */
   status: ExternalCheckStatus, observedAt: z.iso.datetime({offset: true}), revision: z.string().max(64).nullable()});
 export const WorkDecision = z.strictObject({decisionId: EntityId.optional(),
-  decision: z.enum(['accept', 'send_back', 'answer', 'stop']),
+  /** ask_again and refuse_step answer a missed step. Neither allows it: only an open request of the agent's program can. */
+  decision: z.enum(['accept', 'send_back', 'answer', 'stop', 'ask_again', 'refuse_step']),
   note: z.string().trim().max(6000).default(''),
   /** Accepting while checks block (Q2): every blocking check, waived by the owner's judgement. Needs a note. */
   // As many as an item can block on: every check of every result, so waiving every listed check always fits.

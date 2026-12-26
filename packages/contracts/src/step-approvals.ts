@@ -19,14 +19,19 @@ export const StepApprovalRequest = z.strictObject({
   detail: z.string().max(4000),
   options: z.array(StepApprovalOption).min(1).max(8),
 });
-export const StepApprovalStatus = z.enum(['pending', 'selected', 'expired', 'cancelled']);
+/**
+ * How a request stands. Nobody answered: `lapsed` (the agent's program stopped waiting, or the turn ended by itself) or
+ * `expired` (the turn's time ran out). `selected`: the owner allowed or refused. `cancelled`: the turn was stopped.
+ */
+export const StepApprovalStatus = z.enum(['pending', 'selected', 'lapsed', 'expired', 'cancelled']);
 /** What the connector polls for while the agent waits. */
 export const StepApprovalState = z.strictObject({
   id: EntityId,
   status: StepApprovalStatus,
   optionId: z.string().max(200).nullable(),
 });
-export const StepApprovalWait = z.strictObject({fencingToken: z.number().int().positive()});
+/** `lapsed`: the agent's program no longer waits, so the request closes as unanswered. */
+export const StepApprovalWait = z.strictObject({fencingToken: z.number().int().positive(), lapsed: z.literal(true).optional()});
 export const StepApprovalView = z.strictObject({
   id: EntityId,
   roomId: EntityId,
@@ -42,7 +47,16 @@ export const StepApprovalView = z.strictObject({
   createdAt: z.iso.datetime(),
   expiresAt: z.iso.datetime(),
   decidedAt: z.iso.datetime().nullable(),
+  /** The work item whose turn asks, so a card can name it and appear with it. */
+  itemId: EntityId.nullable().default(null),
+  itemTitle: z.string().nullable().default(null),
 });
+/** A step that nobody answered in the turn that just ended. It was not done, and it can no longer be allowed. */
+export const MissedStepView = z.strictObject({
+  /** The id of the closed request, the same as in its `StepApprovalView`. */
+  id: EntityId, title: z.string(), detail: z.string(), agentName: z.string(), endedAt: z.iso.datetime(),
+}).openapi('MissedStep');
+export type MissedStep = z.infer<typeof MissedStepView>;
 export const StepApprovalDecision = z.strictObject({optionId: z.string().min(1).max(200)});
 export type StepApprovalOptionInput = z.infer<typeof StepApprovalOption>;
 export type StepApprovalRequestInput = z.infer<typeof StepApprovalRequest>;

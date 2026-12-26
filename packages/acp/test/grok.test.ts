@@ -168,6 +168,8 @@ it('gives a structured result, passes on an approval and delivers guidance', asy
   for (const answer of [{status: 'selected', optionId: 'no'}, {status: 'expired', optionId: null}] as StepAnswer[]) {
     expect((await run('fixture:permission', {answer})).text.trim()).toBe('Went on without that step.');
   }
+  // It is told which of the two it was: a refusal, or no answer.
+  expect((await events()).filter(event => event.type === 'went-on').map(event => event.unanswered)).toEqual([false, true]);
   const guided = await run('fixture:guide', {item: true, guidance: ['Use the March results only.']});
   expect(guided.delivered).toHaveLength(1);
   expect((await events()).filter(event => event.type === 'guided').at(-1)!.content).toEqual(expect.arrayContaining([expect.stringContaining('Use the March results only.')]));

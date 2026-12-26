@@ -47,10 +47,10 @@ describe('agent step approvals answered in Synauta', () => {
     expect((await approvals.request(runnerId, runId, input)).id).toBe(first.id);
     // A newer question replaces an unanswered older one: the connector gave up on it.
     const replaced = await approvals.request(runnerId, runId, ask(fence, 'Abandoned step'));
-    expect(await approvals.state(runnerId, runId, first.id, fence)).toEqual({id: first.id, status: 'cancelled', optionId: null});
+    expect(await approvals.state(runnerId, runId, first.id, fence)).toEqual({id: first.id, status: 'lapsed', optionId: null});
     await expect(approvals.decide(first.id, 'yes')).rejects.toMatchObject({code: 'step_approval_closed'});
     const again = await approvals.request(runnerId, runId, ask(fence));
-    expect(await approvals.state(runnerId, runId, replaced.id, fence)).toMatchObject({status: 'cancelled'});
+    expect(await approvals.state(runnerId, runId, replaced.id, fence)).toMatchObject({status: 'lapsed'});
     const pending = await approvals.pending(room.id);
     expect(pending).toEqual([expect.objectContaining({id: again.id, agentName: 'Remote', roomTitle: 'Approval room', title: ask(fence).title, detail: input.detail, options})]);
     expect(await approvals.pending()).toHaveLength(1);

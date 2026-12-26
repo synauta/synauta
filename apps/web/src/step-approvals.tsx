@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { DecisionFrame } from './decision-card.js';
+import { PermissionStep } from './permission-card.js';
 import { useDecisionRevision, submitDecision } from './decision-state.js';
 import { useEffect, useState } from 'react';
 import type { StepApproval } from '@synauta/contracts';
 import { api, ApiError, errorText } from './api.js';
+
+/** Why the server refused an answer that came too late. */
+export function closedText(e: ApiError) {
+  const said = (e.body as {message?: unknown} | null)?.message;
+  return typeof said === 'string' && said ? said : 'This request already ended, so the agent did not use your answer.';
+}
 
 /** One agent step waiting for the owner. The buttons are the agent's own options. */
 export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item: StepApproval; showRoom?: boolean; openRoom?: (id: string) => void; done: () => void | Promise<void>}) {
@@ -13,7 +20,7 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
     try { await submitDecision(item.id, () => api(`/v1/step-approvals/${item.id}/decide`, 'POST', {optionId})); await done(); }
     catch (e) {
       // The run ended, the time ran out or the agent moved on: nothing left to answer.
-      if (e instanceof ApiError && e.code === 'step_approval_closed') { window.alert('This request already ended, so the agent did not use your answer.'); await done(); }
+      if (e instanceof ApiError && e.code === 'step_approval_closed') { window.alert(closedText(e)); await done(); }
       else setError(errorText(e));
     } finally { setBusy(false); }
   }
@@ -25,13 +32,13 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
       </button>);
   return <section className="step-approval" aria-label={`Approval for ${item.agentName}`}>
     <strong>{item.agentName} asks for approval</strong>
+    {item.itemTitle && <p className="small-note">For “{item.itemTitle}”</p>}
     {showRoom && <p className="small-note">Room: {item.roomTitle}{openRoom && <> <button className="small-button" onClick={() => openRoom(item.roomId)}>Open room</button></>}</p>}
-    <p className="step-approval-title">{item.title}</p>
-    {item.detail && <details open={item.detail.length <= 400}><summary>Details</summary><pre className="step-approval-detail">{item.detail}</pre></details>}
+    <PermissionStep title={item.title} detail={item.detail}/>
     <DecisionFrame kind="step" id={item.id} roomId={item.roomId} step="Choose whether to allow this step" busy={busy}>
     <div className="step-approval-actions">{options.slice(0, 2)}
       {options.length > 2 && <details><summary>More actions</summary>{options.slice(2)}</details>}</div>
-    <p className="small-note">Only this step waits; other agents keep working. Unanswered by {new Date(item.expiresAt).toLocaleString()}, the step is declined.</p>
+    <p className="small-note">Only this step waits; other agents keep working. Unanswered by {new Date(item.expiresAt).toLocaleString()}, the step is not done. That is not a refusal: the agent can ask again.</p>
     {error && <p role="alert" className="error">{error}</p>}
     </DecisionFrame>
   </section>;

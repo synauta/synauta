@@ -68,8 +68,10 @@ export const stepApprovals = pgTable('step_approvals', {
   status:text('status').notNull().default('pending'),optionId:text('option_id'),
   createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),expiresAt:timestamp('expires_at',{withTimezone:true}).notNull(),
   decidedAt:timestamp('decided_at',{withTimezone:true}),
+  /** When the owner chose "Do not allow" for a step that nobody had answered. */
+  refusedAt:timestamp('refused_at',{withTimezone:true}),
 },t=>[uniqueIndex('step_approval_key').on(t.runId,t.requestKey),index('step_approval_pending').on(t.ownerId,t.status),
-  check('step_approval_status',sql`${t.status} IN ('pending','selected','expired','cancelled')`)]);
+  check('step_approval_status',sql`${t.status} IN ('pending','selected','lapsed','expired','cancelled')`)]);
 export const approvalEvents = pgTable('approval_events', {
   id:uuid('id').defaultRandom().primaryKey(),approvalId:uuid('approval_id').notNull().references(()=>approvalRequests.id),ownerId:uuid('owner_id').notNull().references(()=>owners.id),
   action:text('action').notNull(),actorKind:text('actor_kind').notNull(),actorId:text('actor_id').notNull(),channel:text('channel').notNull(),detail:jsonb('detail').notNull(),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
