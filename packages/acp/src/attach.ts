@@ -19,8 +19,8 @@ export class AttachError extends Error {}
 async function real(path: string) { try { return await realpath(path); } catch { return null; } }
 const inside = (path: string, dir: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
-/** Reads a file the agent named, or explains in one line why it cannot be shared. */
-export async function readAttachable(path: string, scope: AttachScope, maxBytes: number): Promise<{name: string; bytes: Buffer}> {
+/** Where a path the agent named really leads, when the agent may share from there. */
+export async function sharedPath(path: string, scope: AttachScope): Promise<string> {
   if (!path || path.includes('\0')) throw new AttachError('give the path of a file');
   const target = await real(isAbsolute(path) ? path : resolve(scope.cwd, path));
   if (!target) throw new AttachError('no file at that path');
@@ -28,6 +28,11 @@ export async function readAttachable(path: string, scope: AttachScope, maxBytes:
   const denied = (await Promise.all(scope.denied.map(real))).filter((r): r is string => Boolean(r));
   if (!roots.some(root => inside(target, root))) throw new AttachError('the file is outside the folders this agent may share from: its working folder and the folders its owner allowed');
   if (denied.some(dir => inside(target, dir))) throw new AttachError('files in the connection\'s private state or a browser profile are never shared');
+  return target;
+}
+/** Reads a file the agent named, or explains in one line why it cannot be shared. */
+export async function readAttachable(path: string, scope: AttachScope, maxBytes: number): Promise<{name: string; bytes: Buffer}> {
+  const target = await sharedPath(path, scope);
   // The resolved file is opened without following links, so a swapped-in link cannot redirect the read.
   let handle;
   try { handle = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0)); }

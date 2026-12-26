@@ -2,6 +2,7 @@
 // v0.4 Dispatch: work items carried between agents by a built-in playbook.
 import { z } from '@hono/zod-openapi';
 import { AssistantActor, GrantUse, CHECKS_NOT_REQUIRED_MAX, ChecksNotRequired, checkNameKey, EntityId, Handle } from './rooms.js';
+import { GITHUB_ACTIONS, jobHasCheck } from './workflow-checks.js';
 import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
 import { publicText } from './public-text.js';
@@ -165,7 +166,14 @@ export type FinishSpec = {target: FinishTargetInput; sources: z.infer<typeof Fin
    * Why no finish can complete under the current pin, when one is known: failing checks a stop left unlisted, or more
    * failures than one retry can read again. Only the owner clears it, by marking checks not required or sending the work back.
    */
-  incomplete?: string | undefined};
+  incomplete?: string | undefined;
+  /** A later attempt reported that the target no longer holds what `integrated` lists (`onTarget`). */
+  lost?: boolean | undefined};
+/**
+ * The reviewed work that is on the target now, as far as the attempts say, or null. The one decision that the item's card
+ * and every instruction use (`integrated` alone is history: it only keeps a retry from merging again).
+ */
+export const onTarget = (spec: Pick<FinishSpec, 'integrated' | 'lost'>) => spec.lost ? null : spec.integrated?.[0] ?? null;
 /**
  * A check reported failing on an integrated commit and not resolved since (`finish-recovery`), with the commit it
  * failed on. A failure on a commit an attempt pushed or recorded is resolved only by a reading of that commit.
@@ -385,16 +393,18 @@ export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'can
 /** The statuses that are no run of a check: its result could not be read, or its system does not run it for the commit. */
 export const NOT_A_RUN: readonly z.infer<typeof ExternalCheckStatus>[] = ['unavailable', 'not_applicable'];
 /**
- * What the check's own system says about when it runs the check (check-applicability): the event it received for this
- * commit, the events it runs the check for, and where its configuration at this commit shows that.
+ * Why a check does not run for an integrated commit (check-applicability): its workflow at that commit runs it only for
+ * pull requests. The connector reads the workflow from the commit and fills this in; an agent cannot supply it.
  */
 export const CheckApplicability = z.strictObject({
-  /** For example `push`, or `push to next` when the branch matters. */
-  event: text(100),
-  /** For example `pull_request`. */
-  runsFor: z.array(text(100)).min(1).max(10),
-  /** A link to the system's configuration at this commit: it names the commit's full id. */
-  definition: z.url({protocol: /^https?$/}).max(2000),
+  /** The workflow file, in the target's repository at the check's commit. */
+  workflow: z.string().max(300).regex(/^\.github\/workflows\/[^/]+\.ya?ml$/),
+  /** The file's Git object id at that commit. */
+  blob: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+  /** The job that is the check, as the workflow names it. */
+  job: z.string().min(1).max(200),
+  /** The events the job runs for: only these, so never a push to the target. */
+  runsFor: z.array(z.enum(['pull_request', 'pull_request_target'])).min(1).max(2),
 });
 /** At most this many external checks in one result. */
 export const EXTERNAL_CHECKS_MAX = 40;
@@ -425,7 +435,7 @@ export const ExternalCheck = z.strictObject({
   observedAt: z.iso.datetime({offset: true}),
   /** What failed, or why the check could not be read: a short summary, no logs. Needed for failing and unavailable checks. */
   summary: z.string().trim().max(500).optional(),
-  /** With `not_applicable`, and only then: what the check's system says about when it runs the check. */
+  /** With `not_applicable`, and only then: what the connector read in the check's workflow. An agent leaves it out. */
   applicability: CheckApplicability.optional(),
 });
 /** How far in the future an observation time may be, for clock differences between computers. */
@@ -458,14 +468,11 @@ export function externalChecksProblem(outputs: z.infer<typeof OutputReference>[]
 function applicabilityProblem(output: z.infer<typeof OutputReference>, c: z.infer<typeof ExternalCheck>): string | null {
   const a = c.applicability;
   if (c.status !== 'not_applicable') return a ? 'has "applicability", which is only for the status "not_applicable"' : null;
-  if (!a) return 'is not_applicable: add "applicability" with the event of this commit, the events its system runs it for and a link to that configuration, or report "unavailable" when you only see no result';
+  if (!a) return 'is not_applicable, but the connector did not read that from its workflow: report "unavailable" when you only see no result';
   if (c.url) return 'is not_applicable but links to a run in "url": a check that ran is reported with its result';
-  const {ran} = checkCommit(output, c);
-  if (!ran || !c.revision) return 'is not_applicable: name the full commit id in "revision"';
-  const event = checkNameKey(a.event);
-  if (a.runsFor.some(e => checkNameKey(e) === event)) return `is not_applicable, but its system runs it for "${a.event}", the event of this commit: its result is missing, so report "unavailable" and say why`;
-  if (credentialInUrl(a.definition)) return 'links to a configuration URL with credentials: link to it without them';
-  if (!a.definition.toLowerCase().includes(ran)) return `is not_applicable: link in "definition" to its system's configuration at this commit, with the full id ${ran} in the link`;
+  if (!c.revision || !checkCommit(output, c).ran) return 'is not_applicable: name the full commit id in "revision"';
+  if (!c.system || checkNameKey(c.system) !== checkNameKey(GITHUB_ACTIONS)) return `is not_applicable, which can be shown only for checks of ${GITHUB_ACTIONS}: report "unavailable" for another system`;
+  if (!jobHasCheck(a.job, c.name)) return `is not_applicable, but the workflow's job "${a.job}" is another check`;
   return null;
 }
 /** Query or fragment parameter names that carry credentials in links. */
@@ -947,7 +954,9 @@ export const WorkTurnContext = z.strictObject({
     /** With `finish-recovery`: checks reported failing on an integrated commit and not resolved, read again after `at`. */
     failedChecks: z.array(FailedCheck).max(FINISH_EXTERNAL_CHECKS_MAX).optional(),
     /** With `finish-recovery`: why no finish can complete until the owner acts, when that is so. */
-    incomplete: z.string().max(1000).optional()}).optional(),
+    incomplete: z.string().max(1000).optional(),
+    /** With `check-applicability`: true when a later attempt reported that the target lost the earlier integration. */
+    lost: z.boolean().optional()}).optional(),
 });
 export const StorageUsage = z.strictObject({usedBytes: z.number().int().nonnegative(), limitBytes: z.number().int().positive(), files: z.number().int().nonnegative()}).openapi('StorageUsage');
 export type WorkTurnContextInput = z.infer<typeof WorkTurnContext>;
@@ -1023,7 +1032,7 @@ export const CheckWaiverView = z.strictObject({
  */
 export const CheckSettledView = z.strictObject({
   /** The reviewed commit, and the passing reading of the check on it. */
-  reviewedRevision: z.string(), observedAt: z.iso.datetime({offset: true}), reportedBy: z.enum(['maker', 'reviewer']), round: z.number().int(), turnId: EntityId,
+  reviewedRevision: z.string(), system: z.string(), observedAt: z.iso.datetime({offset: true}), reportedBy: z.enum(['maker', 'reviewer']), round: z.number().int(), turnId: EntityId,
 });
 /** The work a finish already put on its target, so nothing has to be merged again (finish-recovery). */
 export const AlreadyIntegrated = z.strictObject({target: FinishTarget, sourceBranch: z.string(), sourceRevision: z.string(), integratedRevision: z.string()});
@@ -1056,7 +1065,7 @@ export const ExternalCheckView = z.strictObject({
   supersededBy: CheckReportRef.nullable().default(null),
   /** The owner accepted the item with this check blocking, by their judgement (Q2). */
   waived: CheckWaiverView.nullable().default(null),
-  /** For `not_applicable`: what the check's system says about when it runs the check, and why the check no longer blocks. */
+  /** For `not_applicable`: what the check's workflow says about when it runs, and why the check no longer blocks. */
   applicability: CheckApplicability.nullable().default(null),
   settled: CheckSettledView.nullable().default(null),
 }).openapi('ExternalCheck');
