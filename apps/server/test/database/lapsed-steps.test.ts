@@ -30,7 +30,7 @@ async function setup() {
     said: async () => (await pool.query<{body: string}>("SELECT body FROM messages WHERE room_id=$1 AND author_kind='system' AND author='Approval' ORDER BY seq", [room.id])).rows.map(r => r.body)};
 }
 type Setup = Awaited<ReturnType<typeof setup>>;
-const ask = (s: Setup, w: RemoteWork, title = PUSH) => steps.request(s.machine, w.lease.runId, {fencingToken: w.lease.fencingToken, requestKey: randomUUID(), title, detail: '{"branch":"work/example"}', options});
+const ask = (s: Setup, w: RemoteWork, title = PUSH, detail = '{"branch":"work/example"}') => steps.request(s.machine, w.lease.runId, {fencingToken: w.lease.fencingToken, requestKey: randomUUID(), title, detail, options});
 const lapse = (s: Setup, w: RemoteWork, id: string) => steps.lapse(s.machine, w.lease.runId, id, w.lease.fencingToken);
 const blocked: TurnResultInput = {type: 'blocked', reason: 'The owner declined the push.', needed: 'Permission to push.'};
 async function end(s: Setup, w: RemoteWork, result: TurnResultInput = blocked) {
@@ -78,7 +78,7 @@ it('waits for permission when an older connector ends the turn with a request op
   expect(waiting).toMatchObject({state: 'waiting_for_you', outcome: 'needs_you', stage: 'make', pending: {kind: 'permission'}, missedSteps: [{id, title: PUSH, agentName: 'Maker'}]});
   expect(waiting.decision).toMatchObject({question: '"Publish the notes" needs your permission for a step. Nobody answered in time, so it was not done.'});
   expect(waiting.decision?.options.map(o => o.action)).toEqual(['ask_again', 'refuse_step', 'stop']);
-  expect(waiting.briefing?.problems).toContain('You refused nothing');
+  expect(waiting.briefing?.problems).toContain('You did not refuse it');
   await expect(steps.decide(id, 'yes')).rejects.toMatchObject({code: 'step_approval_closed'});
   // Text and acceptance never answer a step.
   for (const decision of ['answer', 'accept', 'send_back'] as const) await expect(store.work.decide(s.item.id, decision, 'Yes, go ahead')).rejects.toMatchObject({code: 'work_decision_not_allowed'});
@@ -106,7 +106,7 @@ it('names a step refused on the missed card or on the open request, for every la
   expect((await s.said()).at(-1)).toBe(`Maker asked: ${PUSH}. You answered: Do not allow.`);
   for (let i = 0; i < 2; i++) {
     const next = await s.claim(), carry = next.task!.work!.carry;
-    expect(carry).toContain(`The owner refused these steps:\n- "Delete the draft"\n- ${JSON.stringify(PUSH)}\nDo not try them again`);
+    expect(carry).toContain(`The owner refused these steps:\n- "Delete the draft" ({"branch":"work/example"})\n- ${JSON.stringify(PUSH)} ({"branch":"work/example"})\nDo not try them again`);
     expect(carry).not.toContain('Nobody answered');
     // Refused, not missed: the item is blocked, and an ordinary answer goes on.
     await end(s, next); expect(await s.view()).toMatchObject({pending: {kind: 'blocked'}, missedSteps: []});
@@ -147,4 +147,45 @@ it('stays blocked when no step was missed', async () => {
   await steps.decide(id, 'yes'); await end(s, w);
   expect(await s.view()).toMatchObject({pending: {kind: 'blocked'}, missedSteps: []});
   await expect(store.work.decide(s.item.id, 'ask_again', '')).rejects.toMatchObject({code: 'work_decision_not_allowed'});
+});
+
+const A = '{"path":"a.md"}', B = '{"path":"b.md"}', WRITE = 'Write file';
+it('lists two missed steps with the same title below a question, each with its own room message', async () => {
+  const s = await setup(), w = await s.claim();
+  await ask(s, w, WRITE, A); await ask(s, w, WRITE, B); await ask(s, w, WRITE, A);
+  await end(s, w, {type: 'question', question: 'Which file first?', options: []});
+  expect((await s.view()).missedSteps.map(m => m.detail).sort()).toEqual([A, B]);
+  expect(await s.said()).toEqual(Array(2).fill('Maker asked: Write file. Nobody answered in time, so the step was not done.'));
+  await store.work.decide(s.item.id, 'answer', 'The first.');
+  const {carry} = (await s.claim()).task!.work!;
+  expect(carry).toContain(`- "Write file" (${A})`); expect(carry).toContain(`- "Write file" (${B})`);
+});
+it('keeps a refusal apart from a missed step with the same title, and briefs the owner correctly in both languages', async () => {
+  for (const language of ['en', 'zh-CN']) {
+    const s = await setup(), w = await s.claim();
+    await pool.query('UPDATE rooms SET briefing_language=$2 WHERE id=$1', [s.room.id, language]);
+    await steps.decide((await ask(s, w, WRITE, A)).id, 'no');
+    await ask(s, w, WRITE, B); await end(s, w);
+    const waiting = await s.view();
+    expect(waiting).toMatchObject({pending: {kind: 'permission'}, missedSteps: [{title: WRITE, detail: B}]});
+    expect(waiting.briefing?.problems).toContain(language === 'en' ? 'You did not refuse it' : '你没有拒绝这些步骤');
+    expect(waiting.briefing?.problems).not.toMatch(/refused nothing|任何步骤/);
+    await store.work.decide(s.item.id, 'ask_again', '');
+    const {carry} = (await s.claim()).task!.work!;
+    expect(carry).toContain(`The owner refused these steps:\n- "Write file" (${A})\nDo not`);
+    expect(carry).toContain(`so the steps were not done:\n- "Write file" (${B})\nThis was not a refusal`);
+  }
+});
+it('keeps a refusal when another step with the same title is allowed, also after Do not allow', async () => {
+  const s = await setup(), w = await s.claim();
+  await steps.decide((await ask(s, w, WRITE, A)).id, 'no');
+  await steps.decide((await ask(s, w, WRITE, B)).id, 'yes');
+  await ask(s, w, WRITE, '{"path":"c.md"}'); await end(s, w);
+  await store.work.decide(s.item.id, 'refuse_step', '');
+  const next = await s.claim(), refused = `The owner refused these steps:\n- "Write file" (${A})\n- "Write file" ({"path":"c.md"})\nDo not`;
+  expect(next.task!.work!.carry).toContain(refused);
+  await steps.decide((await ask(s, next, WRITE, B)).id, 'yes'); await end(s, next);
+  await store.work.decide(s.item.id, 'answer', 'Go on.');
+  const {carry} = (await s.claim()).task!.work!;
+  expect(carry).toContain(refused); expect(carry).not.toContain(B);
 });

@@ -22,10 +22,10 @@ it('lists the same work items and plans as the Inbox page', () => {
 });
 
 it('asks again or refuses a missed step by its own command, and names the step', () => {
-  const missed = item({pending: {kind: 'permission', detail: ''}, missedSteps: [{id: 's1', title: 'git push origin work/example', detail: '{}', agentName: 'Maker', endedAt: '2026-01-01T00:00:00.000Z'}],
+  const missed = item({pending: {kind: 'permission', detail: ''}, missedSteps: [{id: 's1', title: 'git push origin work/example', detail: '{"force":false}', agentName: 'Maker', endedAt: '2026-01-01T00:00:00.000Z'}],
     decision: {decisionId: 'd1', question: 'Permission?', options: [{action: 'ask_again', label: 'Ask me again', leadsTo: ''}, {action: 'refuse_step', label: 'Do not allow', leadsTo: ''}, {action: 'stop', label: 'Stop', leadsTo: ''}], recommendation: null, byDefault: null}});
   const wait = itemWait(missed, look);
-  expect(wait).toMatchObject({needs: 'permission', missedSteps: ['git push origin work/example']});
+  expect(wait).toMatchObject({needs: 'permission', missedSteps: ['git push origin work/example: {"force":false}']});
   expect(wait.exits.map(e => e.command?.split(' --')[0])).toEqual(['synauta work ask-again', 'synauta work refuse-step', 'synauta work stop']);
 });
 

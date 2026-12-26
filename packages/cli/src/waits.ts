@@ -10,8 +10,8 @@ export interface Look {run: Command; page: Pages; access: Access; rooms?: Map<st
 type Permission = 'start_plans' | 'accept_work';
 /** One way out. Without a command, `needs` says which permission is missing or that only the owner can do it. */
 export interface Exit {do: string; leadsTo?: string; command?: string; needs?: string; link?: string}
-/** The steps of an item that nobody answered, by name. They were not done, and nothing here can allow them. */
-const missed = (item: WorkItem) => item.missedSteps?.length ? {missedSteps: item.missedSteps.slice(0, 10).map(s => short(s.title, 200))} : {};
+/** The steps of an item that nobody answered, with their details: several can have the same title. They were not done, and nothing here can allow them. */
+const missed = (item: WorkItem) => item.missedSteps?.length ? {missedSteps: item.missedSteps.slice(0, 10).map(s => short(s.detail ? `${s.title}: ${s.detail}` : s.title, 300))} : {};
 export interface Wait {
   /** Names this very wait: it changes when the same thing waits again. For --seen and --wait. */
   id: string;

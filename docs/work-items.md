@@ -81,6 +81,8 @@ the missed steps below it.
 
 Steps you refused, with **Deny** on the request or with **Do not allow**, are named to
 each later turn of that role as refused, until you allow the same step.
+A step is the same when both its title and its details are: allowing one "Write file" does not
+lift your refusal of another.
 
 An answer that comes too late, for example from a page that was not refreshed, is
 refused with the reason, and the room does not record it as an approval.
