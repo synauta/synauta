@@ -205,7 +205,8 @@ function App() {
     // A linked message older than the loaded page: load earlier pages until it appears.
     if (!element) { if (hasEarlier && messages.length && messages[0]!.seq > jumpToMessage.current) void feed.current?.earlier(); return; }
     const discussion = element.closest('details'); if (discussion) discussion.open = true;
-    element.scrollIntoView({block:'center'}); jumpToMessage.current = null;
+    // Smooth scrolling from the top can trigger pagination and interrupt the jump.
+    element.scrollIntoView({block:'center',behavior:'instant'}); jumpToMessage.current = null;
   }, [messages, panel, route, selected, state?.room.id, hasEarlier]);
   useLayoutEffect(() => {
     const element = transcript.current;

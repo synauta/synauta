@@ -43,8 +43,10 @@ async function toReady(a: {executionTarget: string}, b: {executionTarget: string
   await turn((await claim(b.executionTarget))!, approve);
 }
 
-it('proposes items without starting anything, and lets the owner edit, add and remove them first', async () => {
+it('proposes items without starting anything, and lets the owner edit, add and remove them first', async ({onTestFinished}) => {
   const {room, a, maker, reviewer} = await setup();
+  await recording(room.id);
+  onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
   const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Team offsite', goal: 'Plan the spring offsite.', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});
   expect(plan).toMatchObject({state: 'draft', pending: null});
   expect(plan.items.map(i => [i.position, i.spec.title, i.status])).toEqual([[1, 'Choose a venue', 'proposed'], [2, 'Draft the agenda', 'proposed']]);
@@ -56,6 +58,7 @@ it('proposes items without starting anything, and lets the owner edit, add and r
   expect(added.items.map(i => i.position)).toEqual([1, 2, 3]);
   const removed = await store.work.plans.removeItem(plan.id, added.items[2]!.id);
   expect(removed.items).toHaveLength(2);
+  expect(await entries(room.id)).toEqual([]);
   await expect(store.work.plans.addItem(plan.id, spec(maker.id, randomUUID(), 'Unknown reviewer'))).rejects.toMatchObject({code: 'work_role_unavailable'});
 });
 
@@ -193,8 +196,8 @@ it('records three accepted items as one plan handoff, with distinct decisions an
   onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
   const plans = store.work.plans;
   const plan = await plans.create(room.id,{autonomy:'every_step',title:'Spring',items:['Venue','Travel','Agenda'].map(t=>spec(maker.id,reviewer.id,t))});
-  await plans.updateItem(plan.id,plan.items[2]!.id,{spec:spec(maker.id,reviewer.id,'Short agenda')});
   const running = await plans.start(plan.id,plan.items.map(i=>i.id));
+  await plans.updateItem(plan.id,plan.items[2]!.id,{spec:spec(maker.id,reviewer.id,'Short agenda')});
   const first = running.items[0]!.workItemId!;
   await turn((await claim(a.executionTarget))!,{type:'question',question:'Which dates?',options:[]});
   expect((await entries(room.id)).filter(r=>r.due)).toHaveLength(1);
@@ -202,8 +205,12 @@ it('records three accepted items as one plan handoff, with distinct decisions an
     ()=>store.work.decide(first,'answer','May for better weather.'));
   await toReady(a,b);
   await store.work.decide(first,'send_back','Include accessible seating.');
+  await runners.register(b.executionTarget.slice(7),{protocol:'v1',software:testSoftware,
+    features:['task-handoff','execution-timing','dispatch','owner-briefing'],instances:[{id:b.id,capabilities:chatCapabilities}],repositoryBindings:[]});
   for (let i=0;i<3;i++) {
-    await toReady(a,b);
+    await turn((await claim(a.executionTarget))!,{...ready,summary:`Result ${i}. `+'Detail. '.repeat(150)});
+    await turn((await claim(b.executionTarget))!,{...approve,briefing:{
+      done:'Reviewed.',problems:`Open point ${i}. `+'Details. '.repeat(25),decision:'Accept.',next:`Follow up ${i}.`}});
     const item = (await plans.get(plan.id)).items[i]!;
     await store.work.decide(item.workItemId!,'accept','');
     const queued = await entries(room.id);
@@ -227,9 +234,42 @@ it('records three accepted items as one plan handoff, with distinct decisions an
   expect(all).toHaveLength(5);
   const end = all.filter(r=>r.kind==='handoff');
   expect(end).toHaveLength(1);
-  expect(end[0].payload).toMatchObject({target:{kind:'plan',id:plan.id},next_action:expect.any(String)});
-  expect(end[0].payload.text).toMatch(/completed[\s\S]*Venue — Draft ready.[\s\S]*Short agenda[\s\S]*Open:/);
+  expect(end[0].payload).toMatchObject({target:{kind:'plan',id:plan.id},next_action:'Follow up 2.'});
+  const text=end[0].payload.text;
+  expect(text).toContain('completed');
+  for (const [i,title] of ['Venue','Travel','Short agenda'].entries()) {
+    expect(text).toContain(`${title} — Result ${i}.`);
+    expect(text).toContain(`${title} — Open point ${i}.`);
+  }
+  expect(text).toContain('…');
   expect(JSON.stringify(all)).not.toContain('Synthetic turn reply');
+});
+
+it('includes queued and unstarted selected items when a plan stops',async ({onTestFinished})=>{
+  const {room,a,b,maker,reviewer}=await setup();
+  await recording(room.id);
+  onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
+  const plans=store.work.plans;
+  const plan=await plans.create(room.id,{title:'Spring',autonomy:'every_step',items:['Venue','Travel','Agenda'].map(t=>spec(maker.id,reviewer.id,t))});
+  const running=await plans.start(plan.id,plan.items.map(i=>i.id));
+  await toReady(a,b);
+  await store.work.decide(running.items[0]!.workItemId!,'accept','');
+  await plans.control(plan.id,'stop',false,undefined,'Trip cancelled.');
+  expect(await entries(room.id)).toMatchObject([{kind:'handoff',payload:{
+    text:expect.stringMatching(/Trip cancelled[\s\S]*Venue — Draft ready[\s\S]*Open: Travel \(queued\)[\s\S]*Agenda \(not started\)/)}}]);
+});
+
+it('records one reason for accepting despite a review objection',async ({onTestFinished})=>{
+  const {room,a,b,maker,reviewer}=await setup();
+  await recording(room.id);
+  onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
+  const item=await store.work.create(room.id,WorkItemCreate.parse({...spec(maker.id,reviewer.id,'Venue'),limits:{rounds:1}}));
+  await turn((await claim(a.executionTarget))!,ready);
+  await turn((await claim(b.executionTarget))!,{type:'verdict',verdict:'changes_requested',summary:'Cost too high.',
+    findings:[{severity:'medium',location:'Venue',description:'Check price.',repeated:false}],outputs:[]});
+  await store.work.decide(item.id,'accept','The price includes catering.');
+  expect((await entries(room.id)).filter(r=>r.kind==='decision')).toMatchObject([{payload:{
+    text:expect.stringContaining('The price includes catering.')}}]);
 });
 
 it('cancels the same-day checkpoint on stop, even if an active child later finishes',async ({onTestFinished})=>{
