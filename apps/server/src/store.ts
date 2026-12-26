@@ -62,6 +62,7 @@ export class RoomStore {
   private readonly lockedRooms = new WeakMap<PoolClient, Set<string>>();
   /** False when this deployment has no Contitext integration: new rooms then get no default project. */
   contitextDefaults = true;
+  resolveLegacyProjects?: () => Promise<void>;
   constructor(readonly pool: Pool, readonly ownerId: string) {}
   async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
@@ -127,7 +128,7 @@ export class RoomStore {
   async createRoom(input: {standingGrants?: GrantSettings[] | undefined; checksNotRequired?: string[] | undefined; delegation?: Room['delegation']; repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode; contitextProject?: string | null | undefined; rules?: string | undefined; rulesTemplate?: RoomTemplateId | null | undefined; briefingLanguage?: string | undefined; decideAfterMinutes?: number | null | undefined; parallelItems?: number | undefined}): Promise<Room> {
     await this.admission.validateBinding(this.pool,input.repositoryBindingId);
     // Without an explicit choice a new room uses the workspace's default Contitext project, if any.
-    return this.transaction(async client => {
+    const room = await this.transaction(async client => {
       const link = input.contitextProject || (input.contitextProject === undefined && this.contitextDefaults)
         ? (await client.query<{connection_id:string; default_project:string|null}>(
           'SELECT connection_id,default_project FROM contitext_links WHERE owner_id=$1 FOR SHARE',[this.ownerId])).rows[0] : undefined;
@@ -138,7 +139,7 @@ export class RoomStore {
         contitext_project,contitext_connection,record_milestones,rules,rules_template,briefing_language,delegation,checks_not_required)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`, [
         this.ownerId,input.title,JSON.stringify(RoomLimits.parse(input.limits ?? {})),input.mode ?? 'human_only',input.repositoryBindingId ?? null,
-        project,project ? link?.connection_id : null,project?.includes('/') ? true : null,input.rules ?? '',input.rulesTemplate ?? null,
+        project,project ? link?.connection_id : null,project ? true : null,input.rules ?? '',input.rulesTemplate ?? null,
         input.briefingLanguage ?? 'en',input.delegation ?? null,JSON.stringify(input.checksNotRequired ?? [])]);
       if (input.decideAfterMinutes !== undefined) result.rows[0]!.decide_after_minutes = (await client.query<Row>('UPDATE rooms SET decide_after_minutes=$2 WHERE id=$1 RETURNING decide_after_minutes', [result.rows[0]!.id, input.decideAfterMinutes])).rows[0]!.decide_after_minutes;
       if (input.parallelItems !== undefined) result.rows[0]!.parallel_items = (await client.query<Row>('UPDATE rooms SET parallel_items=$2 WHERE id=$1 RETURNING parallel_items', [result.rows[0]!.id, input.parallelItems])).rows[0]!.parallel_items;
@@ -147,6 +148,8 @@ export class RoomStore {
       await this.policyHistory(client, {}, created);
       return roomView(created);
     });
+    if (room.contitextProject && !room.contitextProject.includes('/')) void this.resolveLegacyProjects?.();
+    return room;
   }
   private async saveGrants(client: PoolClient, room: Row, scopes: GrantSettings[]) {
     const previous = StandingGrants.parse(room.standing_grants ?? []);
@@ -419,8 +422,10 @@ export class RoomStore {
     });
   }
   async postMessage(roomId: string, body: string, key: string, attachmentIds: string[] = []) {
-    return this.transaction(async client => {
+    let legacyProject = false;
+    const result = await this.transaction(async client => {
       const room = await this.room(client, roomId, true);
+      legacyProject = Boolean(room.contitext_project && !String(room.contitext_project).includes('/'));
       const hash = createHash('sha256').update(attachmentIds.length ? JSON.stringify({body, attachmentIds}) : body).digest('hex');
       const prior = (await client.query<Row>('SELECT * FROM messages WHERE room_id=$1 AND request_key=$2', [roomId, key])).rows[0];
       if (prior) {
@@ -446,6 +451,8 @@ export class RoomStore {
       if (queued.length) await this.chain(client, chainId, room);
       return {message, runs: queued, replayed: false};
     });
+    if (legacyProject) void this.resolveLegacyProjects?.();
+    return result;
   }
   /** The sequence of the newest message; a cheap change check for live streams. */
   async latestSeq(roomId: string) {

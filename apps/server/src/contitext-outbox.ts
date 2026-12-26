@@ -14,10 +14,11 @@ type Entry = {
 
 function clean(value: string) {
   return publicText(value, 4000)
-    .replace(/\b(?:(?:sign[ -]?in|verification|device|user|one[ -]?time)[ _-]?code|otp|access[ _-]?token)\b(?:\s+is)?["'\s:=]+[^\s,;]+/gi,'[redacted]')
-    .replace(/\bcode(?:\s*[:=]\s*|\s+is\s+)[\w-]+|\bct_[\w-]+/gi,'[redacted]')
-    .replace(/\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/g,'[redacted]')
-    .replace(/(^|[\s("'=])(?:~?\/|[A-Za-z]:[\\/])\S+/g,'$1[local path]').trim();
+    .replace(/\b(?:access[ _-]?token|(?:sign[ -]?in|verification|device|user|one[ -]?time)[ _-]?code|otp|code)\b["']?\s*[:=]\s*["']?[^\s,;"']+/gi,'[redacted]')
+    .replace(/\b(?:otp|code)(?:\s+is)?\s+[\x60"']?(?:\d{4,10}|(?=[\w-]*\d)[a-z\d-]{6,12})\b/gi,'[redacted]')
+    .replace(/\baccess[ _-]?token(?:\s+is)?\s+[\x60"']?(?=[\w.-]*[\d_.-])[\w.-]{8,}/gi,'[redacted]')
+    .replace(/\bct_[\w-]+|\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/g,'[redacted]')
+    .replace(/(^|[\s("'=\x60[<{:])(?:~?\/(?!\/)|[A-Za-z]:[\\/])[^\s\x60"'<>\]]+/g,'$1[local path]').trim();
 }
 
 /** Call with the transaction that owns the event. No network or credential access. */

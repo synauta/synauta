@@ -88,19 +88,33 @@ export class ContitextIntegration {
     if (!response.ok) throw new DomainError('contitext_link_failed', 503);
     const token = z.object({access_token: z.string().min(1).max(4096)}).parse(await response.json()).access_token;
     const me = Me.parse(await this.api(token, '/v1/me'));
-    await this.pool.query(`INSERT INTO contitext_links(owner_id,api_url,account,token) VALUES ($1,$2,$3,$4)
+    // Same identity as migration 0070, even after unlink has deleted the token and row.
+    await this.pool.query(`INSERT INTO contitext_links(owner_id,api_url,account,token,connection_id)
+      VALUES ($1,$2,$3,$4,left(encode(sha256(convert_to(jsonb_build_array($1::uuid,$2::text,$3::text)::text,'UTF8')),'hex'),32)::uuid)
       ON CONFLICT (owner_id) DO UPDATE SET
-      connection_id=CASE WHEN (contitext_links.account,contitext_links.api_url)=(EXCLUDED.account,EXCLUDED.api_url)
-        THEN contitext_links.connection_id ELSE EXCLUDED.connection_id END,
+      connection_id=EXCLUDED.connection_id,
       default_project=CASE WHEN (contitext_links.account,contitext_links.api_url)=(EXCLUDED.account,EXCLUDED.api_url)
         THEN contitext_links.default_project END,api_url=EXCLUDED.api_url,account=EXCLUDED.account,token=EXCLUDED.token`, [flow.ownerId, this.apiUrl, me.user, this.seal(token)]);
     for (const key of this.handoffs.keys()) if (key.startsWith(flow.ownerId + ':')) this.handoffs.delete(key);
+    void this.resolveLegacy(flow.ownerId);
     return flow.ownerId;
   }
 
   async unlink(ownerId: string) {
     await this.pool.query('DELETE FROM contitext_links WHERE owner_id=$1', [ownerId]);
     for (const key of this.handoffs.keys()) if (key.startsWith(ownerId + ':')) this.handoffs.delete(key);
+  }
+
+  /** Start on workspace activation, outside room transactions. A failed lookup
+   * leaves the short name inert until the next explicit read or reconnect. */
+  async resolveLegacy(ownerId: string) {
+    try {
+      const legacy = await this.pool.query(`SELECT 1 FROM contitext_links l
+        WHERE owner_id=$1 AND api_url=$2 AND (position('/' in default_project)=0 OR EXISTS
+          (SELECT 1 FROM rooms WHERE contitext_connection=l.connection_id AND position('/' in contitext_project)=0))`,
+        [ownerId,this.apiUrl]);
+      if (legacy.rowCount) await this.projects(ownerId);
+    } catch { /* No fallback to a guessed owner. */ }
   }
 
   async projects(ownerId: string): Promise<ContitextProject[]> {
@@ -116,7 +130,7 @@ export class ContitextIntegration {
     ), defaults AS (UPDATE contitext_links l SET default_project=m.full_name FROM matches m
         WHERE l.connection_id=$1 AND l.default_project=m.short)
       UPDATE rooms r SET contitext_project=m.full_name FROM matches m
-      WHERE r.contitext_connection=$1 AND r.contitext_project=m.short AND r.record_milestones IS NOT TRUE`, [link.connectionId,names,active.map(p=>p.full_name)]);
+      WHERE r.contitext_connection=$1 AND r.contitext_project=m.short`, [link.connectionId,names,active.map(p=>p.full_name)]);
     return active.map(p => ({ref: p.full_name, fullName: p.full_name, displayName: p.display_name ?? p.project, role: p.role}));
   }
 
