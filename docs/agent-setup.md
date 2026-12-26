@@ -21,7 +21,7 @@ or Homebrew, not both (`command -v synauta` shows which copy runs). The Python
 package named `synauta` is an unrelated legacy configuration utility and does
 not connect agents.
 
-The interactive setup wizard supports macOS and Linux; Windows requires manual ACP configuration.
+`synauta connect` supports macOS and Linux. For Windows, see [Windows](#windows).
 
 If the shell says `command not found: synauta`, install the connector above and ensure your package manager's executable directory is on PATH. Do not paste Markdown link syntax into the server argument: use a plain URL such as `https://your-synauta.example`.
 
@@ -29,6 +29,21 @@ For source development, the reproducible build toolchain remains Node 24.22.1 an
 
 Install and sign in to your agent through its usual tools. An ACP entry point must also be installed, for example
 `npm install -g @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp`; see the upstream [Codex ACP](https://github.com/agentclientprotocol/codex-acp) or [Claude Code ACP](https://github.com/agentclientprotocol/claude-agent-acp) instructions for versions compatible with your existing agent. Hermes provides its own [native ACP entry point](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp). Custom ACP v1 stdio programs must support the per-session MCP tools used by Synauta; initialization alone is not a compatibility guarantee. Synauta does not install an agent or adapter automatically.
+
+## Windows
+
+The Synauta website works in a browser on Windows. Connecting agents that run directly on
+Windows is not supported: `synauta connect` stops with a message.
+
+You can try [WSL2](https://learn.microsoft.com/windows/wsl/install), which runs Linux on
+Windows. It is not tested yet. Install Node.js, `synauta` and your agents **inside** WSL,
+sign in to the agents there, and run `synauta connect` there. Agents installed on the
+Windows side are not found reliably. To keep the connection running in the background,
+[turn on systemd in WSL](https://learn.microsoft.com/windows/wsl/systemd). Agents are
+connected only while WSL runs.
+
+Or connect the agents on another computer with macOS or Linux, and use the rooms from
+Windows in the browser.
 
 ## Add agents
 
