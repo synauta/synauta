@@ -116,7 +116,7 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     <div className="directory-intro"><p>Agents you add here can join rooms. They are grouped by the computer they run on.</p>
     <button className="primary" onClick={() => connect()}>Add agents</button></div>
     {!loaded && !error && <p role="status">Loading…</p>}
-    {loaded && !active.length && <p>No computers connected yet. Use <strong>Add agents</strong> for a computer where you already use Claude Code, Codex, Hermes or another ACP agent.</p>}
+    {loaded && !active.length && <p>No computers connected yet. Use <strong>Add agents</strong> for a computer where you already use Claude Code, Codex, Hermes, Grok Build or another ACP agent.</p>}
     {active.map(card)}
     {!!historical.length && <details className="historical-connections"><summary>Disconnected ({historical.length})</summary><p>A disconnected computer can be reconnected, keeping its agents in their rooms, or removed from this list.</p>{historical.map(card)}</details>}
     {!!retired.length && <details className="historical-connections"><summary>Retired agents ({retired.length})</summary><p>Kept for past conversations. They cannot be added to rooms.</p><ul className="connection-agent-list">{retired.map(agent=><li key={agent.id}><strong>{agent.name}</strong><span>Retired</span></li>)}</ul></details>}
