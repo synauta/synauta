@@ -53,7 +53,7 @@ const approve = (externalChecks?: object[]) => ({type: 'verdict', verdict: 'appr
 const changes = (externalChecks?: object[]) => ({type: 'verdict', verdict: 'changes_requested', summary: 'CI fails.', findings: [{severity: 'high', description: 'Fix the remote test.'}], outputs: [PR], criteria: [{criterion: 1, status: 'not_met', reason: 'Fails remotely.'}], ...externalChecks ? {externalChecks} : {}});
 const item = async (id: string) => (await store.work.get(id)).item;
 /** The owner's waiver of a check as the item lists it: the exact reading shown. */
-const waiverOf = (c: {outputKey: string; name: string; status: 'pending' | 'passing' | 'failing' | 'cancelled' | 'unavailable'; observedAt: string; revision: string | null}) =>
+const waiverOf = (c: {outputKey: string; name: string; status: 'pending' | 'passing' | 'failing' | 'cancelled' | 'unavailable' | 'not_applicable'; observedAt: string; revision: string | null}) =>
   ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision});
 
 it('local pass, remote fail: the reviewer cannot approve, and a fresh passing rerun supersedes the failure and completes the item', async () => {

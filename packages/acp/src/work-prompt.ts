@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The part of a turn's prompt that carries a work item, in full (v0.4 Dispatch).
-import { briefingRequired, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
+import { onTarget, briefingRequired, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
 
 const GUIDE: Record<WorkTurnContextInput['stage'], string> = {
   plan: 'Propose a plan for the brief. Do not start the work yet.',
@@ -18,7 +18,7 @@ const OUTCOME_OUTPUTS = 'Outputs can also be a document or file by its path ("fi
  * How makers and reviewers report their outputs' external checks (Q2). The status is what the check's own system
  * shows; prose elsewhere in the result does not count as a status.
  */
-export const EXTERNAL_CHECKS = 'When an output has external checks, such as a pull request\'s remote CI jobs, report each in "externalChecks": "output" (the output\'s number in "outputs", from 1), "name" (as the check\'s system shows it), optional "system", "status" as that system reports it ("pending", "passing", "failing", "cancelled", or "unavailable" when you cannot read it), "url" of the check run when there is one, "revision" (the full commit id it ran on; a shortened id cannot be matched, so name commits in "outputs" by their full id too), "observedAt" (when you read it, ISO 8601) and, for failing or unavailable checks, a short "summary" of what failed or why it could not be read, with no logs or secrets. Read the statuses just before you submit, and never guess one.';
+export const EXTERNAL_CHECKS = 'When an output has external checks, such as a pull request\'s remote CI jobs, report each in "externalChecks": "output" (the output\'s number in "outputs", from 1), "name" (as the check\'s system shows it), "system" (such as "GitHub Actions"; without it the check cannot be matched after a merge), "status" as that system reports it ("pending", "passing", "failing", "cancelled", or "unavailable" when you cannot read it), "url" of the check run when there is one, "revision" (the full commit id it ran on; a shortened id cannot be matched, so name commits in "outputs" by their full id too), "observedAt" (when you read it, ISO 8601) and, for failing or unavailable checks, a short "summary" of what failed or why it could not be read, with no logs or secrets. Read the statuses just before you submit, and never guess one.';
 
 /** How required checks decide completion (Q2), for reviewers through connectors with `check-gates`. */
 export function checkGatePrompt(work: WorkTurnContextInput): string {
@@ -31,14 +31,20 @@ export function checkGatePrompt(work: WorkTurnContextInput): string {
   ].join(' ');
 }
 
+/** How a finish reports a check that does not run after a merge (check-applicability). The server decides what it settles. */
+export const NOT_APPLICABLE = 'Some checks do not run after a merge, for example those that run only for pull requests. A missing result alone does not show this. When a GitHub Actions check has no run on the integrated commit because its workflow runs it only for pull requests, report it with "status": "not_applicable", "system": "GitHub Actions", "revision" (the full integrated commit id) and no "url" or "applicability", and give submit_turn_result the argument "checkout": the path of your local clone that holds the integrated commit. The connector reads the workflow at that commit itself and refuses the report when the workflow does not show it. If the check ran on the integrated commit, report that result, whatever the pull request showed. If you cannot tell, if the report is refused, or for another system, report "unavailable". Do not end with "blocked" or ask the owner because of such a check: report it with "ready_for_review", and Synauta compares it with what it stored about the reviewed commit at acceptance.';
+
 /** How a finish with a target integrates and reports (Q2). Synauta runs no Git and holds no credentials: the agent's own tools do the work. */
-export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>) {
+export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>, features: readonly string[] = []) {
   const {target, sources, requiredChecks} = finish;
   const what = sources.length === 1 ? `the accepted branch ${sources[0]!.branch} exactly at commit ${sources[0]!.revision}, the commit that was reviewed`
     : sources.length ? `one of the reviewed branches, exactly at its reviewed commit: ${sources.map(x => `${x.branch} at ${x.revision}`).join('; ')}` : 'nothing: no reviewed branch and commit is known, so end with "blocked"';
+  const done = onTarget(finish), lost = finish.lost ? finish.integrated?.[0] : undefined;
   return [
-    `Integrate the accepted work into ${target.repository}, branch ${target.branch}, with your own tools and credentials. Synauta does not run Git and never receives credentials: do not put any in the result, in URLs or elsewhere.`,
-    `Integrate ${what}. Never push to or merge into main or any branch other than ${target.branch}.`,
+    ...done ? [`The accepted work is already merged into ${target.branch}: ${done.sourceRevision} is there as ${done.integratedRevision}. Fetch ${target.branch} first and confirm that it still holds that commit. Skip the merge step of the finish instruction and merge nothing again; only what is left of the finish is yours to do.`]
+      : lost ? [`An earlier attempt merged ${lost.sourceRevision} into ${target.branch} as ${lost.integratedRevision}, but a later one reported that ${target.branch} no longer holds it. Fetch ${target.branch} and look first. Merge nothing: report that integration with "reconciled": true if it is there after all, or end with "blocked" and a "finishProblem" of kind "stale_target" if it is not.`] : [],
+    `${done || lost ? 'What was asked: integrate' : 'Integrate'} the accepted work into ${target.repository}, branch ${target.branch}, with your own tools and credentials. Synauta does not run Git and never receives credentials: do not put any in the result, in URLs or elsewhere.`,
+    `${done || lost ? 'The reviewed work was' : 'Integrate'} ${what}. Never push to or merge into main or any branch other than ${target.branch}.`,
     'If the integration cannot be done as reviewed (a conflict, the target moved in a way that needs new work, a protected branch refuses it), do not change the work: end with "blocked" and say what happened.',
     ...finish.attempts ? [
       'Never resolve a conflict, reset, rebase or force-push by yourself. When you stop, add "finishProblem" to the "blocked" result: {"kind": "conflict", "stale_target" (the target was rewritten or lost an earlier integration), "stale_source" (the source branch no longer holds the reviewed commit), "partial" (part of it happened, such as merged but not pushed), "checks_failed" (with "failedChecks": the names of the failing checks, at most 20, and "unlisted": how many more fail when they do not all fit; never leave a failing check out silently) or "other"; "detail" (one short sentence); "targetRevision" (the target head you read, full id); "conflicts" (conflicting paths, at most 20); "integratedRevision" (for a partial integration, with "pushed": true when it is on the target, false when only local, and "sourceBranch"/"sourceRevision" when several commits were reviewed)}. Names only: no file contents. A pushed commit binds every later attempt: it is reconciled, never merged again.',
@@ -50,6 +56,7 @@ export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>
     ] : [],
     `When it is done, end with "ready_for_review" and add "integration": {"target": ${JSON.stringify(target)}, "sourceBranch", "sourceRevision" (full id), "integratedRevision" (the full id of the commit on ${target.branch} that holds the result), "method" (merge, squash, rebase or fast_forward), "sameTreeAsSource" (true only when the integrated commit's tree is the source commit's tree), "pullRequest" (its URL, when one was merged)}.`,
     `List the integrated commit in "outputs" as {"kind": "commit", "repository": "${target.repository}", "branch": "${target.branch}", "commit": its full id}. Unless it is the source commit or holds the same tree, run every required check on it and report each in "externalChecks" for that output${requiredChecks.length ? `: ${requiredChecks.join(', ')}` : ''}. The item completes only when the integration is reported and no required check blocks.`,
+    ...features.includes('check-applicability') ? [NOT_APPLICABLE] : [],
   ].join(' ');
 }
 
@@ -73,7 +80,7 @@ export function workTurnPrompt(work: WorkTurnContextInput, features: readonly st
     ...(checks ? [EXTERNAL_CHECKS] : []),
     ...(work.checks?.notRequired.length && !work.allowedResults.includes('verdict') ? [`Not required here: ${work.checks.notRequired.join(', ')}.`] : []),
     ...(checks && features.includes('check-gates') && work.allowedResults.includes('verdict') ? [checkGatePrompt(work)] : []),
-    ...(work.finish && features.includes('finish-integration') ? [finishPrompt(work.finish)] : []),
+    ...(work.finish && features.includes('finish-integration') ? [finishPrompt(work.finish, features)] : []),
     ...(work.planning ? [planningPrompt(work)] : []),
     ...(outcomes && work.stage === 'review' && work.allowedResults.includes('verdict') && work.acceptance.length ? [criteriaPrompt(work)] : []),
     ...(work.briefingLanguage ? [briefingPrompt(work)] : []),

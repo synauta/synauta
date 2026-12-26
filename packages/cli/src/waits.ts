@@ -88,7 +88,7 @@ export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
     }
   });
   const room = look.rooms?.get(item.roomId), where = [item.planTitle ?? plan?.title, step(item)].filter(Boolean).join(' · ');
-  return {id, kind: 'item', title: item.title, ...room ? {room} : {}, ...where ? {where} : {}, needs: kind, question: item.decision?.question || item.pending?.detail || item.title,
+  return {id, kind: 'item', title: item.title, ...room ? {room} : {}, ...where ? {where} : {}, needs: kind, question: [item.decision?.notice, item.decision?.question || item.pending?.detail || item.title].filter(Boolean).join(' '),
     ...item.pending?.options?.length ? {choices: item.pending.options} : {}, ...item.decision?.recommendation ? {recommendation: item.decision.recommendation} : {},
     ...item.decision?.byDefault ? {byDefault: `${item.decision.byDefault.label} at ${item.decision.byDefault.at}`} : {},
     ...blocking ? {blockingChecks: blockingNames(item, 10)} : {},

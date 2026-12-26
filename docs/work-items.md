@@ -122,10 +122,13 @@ remote CI jobs of a pull request. Makers report them when they hand in work
 and in the finish; reviewers report them in their verdict. Each check names:
 
 - the output it is about, by its number in the result's outputs;
-- its name, and optionally the system that ran it;
+- its name, and the system that ran it (optional, but a check that does not run
+  after a merge is matched by it);
 - its status, as that system reports it: **pending**, **passing**,
   **failing**, **cancelled**, or **unavailable** when the agent could not read
-  it;
+  it. After a merge, a finish may also report **not applicable**: the system
+  does not run the check for that commit (see [Integrating accepted
+  work](#integrating-accepted-work));
 - where it can be seen (a web link) and the commit it ran on, when there are
   any;
 - when the agent read it;
@@ -357,6 +360,56 @@ commit's checks still describe it. Otherwise the agent runs the required checks
 on the integrated commit and reports them, and the check gate decides as for
 any result.
 
+**Checks that do not run after a merge.** Some checks run only for a pull
+request, so the integrated commit never gets a result for them. The agent then
+reports the check on that commit as `not_applicable` (needs a connector with
+`check-applicability`) and names its own clone (`checkout`). Neither a missing
+result nor the agent's word shows that a check does not run. The connector shows
+it: it reads the workflow files of the integrated commit from the clone's Git
+objects, finds the job that is the check, and records the file, its Git object id,
+the job and the events it runs for (`applicability`). The clone must have a remote
+for the target's repository and lie where the agent may share files from.
+
+The report is refused, and the check then goes on blocking, unless:
+
+- the check belongs to GitHub Actions, the only system understood so far;
+- exactly one job in those files can have the check's name;
+- its workflow runs only for `pull_request` or `pull_request_target`, or the
+  job's `if` limits it to them by comparing `github.event_name`.
+
+Anything else is left open on purpose: a workflow that cannot be read, a job that
+calls another workflow, a condition with brackets or functions, a push limited to
+other branches, and a status that a script posts under a name of its own. The
+owner can mark such a check as not required. A report that links to a run is
+refused too, and so is one from another stage than a finish with a target, or
+about another commit.
+
+| Status | Means | After the merge |
+|---|---|---|
+| `not_applicable` | its system does not run it for this commit | settled only as below, otherwise blocks |
+| `unavailable` | its result could not be read | blocks |
+| `failing`, `pending`, `cancelled` | it ran or is running there | blocks |
+| not reported | nobody said what happened | the result is refused |
+
+When the owner or the review accepts the work, Synauta stores how each check
+stood on each reviewed commit, and which system it belongs to (`reviewed` in the
+`finish_pinned` event). A `not_applicable` check is settled only when that record
+says that the same check, in the same system, passed on the very commit that was
+merged. When the readings there name no system, or two, it still blocks. A check that did not pass there, was
+waived, was never read there, or passed only on another commit still blocks. So
+does one on work accepted before the server stored this record. Nothing is
+waived, and the owner is not asked.
+
+A run on the integrated commit always counts, whatever the pull request showed.
+A later `not_applicable` never replaces it, and the agent is told to read the
+result instead. The item's history lists what was settled and why
+(`checks_settled`), and the check shows it too.
+
+The server does not contact the check's system or run Git. It relies on the
+owner's connector for the workflow, and on its own record from acceptance for the
+reading on the reviewed commit. That record holds what agents reported then; a
+finish cannot add to it.
+
 **Completion.** The item is completed only when the finish reports a valid
 integration and no required check blocks. A finish that asks a question, is
 blocked, fails or reports blocking checks waits for the owner, who answers or
@@ -437,6 +490,19 @@ integration was reported but then rejected as the turn ended, for example
 because the owner required another check meanwhile, binds later attempts too:
 they read the missing checks on that commit, or stop with `stale_target`.
 
+**Already merged.** While an item is open and its reviewed work is on the
+target, the item says so in `alreadyIntegrated`: the target, the reviewed commit
+and the integrated one. The item's card then begins with it (`notice` of the
+decision), whatever stopped the finish, and says that nothing has to be merged
+again. So do the finish's next step and the agent's instructions, which skip the
+merge after confirming that the target still holds it. It is worked out in one place on the server from recorded and pushed
+integrations of the current pin; other views read it from there. It is not said
+once an attempt reported that the target lost the merge (`stale_target`; the next
+attempt is then told to look first and to merge nothing), or
+after the work was sent back for new work. A finish that stopped after its merge
+(such as `partial` with a pushed commit) is also titled as merged, and its options
+are about what is still open, not about merging.
+
 **Reported check failures need fresh readings.** An attempt reports checks
 failing on an integrated commit as readings that block, or as a stop of kind
 `checks_failed` that names the checks (`failedChecks`), the commit and when the
@@ -445,7 +511,8 @@ A failure belongs to the commit it was read on. It stays unresolved until a
 later attempt whose integration is recorded reads the check passing on that
 same commit (an output of the result that is that commit on the target branch),
 observed after the latest reported failure of that check on that commit,
-whatever order the reports arrived in; until then it is required even if no
+whatever order the reports arrived in (a check that only could not be read is
+also resolved when it is settled as one that does not run there); until then it is required even if no
 earlier result reported it. A failure on a commit that an attempt pushed or
 recorded is never resolved by readings of another integration: a result that
 integrates another commit is refused unless it also lists the failed commit

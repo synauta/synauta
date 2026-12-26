@@ -11,6 +11,7 @@ export * from './work.js';
 export * from './public-text.js';
 export * from './turns.js';
 export * from './dispatch.js';
+export * from './workflow-checks.js';
 export * from './work-plans.js';
 export * from './version.js';
 export * from './trial-access.js';
