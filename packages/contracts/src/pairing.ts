@@ -4,7 +4,7 @@ import {EntityId} from './rooms.js';
 
 const Name=z.string().trim().min(1).max(100).regex(/^[^\p{Cc}]+$/u);
 export const CredentialHash=z.string().regex(/^[a-f0-9]{64}$/);
-export const AgentKind=z.enum(['codex','claude','hermes','custom']);
+export const AgentKind=z.enum(['codex','claude','hermes','grok','custom']);
 export const PairingAgent=z.strictObject({localId:EntityId,name:Name,kind:AgentKind});
 export const PairingAgents=z.array(PairingAgent).min(1).max(16).refine(items=>new Set(items.map(item=>item.localId)).size===items.length,'Duplicate local agent');
 export const PairingRegistration=PairingAgent.extend({id:EntityId});

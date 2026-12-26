@@ -6,6 +6,8 @@ import type { RequestPermissionRequest, RequestPermissionResponse } from '@agent
 
 export type PermissionHandler = (request: RequestPermissionRequest, signal: AbortSignal, context?:{agent:string;room:string;runId:string}) => Promise<RequestPermissionResponse>;
 const cancelled: RequestPermissionResponse = {outcome: {outcome: 'cancelled'}};
+/** Synauta's owner approval view takes this many characters of a step's serialized input. */
+export const APPROVAL_DETAIL_LIMIT = 4000;
 export const printable = (value: string) => [...stripVTControlCharacters(value)].filter(char => char === '\n' || char === '\t' || (char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127)).join('').slice(0, 12000);
 export function serializePermissions(handler: PermissionHandler): PermissionHandler {
   let queue = Promise.resolve();
