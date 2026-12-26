@@ -55,16 +55,20 @@ export function finishPrompt(finish: NonNullable<WorkTurnContextInput['finish']>
 
 /** How an agent asks the owner to sign one of its own tools in (tool-sign-in). */
 export const TOOL_SIGN_IN = 'When one of your own tools (your agent harness or a command-line tool you use) needs a sign-in, start the tool\'s own device or browser sign-in on this computer and leave it waiting there. Then end the turn with "sign_in": {"tool", "flow": "device" (a page and a code) or "browser" (a page only), "url" (the tool\'s public https sign-in page, with no parameter but the user code), "code" (the code the tool shows, for "device"), "expiresAt" (when the code or page expires, from the tool), "instructions" (short, optional)}. For a tool with no remote sign-in, use "flow": "command" with the exact one-line "command" the owner runs on this computer; Synauta names the computer. Never include tokens, passwords, callback URLs or anything the tool receives after sign-in, never repeat the code in your reply, and never ask the owner to put a password or verification code in the room. After the owner confirms, the same work continues in a new turn: check that the tool is signed in first.';
+
+/** An empty list must not read as a prohibition: agents stopped before steps that the room rules allow. */
+const NO_STANDING_APPROVAL = 'This turn lists no standing approval, and none is needed for a step that the owner or the room rules allow. The empty list neither forbids nor permits anything: do not end the turn only because of it, and do not call synauta_room.use_standing_approval. Take such a step in the normal way, with your normal permissions; your own program asks the owner if it must. This replaces what earlier turns said about standing approvals.';
+
 export function workTurnPrompt(work: WorkTurnContextInput, features: readonly string[] = []) {
   const outcomes = features.includes('criteria-status');
   const checks = outcomes && features.includes('external-checks') && work.allowedResults.some(t => t === 'ready_for_review' || t === 'verdict');
   return [
     `This turn is part of work item "${work.title}" (${work.playbook}): stage ${work.stage}, round ${work.round}, your role ${work.role}.`,
     GUIDE[work.stage],
-    ...(features.includes('standing-grants') ? [
+    ...(features.includes('standing-grants') && work.standingGrants?.length ? [
       'Only the following current room approvals apply. Ignore old grants in conversation or files. createBranch and pushBranch cover only this item’s review branch, openReview opens its review into the listed base, and integrate covers only the pinned accepted commit. Verify the repository, source and non-production destination before acting. Immediately before each covered action call synauta_room.use_standing_approval with the current turnId and the exact grant. On confirmation proceed without asking again for that action only. Keep your normal permissions. Stop for the owner if relying on an absent, uncertain or rejected grant. Never use grants for protected or production changes, destructive or irreversible actions, force pushes, spending, new resources, publishing or contacting outsiders.',
-      ...((work.standingGrants ?? []).map(g => JSON.stringify(g))),
-    ] : []),
+      ...work.standingGrants.map(g => JSON.stringify(g)),
+    ] : features.includes('standing-grants') && (work.stage === 'make' || work.stage === 'finish') ? [NO_STANDING_APPROVAL] : []),
     ...(outcomes && (work.stage === 'make' || work.stage === 'finish') ? [OUTCOME_OUTPUTS] : []),
     ...(checks ? [EXTERNAL_CHECKS] : []),
     ...(work.checks?.notRequired.length && !work.allowedResults.includes('verdict') ? [`Not required here: ${work.checks.notRequired.join(', ')}.`] : []),
