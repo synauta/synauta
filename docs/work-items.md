@@ -125,7 +125,9 @@ and in the finish; reviewers report them in their verdict. Each check names:
 - its name, and optionally the system that ran it;
 - its status, as that system reports it: **pending**, **passing**,
   **failing**, **cancelled**, or **unavailable** when the agent could not read
-  it;
+  it. After a merge, a finish may also report **not applicable**: the system
+  does not run the check for that commit (see [Integrating accepted
+  work](#integrating-accepted-work));
 - where it can be seen (a web link) and the commit it ran on, when there are
   any;
 - when the agent read it;
@@ -357,6 +359,40 @@ commit's checks still describe it. Otherwise the agent runs the required checks
 on the integrated commit and reports them, and the check gate decides as for
 any result.
 
+**Checks that do not run after a merge.** Some checks run only for a pull
+request, so the integrated commit never gets a result for them. The agent then
+reports the check on that commit as `not_applicable` (needs a connector with
+`check-applicability`). This is not a guess from a missing result: it gives what
+the check's own system says, in `applicability`: the `event` of this commit, the
+events the system `runsFor`, and a link to that configuration (`definition`)
+with the integrated commit's full id in it. A report without this, one whose
+event is among those the check runs for, or one that links to a run is refused.
+So is one from another stage than a finish with a target, or about another commit.
+
+| Status | Means | After the merge |
+|---|---|---|
+| `not_applicable` | its system does not run it for this commit | settled only as below, otherwise blocks |
+| `unavailable` | its result could not be read | blocks |
+| `failing`, `pending`, `cancelled` | it ran or is running there | blocks |
+| not reported | nobody said what happened | the result is refused |
+
+When the owner or the review accepts the work, Synauta stores how each check
+stood on each reviewed commit (`reviewed` in the `finish_pinned` event). A
+`not_applicable` check is settled only when that record says that the same check
+passed on the very commit that was merged. A check that did not pass there, was
+waived, was never read there, or passed only on another commit still blocks. So
+does one on work accepted before the server stored this record. Nothing is
+waived, and the owner is not asked.
+
+A run on the integrated commit always counts, whatever the pull request showed.
+A later `not_applicable` never replaces it, and the agent is told to read the
+result instead. The item's history lists what was settled and why
+(`checks_settled`), and the check shows it too.
+
+Synauta does not contact the check's system. The agent reads the configuration
+and Synauta keeps the link, so anybody can verify it. What it settles by, the
+reading on the reviewed commit, is Synauta's own record from acceptance.
+
 **Completion.** The item is completed only when the finish reports a valid
 integration and no required check blocks. A finish that asks a question, is
 blocked, fails or reports blocking checks waits for the owner, who answers or
@@ -437,6 +473,16 @@ integration was reported but then rejected as the turn ended, for example
 because the owner required another check meanwhile, binds later attempts too:
 they read the missing checks on that commit, or stop with `stale_target`.
 
+**Already merged.** While an item is open and its reviewed work is on the
+target, the item says so in `alreadyIntegrated`: the target, the reviewed commit
+and the integrated one. The item's card then begins with it (`notice` of the
+decision), whatever stopped the finish, and says that nothing has to be merged
+again. So do the finish's next step and the agent's instructions, which skip the
+merge. It is worked out in one place on the server from recorded and pushed
+integrations of the current pin; other views read it from there. It is not said
+once an attempt reported that the target lost the merge (`stale_target`), or
+after the work was sent back for new work.
+
 **Reported check failures need fresh readings.** An attempt reports checks
 failing on an integrated commit as readings that block, or as a stop of kind
 `checks_failed` that names the checks (`failedChecks`), the commit and when the
@@ -445,7 +491,8 @@ A failure belongs to the commit it was read on. It stays unresolved until a
 later attempt whose integration is recorded reads the check passing on that
 same commit (an output of the result that is that commit on the target branch),
 observed after the latest reported failure of that check on that commit,
-whatever order the reports arrived in; until then it is required even if no
+whatever order the reports arrived in (a check that only could not be read is
+also resolved when it is settled as one that does not run there); until then it is required even if no
 earlier result reported it. A failure on a commit that an attempt pushed or
 recorded is never resolved by readings of another integration: a result that
 integrates another commit is refused unless it also lists the failed commit
