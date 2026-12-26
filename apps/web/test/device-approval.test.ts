@@ -19,6 +19,7 @@ it('shows the computer, its agents, the fingerprint and that a new computer will
   const html = render(request);
   expect(html).toContain('Computer: <strong>build-laptop</strong>');
   expect(html).toContain('build-laptop-claude · Claude Code');
+  expect(render({...request, agents: [{localId: '00000000-0000-4000-8000-000000000002', name: 'build-laptop-grok', kind: 'grok'}]})).toContain('build-laptop-grok · Grok Build');
   expect(html).toContain('ABCD-EF01-2345-6789');
   expect(html).toContain('Connects a new computer.');
   expect(html).not.toContain('device-choice');
