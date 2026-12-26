@@ -73,6 +73,14 @@ async function handle(message) {
       else text(params.sessionId,'Guidance noted.');
       session.prompt=null;write({id,result:{stopReason:'end_turn'}});return;
     }
+    if(input.includes('This step was not approved and did not run: "Synthetic operation"')) {
+      await record({type:'went-on'});
+      if(session.insists) {
+        const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]});
+        await record({type:'permission',decision});write({id,result:{stopReason:'cancelled'}});return;
+      }
+      text(params.sessionId,'Went on without that step.');write({id,result:{stopReason:'end_turn'}});return;
+    }
     // A setup check has no room context: answer as the third argument says.
     if(!input.includes('Shared room context follows as JSON:')){
       const mode=process.argv[3]??'ok';
@@ -122,6 +130,8 @@ async function handle(message) {
       if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
       await record({type:'permission',decision});
+      // Grok Build ends the prompt when a step is declined.
+      if(process.argv.includes('--grok')&&decision.outcome.optionId!=='yes'){session.insists=requested.includes('insists');session.prompt=null;write({id,result:{stopReason:'cancelled'}});return;}
       text(params.sessionId,decision.outcome.outcome==='selected'&&decision.outcome.optionId==='yes'?'Allowed by user':'Not approved');
      } else if(requested.includes('fixture:decision')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];

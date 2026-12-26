@@ -124,7 +124,7 @@ async function room(approvals: 'synauta' | 'terminal' = 'synauta') {
   executor = new AcpExecutor(config, deny); await executor.start();
   const id = config.agents[0]!.instanceId, itemId = randomUUID();
   const instance = RunnerInstance.parse({id, name: 'studio-grok', kind: 'agent', adapter: 'external-agent', providerRef: 'external', model: 'user-owned', executionTarget: 'runner:' + randomUUID(), enabled: true});
-  return async (body: string, {answer, signal = new AbortController().signal, emit = async () => {}, item = false, guidance = []}: {answer?: StepAnswer; signal?: AbortSignal; emit?: (text: string) => Promise<void>; item?: boolean; guidance?: string[]} = {}) => {
+  return async (body: string, {answer, signal = new AbortController().signal, emit = async () => {}, item = false, guidance = [], stopAtQuestion}: {stopAtQuestion?: AbortController; answer?: StepAnswer; signal?: AbortSignal; emit?: (text: string) => Promise<void>; item?: boolean; guidance?: string[]} = {}) => {
     const messageId = randomUUID(), questions: StepQuestion[] = [], reports: unknown[] = [], results: TurnResultInput[] = [], delivered: string[] = [];
     const work = {lease: {runId: randomUUID(), fencingToken: 1, expiresAt: new Date(Date.now() + 45000).toISOString()}, instance, capabilities: executor!.capabilities(id), roomId: randomUUID(), participantId: randomUUID(), handle: 'grok', collaborative: true,
       deadlineAt: new Date(Date.now() + 3600000).toISOString(), limits: connectorLimits(RoomLimits.parse({})), features: ['work-status', 'step-approvals', 'dispatch', 'long-turns'],
@@ -133,7 +133,7 @@ async function room(approvals: 'synauta' | 'terminal' = 'synauta') {
       nativeSession: null, repositoryBindingId: null} as unknown as RemoteWork;
     const channel: TurnChannel = {activity: async () => {}, deadline: () => Date.now() + 3600000, guidance: () => guidance.map((text, n) => ({id: String(n), text})).filter(g => !delivered.includes(g.id)), delivered: async ids => { delivered.push(...ids); }};
     const result = await executor!.execute(work, signal, emit, async () => { throw new Error('No files'); }, async report => { reports.push(report); }, async () => false,
-      answer ? async question => { questions.push(question); return answer; } : undefined, async value => { results.push(value); return null; }, channel);
+      answer ? async question => { questions.push(question); stopAtQuestion?.abort(); return answer; } : undefined, async value => { results.push(value); return null; }, channel);
     return {text: result.text, questions, reports, results, delivered};
   };
 }
@@ -142,7 +142,10 @@ it('gives a structured result, passes on an approval and delivers guidance', asy
   const run = await room();
   expect((await run('fixture:submit', {item: true})).results).toMatchObject([{type: 'ready_for_review', summary: 'Synthetic work done'}]);
   expect((await run('fixture:permission', {answer: {status: 'selected', optionId: 'yes'}})).text).toBe('Allowed by user');
-  expect((await run('fixture:permission', {answer: {status: 'expired', optionId: null}})).text).toBe('Not approved');
+  // Grok ends its prompt when a step is declined: the turn goes on without the step instead of failing.
+  for (const answer of [{status: 'selected', optionId: 'no'}, {status: 'expired', optionId: null}] as StepAnswer[]) {
+    expect((await run('fixture:permission', {answer})).text.trim()).toBe('Went on without that step.');
+  }
   const guided = await run('fixture:guide', {item: true, guidance: ['Use the March results only.']});
   expect(guided.delivered).toHaveLength(1);
   expect((await events()).filter(event => event.type === 'guided').at(-1)!.content).toEqual(expect.arrayContaining([expect.stringContaining('Use the March results only.')]));
@@ -178,4 +181,13 @@ it('never approves a plan where nobody can answer, and says when a long plan is 
   const long = await (await room())('fixture:grok-plan long', {answer: {status: 'selected', optionId: 'revise'}});
   expect(long.questions[0]!.detail).toContain('2000 more characters are not shown');
   expect(long.questions[0]!.detail.length).toBeLessThan(4000);
+});
+
+it('ends the turn when Grok keeps asking for a declined step, or when the owner stops it at the approval', async () => {
+  const run = await room(), count = async () => (await events()).filter(event => event.type === 'went-on').length;
+  await expect(run('fixture:permission insists', {answer: {status: 'selected', optionId: 'no'}})).rejects.toThrow('ACP turn failed or cancelled');
+  expect(await count()).toBe(5);
+  const stop = new AbortController();
+  await expect(run('fixture:permission', {signal: stop.signal, answer: {status: 'cancelled', optionId: null} as StepAnswer, stopAtQuestion: stop})).rejects.toThrow('ACP turn failed or cancelled');
+  expect(await count()).toBe(5);
 });

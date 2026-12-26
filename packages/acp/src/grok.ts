@@ -25,3 +25,9 @@ export function planAnswer({outcome}: RequestPermissionResponse): {outcome: 'app
   return outcome.outcome === 'selected' && outcome.optionId === 'approve' ? {outcome: 'approved'}
     : {outcome: 'cancelled', feedback: 'The plan was not approved, so do not start the work. Revise the plan if you know what to change. Otherwise end your reply with the plan and what you need from the owner; in a work turn, submit it as a "question" result.'};
 }
+
+/** How often one turn goes on after a declined step, so that an agent that keeps asking cannot run on. */
+export const MAX_DECLINES = 5;
+export function declinedPrompt(title: string) {
+  return `This step was not approved and did not run: ${JSON.stringify(title)}. Do not try it again or reach the same effect another way. Continue the rest of the work without it. If you cannot, say what you need from the owner; in a work turn, submit it as a "question" or "blocked" result.`;
+}

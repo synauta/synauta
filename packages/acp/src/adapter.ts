@@ -22,7 +22,7 @@ import type { AcpConfig, AgentConfig } from './config.js';
 import { containsPrivate, launchEnvironment, privateValues, redactPrivate, stateEnvironment } from './environment.js';
 import { RoomTools } from './room-tools.js';
 import { printable, type PermissionHandler } from './permissions.js';
-import { GROK_PLAN_METHODS, planAnswer, planPermission, planRequest } from './grok.js';
+import { GROK_PLAN_METHODS, MAX_DECLINES, declinedPrompt, planAnswer, planPermission, planRequest } from './grok.js';
 
 type Session = {id: string; delivered: number; tools: RoomTools;
   /** How this session started; the first turn reports it, later turns in it are `continued` (P6). */
@@ -35,7 +35,9 @@ type Turn = {advisor?:boolean;ask?:(question:StepQuestion,signal:AbortSignal)=>P
   /** Relays steps and tool use to the room, with `long-turns` (P6). */
   activity?: ActivityRelay;
   /** Images and embedded files in the public reply, when the turn negotiated artifacts. */
-  capture?: {filename:string;bytes:Buffer}[]};
+  capture?: {filename:string;bytes:Buffer}[];
+  /** Grok Build: the last step declined during its current prompt. */
+  declined?: string | undefined};
 type Process = {shutdown?:Promise<boolean>;child: ChildProcessWithoutNullStreams; connection: acp.ClientConnection; info: acp.InitializeResponse; sessions: Map<string, Session>; active?: Turn};
 /** Work item conversations kept open per agent process; older ones are reopened from the saved ids when needed. */
 const OPEN_ITEM_SESSIONS = 8;
@@ -142,9 +144,15 @@ export class AcpExecutor implements Executor {
         if (!background) await active.report({state:'working',summary:'Permission prompt resolved; agent turn resumed.'});
         return response;
     };
-    const client = acp.client({name: 'synauta'}).onRequest('session/request_permission', ({params}) => decide(params));
+    const answer = async (params: acp.RequestPermissionRequest) => {
+      const active = state?.active, response = await decide(params), {outcome} = response;
+      const allowed = outcome.outcome === 'selected' && params.options.some(option => option.optionId === outcome.optionId && option.kind.startsWith('allow'));
+      if (active && !allowed && agent.setup?.kind === 'grok') active.declined = printable(params.toolCall.title ?? '').trim().slice(0, 300) || 'Agent step';
+      return response;
+    };
+    const client = acp.client({name: 'synauta'}).onRequest('session/request_permission', ({params}) => answer(params));
     // Grok Build asks for approval of its plan with a request of its own; the owner answers it like any other step.
-    for (const method of GROK_PLAN_METHODS) client.onRequest(method, planRequest, async ({params}) => planAnswer(await decide(planPermission(params))));
+    for (const method of GROK_PLAN_METHODS) client.onRequest(method, planRequest, async ({params}) => planAnswer(await answer(planPermission(params))));
     const connection = client
       .onNotification('session/update', ({params}) => {
         const active = state?.active;
@@ -441,11 +449,12 @@ export class AcpExecutor implements Executor {
       this.settled.set(work.lease.runId,false);
       // A work turn continues in the same conversation while it has no result and time is left (P6), and
       // owner guidance that no room tool call carried is given once the agent's current prompt ends.
-      let prompt = content, continuations = 0;
+      let prompt = content, continuations = 0, declines = 0;
       for (;;) {
         // Hold a possible JSON error until this prompt ends. Never stream provider diagnostics.
         promptStart = turn.text.length;
         let held = '', checking = true;
+        turn.declined = undefined;
         turn.emit = async text => {
           if (!checking) return emit(text);
           held += text;
@@ -461,6 +470,10 @@ export class AcpExecutor implements Executor {
         if (refusal) throw new Error('The agent returned an error instead of a reply', {cause: new Error(refusal)});
         if (held) await emit(held);
         turn.emit = emit;
+        // Grok Build ends its prompt when a step is declined. The turn goes on without that step, as with other agents.
+        if (response.stopReason === 'cancelled' && turn.declined && !signal.aborted && !turn.failed && declines < MAX_DECLINES) {
+          declines++; prompt = [{type: 'text', text: declinedPrompt(turn.declined)}]; separate(turn); continue;
+        }
         if (signal.aborted || turn.failed || response.stopReason !== 'end_turn') throw new Error('ACP turn incomplete');
         if (!item) break;
         const left = (channel?.deadline() ?? Date.parse(work.deadlineAt)) - Date.now();
