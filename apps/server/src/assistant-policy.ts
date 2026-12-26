@@ -78,6 +78,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     POST /v1/rooms/:id/schedules/:item/actions
     POST /v1/rooms/:id/advisor
     GET /v1/rooms/:id/contitext
+    GET /v1/rooms/:id/contitext/recording
     POST /v1/work/:id/undo-delegation
     PUT /v1/work/:id/checks-not-required
     POST /v1/work/:id/extend

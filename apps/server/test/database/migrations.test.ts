@@ -17,7 +17,7 @@ describe('real PostgreSQL migrations', () => {
     await Promise.all([applyMigrations(pool), applyMigrations(pool)]);
     await expect(databaseReady(pool)).resolves.toBeUndefined();
     const migrations = await pool.query<{count: string}>('SELECT count(*)::text AS count FROM drizzle.__drizzle_migrations');
-    expect(migrations.rows[0]?.count).toBe('70');
+    expect(migrations.rows[0]?.count).toBe('71');
   });
   it('enforces owner identity and rolls back invalid changes in PostgreSQL', async () => {
     const client = await pool.connect();
@@ -59,4 +59,31 @@ it('retires legacy execution without deleting messages, attachment metadata or a
     expect((await client.query('SELECT id FROM attachments WHERE id=$1',[file])).rowCount).toBe(1);
     expect((await client.query('SELECT id FROM run_events WHERE run_id=$1',[run])).rowCount).toBe(1);
   } finally { await client.query('ROLLBACK'); client.release(); }
+});
+
+it('upgrades populated rooms without assuming consent or resolving a short name', async () => {
+  const {readFile,readdir} = await import('node:fs/promises');
+  const folder = new URL('../../migrations/', import.meta.url);
+  const name = 'synauta_test_upgrade_'+crypto.randomUUID().replaceAll('-','');
+  await pool.query(`CREATE DATABASE "${name}"`);
+  const target = new URL(url!);
+  target.pathname = '/'+name;
+  const upgrade = new pg.Client({connectionString:target.href});
+  try {
+    await upgrade.connect();
+    for (const file of (await readdir(folder)).filter(f=>f.endsWith('.sql') && f<'0070').sort()) {
+      for (const statement of (await readFile(new URL(file,folder),'utf8')).split('--> statement-breakpoint')) await upgrade.query(statement);
+    }
+    const owner = (await upgrade.query("INSERT INTO owners(display_name,auth_identity) VALUES ('Example','example') RETURNING id")).rows[0].id;
+    await upgrade.query("INSERT INTO contitext_links(owner_id,api_url,account,token) VALUES ($1,'https://example.com','sample','fixture')",[owner]);
+    await upgrade.query("INSERT INTO rooms(owner_id,title,limits,contitext_project) VALUES ($1,'Legacy','{}','demo'),($1,'Exact','{}','sample/demo')",[owner]);
+    await upgrade.query(await readFile(new URL('0070_contitext_outbox.sql',folder),'utf8'));
+    expect((await upgrade.query(`SELECT contitext_project,record_milestones FROM rooms r
+      JOIN contitext_links l ON l.connection_id=r.contitext_connection WHERE r.owner_id=$1 ORDER BY title`,[owner])).rows)
+      .toEqual([{contitext_project:'sample/demo',record_milestones:null},{contitext_project:'demo',record_milestones:null}]);
+    expect((await upgrade.query('SELECT id FROM contitext_outbox')).rowCount).toBe(0);
+  } finally {
+    await upgrade.end();
+    await pool.query(`DROP DATABASE "${name}"`);
+  }
 });
