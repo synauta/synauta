@@ -58,6 +58,41 @@ left, **+30 min** and **+1 h** to extend it, the agent's steps, and **Add
 guidance** to steer it without stopping it. See
 [long work in a room](working-in-rooms.md).
 
+## Steps nobody answered
+
+An agent's program may stop waiting for your permission before you see the request.
+The step is then **not done**, and Synauta does not count it as a refusal, even when the
+agent's own report says that you declined it. The room says that nobody answered.
+
+If the agent ends its turn as blocked after that, the item waits with **Permission
+needed**. The card names the item and each step nobody answered:
+
+- **Ask me again** starts a new turn. The agent is told which step was missed and that
+  nobody refused it. If it still needs the step, it asks again, and you choose **Allow**
+  or **Deny** on the new request.
+- **Do not allow** starts a new turn that is told you refused the step. The agent finds
+  another way, or reports that it cannot continue.
+- **Stop work** ends the item. Its results and history stay.
+
+You need not write anything. You can add a note for the agent, but **a note does not
+allow the step**. Only your answer to an open request does, and only for that request.
+If the agent ended with a question instead, the card asks the question first and lists
+the missed steps below it.
+
+Steps you refused, with **Deny** on the request or with **Do not allow**, are named to
+each later turn of that role as refused, until you allow the same step.
+A step is the same when both its title and its details are: allowing one "Write file" does not
+lift your refusal of another.
+
+An answer that comes too late, for example from a page that was not refreshed, is
+refused with the reason, and the room does not record it as an approval.
+
+`WorkItem.missedSteps` lists these steps. Their `id` is that of the closed request.
+`pending.kind` is `permission` when they are what the card asks about, and
+`POST /v1/work/{id}/decision` takes `ask_again` or `refuse_step`. Pages that show what
+needs permission use `permissions()` in `apps/web/src/permission-card.tsx`: it gives
+each work item one key, whether its request is open or was missed.
+
 ## Acceptance criteria
 
 Give an item acceptance criteria, one per line: what must be true for you to
@@ -94,7 +129,8 @@ and in the Inbox:
 - **Blocked**: an agent reported that it cannot continue, or, in a plan, it waits
   for an item that ended without being accepted.
 - **Needs you**: it waits for your decision: a plan to approve, a question, a
-  result ready for you, a turn that failed, or an approval.
+  result ready for you, a turn that failed, an approval, or a
+  [step nobody answered](#steps-nobody-answered).
 - **Ended unmet**: it was stopped or failed, or a limit was reached with criteria
   unmet. Extending the limits continues an item at a limit.
 

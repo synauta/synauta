@@ -11,6 +11,8 @@ import { BriefingCard, TechnicalDetail } from './briefing.js';
 import { ActedBy, type Actor } from './acted-by.js';
 import { useDecision, useDecisionDraft, useDecisionRevision } from './decision-state.js';
 import { DecisionCardView, DecisionFrame, legacyItemCard } from './decision-card.js';
+import { MissedSteps, PermissionNote } from './permission-card.js';
+import { StepApprovalCard, usePendingSteps } from './step-approvals.js';
 import { SignInPanel, useCountdown } from './sign-in.js';
 import { costText } from './billing.js';
 import { ConnectorUpgrade, timeLeft } from './work-status.js';
@@ -27,7 +29,7 @@ export const STATE: Record<WorkItem['state'], string> = {
 const PENDING: Record<string, string> = {
   approve_plan: 'Approve item plan', ready: 'Awaiting acceptance', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
-  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate', finish_conflict: 'Finish stopped', sign_in: 'Sign-in needed',
+  review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate', finish_conflict: 'Finish stopped', sign_in: 'Sign-in needed', permission: 'Permission needed',
 };
 const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review', plan: 'Planning', lead: 'Lead'} as const;
 type Outcome = NonNullable<WorkItem['outcome']>;
@@ -676,7 +678,7 @@ function ResultView({result, plan, acceptance = []}: {result: TurnResultInput; p
       {result.items.length > 0 && <><p><strong>Added items</strong></p><ProposedList items={result.items} plan={plan}/></>}{result.ask && <p className="pre"><strong>Asked you:</strong> {result.ask.question}</p>}<Outputs outputs={result.outputs}/></div>;
   }
 }
-const DECIDED: Record<string, string> = {accept: 'Accepted', send_back: 'Sent back', answer: 'Answered', stop: 'Stopped'};
+const DECIDED: Record<string, string> = {accept: 'Accepted', send_back: 'Sent back', answer: 'Answered', stop: 'Stopped', ask_again: 'Had the agent ask again', refuse_step: 'Refused a step'};
 /** What an assistant decided or changed about a work item (v0.4.4); its notes are among the notes. */
 export function AssistantEvents({events, name}: {events: WorkEvent[]; name: (id: string | null) => string}) {
   const shown = events.filter(e => e.actor && e.type !== 'note');
@@ -844,6 +846,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const plan = initialPlan ?? parent;
   const embedded = Boolean(initialPlan);
   const [refreshError, setRefreshError] = useState('');
+  const [steps, reloadSteps] = usePendingSteps(!gateOnly);
   // A slow poll started before renewal must not put the previous card back.
   const reading = useRef(0);
   const load = useCallback(async () => {
@@ -899,7 +902,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   // Accepting while required checks block waives each of them, with the owner's note (Q2).
   const blocking = item.blockingChecks ?? [];
   const waives = (decision: string) => decision === 'accept' && blocking.length > 0 && !['approve_plan', 'approve_split', 'review_proposal'].includes(String(item.pending?.kind));
-  const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop') => waives(decision) && !note.trim()
+  const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop' | 'ask_again' | 'refuse_step') => waives(decision) && !note.trim()
     ? setError('Add a note saying why you accept with the blocking checks: it is recorded with each waiver.')
     : act(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision, note, ...waives(decision) ? {waiveChecks: blocking.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {}}));
   // tool-sign-in: the owner answers the request they saw; a newer or ended request is refused by the server.
@@ -930,6 +933,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     </form>;
   const sharedDecision = gate && pending?.kind !== 'approval_pending' && pending?.kind !== 'with_lead';
   const card = item.decision ?? legacyItemCard(item);
+  const permission = pending?.kind === 'permission';
   const repeatsQuestion = pending?.detail === card.question ||
     (pending?.kind === 'question' && pending.options?.length && pending.detail.startsWith(card.question));
   const visibleCard = expired && !item.signIn?.expired
@@ -951,11 +955,11 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const itemGate = gate && <div className="work-gate">
       {item.decision?.notice && <p className="decision-notice" role="status"><strong>{item.decision.notice}</strong></p>}
       {!sharedDecision && <strong>{pending ? PENDING[pending.kind] : 'Awaiting acceptance'}</strong>}
-      {item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
-      {pending && pending.kind !== 'approval_pending' && !repeatsQuestion && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
+      {!permission && item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
+      {pending && !permission && pending.kind !== 'approval_pending' && !repeatsQuestion && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
       {(pending?.kind === 'approve_split' || (pending?.kind === 'review_proposal' && !proposal)) && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
-      {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && <BlockingChecks checks={blocking}/>}
-      {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && unmetCriteria(item).length > 0 && <div className="work-unmet">
+      {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && !permission && <BlockingChecks checks={blocking}/>}
+      {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && !permission && unmetCriteria(item).length > 0 && <div className="work-unmet">
         <strong>If you accept now, you mark these criteria as met yourself:</strong>
         <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
       {pending?.kind === 'approval_pending' ? (item.approvalId
@@ -976,9 +980,9 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
         {pending?.kind === 'question' && pending.options?.length && !item.signIn ? <div className="answer-options" role="group" aria-label="Answers the agent offers">
           <small className="muted">Pick an answer, add to it if you like, then send it with Answer:</small>
           {pending.options.map((o, i) => <button key={i} type="button" aria-pressed={note === o} className={note === o ? 'selected' : ''} onClick={() => setNote(o)}>{i + 1}. {o}</button>)}</div> : null}
-        {item.signIn ? !item.signIn.deferred && <SignInPanel key={item.signIn.requestId} signIn={item.signIn} now={now}/> : <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>}
+        {item.signIn ? !item.signIn.deferred && <SignInPanel key={item.signIn.requestId} signIn={item.signIn} now={now}/> : !permission && <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={pending?.kind === 'question' ? 'Your answer' : 'A note for the agents (needed to send back)'}/>}
         {pending?.kind === 'review_proposal' && !proposal ? <p role="status">Loading proposal…</p> : extend ? extendForm :
-          <DecisionCardView roomId={item.roomId} secondaryActions={itemActions} selected={selection?.checked.length ?? 0} card={visibleCard} busy={busy} note={note} requireAnswer={pending?.kind === 'question'} requireWaiver={waives('accept')} choose={action => {
+          <DecisionCardView roomId={item.roomId} body={<MissedSteps steps={item.missedSteps ?? []} asked={!permission}/>} secondaryActions={itemActions} selected={selection?.checked.length ?? 0} card={visibleCard} busy={busy} note={note} requireAnswer={pending?.kind === 'question'} requireWaiver={waives('accept')} choose={action => {
           if (action === 'start_all' || action === 'start_selected') {
             if (!proposal || !selection) return;
             const itemIds = (action === 'start_all' ? selection.selectable : selection.checked).map(i => i.id);
@@ -987,8 +991,11 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
           else if (action === 'signed_in') void answerSignIn('completed');
           else if (action === 'decline_sign_in') void answerSignIn('declined');
           else if (action === 'renew_sign_in') renewSignIn();
-          else if (action === 'accept' || action === 'send_back' || action === 'answer' || action === 'stop') void decide(action);
+          else if (action === 'accept' || action === 'send_back' || action === 'answer' || action === 'stop' || action === 'ask_again' || action === 'refuse_step') void decide(action);
         }}/>}
+        {permission && !extend && <>
+          <PermissionNote><textarea aria-label="Note for the agent" value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder="Optional"/></PermissionNote>
+          <TechnicalDetail><p className="pre">{pending.detail}</p></TechnicalDetail></>}
         </DecisionFrame></>}
     </div>;
   if (gateOnly) return <div className="inbox-gate">{error && <p className="error" role="alert">{error}</p>}{reassignForm || itemGate || <p className="muted">Done. The work continues.</p>}</div>;
@@ -997,6 +1004,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     {item.planId && backLabel !== '← Plan' && <button onClick={() => navigate(`#room=${item.roomId}&plan=${item.planId}`)}>Open plan · {item.planTitle ?? plan?.title}</button>}
     {item.planId && backLabel === '← Plan' && item.planTitle && <div className="work-room">Plan · {item.planTitle}</div>}
     <h2>{item.playbook === 'plan' ? 'Planning turn' : item.playbook === 'lead' ? 'Lead turn' : 'Work item'} · {item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</h2>
+    {steps.filter(step => step.itemId === item.id).map(step => <StepApprovalCard key={step.id} item={step} done={reloadSteps}/>)}
     {item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
     <p className="muted"><OutcomeBadge outcome={item.outcome}/> {item.stage ? `Turn · ${item.stage} · round ${item.round} · ` : ''}{itemState(item)}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId || item.lastParticipantId ? ` · ${name(item.currentParticipantId ?? item.lastParticipantId!)}` : ''}</p>
     <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : item.playbook === 'lead' ? `Lead ${name(item.makerId)}` : `${item.playbook === 'review' ? '' : 'Maker '+name(item.makerId)+' · '}Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>

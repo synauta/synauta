@@ -44,6 +44,8 @@ finished plan. With `every-step` you accept every item. Change it later with
 | `plan answer` | answers what the plan asks: its lead, its planner or an item |
 | `plan rerun` | runs a stopped or failed item again, with other agents if you name them |
 | `plan extend`, `work extend` | raise the limits; only with your own sign-in |
+| `work ask-again` | the agent asks again for a step that nobody answered in time; this does not allow the step |
+| `work refuse-step` | does not allow that step: the agent finds another way or stops; only with your own sign-in |
 | `plan accept` | completes a plan whose selected items are all completed |
 
 `--item` takes the item's number in the plan for `plan` commands, and the work

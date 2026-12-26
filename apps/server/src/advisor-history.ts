@@ -8,3 +8,8 @@ export async function closeAdvice(c: PoolClient, id: unknown, action: string, no
     events=events || jsonb_build_array(jsonb_build_object('type','decision','ownerDecision',$4::boolean,'at',$2::text,'participantId',NULL,'text',$3::text))
     WHERE decision_id=$1 AND NOT closed`, [id, new Date().toISOString(), (ownerDecision && assistant() ? `By ${who()}: ` : '') + (note ? action + ': ' + note : action), ownerDecision && !assistant()]);
 }
+/** What became of a decision after it was recorded. Called inside the transaction that changes it. */
+export async function correctAdvice(c: PoolClient, id: unknown, text: string) {
+  await c.query(`UPDATE advisor_threads SET events=events || jsonb_build_array(jsonb_build_object('type','decision','ownerDecision',false,'at',$2::text,'participantId',NULL,'text',$3::text))
+    WHERE decision_id=$1`, [id, new Date().toISOString(), text]);
+}

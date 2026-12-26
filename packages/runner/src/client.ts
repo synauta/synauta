@@ -73,7 +73,7 @@ export type TurnChannel = {
 };
 /** One agent step the owner answers in Synauta, with the agent's own options. */
 export type StepQuestion = {requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
-export type StepAnswer = {status:'selected'|'expired'|'cancelled';optionId:string|null};
+export type StepAnswer = {status:'selected'|'lapsed'|'expired'|'cancelled';optionId:string|null};
 export interface Executor {
   advise?(instanceId:string, context:string, signal:AbortSignal):Promise<string>;
   concurrency?(instanceId:string):number;
@@ -91,6 +91,7 @@ export interface Executor {
     download: (attachmentId: string) => Promise<Uint8Array>,
     report?: (report:WorkReportInput)=>Promise<void>,
     consumeApproval?: (approvalId:string,payloadHash:string)=>Promise<boolean>,
+    /** `signal` aborts when the agent's program no longer waits: the request then closes as unanswered. */
     askOwner?: (request:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,
     /** Sends a work turn's structured result; resolves to null when accepted, or the server's reason. */
     submitResult?: (result:TurnResultInput)=>Promise<string|null>,
@@ -532,19 +533,35 @@ export class RunnerClient {
           try {const response=await this.request('/v1/runs/'+work.lease.runId+'/consume-approval',{approvalId,payloadHash,fencingToken:work.lease.fencingToken},controller.signal);return (response as {ok?:unknown})?.ok===true&&!controller.signal.aborted;}catch{return false;}
         },
         async (question,signal)=>{
-          const cancelled:StepAnswer={status:'cancelled',optionId:null};
+          const cancelled:StepAnswer={status:'cancelled',optionId:null},lapsed:StepAnswer={status:'lapsed',optionId:null};
           if(!work.features?.includes('step-approvals')||controller.signal.aborted)return cancelled;
           const both=AbortSignal.any([signal,controller.signal]),fencingToken=work.lease.fencingToken;
+          const path='/v1/runs/'+work.lease.runId+'/step-approvals';
+          let id:string|undefined;
+          // Nobody can use an answer any more: close the request before the owner gives one. A server without this
+          // refuses it and closes the request with the turn.
+          const lapse=async()=>{
+            if(!id||controller.signal.aborted)return;
+            await this.retry(path+'/'+id,{fencingToken,lapsed:true},controller.signal).catch(()=>{});
+          };
           // Any failure reads as "not approved": the step never runs on an uncertain answer.
           try {
             const secret=readSecret(this.config.credentialFile),hide=(text:string)=>text.replaceAll(secret,'[redacted]');
-            let state=StepApprovalState.parse(await this.retry('/v1/runs/'+work.lease.runId+'/step-approvals',{fencingToken,...question,title:hide(question.title),detail:hide(question.detail)},both));
+            // Not aborted with the agent's request: the server may have stored it, and then it has to be closed.
+            let state=StepApprovalState.parse(await this.retry(path,{fencingToken,...question,title:hide(question.title),detail:hide(question.detail)},controller.signal));
+            id=state.id;
             while(state.status==='pending'){
+              both.throwIfAborted();
               await new Promise<void>((resolve,reject)=>{const timer=setTimeout(resolve,2000);both.addEventListener('abort',()=>{clearTimeout(timer);reject(new Error('aborted'));},{once:true});});
-              state=StepApprovalState.parse(await this.retry('/v1/runs/'+work.lease.runId+'/step-approvals/'+state.id,{fencingToken},both));
+              state=StepApprovalState.parse(await this.retry(path+'/'+state.id,{fencingToken},both));
             }
-            return both.aborted?cancelled:{status:state.status,optionId:state.optionId};
-          } catch {return cancelled;}
+            if(controller.signal.aborted)return cancelled;
+            if(signal.aborted){await lapse();return lapsed;}
+            return {status:state.status,optionId:state.optionId};
+          } catch {
+            if(controller.signal.aborted)return cancelled;
+            await lapse();return lapsed;
+          }
         },
         async result=>{
           if(!work.features?.includes('dispatch')||!work.task?.work||controller.signal.aborted)return 'work_turn_unavailable';
