@@ -19,6 +19,9 @@ export const Capabilities = z.strictObject({
   cancellation: z.boolean(), usage: z.boolean(), readOnlyEnforced: z.boolean(),
   /** Sent only with the `browser-tools` feature: older servers reject unknown capability fields. Null: none found. */
   browser: BrowserTool.nullable().optional(),
+  /** Program measurements only. Neither changes work capacity or authorizes a step. */
+  permissionWaitSeconds: z.number().int().positive().nullable().optional(),
+  parallelAdvice: z.boolean().optional(),
 }).openapi('Capabilities');
 export const Participant = z.strictObject({
   kind: z.enum(['model', 'agent']), adapter: key, capabilities: Capabilities

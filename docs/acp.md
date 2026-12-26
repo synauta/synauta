@@ -96,9 +96,39 @@ node js/cli.mjs acp connect --config /absolute/path/to/acp.json
 
 `check` initializes the selected ACP processes and prints their identities and capabilities. It does not register a connection, create conversations or prompt a model. A successful handshake alone does not prove the agent is logged in or can answer.
 
+Setup and `check` compare the permission wait with the default work turn (7200 seconds).
+For Hermes the connector runs `config get approvals.timeout` with the same profile and
+environment as the ACP command. Only an explicit local **yes** can run
+`config set approvals.timeout 7200` for a shorter wait. It reads back the value.
+Codex, Claude Code, Grok Build and Custom have no known common ACP setting for
+this wait. They report unknown, as does a failed or ambiguous Hermes check.
+The JSON report stays on stdout. Comparisons and questions go to stderr.
+
+Setup and `check --reply` test up to two replies per agent, which can use the
+agent's allowance. A fresh advisor process has no room tools or saved session,
+receives read-only instructions and cannot obtain ACP permission. The connector
+asks the work session to count from 1 to 100 and end with `ok`. It waits for
+the first work output before asking the advisor to reply `ready`. It records
+support only if the advisor finishes before further work output arrives and
+both answers match. A single buffered reply cannot prove overlap. A connector
+limit of one, a failed probe or unconfirmed overlap keeps advice queued.
+The test creates no work allocation. Older results based on reply order
+are ignored until a new check verifies overlap.
+Plain `check` reports the recorded result without repeating the prompts.
+
+The optional `program-checks` feature carries `permissionWaitSeconds` (null for
+unknown) and `parallelAdvice` in each instance's capabilities. The server snapshots
+them on the run. Older servers get neither field. Neither changes work capacity,
+the turn deadline or the program's permission policy.
+
 `connect` registers the agents and waits for room work in the foreground; `synauta runner service install --config FILE --yes` runs the same connection as a background service instead, and setup offers this by default. The selected harness may request permission for an operation; Synauta shows the request and the harness's exact options. Enter cancels. A noninteractive connection cancels permission requests instead of granting access. Simultaneous requests are presented one at a time. Existing permissions already managed by the harness continue to apply.
 
 Add the agents to a room and address one by handle, for example `@codex Please review this proposal`. In a **collaborative** room, ask it to invite another participant. The narrow `synauta_room.request_reply` MCP tool records that invitation for the current turn. When admitted, the invitation appears in room history with the requesting participant, target and reason. It is the invited participant's triggering message, so a question supplied only in the tool request is still delivered. Ordinary text mentions in an agent reply do not dispatch work. The server still checks room membership, collaborative mode and chain limits.
+
+Only Council tasks offer `request_approval` and `consume_approval`. A cached
+call in ordinary work returns “Only for Council tasks. Do the step; your program asks the owner.”
+Agents proceed within the owner's instructions and room rules, respect previous
+refusals and never ask for program permission in chat.
 
 Press Ctrl+C to disconnect. Stop in a room cancels its active delivery and tells the agent to cancel. Synauta closes an interrupted ACP process rather than replaying the prompt. Cancellation is best effort; an external operation already performed cannot be undone. Retry only after checking the agent's state.
 

@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { GrantUse, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, ArtifactRequest, CouncilDecisionRequest, HandoffRequest, TurnResult, WorkReport, WorkFeatures, ROOMS_VERSION } from '@synauta/contracts';
 import { fileURLToPath } from 'node:url';
+import { COUNCIL_ONLY } from './room-tools.js';
 import { guidancePrompt } from './work-prompt.js';
 
 export async function serveRoomTools() {
@@ -47,6 +48,7 @@ export async function serveRoomTools() {
       inputSchema:{...ActionApprovalRequest.shape,turnId:z.uuid()},
     },async input=>{
       try {const response=await call(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'request_approval'})});
+        if (response.status === 409 && await response.text() === COUNCIL_ONLY) return {content:[{type:'text',text:COUNCIL_ONLY}],isError:true};
         return {content:[{type:'text',text:response.ok?'Approval request queued. Finish this turn at a safe point without executing the action. The server will validate and park it; inspect the Approval Inbox for acceptance.':'Approval request unavailable. No action was authorized.'}],isError:!response.ok};
       }catch{return {content:[{type:'text',text:'Approval request not confirmed. Do not execute the action.'}],isError:true};}
     });
@@ -55,6 +57,7 @@ export async function serveRoomTools() {
       inputSchema:{turnId:z.uuid(),approvalId:z.uuid(),action:ActionPayload},
     },async input=>{
       try {const response=await call(url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(35000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({...input,type:'consume_approval'})});
+        if (response.status === 409 && await response.text() === COUNCIL_ONLY) return {content:[{type:'text',text:COUNCIL_ONLY}],isError:true};
         return {content:[{type:'text',text:response.ok?'Approval consumed for this exact action once. Use your own permitted tool and enforce the stated bounds.':'No execution grant. Do not execute or retry an uncertain operation.'}],isError:!response.ok};
       }catch{return {content:[{type:'text',text:'Consumption outcome unconfirmed. Do not execute. Report for owner reconciliation.'}],isError:true};}
     });

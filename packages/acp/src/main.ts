@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import { checkReplies, reportReplies } from './setup.js';
+import { checkReplies, reportReplies, terminalWaits } from './setup.js';
 import { commandName, RunnerClient } from '@synauta/runner';
 import { describeUnavailable, loadAcpConfig, type AcpConfig } from './config.js';
 import { AcpExecutor } from './adapter.js';
@@ -31,12 +31,12 @@ export async function runAcp(file: string, check = false, reply = false) {
   process.once('SIGINT', stop); process.once('SIGTERM', stop); process.once('SIGHUP', stop);
   try {
     if (lock) await writeFile(join(lock, 'process.json'), JSON.stringify({pid: process.pid, startedAt: new Date().toISOString()}), {flag: 'wx', mode: 0o600});
-    await executor.start(!check);
+    await executor.start(!check, check ? await terminalWaits(config) : undefined);
     if (stopped) return;
     if (check) {
+      // Keep stdout machine readable and include the latest probe result.
+      if (reply) { console.error('Checking work and read-only advice replies. This can use up to two replies per agent.'); if (await checkReplies(config, executor, AbortSignal.timeout(600000), {print: console.error, report: reportReplies(config)})) process.exitCode = 1; }
       console.info(JSON.stringify(executor.reports(), null, 2));
-      // The default output stays one JSON report; --reply adds a real turn per agent.
-      if (reply) { console.error('Asking each agent for a one-word reply…'); if (await checkReplies(config, executor, AbortSignal.timeout(600000), {print: console.error, report: reportReplies(config)})) process.exitCode = 1; }
       return;
     }
     console.info(readyMessage(config.approvals, process.stdin.isTTY && process.stderr.isTTY));
