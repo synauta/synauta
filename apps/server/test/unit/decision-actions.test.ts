@@ -10,7 +10,7 @@ const itemActions = {
   review_proposal: 'accept send_back stop', approve_split: 'accept send_back stop',
   checks_blocking: 'send_back accept stop', finish_unassigned: 'answer stop',
   finish_no_source: 'send_back stop', finish_conflict: 'answer send_back stop',
-  sign_in: 'signed_in decline_sign_in stop', approval_pending: '', with_lead: '',
+  sign_in: 'signed_in decline_sign_in stop', permission: 'ask_again refuse_step stop', approval_pending: '', with_lead: '',
 };
 const facts = (kind: keyof typeof itemActions): ItemFacts => ({
   title: 'Report', state: 'waiting_for_you', playbook: 'make_and_review', finishing: false,

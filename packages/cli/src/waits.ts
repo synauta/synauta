@@ -10,6 +10,8 @@ export interface Look {run: Command; page: Pages; access: Access; rooms?: Map<st
 type Permission = 'start_plans' | 'accept_work';
 /** One way out. Without a command, `needs` says which permission is missing or that only the owner can do it. */
 export interface Exit {do: string; leadsTo?: string; command?: string; needs?: string; link?: string}
+/** The steps of an item that nobody answered, by name. They were not done, and nothing here can allow them. */
+const missed = (item: WorkItem) => item.missedSteps?.length ? {missedSteps: item.missedSteps.slice(0, 10).map(s => short(s.title, 200))} : {};
 export interface Wait {
   /** Names this very wait: it changes when the same thing waits again. For --seen and --wait. */
   id: string;
@@ -78,6 +80,8 @@ export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
       case 'accept': return blocking ? to(run('work', 'accept', ...at, '--waive-checks', '--text', 'WHY'), [], true) : to(run('work', 'accept', ...at), ['accept_work']);
       case 'send_back': return to(run('work', 'send-back', ...at, '--text', 'TEXT'));
       case 'answer': return to(run('work', 'answer', ...at, ...kind === 'turn_failed' || kind === 'finish_unassigned' ? [] : ['--text', 'TEXT']));
+      case 'ask_again': return to(run('work', 'ask-again', ...at));
+      case 'refuse_step': return to(run('work', 'refuse-step', ...at), [], true);
       case 'extend': return to(run('work', 'extend', ...at), [], true);
       case 'signed_in': return to(run('work', 'signed-in', ...at), [], true);
       case 'decline_sign_in': return to(run('work', 'decline-sign-in', ...at), [], true);
@@ -91,7 +95,7 @@ export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
   return {id, kind: 'item', title: item.title, ...room ? {room} : {}, ...where ? {where} : {}, needs: kind, question: [item.decision?.notice, item.decision?.question || item.pending?.detail || item.title].filter(Boolean).join(' '),
     ...item.pending?.options?.length ? {choices: item.pending.options} : {}, ...item.decision?.recommendation ? {recommendation: item.decision.recommendation} : {},
     ...item.decision?.byDefault ? {byDefault: `${item.decision.byDefault.label} at ${item.decision.byDefault.at}`} : {},
-    ...blocking ? {blockingChecks: blockingNames(item, 10)} : {},
+    ...blocking ? {blockingChecks: blockingNames(item, 10)} : {}, ...missed(item),
     ...item.briefing ? {briefing: shortBriefing(item.briefing)!} : {}, exits, link, since: item.updatedAt};
 }
 
@@ -133,7 +137,7 @@ export function stepWait(s: StepApproval, look: Look): Wait {
   return {id: key('step', s.id), kind: 'step', title: s.title, room: s.roomTitle, where: s.agentName, needs: 'approval of a step', ...look.access ? {} : {read: look.run('inbox', 'show', '--id', s.id)}, question: s.detail ? short(s.detail, 600) : 'The agent waits until the owner allows or refuses this step.',
     // An assistant does not see the agent's options.
     exits: s.options.length ? s.options.map((o, i) => decide(look, link, s.id, String(i + 1), o.name)) : [{do: 'Allow or refuse the step', needs: 'the owner', link}],
-    byDefault: `Declined at ${s.expiresAt}`, link, since: s.createdAt};
+    byDefault: `Not done if nobody answers by ${s.expiresAt}; the agent can ask again`, link, since: s.createdAt};
 }
 export function requestWait(r: WaitingRequestItem, look: Look): Wait {
   const action = r.kind === 'action', link = action ? look.page.action(r.id) : look.page.decision(r.id), room = look.rooms?.get(r.roomId);

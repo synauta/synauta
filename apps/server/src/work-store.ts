@@ -8,6 +8,7 @@ import {itemTransition, recordDecision} from './milestones.js';
 import { randomUUID } from 'node:crypto';
 import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
+import type { WorkDecision } from '@synauta/contracts';
 import { onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
@@ -19,6 +20,7 @@ import { upgradesFor } from './runner-policy.js';
 import { storedFailureReport } from './failure-reports.js';
 import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, reviewedChecks, unevaluated, type AcceptedWork, type GateOptions, type ReportedTurn, type ReviewedCheck } from './external-checks.js';
 import type { RoomStore } from './store.js';
+import { closeSteps, itemSteps, stepsForAgent } from './step-records.js';
 import { parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { checkDecision, identifyDecision, mergedNotice, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
@@ -72,6 +74,7 @@ type Approval = {verdict?: string; outputs?: z.infer<typeof OutputReference>[] |
 type Stage = 'plan' | 'make' | 'review' | 'finish' | 'planning' | 'lead';
 type Role = 'maker' | 'reviewer' | 'planner' | 'lead';
 type Pending = z.infer<typeof WorkPending>;
+type ItemDecision = z.infer<typeof WorkDecision>['decision'];
 // Only the current owner card carries the page, code or command.
 function historyResult(result: TurnResultInput | null) {
   if (result?.type !== 'sign_in') return result;
@@ -231,18 +234,19 @@ export class WorkStore {
       ? Number((await db.query(`SELECT count(*) FROM work_plan_items i JOIN work_plans p ON p.id=i.plan_id
           WHERE p.id=$1 AND p.state NOT IN ('paused','stopped') AND i.work_item_id IS NULL AND NOT i.selected
           AND i.replaced_by='[]'`, [plan.id])).rows[0]?.count) : 0;
+    const missed = row.state === 'waiting_for_you' && (row.pending as Pending | null)?.kind !== 'approval_pending' ? (await itemSteps(db, row.id)).missed : [];
     const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
       ...result?.type === 'question' ? {question: result.question} : {},
       merged: alreadyIntegrated ? {branch: alreadyIntegrated.target.branch, revision: alreadyIntegrated.integratedRevision} : null,
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn, proposalCount}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn, proposalCount, missedSteps: missed.length}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     return WorkItemView.parse({...actorOf(row), id: row.id, ...waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, alreadyIntegrated, limits: row.limits, state: row.state, stage: row.stage ?? null,
       round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, lastParticipantId: last?.participant_id, turnAgent: last?.display_name, planTitle: plan?.title, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision: identifyDecision(decision, row.decision_id), ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       ...open?.task_state === 'awaiting_approval' && open.approval_id ? {approvalId: open.approval_id} : {},
-      turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn, ...preparingSignIn && !row.pending ? {preparingSignIn} : {},
+      turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn, missedSteps: missed.map(({participantId: _p, ...step}) => { void _p; return step; }), ...preparingSignIn && !row.pending ? {preparingSignIn} : {},
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
   }
 
@@ -336,6 +340,7 @@ export class WorkStore {
       case 'finish_no_source': state = 'blocked'; issues.push({kind: 'no_source', text: clip(pending.detail, 300)}); next = 'Send it back so the maker hands in the branch with its full commit.'; break;
       case 'question': state = 'blocked'; issues.push({kind: 'question', text: latest?.detail ?? clip(pending.detail, 300)}); next = 'Answer the agent\'s question; the finish continues with your answer.'; break;
       case 'sign_in': state = 'blocked'; issues.push({kind: 'question', text: clip(pending.detail, 300)}); next = 'Complete the sign-in on the item\'s card; the finish continues after you confirm.'; break;
+      case 'permission': state = 'blocked'; issues.push({kind: 'other', text: 'A step needed your permission and nobody answered in time, so it was not done.'}); next = 'Have the agent ask you again, or refuse the step, on the item\'s card.'; break;
       case 'blocked': {
         state = latest?.outcome === 'rejected' ? 'failed' : 'blocked';
         issues.push({kind: latest?.outcome === 'rejected' ? 'rejected' : 'other', text: clip(pending.detail.split('\n')[0] ?? '', 300)});
@@ -877,7 +882,7 @@ export class WorkStore {
     return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       ...(features.includes('standing-grants') ? {standingGrants: await this.grants(db, turn, features)} : {}),
       ...features.includes('sign-in-on-open') && turn.issue_sign_in ? {issueSignIn: turn.issue_sign_in} : {},
-      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: [guard, workTextNotice(turn.text_by as string | null) || repeatsNotice(await this.store.assistantText(db, {kind: 'item', id: String(turn.work_item_id)})), turn.side_by_side ? SIDE_BY_SIDE : '', String(turn.carry)].filter(Boolean).join('\n\n').slice(0, 8000),
+      allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: [guard, workTextNotice(turn.text_by as string | null) || repeatsNotice(await this.store.assistantText(db, {kind: 'item', id: String(turn.work_item_id)})), turn.side_by_side ? SIDE_BY_SIDE : '', stepsForAgent(await itemSteps(db, turn.work_item_id, turn), String(turn.participant_id)), String(turn.carry)].filter(Boolean).join('\n\n').slice(0, 8000),
       ...(features.includes('owner-briefing') ? {briefingLanguage: {tag: language, name: briefingLanguageName(language)}} : {}),
       ...(plan ? {planning: plan} : {}), ...(lead ? {lead} : {}), ...(checks ? {checks} : {}),
       ...(turn.stage === 'finish' && turn.finish_target && features.includes('finish-integration') ? {finish: {sourceBranch: turn.finish_source_branch ?? null, acceptedRevision: turn.accepted_revision ?? null,
@@ -1009,6 +1014,8 @@ export class WorkStore {
         }
         continue;
       }
+      // An older connector does not say that the agent went on without an answer: requests still open end with the turn.
+      await closeSteps(this.store, c, roomId, 's.run_id IN (SELECT r.id FROM runs r JOIN task_attempts a ON a.chain_id=r.chain_id WHERE a.task_id=$2)', [turn.task_id]);
       // The task left execution: close the turn with its result, or as failed.
       const result = turn.result ? TurnResult.parse(turn.result) : null;
       const report = result ? null : await this.lastFailureReport(c, String(turn.task_id));
@@ -1102,6 +1109,9 @@ export class WorkStore {
       await this.wait(c, item, {kind: 'finish_conflict', detail: detail.slice(0, 4000)}, {...again, carry: clip(`The previous finish attempt stopped: ${problemLine(result.finishProblem)}`, 3000)}, await this.resultBriefing(c, item, turn, result, 'blocked'));
       return;
     }
+    // Known from the records of the turn's requests, not from how the agent describes its problem.
+    const missed = result.type === 'blocked' ? (await itemSteps(c, item.id)).missed.length : 0;
+    if (result.type === 'blocked' && missed) { await this.wait(c, item, {kind: 'permission', detail: `${result.reason}\nNeeded: ${result.needed}`}, again, await this.system(c, item, {reason: 'missed_steps', count: missed})); return; }
     if (result.type === 'blocked') { await this.wait(c, item, {kind: 'blocked', detail: `${result.reason}\nNeeded: ${result.needed}`}, again, await this.resultBriefing(c, item, turn, result, 'blocked')); return; }
     if (turn.stage === 'finish') {
       // Q2: an integration is checked again as it completes, against the rules as they stand now, such as a check
@@ -1300,17 +1310,18 @@ export class WorkStore {
   }
 
   /** Owner decisions at a gate or while the item waits for them. */
-  async decide(id: string, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer, decisionId?: string) {
+  async decide(id: string, decision: ItemDecision, note: string, waivers: Waiver[] = [], signIn?: SignInAnswer, decisionId?: string) {
     return this.locked(id, (c, room, item) => {
       if (waivers.length) ownerOnly('waive required checks');
       if (signIn || (decision !== 'stop' && (item.pending as Pending | null)?.kind === 'sign_in')) ownerOnly('answer a sign-in');
       if (decision === 'accept') needs('accept_work');
+      if (decision === 'refuse_step') ownerOnly('refuse an agent\'s step');
       checkDecision(item, decisionId);
       return this.decideIn(c, room, item, decision, note, waivers, signIn);
     });
   }
   /** An owner decision. Caller holds the room lock and the item row. */
-  async decideIn(c: PoolClient, room: Row, item: Row, decision: 'accept' | 'send_back' | 'answer' | 'stop', note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
+  async decideIn(c: PoolClient, room: Row, item: Row, decision: ItemDecision, note: string, waivers: Waiver[] = [], signIn?: SignInAnswer) {
     {
       // The owner's decision shows in what follows from it; an assistant's is recorded as its own.
       if (assistant()) await this.event(c, item, 'decision', {decision}, stamp());
@@ -1318,6 +1329,10 @@ export class WorkStore {
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
       if (signIn || (item.pending as Pending | null)?.kind === 'sign_in') { await this.answerSignIn(c, room, item, decision, signIn); return; }
       const pending = item.pending as Pending | null;
+      const answersStep = decision === 'ask_again' || decision === 'refuse_step';
+      // A missed step is never answered with text or by accepting: neither could allow it.
+      if (answersStep !== (pending?.kind === 'permission') && !(pending?.kind === 'permission' && decision === 'send_back')) throw new DomainError('work_decision_not_allowed', 409);
+      if (answersStep) await this.answerMissed(c, item, decision);
       if (decision === 'answer' && pending?.kind === 'question' && note.trim()) {
         await recordDecision(c,item,'item',String(item.decision_id),'Answered: '+pending.detail.slice(0,800),note);
       } else if (decision === 'send_back' && item.playbook !== 'plan') {
@@ -1381,10 +1396,23 @@ export class WorkStore {
         await this.set(c, item, {state: 'stopped', stage: null, pending: null, next_turn: null});
         return;
       }
+      // Only a held finish is sent back from here (above): anything else is answered.
+      if (decision === 'send_back' && pending.kind === 'permission') throw new DomainError('work_decision_not_allowed', 409);
       if (decision === 'accept') { await this.waive(c, item, waivers, note); await this.accept(c, room, item, carry); return; }
       if (!next) throw new DomainError('work_decision_not_allowed', 409);
       await this.start(c, room, item, {...next, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
     }
+  }
+  /**
+   * The owner's answer to steps that nobody answered in time. Neither choice allows a step: asking again only starts a
+   * turn whose agent asks with a new request. A refusal is kept with the step, so every later turn hears of it.
+   */
+  private async answerMissed(c: PoolClient, item: Row, decision: 'ask_again' | 'refuse_step') {
+    const {missed} = await itemSteps(c, item.id), steps = missed.map(s => s.id);
+    await this.event(c, item, decision === 'ask_again' ? 'steps_asked_again' : 'steps_refused', {steps}, stamp());
+    if (decision === 'ask_again') return;
+    await c.query('UPDATE step_approvals SET refused_at=clock_timestamp() WHERE id=ANY($1::uuid[])', [steps]);
+    for (const s of missed) await this.store.append(c, String(item.room_id), 'system', 'Approval', `${s.agentName} asked: ${s.title.slice(0, 200)}. You answered: Do not allow.`, {destination: {kind: 'item', id: String(item.id)}});
   }
   /** The item's latest sign-in request (tool-sign-in): the newest turn that ended with one, or null. */
   private async latestSignIn(c: PoolClient, itemId: unknown): Promise<{id: string; request: SignInRequestInput} | null> {

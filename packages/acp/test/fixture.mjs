@@ -88,8 +88,9 @@ async function handle(message) {
       else text(params.sessionId,'Guidance noted.');
       session.prompt=null;write({id,result:{stopReason:'end_turn'}});return;
     }
-    if(input.includes('This step was not approved and did not run: "Synthetic operation"')) {
-      await record({type:'went-on'});
+    const unanswered=input.includes('Nobody answered the permission request for this step in time, so it did not run: "Synthetic operation". This was not a refusal.');
+    if(unanswered||input.includes('This step was not approved and did not run: "Synthetic operation"')) {
+      await record({type:'went-on',unanswered});
       if(session.insists) {
         const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]});
         await record({type:'permission',decision});write({id,result:{stopReason:'cancelled'}});return;
@@ -168,6 +169,21 @@ async function handle(message) {
       const result=pushed?{type:'ready_for_review',summary:'Pushed work/example',checks:'Fixture',outputs:[]}:{type:'blocked',reason:'The owner refused the push.',needed:'A different delivery route.'};
       await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result}});
       text(params.sessionId,result.summary??result.reason);
+    } else if(requested.includes('fixture:unanswered')) {
+      // A program that stops waiting for permission, in each way that programs do.
+      const mode=/fixture:unanswered (\w+)/.exec(requested)[1],sessionId=params.sessionId;
+      const decided=request('session/request_permission',{sessionId,toolCall:{toolCallId:'step',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]}),requestId=next;
+      const beside=status=>update(sessionId,{sessionUpdate:'tool_call_update',toolCallId:'other',title:'Another tool',status});
+      await tick();
+      if(mode==='cancel')write({method:'$/cancel_request',params:{requestId}});
+      if(mode==='failed')update(sessionId,{sessionUpdate:'tool_call_update',toolCallId:'step',status:'failed'});
+      if(mode==='text'||mode==='thought')await new Promise(resolve=>setTimeout(resolve,2100));
+      if(mode==='thought')update(sessionId,{sessionUpdate:'agent_thought_chunk',content:{type:'text',text:'Without it, then.'}});
+      if(mode==='text')text(sessionId,'Went on. ');
+      if(mode==='beside'){beside('in_progress');beside('completed');}
+      if(mode==='end'){text(sessionId,'Went on.');write({id,result:{stopReason:'end_turn'}});await decided;session.prompt=null;return;}
+      const decision=await decided;await record({type:'unanswered',decision:decision??null});
+      text(sessionId,'Went on.');
     } else if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
       if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});

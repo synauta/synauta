@@ -102,7 +102,7 @@ export async function itemTransition(c:PoolClient,item:Row,state:string,note='',
     }
   } else if (end && !item.plan_id) {
     const pending = item.pending as {kind:string;detail:string}|null;
-    const failure = pending && ['turn_failed','blocked','limit','checks_blocking'].includes(pending.kind) ? pending.detail : '';
+    const failure = pending && ['turn_failed','blocked','permission','limit','checks_blocking'].includes(pending.kind) ? pending.detail : '';
     const reason = state==='accepted' ? '' : note.trim() || failure ||
       (state==='failed' ? 'Work failed permanently.' : 'Stopped by '+actor.name);
     const brief = item.briefing as Brief|null;

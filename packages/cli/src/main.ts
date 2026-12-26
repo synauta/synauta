@@ -43,6 +43,8 @@ const help = `Synauta room and runner commands
   work extend --item ID [--rounds N] [--turns N] [--hours N] [--cost USD]   raise the limits by N; without options by a usual amount
   work extend-turn --item ID --minutes N   give the running turn more time, without stopping it
   work guide --item ID --text TEXT   add guidance to the running turn; the agent receives it while it works
+  work ask-again --item ID [--text TEXT]   have the agent ask again for a step nobody answered; this does not allow it
+  work refuse-step --item ID [--text TEXT]   do not allow that step; only with your own sign-in
   work signed-in|decline-sign-in|renew-sign-in --item ID   answer an agent's sign-in request
   connect URL [--approvals synauta|terminal] [--foreground]   connect or reconnect this computer; approve it in your browser
   acp connect --config FILE

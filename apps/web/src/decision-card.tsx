@@ -10,7 +10,9 @@ type Action = DecisionCard['options'][number]['action'];
 /** Options that need a note from the owner. */
 export const NEEDS_NOTE: Action[] = ['send_back', 'revise'];
 
-export function DecisionCardView({roomId, card, busy, note, choose, requireAnswer, requireWaiver, secondaryActions, selected}: {
+export function DecisionCardView({roomId, card, busy, note, choose, requireAnswer, requireWaiver, secondaryActions, selected, body}: {
+  /** Shown between the question and the options, such as the steps nobody answered. */
+  body?: ReactNode;
   roomId?: string; selected?: number; secondaryActions?: ReactNode; requireAnswer?: boolean; requireWaiver?: boolean;
   card: DecisionCard; busy: boolean; note: string; choose: (action: Action, label: string) => void;
 }) {
@@ -24,13 +26,16 @@ export function DecisionCardView({roomId, card, busy, note, choose, requireAnswe
         title={missing || undefined} onClick={() => choose(o.action, o.label)}>{duplicate ? `${i + 1}. ${o.label}` : o.label}</button>
       <small className="muted">{missing && <strong>{missing}. </strong>}{o.leadsTo}</small></li>;
   });
+  // A missed step has three short answers; none of them is worth hiding.
+  const shown = card.options.some(o => o.action === 'ask_again') ? options.length : 2;
   return <div className="decision-card">
     <p className="decision-question"><strong>{card.question}</strong></p>
+    {body}
     {card.recommendation && <p className="decision-recommendation">Recommended: {card.recommendation}</p>}
     {card.byDefault && <p className="decision-default small-note">If you do not answer by {new Date(card.byDefault.at).toLocaleString()}, Synauta chooses "{card.byDefault.label}". {roomId && <button type="button" onClick={() => navigate('#room='+roomId+'&settings')}>Room settings</button>}</p>}
-    {options.length > 0 && <ul className="decision-options">{options.slice(0, 2)}</ul>}
-    {(options.length > 2 || secondaryActions) && <details><summary>More actions</summary>
-      {options.length > 2 && <ul className="decision-options">{options.slice(2)}</ul>}
+    {options.length > 0 && <ul className="decision-options">{options.slice(0, shown)}</ul>}
+    {(options.length > shown || secondaryActions) && <details><summary>More actions</summary>
+      {options.length > shown && <ul className="decision-options">{options.slice(shown)}</ul>}
       {secondaryActions}
     </details>}
   </div>;
@@ -67,6 +72,7 @@ export function legacyItemCard(item: WorkItem): DecisionCard {
       case 'approve_split': return [option('accept', 'Split it'), option('send_back', 'Keep it whole')];
       case 'review_proposal': return [option('accept', 'Accept the proposal'), option('send_back', 'Ask for a revision')];
       case 'ready': return [accept, back];
+      case 'permission': return [option('ask_again', 'Ask me again'), option('refuse_step', 'Do not allow')];
       case 'limit': return [option('extend', 'Extend item limits'), accept];
       case 'sign_in': return item.signIn ? [
         item.signIn.deferred ? option('renew_sign_in', 'Open sign-in for ' + item.signIn.tool)
