@@ -25,6 +25,9 @@ CREATE UNIQUE INDEX "contitext_event" ON "contitext_outbox" USING btree ("room_i
 CREATE INDEX "contitext_due" ON "contitext_outbox" USING btree ("due_at") WHERE "contitext_outbox"."written_at" IS NULL;--> statement-breakpoint
 CREATE INDEX "contitext_receipts" ON "contitext_outbox" USING btree ("room_id","binding","written_at");--> statement-breakpoint
 ALTER TABLE "contitext_links" ADD CONSTRAINT "contitext_links_connection_id_unique" UNIQUE("connection_id");--> statement-breakpoint
+-- Stable across disconnect and reconnect for this workspace, endpoint and account only.
+UPDATE contitext_links SET connection_id=left(encode(sha256(convert_to(jsonb_build_array(owner_id,api_url,account)::text,'UTF8')),'hex'),32)::uuid;
+--> statement-breakpoint
 -- Existing rooms stay undecided, even after resolving a short name.
 UPDATE rooms r SET contitext_connection=l.connection_id FROM contitext_links l
 WHERE r.owner_id=l.owner_id AND r.contitext_project IS NOT NULL;
