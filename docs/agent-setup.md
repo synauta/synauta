@@ -216,13 +216,21 @@ Two limits come from Grok itself:
   `[compat.cursor]` in the folder's `config.toml`; Grok's configuration guide lists the
   keys. They do not cover the permission rules in Claude Code's settings files.
 - Agents with separate folders still share an account and its usage limits when you sign
-  them in to the same account.
+  them in to the same account. Tools connected to that account, such as an MCP connector,
+  come with it into every folder. To keep them out, use another account or remove them there.
 
-**Approvals and plan mode.** Grok asks before edits and commands unless its own settings
-say otherwise, and you answer in Synauta as for other agents. When it has written a plan in
+**Approvals and plan mode.** Grok decides itself which steps need approval: it runs
+read-only commands and a few harmless ones, such as `touch`, without asking. You answer the
+others in Synauta as for other agents. It also asks for each Synauta room tool the first
+time; choose **always allow** there, or it asks again every time. Declining a step skips
+only that step, and the turn goes on. The turn goes on after up to five declined steps, then it
+ends.
+
+When it has written a plan in
 its plan mode, Synauta asks **Approve the plan and start the work**. **Keep planning**, or no
 answer, leaves it in plan mode and nothing is started. A plan longer than about 3,000
-characters is shown shortened and says so.
+characters is shown shortened and says so. Grok's own question window is not available in a
+room; it asks you by ending its turn with a question.
 
 **Versions.** A server before 0.4.5 refuses the request, and setup says that the server is
 older and does not know Grok Build; nothing is connected. A connector before 0.4.5 does not

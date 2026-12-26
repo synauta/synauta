@@ -104,7 +104,7 @@ Press Ctrl+C to disconnect. Stop in a room cancels its active delivery and tells
 
 ## Compatibility
 
-Codex and Claude Code have bounded real room evidence. The Hermes preset is covered by automated selection/pairing tests. The owner reported successful connection and accepted the v0.1 release scope; additional Hermes reply/collaboration checks are not claimed. See the [release record](verification/v0.1.0-release.md). Grok Build is covered by automated tests with a fake process; its real room turns are recorded in [its verification](verification/v0.4.5-grok-build.md). OpenClaw is not currently supported by this client: its documented ACP bridge rejects the per-session MCP servers used for Synauta room tools. A successful initialization does not establish room compatibility. See [OpenClaw ACP limitations](https://docs.openclaw.ai/cli/acp).
+Codex and Claude Code have bounded real room evidence. The Hermes preset is covered by automated selection/pairing tests. The owner reported successful connection and accepted the v0.1 release scope; additional Hermes reply/collaboration checks are not claimed. See the [release record](verification/v0.1.0-release.md). Grok Build has bounded real room evidence with 2.0.25, recorded in [its verification](verification/v0.4.5-grok-build.md). OpenClaw is not currently supported by this client: its documented ACP bridge rejects the per-session MCP servers used for Synauta room tools. A successful initialization does not establish room compatibility. See [OpenClaw ACP limitations](https://docs.openclaw.ai/cli/acp).
 
 ## Current behavior and limits
 
