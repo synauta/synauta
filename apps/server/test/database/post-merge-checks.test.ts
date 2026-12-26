@@ -202,6 +202,29 @@ describe('already merged', () => {
     expect(await item(id)).toMatchObject({state: 'accepted', alreadyIntegrated: null, integration: {integratedRevision: C, reconciled: true}});
   });
 
+  it('titles a pushed partial finish as merged, settles the pull-request check and keeps the cancelled one open', async () => {
+    const MAC = 'connector (macOS)', reviewed = [check(MAC, 'passing', 2), check(PREVIEW, 'passing', 2)];
+    const {s, id, finish} = await finishing(reviewed);
+    await turn(finish, {type: 'blocked', reason: `${MAC} got no machine and was cancelled.`, needed: 'Another run of that job.',
+      finishProblem: {kind: 'partial', detail: 'Merged and pushed; the macOS job was cancelled before it started.', pushed: true, integratedRevision: C}});
+    const stopped = await item(id), notice = `The work is already merged into next (${C.slice(0, 12)}). Nothing has to be merged again.`;
+    expect(stopped).toMatchObject({state: 'waiting_for_you', pending: {kind: 'finish_conflict'}, alreadyIntegrated: {integratedRevision: C},
+      decision: {notice, question: '"Publish the fair page" is already merged. Something else stopped its finish.'}});
+    expect(JSON.stringify(stopped.decision)).not.toMatch(/could not integrate|integrates the same reviewed commit/);
+    expect(stopped.pending?.detail).toContain(MAC);
+    await store.work.decide(id, 'answer', 'Run the job again.');
+    // Still no machine: the pull-request check is settled, the cancelled job is not.
+    await turn(await claim(s.a.executionTarget), merged([check(MAC, 'cancelled', 20, C), notRun(20)], {reconciled: true}));
+    const open = await item(id);
+    expect(open).toMatchObject({state: 'waiting_for_you', decision: {notice}});
+    expect(open.blockingChecks.map(c => [c.name, c.status])).toEqual([[MAC, 'cancelled']]);
+    expect(open.externalChecks.find(c => c.name === MAC)?.waived ?? null).toBeNull();
+    expect(await events(id, 'checks_settled')).toHaveLength(1);
+    await store.work.decide(id, 'send_back', 'Run the job again.');
+    await turn(await claim(s.a.executionTarget), merged([check(MAC, 'passing', 30, C), notRun(30)], {reconciled: true}));
+    expect(await item(id)).toMatchObject({state: 'accepted', blockingChecks: [], integration: {integratedRevision: C, reconciled: true}});
+  });
+
   it('does not say so when nothing was merged, or when the target lost the merge', async () => {
     const {s, id, finish} = await finishing();
     await turn(finish, {type: 'blocked', reason: 'It conflicts.', needed: 'A new commit.', finishProblem: {kind: 'conflict', detail: 'It conflicts with next.'}});

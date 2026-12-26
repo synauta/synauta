@@ -481,7 +481,9 @@ again. So do the finish's next step and the agent's instructions, which skip the
 merge. It is worked out in one place on the server from recorded and pushed
 integrations of the current pin; other views read it from there. It is not said
 once an attempt reported that the target lost the merge (`stale_target`), or
-after the work was sent back for new work.
+after the work was sent back for new work. A finish that stopped after its merge
+(such as `partial` with a pushed commit) is also titled as merged, and its options
+are about what is still open, not about merging.
 
 **Reported check failures need fresh readings.** An attempt reports checks
 failing on an integrated commit as readings that block, or as a stop of kind
