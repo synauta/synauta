@@ -246,3 +246,20 @@ it('serializes competing surfaces and refuses a stale answer against the next qu
   await expect(plans.control(plan.id, 'stop', false, version)).rejects.toMatchObject({code: 'decision_closed_or_changed'});
   expect((await plans.get(plan.id)).state).toBe('paused');
 });
+
+it('ends the history of a step with what became of an Allow that came too late, once, and keeps a Deny',async()=>{
+  const {room,maker,planner,advice}=await setup();
+  const approvals=new StepApprovals(runners),work=(await runners.claim(maker.runner,randomUUID())).work!,fence=work.lease.fencingToken;
+  const decided=async(optionId:string)=>{
+    const step=await approvals.request(maker.runner,work.lease.runId,{fencingToken:fence,requestKey:randomUUID(),title:'Write file',detail:'',
+      options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Deny',kind:'reject_once'}]});
+    const target={kind:'step' as const,id:step.id};
+    await advice.request(room.id,{op:'ask',target,decisionId:step.id,participantId:planner.id,question:'Is this safe?'});
+    await approvals.decide(step.id,optionId);
+    for(let i=0;i<2;i++)await approvals.lapse(maker.runner,work.lease.runId,step.id,fence);
+    const view=await advice.request(room.id,{op:'read',target});
+    return view.conversations.flatMap(thread=>thread.events).filter(event=>event.type==='decision').map(event=>[event.ownerDecision,event.text]);
+  };
+  expect(await decided('yes')).toEqual([[true,'Allow once'],[false,'"Allow once" was not used: it came after the agent stopped waiting, so the step was not done.']]);
+  expect(await decided('no')).toEqual([[true,'Deny']]);
+});

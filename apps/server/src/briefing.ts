@@ -114,7 +114,7 @@ function en(stop: SystemStop, title: string): Parts {
     };
     case 'missed_steps': return {
       done: `The agent working on "${title}" stopped, because it needed your permission for ${stop.count === 1 ? 'a step' : `${stop.count} steps`} and nobody answered in time. What it did before is kept.`,
-      problems: `${stop.count === 1 ? 'The step was' : 'The steps were'} not done. You refused nothing, even if the agent's own report below says so.`,
+      problems: `${stop.count === 1 ? 'The step was' : 'The steps were'} not done. You did not refuse ${stop.count === 1 ? 'it' : 'them'}, even if the agent's own report below says so.`,
       decision: 'Choose one: have the agent ask you again, do not allow it, or stop the work.',
       next: 'If it asks again, you see the step and allow or deny it. If you do not allow it, the agent looks for another way or says that it cannot go on.',
     };
@@ -252,7 +252,7 @@ function zh(stop: SystemStop, title: string): Parts {
     };
     case 'missed_steps': return {
       done: `处理 "${title}" 的代理停下了：它有 ${stop.count} 个步骤需要你的许可，但没有人及时答复。之前完成的工作都保留着。`,
-      problems: '这些步骤没有执行。你没有拒绝任何步骤，即使下方代理自己的报告这样说。',
+      problems: '这些步骤没有执行。你没有拒绝这些步骤，即使下方代理自己的报告这样说。',
       decision: '请选择：让代理再问一次、不允许，或者停止这项工作。',
       next: '如果再问一次，你会看到这个步骤并选择允许或拒绝；如果不允许，代理会另找办法，或者说明无法继续。',
     };

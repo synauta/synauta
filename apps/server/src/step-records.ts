@@ -31,33 +31,39 @@ export async function lapseSteps(store: RoomStore, c: PoolClient, where: string,
   const rows = (await c.query<Row>(`UPDATE step_approvals s SET status='lapsed',decided_at=clock_timestamp() WHERE s.status='pending' AND ${where} RETURNING s.*`, params)).rows;
   for (const row of rows) await recordEnd(store, c, row);
 }
-/** The room keeps that nobody answered, once per step and run: some programs try the same step several times. */
+/**
+ * The room keeps that nobody answered, once per step and run: some programs try the same step several times. Another
+ * step with the same title gets its own message.
+ */
 async function recordEnd(store: RoomStore, c: PoolClient, row: Row) {
   await closeAdvice(c, row.id, String(row.status), '', false);
   if (!isUnanswered(row.status)) return;
   const name = (await c.query<{display_name: string}>('SELECT display_name FROM room_participants WHERE id=$1', [row.participant_id])).rows[0]?.display_name;
   const body = `${name} asked: ${String(row.title).slice(0, 200)}. Nobody answered in time, so the step was not done.`;
-  if ((await c.query("SELECT 1 FROM messages WHERE run_id=$1 AND author_kind='system' AND body=$2 LIMIT 1", [row.run_id, body])).rowCount) return;
+  if ((await c.query(`SELECT 1 FROM step_approvals s WHERE s.run_id=$1 AND s.id<>$2 AND s.title=$3 AND s.detail=$4 AND s.status IN ('lapsed','expired')
+    AND EXISTS (SELECT 1 FROM messages WHERE run_id=$1 AND author_kind='system' AND body=$5) LIMIT 1`, [row.run_id, row.id, row.title, row.detail, body])).rowCount) return;
   await store.append(c, String(row.room_id), 'system', 'Approval', body, {runId: String(row.run_id)});
 }
 
-export type StepRecord = {id: string; turnId: string; title: string; status: string; allowed: boolean; refusedLater: boolean};
+export type StepRecord = {id: string; turnId: string; title: string; detail: string; status: string; allowed: boolean; refusedLater: boolean};
 /**
  * The steps still open after `turnId`, and those the owner refused, from the records in the order they were asked. The
- * same title is the same step: a program that tries again asks with the same title. An Allow settles it. A refusal
+ * same title and details are the same step: a program that tries again asks with both. The title alone is not enough,
+ * because many programs use one for every step of a kind, such as "Write file". An Allow settles a step. A refusal
  * stands until the owner allows the step, also when a later request for it gets no answer.
  */
 export function stepOutcomes<T extends StepRecord>(records: readonly T[], turnId: string): {missed: T[]; refused: T[]} {
   const missed = new Map<string, T>(), refused = new Map<string, T>();
   for (const r of records) {
+    const step = JSON.stringify([r.title, r.detail]);
     if (r.status === 'selected' || r.refusedLater) {
-      missed.delete(r.title);
-      if (r.allowed) refused.delete(r.title); else refused.set(r.title, r);
-    } else if (isUnanswered(r.status) && r.turnId === turnId && !refused.has(r.title)) missed.set(r.title, r);
+      missed.delete(step);
+      if (r.allowed) refused.delete(step); else refused.set(step, r);
+    } else if (isUnanswered(r.status) && r.turnId === turnId && !refused.has(step)) missed.set(step, r);
   }
   return {missed: [...missed.values()], refused: [...refused.values()]};
 }
-export type ItemSteps = {missed: (MissedStep & {participantId: string})[]; refused: {title: string}[]};
+export type ItemSteps = {missed: (MissedStep & {participantId: string})[]; refused: {title: string; detail: string; participantId: string}[]};
 /**
  * The missed and refused steps of a work item, as they stand after its last turn that did anything. With `turn`, as they
  * stand for that turn: from the earlier turns of its role.
@@ -70,22 +76,25 @@ export async function itemSteps(db: Db, itemId: unknown, turn?: Row): Promise<It
   const rows = (await db.query<Row>(`SELECT s.*,w.id AS turn_id,p.display_name FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN runs q ON q.chain_id=a.chain_id
     JOIN step_approvals s ON s.run_id=q.id AND s.participant_id=w.participant_id JOIN room_participants p ON p.id=s.participant_id
     WHERE w.work_item_id=$1 AND w.role=$2 AND ($3::uuid IS NULL OR w.id<>$3) ORDER BY s.created_at,s.id`, [itemId, last.role, turn?.id ?? null])).rows;
-  const {missed, refused} = stepOutcomes(rows.map(row => ({id: String(row.id), turnId: String(row.turn_id), title: String(row.title), status: String(row.status), allowed: allows(row), refusedLater: row.refused_at !== null, row})), String(last.id));
+  const {missed, refused} = stepOutcomes(rows.map(row => ({id: String(row.id), turnId: String(row.turn_id), title: String(row.title), detail: String(row.detail), status: String(row.status), allowed: allows(row), refusedLater: row.refused_at !== null, row})), String(last.id));
   return {missed: missed.map(({row}) => ({id: String(row.id), title: String(row.title), detail: String(row.detail), agentName: String(row.display_name), endedAt: (row.decided_at as Date).toISOString(), participantId: String(row.participant_id)})),
-    refused: refused.map(({title}) => ({title}))};
+    refused: refused.map(({row}) => ({title: String(row.title), detail: String(row.detail), participantId: String(row.participant_id)}))};
 }
 
 const line = (title: string, detail = '') => `- ${JSON.stringify(title)}${detail ? ` (${detail.length > 300 ? detail.slice(0, 300) + '…' : detail})` : ''}`;
 /** As many whole lines as fit, and how many are left out. */
 function listed(lines: string[], max: number) {
   let used = 0;
+  // Without their details, steps with one title read the same.
+  lines = [...new Set(lines)];
   const shown = lines.filter((text, i) => (used += text.length + 1) <= max || i === 0);
   return [...shown, ...shown.length < lines.length ? [`- and ${lines.length - shown.length} more`] : []].join('\n');
 }
 /** What the next turn is told about permission. A step's details go only to the agent that asked. */
 export function stepsForAgent({missed, refused}: ItemSteps, participantId: string): string {
+  const named = (s: {title: string; detail: string; participantId: string}) => line(s.title, s.participantId === participantId ? s.detail : '');
   return [
-    refused.length ? `The owner refused these steps:\n${listed(refused.map(s => line(s.title)), 1500)}\nDo not try them again, in any form. Find another way, or end with "blocked" and say that you cannot continue without them.` : '',
-    missed.length ? `Nobody answered these permission requests in time, so the steps were not done:\n${listed(missed.map(s => line(s.title, s.participantId === participantId ? s.detail : '')), 1800)}\nThis was not a refusal, even if your program reported one. If you still need a step, do it again now: your program asks the owner again. Only the owner's answer to that new request allows it; a note or an answer in text does not.` : '',
+    refused.length ? `The owner refused these steps:\n${listed(refused.map(named), 2500)}\nDo not try them again, in any form. Find another way, or end with "blocked" and say that you cannot continue without them.` : '',
+    missed.length ? `Nobody answered these permission requests in time, so the steps were not done:\n${listed(missed.map(named), 1800)}\nThis was not a refusal, even if your program reported one. If you still need a step, do it again now: your program asks the owner again. Only the owner's answer to that new request allows it; a note or an answer in text does not.` : '',
   ].filter(Boolean).join('\n\n');
 }

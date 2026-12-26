@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { closeAdvice } from './advisor-history.js';
+import { closeAdvice, correctAdvice } from './advisor-history.js';
 import { createRoute, z, type OpenAPIHono } from '@hono/zod-openapi';
 import type { PoolClient } from 'pg';
 import { StepApprovalDecision, StepApprovalRequest, StepApprovalState, StepApprovalView, StepApprovalWait, type StepApproval } from '@synauta/contracts';
@@ -79,6 +79,7 @@ export class StepApprovals {
       if (!row || !allows(row)) return;
       const option = (row.options as {optionId: string; name: string}[]).find(item => item.optionId === row.option_id)!;
       await c.query("UPDATE step_approvals SET status='lapsed',option_id=NULL,decided_at=clock_timestamp() WHERE id=$1", [id]);
+      await correctAdvice(c, id, `"${option.name}" was not used: it came after the agent stopped waiting, so the step was not done.`);
       await this.runners.store.append(c, String(row.room_id), 'system', 'Approval', `Your answer "${option.name}" to ${String(row.display_name)} came after the agent stopped waiting: ${String(row.title).slice(0, 200)}. It was not used, so the step was not done.`, {runId});
     });
     return this.state(runnerId, runId, id, fence);
