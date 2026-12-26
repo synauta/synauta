@@ -41,3 +41,12 @@ it('keeps milestone, pause, allowance, acceptance and lead choices distinct', ()
     expect(planCard({...base, ...extra}, 'en')?.options.map(o => o.action).join(' ')).toBe(expected);
   }
 });
+
+it('says first on every finish card that the work is already merged, in the room\'s language', () => {
+  for (const kind of ['checks_blocking', 'finish_conflict', 'question', 'blocked', 'turn_failed', 'limit'] as const) {
+    const merged = {branch: 'next', revision: 'c'.repeat(40)}, base = {...facts(kind), finishing: true};
+    expect(itemCard({...base, merged}, 'en')?.notice).toBe('The work is already merged into next (cccccccccccc). Nothing has to be merged again.');
+    expect(itemCard({...base, merged}, 'zh-CN')?.notice).toContain('不需要再次合并');
+    expect(itemCard(base, 'en')).not.toHaveProperty('notice');
+  }
+});

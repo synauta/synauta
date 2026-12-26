@@ -28,6 +28,7 @@ it('has a command for every way out, and none that an assistant may not use', ()
   const exits = itemWait(item({decision: card}), {...look, access: {startPlans: false, acceptWork: false}}).exits;
   expect(Object.fromEntries(exits.map(e => [e.do, e.needs ?? 'command']))).toMatchObject({accept: 'the permission accept_work, or the owner', extend: 'the owner', signed_in: 'the owner', start_all: 'the permission start_plans and accept_work, or the owner', send_back: 'command', answer: 'command', stop: 'command'});
   // Accepting over blocking checks waives them: the owner's alone, whatever is turned on.
+  expect(itemWait(item({decision: {...card, notice: 'Already merged.'}}), look).question).toBe('Already merged. What now?');
   const blocked = item({decision: card, pending: {kind: 'ready', detail: ''}, blockingChecks: [{name: 'build', status: 'failing'}]});
   expect(itemWait(blocked, look).exits[0]!.command).toContain('--waive-checks --text WHY');
   expect(itemWait(blocked, {...look, access: {startPlans: true, acceptWork: true}}).exits[0]).toMatchObject({needs: 'the owner'});

@@ -170,7 +170,12 @@ export type FinishSpec = {target: FinishTargetInput; sources: z.infer<typeof Fin
  * A check reported failing on an integrated commit and not resolved since (`finish-recovery`), with the commit it
  * failed on. A failure on a commit an attempt pushed or recorded is resolved only by a reading of that commit.
  */
-export const FailedCheck = z.strictObject({name: z.string().max(200), at: z.iso.datetime({offset: true}), revision: z.string().regex(FULL_COMMIT)});
+export const FailedCheck = z.strictObject({name: z.string().max(200), at: z.iso.datetime({offset: true}), revision: z.string().regex(FULL_COMMIT),
+  /**
+   * With `check-applicability`: false when the report that blocked was no run of the check: it could not be read, or its
+   * system does not run it for that commit. Only then may a later reading say `not_applicable`.
+   */
+  ran: z.boolean().optional()});
 type FinishResultParts = {outputs?: z.infer<typeof OutputReference>[] | undefined; integration?: FinishIntegrationInput | undefined; externalChecks?: {output: number; name: string; status?: string | undefined; revision?: string | undefined; observedAt?: string | undefined}[] | undefined};
 /**
  * The failures a finish result integrating `integratedRevision` must resolve, and those it cannot (finish-recovery).
@@ -208,6 +213,7 @@ export function retryReadings(spec: Pick<FinishSpec, 'requiredChecks' | 'integra
 }
 export function finishResultProblem(spec: FinishSpec, result: FinishResultParts): string | null {
   const {target, sources} = spec, i = result.integration;
+  const claimed = notApplicableProblem(spec, result);
   if (spec.incomplete) return `${spec.incomplete}. No finish can complete as it stands: end with "blocked" and say so; do not merge again`;
   if (!i) return `report what you integrated in "integration": the target ${target.repository} ${target.branch}, the source branch and commit, the integrated commit and the method`;
   if (i.target.repository !== target.repository || i.target.branch !== target.branch) return `the plan's target is ${target.repository} ${target.branch}; integrate there, not into ${i.target.repository} ${i.target.branch}`;
@@ -248,6 +254,23 @@ export function finishResultProblem(spec: FinishSpec, result: FinishResultParts)
   // A reading taken before the failure was reported is no evidence it was fixed: each failed check is read again after it.
   const old = failed.filter(f => !onIt.some(c => checkNameKey(c.name) === checkNameKey(f.name) && c.observedAt !== undefined && Date.parse(c.observedAt) > Date.parse(f.at)));
   if (old.length) return `read these checks again on ${i.integratedRevision} after their failure was reported, and report the new readings for output ${at + 1}: ${old.map(f => `"${f.name}" (failure reported ${f.at})`).join(', ')}`;
+  return claimed;
+}
+/**
+ * Why a result may not report a check as `not_applicable`, or null (check-applicability). Only a finish with a target
+ * may, on the very commit it integrated: before a merge every check of the work is read as it is. A check that an
+ * earlier attempt read as having run on that commit runs there, so its result is read instead. Shared by the connector
+ * and the server; whether such a report settles the check is the server's decision alone.
+ */
+export function notApplicableProblem(spec: Pick<FinishSpec, 'target' | 'integrated' | 'failedChecks'> | null, result: FinishResultParts): string | null {
+  for (const c of result.externalChecks ?? []) {
+    if (c.status !== 'not_applicable') continue;
+    const on = spec && result.integration ? result.integration.integratedRevision : null;
+    if (!spec || !on) return `check "${c.name}" is reported as "not_applicable", which is only for the commit a finish with a target integrated: report the status its system shows, or "unavailable" when you cannot read it`;
+    if (readingCommit({outputs: result.outputs ?? []}, spec.target, c) !== on) return `check "${c.name}" is reported as "not_applicable" on another output: report it only for the integrated commit ${on}`;
+    if (failuresFor(spec, on).here.some(f => f.ran !== false && checkNameKey(f.name) === checkNameKey(c.name)))
+      return `check "${c.name}" was reported as having run on the integrated work before, so it is not "not_applicable": read its result there and report that status`;
+  }
   return null;
 }
 /**
@@ -355,8 +378,24 @@ export function criteriaProblem(criteria: z.infer<typeof CriterionCheck>[], coun
  * The status of an external check, as the check's own system reports it (Q2): waiting or running, passed,
  * failed, cancelled, or not readable by the agent. Only this field says how a check stands; the result's
  * prose (its summary and `checks` text) is never read as a status.
+ * not_applicable (check-applicability): the check's system does not run it for this commit, as its own configuration
+ * shows. It is not `unavailable`, where the result could not be read, and never a guess from a missing result.
  */
-export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'cancelled', 'unavailable']);
+export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'cancelled', 'unavailable', 'not_applicable']);
+/** The statuses that are no run of a check: its result could not be read, or its system does not run it for the commit. */
+export const NOT_A_RUN: readonly z.infer<typeof ExternalCheckStatus>[] = ['unavailable', 'not_applicable'];
+/**
+ * What the check's own system says about when it runs the check (check-applicability): the event it received for this
+ * commit, the events it runs the check for, and where its configuration at this commit shows that.
+ */
+export const CheckApplicability = z.strictObject({
+  /** For example `push`, or `push to next` when the branch matters. */
+  event: text(100),
+  /** For example `pull_request`. */
+  runsFor: z.array(text(100)).min(1).max(10),
+  /** A link to the system's configuration at this commit: it names the commit's full id. */
+  definition: z.url({protocol: /^https?$/}).max(2000),
+});
 /** At most this many external checks in one result. */
 export const EXTERNAL_CHECKS_MAX = 40;
 /**
@@ -386,6 +425,8 @@ export const ExternalCheck = z.strictObject({
   observedAt: z.iso.datetime({offset: true}),
   /** What failed, or why the check could not be read: a short summary, no logs. Needed for failing and unavailable checks. */
   summary: z.string().trim().max(500).optional(),
+  /** With `not_applicable`, and only then: what the check's system says about when it runs the check. */
+  applicability: CheckApplicability.optional(),
 });
 /** How far in the future an observation time may be, for clock differences between computers. */
 export const EXTERNAL_CHECK_CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -406,9 +447,25 @@ export function externalChecksProblem(outputs: z.infer<typeof OutputReference>[]
     if (Date.parse(c.observedAt) > now + EXTERNAL_CHECK_CLOCK_SKEW_MS) return `${at} was observed in the future: give the time you read its status`;
     if ((c.status === 'failing' || c.status === 'unavailable') && !c.summary) return `${at} is ${c.status}: add a short "summary" of ${c.status === 'failing' ? 'what failed' : 'why it could not be read'}`;
     if (c.url && credentialInUrl(c.url)) return `${at} links to a URL with credentials (a user name, password, or a parameter such as a token, key or signature): link to the check run without them`;
+    const applies = applicabilityProblem(output, c);
+    if (applies) return `${at} ${applies}`;
     // Full ids are compared exactly; a shortened one is allowed but never matches (its commit is shown as unknown).
     if (c.revision && output.kind === 'commit' && fullCommitId(c.revision) && fullCommitId(output.commit) && fullCommitId(c.revision) !== fullCommitId(output.commit)) return `${at} ran on ${c.revision}, not on the output's commit ${output.commit}: point it at the output it ran on`;
   }
+  return null;
+}
+/** Why a check's `not_applicable` is not shown by its system, or null: never a guess from a missing result (check-applicability). */
+function applicabilityProblem(output: z.infer<typeof OutputReference>, c: z.infer<typeof ExternalCheck>): string | null {
+  const a = c.applicability;
+  if (c.status !== 'not_applicable') return a ? 'has "applicability", which is only for the status "not_applicable"' : null;
+  if (!a) return 'is not_applicable: add "applicability" with the event of this commit, the events its system runs it for and a link to that configuration, or report "unavailable" when you only see no result';
+  if (c.url) return 'is not_applicable but links to a run in "url": a check that ran is reported with its result';
+  const {ran} = checkCommit(output, c);
+  if (!ran || !c.revision) return 'is not_applicable: name the full commit id in "revision"';
+  const event = checkNameKey(a.event);
+  if (a.runsFor.some(e => checkNameKey(e) === event)) return `is not_applicable, but its system runs it for "${a.event}", the event of this commit: its result is missing, so report "unavailable" and say why`;
+  if (credentialInUrl(a.definition)) return 'links to a configuration URL with credentials: link to it without them';
+  if (!a.definition.toLowerCase().includes(ran)) return `is not_applicable: link in "definition" to its system's configuration at this commit, with the full id ${ran} in the link`;
   return null;
 }
 /** Query or fragment parameter names that carry credentials in links. */
@@ -786,6 +843,11 @@ export function withoutExternalChecks(result: z.infer<typeof TurnResult>): z.inf
   const {externalChecks: _checks, ...rest} = result; void _checks;
   return rest;
 }
+/** A result as an agent whose connector lacks `check-applicability` can read it: such a check could not be read. */
+export function withoutApplicability(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
+  if ((result.type !== 'verdict' && result.type !== 'ready_for_review') || !result.externalChecks?.some(c => c.status === 'not_applicable')) return result;
+  return {...result, externalChecks: result.externalChecks.map(({applicability, ...c}) => applicability ? {...c, status: 'unavailable' as const, summary: 'Its system does not run it for this commit.'} : c)};
+}
 /** A result as an agent or server without `finish-integration` can read it (Q2): without an integration. */
 export function withoutIntegration(result: z.infer<typeof TurnResult>): z.infer<typeof TurnResult> {
   if (result.type !== 'ready_for_review' || !('integration' in result)) return result;
@@ -797,7 +859,7 @@ export function withoutFinishRecovery(result: z.infer<typeof TurnResult>): z.inf
   if (result.type === 'blocked' && 'finishProblem' in result) { const {finishProblem: _p, ...rest} = result; void _p; return rest; }
   if (result.type !== 'ready_for_review') return result;
   // An older connector takes at most EXTERNAL_CHECKS_MAX checks per result: failing and pending first.
-  const order = {failing: 0, cancelled: 1, unavailable: 2, pending: 3, passing: 4} as const;
+  const order = {failing: 0, cancelled: 1, unavailable: 2, pending: 3, not_applicable: 4, passing: 5} as const;
   const checks = (result.externalChecks?.length ?? 0) > EXTERNAL_CHECKS_MAX ? {externalChecks: [...result.externalChecks!].sort((a, b) => order[a.status] - order[b.status]).slice(0, EXTERNAL_CHECKS_MAX)} : {};
   if (result.integration && 'reconciled' in result.integration) { const {reconciled: _r, ...integration} = result.integration; void _r; return {...result, ...checks, integration}; }
   return {...result, ...checks};
@@ -910,6 +972,8 @@ export const DecisionCard = z.strictObject({
   question: z.string(),
   options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(5),
   recommendation: z.string().nullable(),
+  /** Said before the question: the work is already merged, so whatever is decided, nothing is merged again. */
+  notice: z.string().nullable().optional(),
   /** P10: what Synauta does when the owner has not answered by `at`; null when the decision waits for the owner. */
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
@@ -954,6 +1018,16 @@ export const CheckWaiverView = z.strictObject({
   note: z.string(), at: z.iso.datetime(),
 });
 /**
+ * Why a check that does not run after a merge no longer blocks (check-applicability): the same check passed on the
+ * reviewed commit that was merged, as Synauta stored it when the work was accepted.
+ */
+export const CheckSettledView = z.strictObject({
+  /** The reviewed commit, and the passing reading of the check on it. */
+  reviewedRevision: z.string(), observedAt: z.iso.datetime({offset: true}), reportedBy: z.enum(['maker', 'reviewer']), round: z.number().int(), turnId: EntityId,
+});
+/** The work a finish already put on its target, so nothing has to be merged again (finish-recovery). */
+export const AlreadyIntegrated = z.strictObject({target: FinishTarget, sourceBranch: z.string(), sourceRevision: z.string(), integratedRevision: z.string()});
+/**
  * An external check as the room shows it (Q2): the latest report of the check for an output, who reported
  * it and when, and whether it is still current. A check is stale when the maker handed in the output again
  * and nobody reported the check since, or when it ran on another commit than the output's latest.
@@ -982,6 +1056,9 @@ export const ExternalCheckView = z.strictObject({
   supersededBy: CheckReportRef.nullable().default(null),
   /** The owner accepted the item with this check blocking, by their judgement (Q2). */
   waived: CheckWaiverView.nullable().default(null),
+  /** For `not_applicable`: what the check's system says about when it runs the check, and why the check no longer blocks. */
+  applicability: CheckApplicability.nullable().default(null),
+  settled: CheckSettledView.nullable().default(null),
 }).openapi('ExternalCheck');
 /**
  * Turns, execution and cost of work (P5). costUsd: the cost agents reported, and for metered agents that
@@ -1016,6 +1093,8 @@ export const WorkItemView = z.strictObject({
   /** Where the finish integrates the accepted result, and what the last finish integrated there (Q2). */
   finishTarget: FinishTarget.nullable().default(null), acceptedRevision: z.string().nullable().default(null), integration: FinishIntegration.nullable().default(null),
   finishStatus: FinishStatusView.nullable().default(null),
+  /** Set while the item is open and its reviewed work is already on the target: every card says so first, and nothing is merged again. */
+  alreadyIntegrated: AlreadyIntegrated.nullable().default(null),
   limits: WorkLimits,
   state: WorkState, stage: WorkStage.nullable(), round: z.number().int(), paused: z.boolean(), pending: WorkPending.nullable(),
   used: WorkUsage,

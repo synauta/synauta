@@ -119,3 +119,29 @@ it('sends a finish problem only to a server that negotiated finish-recovery', as
     expect(submitted[0]).not.toHaveProperty('finishProblem');
   });
 });
+
+it('explains and passes a check that does not run after a merge only when the server knows it, with what its system says', async () => {
+  const features = [...FEATURES, 'finish-recovery', 'check-applicability'];
+  expect(workTurnPrompt(context(), features)).toContain('A missing result alone does not show this.');
+  expect(workTurnPrompt(context(), FEATURES)).not.toContain('not_applicable');
+  const reading = {output: 1, name: 'CI / test', status: 'not_applicable', observedAt: '2026-12-19T10:30:00Z', revision: C,
+    applicability: {event: 'push to next', runsFor: ['pull_request'], definition: `https://example.com/fair/blob/${C}/checks.yml`}};
+  const error = async (r: Response) => ((await r.json()) as {error: string}).error;
+  await withTools(context(), features, async (send, submitted) => {
+    expect(await error(await send(merged({}, [{...reading, applicability: undefined} as never])))).toMatch(/^external_checks_invalid: check "CI \/ test" is not_applicable: add "applicability"/);
+    expect((await send(merged({}, [reading as never]))).status).toBe(200);
+    expect(submitted).toHaveLength(1);
+  });
+  await withTools(context(), FEATURES, async (send, submitted) => {
+    expect(await error(await send(merged({}, [reading as never])))).toContain('is not known to this server');
+    expect(submitted).toEqual([]);
+  });
+});
+
+it('begins a retry with the fact that the work is already merged', () => {
+  const turn = context();
+  turn.finish = {...turn.finish!, attempts: [], integrated: [{sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: C}]};
+  const prompt = workTurnPrompt(turn, [...FEATURES, 'finish-recovery']);
+  expect(prompt).toContain(`The accepted work is already merged into next: ${A} is there as ${C}. Skip the merge step of the finish instruction and merge nothing again`);
+  expect(prompt).not.toContain('Integrate the accepted branch');
+});

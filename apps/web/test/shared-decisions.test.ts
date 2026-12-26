@@ -76,6 +76,18 @@ it('keeps one set of secondary actions including reassignment and the required i
   expect(html.match(/More actions/g)).toHaveLength(1);
 });
 
+it('begins the card of a finish that something else blocks with the fact that the work is already merged', () => {
+  const notice = 'The work is already merged into next (cccccccccccc). Nothing has to be merged again.';
+  const item = {...split, stage: 'finish' as const, pending: {kind: 'checks_blocking' as const, detail: 'CI / test failed'},
+    decision: {...split.decision!, question: 'Required checks block it.', notice}};
+  for (const view of [h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: []}), h(WorkInboxItem, {item, openWork: noop})]) {
+    const html = render(view), card = html.slice(html.indexOf('class="work-gate"'));
+    expect(card.match(/already merged/g)).toHaveLength(1);
+    expect(card).toMatch(/^class="work-gate"><p class="decision-notice" role="status"><strong>The work is already merged/);
+    expect(card.indexOf(notice)).toBeLessThan(card.indexOf('Required checks block it.'));
+  }
+});
+
 it('locks a submission across surfaces and unlocks a failed attempt', async () => {
   let fail!: (error: Error) => void;
   const pending = new Promise<void>((_, reject) => { fail = reject; });
