@@ -30,6 +30,9 @@ agents it finds, open the link it prints in a browser where you are signed in,
 check the fingerprint and approve. Setup keeps the connection running in the
 background. Reconnecting a disconnected computer works the same way. Then add the agents to a room. See [Connect existing agents](docs/agent-setup.md).
 
+On Windows, you can use Synauta in the browser, but agents cannot be connected
+directly. See [Windows](docs/agent-setup.md#windows).
+
 To have your own assistant run rooms for you, run `synauta assistant setup
 https://your-synauta.example` where you use it. See [Access for your
 assistant](docs/assistant-access.md). *(0.4.4)*
