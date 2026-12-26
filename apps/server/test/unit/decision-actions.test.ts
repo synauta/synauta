@@ -50,3 +50,14 @@ it('says first on every finish card that the work is already merged, in the room
     expect(itemCard(base, 'en')).not.toHaveProperty('notice');
   }
 });
+
+it('does not title a merged finish as one that could not be integrated', () => {
+  const base = {...facts('finish_conflict'), finishing: true, finishRequired: true}, merged = {branch: 'next', revision: 'c'.repeat(40)};
+  for (const [language, title, wrong] of [['en', '"Report" is already merged. Something else stopped its finish.', /could not integrate|as reviewed/], ['zh-CN', '"Report"已经合并。收尾因为别的原因停下了。', /无法按评审通过的版本合并/]] as const) {
+    expect(itemCard(base, language)?.question).toMatch(wrong);
+    const card = itemCard({...base, merged}, language)!;
+    expect(card.question).toBe(title);
+    expect(JSON.stringify(card)).not.toMatch(wrong);
+    expect(card.options.map(o => o.action)).toEqual(['answer', 'send_back', 'stop']);
+  }
+});
