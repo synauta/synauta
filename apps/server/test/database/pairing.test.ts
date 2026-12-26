@@ -28,7 +28,7 @@ beforeAll(async()=>{await applyMigrations(pool);});
 beforeEach(async()=>{const row=(await pool.query<{id:string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Pairing test',$1) RETURNING id",[randomUUID()])).rows[0]!;store=new RoomStore(pool,row.id);runners=new RunnerStore(store);pairings=new PairingStore(runners);});
 afterAll(async()=>{await pool.end();});
 // A computer runs `synauta connect URL`: it asks with the hash of the credential it generated.
-async function ask(extra:{deviceName?:string;agents?:{localId:string;name:string;kind:'custom'|'claude'|'codex'|'hermes'}[];previousAgent?:string|null}={}) {
+async function ask(extra:{deviceName?:string;agents?:{localId:string;name:string;kind:'custom'|'claude'|'codex'|'hermes'|'grok'}[];previousAgent?:string|null}={}) {
   const token=randomBytes(32).toString('hex');
   const input=DeviceRequestCreate.parse({credentialHash:digest(token),deviceName:'Test computer',agents:[{localId:randomUUID(),name:'Existing agent',kind:'custom'}],...extra});
   const created=await createDeviceRequest(pool,input);
@@ -151,7 +151,7 @@ it('isolates an approved request to its owner (4b)',async()=>{
   await expect(isolated.approveDevice(p.created.id,p.created.fingerprint)).rejects.toMatchObject({code:'device_request_not_found'});
   await expect(isolated.rejectDevice(p.created.id)).rejects.toMatchObject({code:'device_request_not_found'});
 });
-it.each(['custom','hermes'] as const)('recovers lost responses and connects a %s agent with private local settings (4e, 6c)',async kind=>{
+it.each(['custom','hermes','grok'] as const)('recovers lost responses and connects a %s agent with private local settings (4e, 6c)',async kind=>{
   const root=await mkdtemp(join(tmpdir(),'synauta-pairing-'));
   try {
     // The connector's two calls, answered as the server answers them before any workspace owns the request.

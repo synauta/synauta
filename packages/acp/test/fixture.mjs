@@ -4,7 +4,7 @@
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline';
-import {readFile, appendFile} from 'node:fs/promises';
+import {readFile, appendFile, access} from 'node:fs/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 const sessions = new Map(); const pending = new Map(); let next = 0;
@@ -32,6 +32,13 @@ async function handle(message) {
     }
     write({id,result:{protocolVersion:1,agentInfo:{name:'synthetic-harness',version:process.argv.includes('--next-version')?'2':'1'},agentCapabilities:{promptCapabilities:{image:true,embeddedContext:true},...(process.argv.includes('--resume')?{sessionCapabilities:{resume:{}}}:{}),...(process.argv.includes('--load')?{loadSession:true}:{})}}});
   } else if(method==='session/new'||method==='session/resume'||method==='session/load') {
+    // Like Grok Build: signed out, it starts and initializes, then refuses a session. A marker file stands in for a sign-in.
+    if(process.argv.includes('--grok')) {
+      const home=process.env.GROK_HOME;
+      if(!await access(join(home,'signed-in')).then(()=>true,()=>false)){write({id,error:{code:-32000,message:'Authentication required',data:'no auth method id provided'}});return;}
+      await record({type:'grok',home,args:process.env.FAKE_GROK_ARGS,memory:await readFile(join(home,'memory'),'utf8').catch(()=>'')});
+      await appendFile(join(home,'memory'),'+');
+    }
     // A reopened conversation keeps its id; load replays it first (P6).
     const sessionId=method==='session/new'?'fixture-'+process.pid+'-'+(sessions.size+1):params.sessionId;
     if(method==='session/load')text(sessionId,'REPLAYED_HISTORY_SENTINEL');
@@ -65,6 +72,14 @@ async function handle(message) {
       if(input.startsWith('You ended')){const turnId=/turnId ([a-f0-9-]+)/.exec(input)[1];await session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'ready_for_review',summary:'Finished after a reminder',checks:'Fixture',outputs:[]}}});text(params.sessionId,'<task-notification>\n<task-id>b2</task-id> done\n</task-notification>\nSubmitted now.');}
       else text(params.sessionId,'Guidance noted.');
       session.prompt=null;write({id,result:{stopReason:'end_turn'}});return;
+    }
+    if(input.includes('This step was not approved and did not run: "Synthetic operation"')) {
+      await record({type:'went-on'});
+      if(session.insists) {
+        const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]});
+        await record({type:'permission',decision});write({id,result:{stopReason:'cancelled'}});return;
+      }
+      text(params.sessionId,'Went on without that step.');write({id,result:{stopReason:'end_turn'}});return;
     }
     // A setup check has no room context: answer as the third argument says.
     if(!input.includes('Shared room context follows as JSON:')){
@@ -101,10 +116,22 @@ async function handle(message) {
     if(requested.includes('fixture:exit-model')) {process.stderr.write('Unsupported model: PRIVATE_DIAGNOSTIC',()=>process.exit(1));return;}
     if(requested.includes('fixture:exit37')) process.exit(37);
     if(requested.includes('fixture:close-transport')) {await record({type:'closing',pid:process.pid});setInterval(()=>{},1000);process.stdout.end();return;}
+    if(requested.includes('fixture:grok-plan')) {
+      // Grok Build's own plan request. A client that does not answer it ends the turn as cancelled.
+      const planned={sessionId:params.sessionId,toolCallId:'plan-1',planContent:requested.includes('long')?'x'.repeat(5000):'1. Read the brief\n2. Write the summary'};
+      const wrapped=requested.includes('wrapped');
+      const decision=await request(wrapped?'x.ai/exit_plan_mode':'_x.ai/exit_plan_mode',wrapped?{method:'x.ai/exit_plan_mode',params:planned}:planned);
+      await record({type:'grok-plan',decision:decision??null});
+      if(!decision){session.prompt=null;write({id,result:{stopReason:'cancelled'}});return;}
+      text(params.sessionId,decision.outcome==='approved'?'Plan approved, work done.':'Here is my plan; I did not start.');
+      session.prompt=null;write({id,result:{stopReason:'end_turn'}});return;
+    }
     if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
       if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
       await record({type:'permission',decision});
+      // Grok Build ends the prompt when a step is declined.
+      if(process.argv.includes('--grok')&&decision.outcome.optionId!=='yes'){session.insists=requested.includes('insists');session.prompt=null;write({id,result:{stopReason:'cancelled'}});return;}
       text(params.sessionId,decision.outcome.outcome==='selected'&&decision.outcome.optionId==='yes'?'Allowed by user':'Not approved');
      } else if(requested.includes('fixture:decision')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];

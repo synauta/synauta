@@ -379,7 +379,7 @@ it('keeps shared duplicates and separate folders through approval, restart, exte
   vi.stubEnv('SYNAUTA_HOME',root);
   const info=vi.spyOn(console,'info').mockImplementation(()=>{});
   try {
-    const found=await detectAgents(root,async name=>name==='hermes'?null:process.execPath,root);
+    const found=await detectAgents(root,async name=>name==='hermes'||name==='grok'?null:process.execPath,root);
     const ask=answers({'Connect which':'2,2,2,1,3','studio-codex-3:':'own','studio-claude:':'own','studio-custom:':'own','ACP program':process.execPath,'Name':'studio-custom','State folder':'PROGRAM_STATE'});
     const selected=await chooseAgents(ask,'studio',root,found);
     expect(selected.slice(0,2).map(a=>a.config.env)).toEqual([undefined,undefined]);
