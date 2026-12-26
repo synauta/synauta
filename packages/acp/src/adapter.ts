@@ -21,7 +21,7 @@ import { SIGN_IN } from './work-prompt.js';
 import type { AcpConfig, AgentConfig } from './config.js';
 import { containsPrivate, launchEnvironment, privateValues, redactPrivate, stateEnvironment } from './environment.js';
 import { RoomTools } from './room-tools.js';
-import { printable, type PermissionHandler } from './permissions.js';
+import { APPROVAL_DETAIL_LIMIT, printable, type PermissionHandler } from './permissions.js';
 import { GROK_PLAN_METHODS, MAX_DECLINES, declinedPrompt, planAnswer, planPermission, planRequest } from './grok.js';
 
 type Session = {id: string; delivered: number; tools: RoomTools;
@@ -69,7 +69,7 @@ export class AcpExecutor implements Executor {
       await active.report({state: 'blocked', summary: 'The agent asked for approval of a step that cannot be shown in Synauta, so the step was declined.'});
       return cancelled;
     }
-    const detail = params.toolCall.rawInput === undefined ? '' : printable(JSON.stringify(params.toolCall.rawInput)).slice(0, 4000);
+    const detail = params.toolCall.rawInput === undefined ? '' : printable(JSON.stringify(params.toolCall.rawInput)).slice(0, APPROVAL_DETAIL_LIMIT);
     await active.report({state: 'awaiting_permission', summary: 'Waiting for your approval in Synauta.'});
     if (process.stderr.isTTY) console.error(`Approval requested in Synauta: ${printable(active.identity.agent)} · ${printable(active.identity.room)} · ${title}`);
     const answer = await active.ask({requestKey: randomUUID(), title, detail, options}, active.signal);

@@ -209,6 +209,9 @@ it, setup says how to add it. When it is signed out, the reply check says to run
 **Shared or own.** *Shared* uses your usual sign-in, settings and memory. *Own* gives the
 agent a folder of its own through `GROK_HOME`, which holds its sign-in, settings,
 conversations and memory. Run the `GROK_HOME=… grok login` command that setup shows.
+If `GROK_HOME` is set in the terminal where you run setup, *shared* means that folder:
+setup saves its path in the private `acp.json`, so the background service uses the same
+sign-in. To move to another folder later, add the agent again.
 Two limits come from Grok itself:
 
 - With its own folder it still reads settings, rules, skills, hooks and MCP servers from
@@ -228,8 +231,8 @@ ends.
 
 When it has written a plan in
 its plan mode, Synauta asks **Approve the plan and start the work**. **Keep planning**, or no
-answer, leaves it in plan mode and nothing is started. A plan longer than about 3,000
-characters is shown shortened and says so. Grok's own question window is not available in a
+answer, leaves it in plan mode and nothing is started. The approval shows up to 4,000 characters,
+where quotes and line breaks count twice. A longer plan is shown shortened and says so. Grok's own question window is not available in a
 room; it asks you by ending its turn with a question.
 
 **Versions.** A server before 0.4.5 refuses the request, and setup says that the server is

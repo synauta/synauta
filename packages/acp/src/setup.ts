@@ -144,7 +144,16 @@ async function chooseMemory(ask: Ask, agent: SelectedAgent) {
   const {name, kind, config} = agent;
   if (kind === 'hermes') return;
   const choice = (await ask(`${name}: shared (use existing memory and sign-in) or own (another agent with its own memory)?`, 'shared')).toLowerCase();
-  if (choice === 'shared') return;
+  if (choice === 'shared') {
+    // A folder chosen in this terminal is unknown to the background service, which would
+    // use the default folder and its account. Keep the choice; only the path is saved.
+    if (kind === 'grok' && process.env.GROK_HOME) {
+      const folder = resolve(process.env.GROK_HOME);
+      config.env = agentEnvironment.parse({GROK_HOME:folder});
+      console.info(`  ${name} uses the Grok folder set in this terminal, also in the background: GROK_HOME=${quoteArgument(folder)}`);
+    }
+    return;
+  }
   if (choice !== 'own') throw new Error('Choose shared or own.');
   const variable = kind === 'codex' ? 'CODEX_HOME' : kind === 'claude' ? 'CLAUDE_CONFIG_DIR' : kind === 'grok' ? 'GROK_HOME'
     : await ask('State folder environment variable supported by this program (name only)');
@@ -357,8 +366,9 @@ export async function checkReplies(config: AcpConfig, executor: Pick<AcpExecutor
       // Agent errors can echo even a truncated value. Keep only the known fix.
       print(`  ✗ ${label} did not reply: ${privateValues(agent).length ? 'Check the agent and its local settings.' : reason}`);
       const fix = agentFix(kind, agent.harness?.executable ?? agent.command, reason);
-      if (fix && agent.setup?.memory === 'own' && /sign in|login/i.test(fix)) {
-        print(`    Sign in to ${agent.setup.name} with ${agent.setup.stateVariable} set to its folder from acp.json. Use the program’s own terminal login.`);
+      const variable = agent.setup?.stateVariable ?? (kind === 'grok' && agent.env?.GROK_HOME ? 'GROK_HOME' : undefined);
+      if (fix && variable && /sign in|login/i.test(fix)) {
+        print(`    Sign in to ${agent.setup?.name ?? program} with ${variable} set to its folder from acp.json. Use the program’s own terminal login.`);
       } else if (fix) print(`    Fix: ${fix}`);
     }
   }

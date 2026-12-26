@@ -22,10 +22,10 @@ const find = async (name: string) => name === 'grok' ? grok : null;
 const events = async () => (await readFile(join(root, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'synauta-grok-')); grok = join(root, 'grok'); shared = join(root, 'shared-home');
-  await mkdir(shared); vi.stubEnv('SYNAUTA_HOME', join(root, 'synauta')); vi.stubEnv('GROK_HOME', shared);
-  // `grok login` leaves a marker in GROK_HOME; `grok agent stdio` is the fixture. Anything else fails.
+  await mkdir(shared); vi.stubEnv('SYNAUTA_HOME', join(root, 'synauta')); vi.stubEnv('GROK_HOME', undefined);
+  // `grok login` leaves a marker in GROK_HOME, or in the default folder without it; `grok agent stdio` is the fixture. Anything else fails.
   await writeFile(grok, `#!/bin/sh
-export FAKE_GROK_ARGS="$*"
+export FAKE_GROK_ARGS="$*" GROK_HOME="\${GROK_HOME:-${shared}}"
 case "$*" in
   login) : > "$GROK_HOME/signed-in";;
   "agent stdio") exec ${quoteArgument(process.execPath)} ${quoteArgument(fileURLToPath(new URL('./fixture.mjs', import.meta.url)))} ${quoteArgument(join(root, 'events.jsonl'))} ok --grok --resume;;
@@ -105,6 +105,26 @@ it('keeps own and shared sign-in and memory apart, using test folders only', asy
   expect(seen).toEqual([{home: shared, memory: '', args}, {home: homes[0], memory: '', args}, {home: shared, memory: '+', args}, {home: homes[0], memory: '+', args}]);
 });
 
+it('keeps a shared folder chosen in the terminal when the background service starts without it', async () => {
+  const chosen = join(root, 'chosen-home'); await mkdir(chosen);
+  vi.stubEnv('GROK_HOME', chosen);
+  const {file, claim} = await connect(await select());
+  expect(JSON.stringify(claim)).not.toContain(chosen);
+  expect(loadAcpConfig(file).agents[0]).toMatchObject({env: {GROK_HOME: chosen}, setup: {memory: 'shared'}});
+  // A service has none of the terminal's variables: from here on Grok's default is the other folder.
+  vi.stubEnv('GROK_HOME', undefined);
+  for (const [folder, memory] of [[shared, 'other-test'], [chosen, 'selected-test']] as const) await writeFile(join(folder, 'memory'), memory);
+  await promisify(execFile)(grok, ['login']);
+  // Signed in only in the default folder: it says so instead of using that account.
+  const out = await check(loadAcpConfig(file));
+  expect(out.results).toEqual(['sign_in']);
+  expect(out.output).toContain('Sign in to studio-grok with GROK_HOME set to its folder from acp.json');
+  await promisify(execFile)(grok, ['login'], {env: {...process.env, GROK_HOME: chosen}});
+  expect((await check(loadAcpConfig(file))).results).toEqual(['replied']);
+  expect((await events()).filter(event => event.type === 'grok')).toMatchObject([{home: chosen, memory: 'selected-test'}]);
+  expect(await readFile(join(shared, 'memory'), 'utf8')).toBe('other-test');
+});
+
 it('says when the server is too old for Grok Build, without changing the error for other agents', async () => {
   const refuse: typeof fetch = async () => Response.json({error: 'invalid_request'}, {status: 400});
   const selected = await select();
@@ -179,8 +199,21 @@ it('never approves a plan where nobody can answer, and says when a long plan is 
   expect(declined.reports).toMatchObject([{state: 'blocked'}]);
   await executor!.close();
   const long = await (await room())('fixture:grok-plan long', {answer: {status: 'selected', optionId: 'revise'}});
-  expect(long.questions[0]!.detail).toContain('2000 more characters are not shown');
-  expect(long.questions[0]!.detail.length).toBeLessThan(4000);
+  expectCut(long.questions[0]!.detail, 'x'.repeat(5000));
+});
+
+/** The detail fits, is still whole JSON, and says exactly how much of the plan is missing. */
+function expectCut(detail: string, whole: string) {
+  expect(detail.length).toBeLessThanOrEqual(4000); expect(detail.length).toBeGreaterThan(3980);
+  const [, start, missing] = /^([^]*)… \[(\d+) more characters are not shown\. Choose "Keep planning" to get a shorter plan\.\]$/.exec((JSON.parse(detail) as {plan: string}).plan)!;
+  expect(whole.startsWith(start!)).toBe(true); expect(start!.length + Number(missing)).toBe(whole.length);
+}
+
+it('never hides that a plan with many quotes and line breaks is cut, and shows one that fits whole', async () => {
+  const run = await room(), answer: StepAnswer = {status: 'selected', optionId: 'approve'};
+  const plan = (rows: number) => '# Plan\n' + '["a","b"],\n'.repeat(rows) + 'Last step: publish the summary';
+  for (const rows of [260, 300]) expectCut((await run(`fixture:grok-plan rows ${rows}`, {answer})).questions[0]!.detail, plan(rows));
+  expect(JSON.parse((await run('fixture:grok-plan rows 200', {answer})).questions[0]!.detail)).toEqual({plan: plan(200)});
 });
 
 it('ends the turn when Grok keeps asking for a declined step, or when the owner stops it at the approval', async () => {
