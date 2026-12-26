@@ -403,10 +403,13 @@ export function savedAgents(config: AcpConfig, machine: string): SelectedAgent[]
   return saved;
 }
 
+const WINDOWS_SETUP = 'Connecting agents works on macOS and Linux, not directly on Windows. You can try it inside WSL2 (Linux on Windows): install Node.js, Synauta and your agents there, then run this command again. See https://github.com/synauta/synauta/blob/main/docs/agent-setup.md#windows';
+
 /** The computer asks to connect, first time or again, and the owner approves it in a signed-in browser. */
 export async function setupAcp(options: {server?: string; resume?: string; approvals?: 'synauta' | 'terminal'}) {
+  // First, because some Windows terminals do not count as interactive, and that message would mislead.
+  if (process.platform === 'win32') throw new Error(WINDOWS_SETUP);
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run setup in an interactive terminal on the agent computer.');
-  if (process.platform === 'win32') throw new Error('This setup wizard currently supports macOS and Linux. Use manual ACP configuration for other platforms.');
   const terminal = createInterface({input:process.stdin,output:process.stdout});
   const cancelled = new AbortController(); let prompting=true;
   const stop = () => {cancelled.abort();terminal.close();};

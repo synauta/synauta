@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {createApp} from '../../src/app.js';
+import {deliverContitext,enqueueContitext} from '../../src/contitext-outbox.js';
+
 import {testSoftware} from './software.js';
 import {randomUUID} from 'node:crypto';
 import {afterAll,beforeAll,beforeEach,expect,it} from 'vitest';
@@ -25,10 +30,10 @@ const fetcher:typeof fetch=async(input,init)=>{
   if(target.href===`${as}/oauth/register`){const body=JSON.parse(String(init?.body));expect(body.redirect_uris).toEqual([`${origin}/integrations/contitext/callback`]);expect(body.token_endpoint_auth_method).toBe('none');return Response.json({client_id:'synauta-client'});}
   if(target.href===`${as}/oauth/token`){const body=new URLSearchParams(String(init?.body));expect(body.get('code_verifier')).toBeTruthy();return body.get('code')==='good'?Response.json({access_token:secretToken,token_type:'Bearer'}):Response.json({error:'invalid_grant'},{status:400});}
   if(auth!==`Bearer ${secretToken}`)return Response.json({error:'unauthorized'},{status:401});
-  if(target.pathname==='/v1/me')return Response.json({user:'jessy',name:'Jessy'});
-  if(target.pathname==='/v1/projects')return Response.json([{project:'synauta',full_name:'jessy/synauta',display_name:'Synauta',owner:'jessy',role:'owner',state:'active'}]);
-  if(target.pathname==='/v1/resolve')return Response.json({full_name:'jessy/'+target.searchParams.get('project')});
-  if(target.pathname==='/v1/projects/jessy/synauta')return Response.json({full_name:'jessy/synauta',display_name:'Synauta',latest_handoff:{payload:{summary:'Streaming fixes landed.',next_action:'Deploy to next.'},author:'Codex',created_at:'2026-12-10T00:00:00+00:00'}});
+  if(target.pathname==='/v1/me')return Response.json({user:'sample',name:'Sample'});
+  if(target.pathname==='/v1/projects')return Response.json([{project:'synauta',full_name:'sample/synauta',display_name:'Synauta',owner:'sample',role:'owner',state:'active'}]);
+  if(target.pathname==='/v1/resolve')return Response.json({full_name:'sample/'+target.searchParams.get('project')});
+  if(target.pathname==='/v1/projects/sample/synauta')return Response.json({full_name:'sample/synauta',display_name:'Synauta',latest_handoff:{payload:{summary:'Streaming fixes landed.',next_action:'Deploy to next.'},author:'Codex',created_at:'2026-12-10T00:00:00+00:00'}});
   return Response.json({error:'not_found'},{status:404});
 };
 async function link(integration:ContitextIntegration){
@@ -47,10 +52,10 @@ it('links an account with PKCE, keeps the token encrypted and lists projects',as
   const integration=new ContitextIntegration(pool,origin,'a'.repeat(64),api,fetcher);
   expect(await integration.status(store.ownerId)).toMatchObject({linked:false});
   await link(integration);
-  expect(await integration.status(store.ownerId)).toMatchObject({linked:true,account:'jessy',defaultProject:null});
+  expect(await integration.status(store.ownerId)).toMatchObject({linked:true,account:'sample',defaultProject:null});
   const row=(await pool.query('SELECT token FROM contitext_links WHERE owner_id=$1',[store.ownerId])).rows[0];
   expect(row.token).toMatch(/^v1:/);expect(row.token).not.toContain(secretToken);
-  expect(await integration.projects(store.ownerId)).toEqual([{ref:'synauta',fullName:'jessy/synauta',displayName:'Synauta',role:'owner'}]);
+  expect(await integration.projects(store.ownerId)).toEqual([{ref:'sample/synauta',fullName:'sample/synauta',displayName:'Synauta',role:'owner'}]);
   // A second link reuses the registered client.
   const registered=requests.filter(r=>r.endsWith('/oauth/register')).length;expect(registered).toBeLessThanOrEqual(1);
   await link(integration);expect(requests.filter(r=>r.endsWith('/oauth/register'))).toHaveLength(registered);
@@ -71,17 +76,283 @@ it('rejects a callback with an unknown or reused state',async()=>{
 
 it('gives new rooms the default project and tells a capable connector about it',async()=>{
   const integration=new ContitextIntegration(pool,origin,'a'.repeat(64),api,fetcher);
-  await link(integration);await integration.setDefault(store.ownerId,'synauta');
-  const room=await store.createRoom({title:'Default project'});expect(room.contitextProject).toBe('synauta');
+  await link(integration);await integration.setDefault(store.ownerId,'sample/synauta');
+  const room=await store.createRoom({title:'Default project'});expect(room.contitextProject).toBe('sample/synauta');
   expect((await store.createRoom({title:'No project',contitextProject:null})).contitextProject).toBeNull();
-  expect((await integration.handoff(store.ownerId,'synauta'))?.summary).toBe('Streaming fixes landed.');
+  expect((await integration.handoff(store.ownerId,'sample/synauta'))?.summary).toBe('Streaming fixes landed.');
+  await expectAgentProject(room.id,'sample/synauta','Streaming fixes landed.\nNext: Deploy to next.');
+  await store.updateRoom(room.id,{contitextProject:null});expect((await store.getRoom(room.id)).contitextProject).toBeNull();
+});
+
+async function expectAgentProject(roomId:string,project:string,handoff:string|null) {
   const runners=new RunnerStore(store),created=await runners.create('Fixture'),id=created.runner.id;
   const model=await store.createModel({name:'Fixture agent',providerRef:'external',model:'fixture',executionTarget:`runner:${id}`});
   await runners.register(id,{protocol:'v1', software:testSoftware,features:['execution-timing','contitext-project'],instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]} as never);
-  await store.addParticipant(room.id,{modelId:model.id,handle:'agent',displayName:'Agent',position:0});
-  await store.postMessage(room.id,'@agent Status?',randomUUID());
+  await store.addParticipant(roomId,{modelId:model.id,handle:'agent',displayName:'Agent',position:0});
+  await store.postMessage(roomId,'@agent Status?',randomUUID());
   const work=(await runners.claim(id,randomUUID())).work!;
-  expect(work.context.contitext).toEqual({project:'synauta',handoff:'Streaming fixes landed.\nNext: Deploy to next.'});
+  expect(work.context.contitext).toEqual({project,handoff});
   await runners.complete(id,CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'succeeded',text:'Done',nativeSession:null,resumed:false,usage:null}));
-  await store.updateRoom(room.id,{contitextProject:null});expect((await store.getRoom(room.id)).contitextProject).toBeNull();
+}
+
+it('restores the project for a capable agent without a project picker or handoff read',async()=>{
+  const integration=new ContitextIntegration(pool,origin,'a'.repeat(64),api,fetcher);
+  await link(integration);
+  const room=await store.createRoom({title:'Legacy',contitextProject:'sample/synauta'});
+  await pool.query("UPDATE rooms SET contitext_project='synauta',record_milestones=NULL WHERE id=$1",[room.id]);
+  createApp({ownerToken:'a'.repeat(64),store,contitext:integration,ready:async()=>{}});
+  await expectAgentProject(room.id,'sample/synauta',null);
+  expect((await store.getRoom(room.id)).recordMilestones).toBeNull();
+});
+
+const entry = () => ({
+  eventKey:randomUUID(),kind:'decision' as const,actor:{kind:'person' as const,name:'Reviewer'},
+  target:{kind:'item' as const,id:randomUUID()},text:'Keep the draft.',
+});
+
+async function fixture() {
+  const saved = new Map<string,{id:string;created_at:string}>();
+  const calls:{path:string;body:Record<string,string>;auth:string|undefined}[]=[];
+  const state = {mode:'ok',status:200,account:'sample',archived:'',names:['sample/demo','team/demo']};
+  function signal() {
+    let resolve!:()=>void;
+    const promise=new Promise<void>(done=>{resolve=done;});
+    return {resolve,promise};
+  }
+  const arrived=signal(), release=signal();
+  const server = createServer(async (req,res)=>{
+    let raw='';
+    for await (const chunk of req) raw+=chunk;
+    const body=JSON.parse(raw);
+    calls.push({path:req.url!,body,auth:req.headers.authorization});
+    if (state.mode==='hold') { arrived.resolve(); await release.promise; }
+    if (state.mode==='timeout') return;
+    if (state.status!==200) { res.writeHead(state.status); res.end('private upstream diagnostic'); return; }
+    const key=req.url!.split('/').slice(0,-1).join('/')+'/'+body.idempotency_key;
+    const duplicate=saved.has(key);
+    if (!duplicate) saved.set(key,{id:randomUUID(),created_at:new Date().toISOString()});
+    if (state.mode==='lost') { res.destroy(); return; }
+    res.end(JSON.stringify({...saved.get(key),duplicate}));
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const address=server.address();
+  if (!address || typeof address==='string') throw new Error('Expected loopback listener');
+  const transport:typeof fetch=async(input,init)=>{
+    const path=new URL(String(input)).pathname;
+    if (path==='/v1/me') return Response.json({user:state.account});
+    if (path==='/v1/projects') {
+      const archived=new URL(String(input)).searchParams.get('archived')==='true';
+      return Response.json(state.names.filter(name=>archived || name!==state.archived)
+        .map(full_name=>({full_name,project:full_name,role:'writer',state:full_name===state.archived?'archived':'active'})));
+    }
+    if (state.mode==='down') throw new TypeError('connection refused');
+    if (path==='/v1/projects/team/demo' && init?.method!=='POST') return Response.json({full_name:'team/demo',latest_handoff:null});
+    if (path.startsWith('/v1/projects/')) return fetch('http://127.0.0.1:'+address.port+path,
+      {...init,...(state.mode==='timeout'?{signal:AbortSignal.timeout(100)}:{})});
+    return fetcher(input,init);
+  };
+  const key='a'.repeat(64);
+  const restart=()=>new ContitextIntegration(pool,origin,key,api,transport);
+  const integration=restart();
+  await link(integration);
+  const room=await store.createRoom({title:'Example',contitextProject:'team/demo'});
+  const app=createApp({ownerToken:key,store,contitext:integration,ready:async()=>{}});
+  const status=async()=>{
+    const res=await app.request('/v1/rooms/'+room.id+'/contitext/recording',{headers:{authorization:'Bearer '+key}});
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+  const due=()=>pool.query("UPDATE contitext_outbox SET due_at=now() WHERE room_id=$1 AND written_at IS NULL",[room.id]);
+  const send=()=>deliverContitext(pool,restart());
+  const close=async()=>{
+    release.resolve();
+    server.closeAllConnections();
+    server.close();
+    await store.updateRoom(room.id,{contitextProject:null});
+  };
+  return {app,key,room,integration,calls,saved,state,status,send,due,close,arrived,release};
+}
+
+it('commits with the event and replays the same request across timeouts, lost responses, lease expiry and restart',async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  const event=entry();
+  expect(f.room.recordMilestones).toBe(true);
+  await expect(store.transaction(async client=>{
+    await client.query("UPDATE rooms SET title='Rollback' WHERE id=$1",[f.room.id]);
+    await enqueueContitext(client,f.room.id,event);
+    await f.send();
+    expect(f.calls).toHaveLength(0);
+    throw new Error('abort');
+  })).rejects.toThrow('abort');
+  expect((await store.getRoom(f.room.id)).title).toBe('Example');
+  expect(await f.status()).toEqual({reason:'empty',last:null});
+  const id=await store.transaction(async client=>{
+    await client.query("UPDATE rooms SET title='Committed' WHERE id=$1",[f.room.id]);
+    return enqueueContitext(client,f.room.id,event);
+  });
+  expect(await store.transaction(c=>enqueueContitext(c,f.room.id,event))).toBeUndefined();
+  f.state.mode='timeout'; await f.send();
+  expect(f.saved.size).toBe(0);
+  expect(await f.status()).toMatchObject({reason:'unavailable'});
+  f.state.mode='lost';
+  for(let i=0;i<3;i++){await f.due();await f.send();}
+  expect(f.saved.size).toBe(1);
+  // Simulate process death after Contitext commits and before the local receipt is stored.
+  await pool.query("UPDATE contitext_outbox SET due_at=now()+interval '30 seconds',failure=NULL WHERE id=$1",[id]);
+  await f.send(); expect(f.calls).toHaveLength(4);
+  f.state.mode='ok'; await f.due(); await Promise.all([f.send(),f.send()]);
+  expect(f.calls).toHaveLength(5);
+  for(const call of f.calls) {
+    expect(call.body).toEqual(f.calls[0]!.body);
+    expect(call.body.idempotency_key).toBe(id);
+  }
+  expect(f.saved.size).toBe(1);
+  const receipt=[...f.saved.values()][0]!;
+  expect(await f.status()).toEqual({reason:null,last:{kind:'decision',id:receipt.id,at:receipt.created_at,text:event.text}});
+  await f.send(); expect(f.calls).toHaveLength(5);
+});
+
+it('keeps work independent of a stalled write and reports safe failure reasons until recovery',async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  await store.transaction(c=>enqueueContitext(c,f.room.id,entry()));
+  f.state.mode='hold';
+  const sending=f.send();
+  await f.arrived.promise;
+  expect((await store.updateRoom(f.room.id,{title:'Still working'})).title).toBe('Still working');
+  f.state.status=503; f.release.resolve(); await sending;
+  expect(await f.status()).toEqual({reason:'unavailable',last:null});
+  f.state.mode='down'; await f.due(); await f.send();
+  expect(await f.status()).toEqual({reason:'unavailable',last:null});
+  f.state.mode='ok';
+  for(const [code,reason] of [[401,'sign_in_again'],[403,'no_write_permission'],[404,'project_unavailable'],[503,'unavailable']] as const) {
+    f.state.status=code; await f.due(); await f.send();
+    expect(await f.status()).toEqual({reason,last:null});
+  }
+  f.state.status=200; await f.due(); await f.send();
+  expect(await f.status()).toMatchObject({reason:null,last:{kind:'decision'}});
+  await store.transaction(c=>enqueueContitext(c,f.room.id,entry()));
+  const count=f.calls.length;
+  await f.integration.unlink(store.ownerId);
+  await f.send(); expect(f.calls).toHaveLength(count);
+  expect(await f.status()).toMatchObject({reason:'sign_in_again'});
+});
+
+it('keeps legacy consent undecided, resolves only unique names and never redirects pending entries',async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  const id=f.room.id;
+  await pool.query("UPDATE rooms SET contitext_project='demo',record_milestones=NULL WHERE id=$1",[id]);
+  await f.integration.projects(store.ownerId);
+  expect(await f.status()).toMatchObject({reason:'choice_required'});
+  await expect(store.updateRoom(id,{recordMilestones:true})).rejects.toMatchObject({code:'contitext_choice_required'});
+  f.state.archived='sample/demo';
+  expect(await f.integration.projects(store.ownerId)).toHaveLength(1);
+  expect(await f.status()).toMatchObject({reason:'choice_required'});
+  f.state.names=[]; await f.integration.projects(store.ownerId);
+  expect((await store.getRoom(id)).contitextProject).toBe('demo');
+  const ambiguous=await store.createRoom({title:'Needs an answer',contitextProject:'team/demo'});
+  await pool.query("UPDATE rooms SET contitext_project='demo',record_milestones=NULL WHERE id=$1",[ambiguous.id]);
+  expect((await store.updateRoom(ambiguous.id,{contitextProject:'team/demo'})).recordMilestones).toBeNull();
+  f.state.names=['team/demo']; await f.integration.projects(store.ownerId);
+  expect(await store.updateRoom(id,{title:'Legacy'})).toMatchObject({contitextProject:'team/demo',recordMilestones:null});
+  expect(await f.status()).toMatchObject({reason:'undecided'});
+  await expect(f.integration.recording(randomUUID(),id)).rejects.toMatchObject({status:404});
+  const enqueue=()=>store.transaction(c=>enqueueContitext(c,id,entry()));
+  expect(await enqueue()).toBeUndefined();
+  const other=(await pool.query("INSERT INTO owners(display_name,auth_identity) VALUES ('Other',$1) RETURNING id",[randomUUID()])).rows[0];
+  await expect(new RoomStore(pool,other.id).updateRoom(id,{recordMilestones:true})).rejects.toMatchObject({status:404});
+  await store.updateRoom(id,{recordMilestones:false});
+  expect(await enqueue()).toBeUndefined();
+  await store.updateRoom(id,{recordMilestones:true});
+  expect(await enqueue()).toBeTruthy();
+  await store.updateRoom(id,{contitextProject:'sample/demo'});
+  await f.send(); expect(f.calls).toHaveLength(0);
+  await enqueue(); await f.send();
+  expect(f.calls[0]?.path).toBe('/v1/projects/sample/demo/events');
+  await enqueue(); f.state.account='replacement'; await link(f.integration); await f.send();
+  expect(await f.status()).toMatchObject({reason:'sign_in_again'});
+  expect(f.calls).toHaveLength(1);
+  await store.updateRoom(id,{contitextProject:null});
+  expect(await enqueue()).toBeUndefined(); expect(await f.status()).toBeNull();
+});
+
+it('writes all four types as the room connection with sanitized person and agent attribution',async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  const planted='sign-in code 783921 user_code=QWER-TYUI /tmp/fixture.log sign-in code: 938175 Bearer synthetic-secret /workspace/private.md access_token=synthetic-value';
+  await store.postMessage(f.room.id,'Conversation only',randomUUID());
+  await f.send(); expect(f.calls).toHaveLength(0);
+  for(const kind of ['decision','question','checkpoint','handoff'] as const) {
+    const actor=kind==='decision' ? {kind:'person' as const,name:'Reviewer'} : {kind:'agent' as const,name:'Builder'};
+    const event={...entry(),kind,actor,text:'Result '+planted,nextAction:'Continue '+planted};
+    await store.transaction(c=>enqueueContitext(c,f.room.id,event));
+    await f.send();
+    const call=f.calls.at(-1)!;
+    expect(call.path).toBe('/v1/projects/team/demo/'+(kind==='handoff'?'handoffs':'events'));
+    expect(call.auth).toBe('Bearer '+secretToken);
+    expect(call.body.agent).toBe('Synauta');
+    if(kind==='handoff') expect(call.body.next_action).toContain('Continue');
+    else expect(call.body.kind).toBe(kind);
+    const text=call.body.summary??call.body.text;
+    expect(text).toContain(actor.kind+' '+actor.name);
+    expect(text).toContain(origin+'/#room='+f.room.id+'&item='+event.target.id);
+  }
+  expect(f.saved.size).toBe(4);
+  expect(new Set(f.calls.map(call=>call.body.idempotency_key)).size).toBe(4);
+  const rows=(await pool.query('SELECT * FROM contitext_outbox WHERE room_id=$1',[f.room.id])).rows;
+  expect(JSON.stringify([rows,f.calls.map(c=>c.body),await f.status()])).not.toMatch(/783921|QWER|fixture.log|938175|synthetic-secret|private\.md|synthetic-value|Conversation only|ct_synthetic/);
+});
+
+it('restores a failed delivery only for the original account after disconnect', async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  const id=await store.transaction(c=>enqueueContitext(c,f.room.id,entry()));
+  f.state.status=401; await f.send();
+  expect(await f.status()).toMatchObject({reason:'sign_in_again'});
+  await f.integration.unlink(store.ownerId);
+  f.state.status=200; f.state.account='another'; await link(f.integration);
+  await f.due(); await f.send();
+  expect(f.calls).toHaveLength(1);
+  expect(await f.status()).toMatchObject({reason:'sign_in_again'});
+  await f.integration.unlink(store.ownerId);
+  f.state.account='sample'; await link(f.integration);
+  await f.due(); await f.send();
+  expect(f.calls).toHaveLength(2);
+  expect(f.calls[1]?.body.idempotency_key).toBe(id);
+  expect(f.saved.size).toBe(1);
+  expect(await f.status()).toMatchObject({reason:null,last:{id:expect.any(String)}});
+});
+
+it('resolves a legacy default for new rooms without opening the project list',async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  f.state.names=['team/demo'];
+  await pool.query("UPDATE contitext_links SET default_project='demo' WHERE owner_id=$1",[store.ownerId]);
+  const room=await store.createRoom({title:'From old default'});
+  expect(room.recordMilestones).toBe(true);
+  await expect.poll(async()=> (await store.getRoom(room.id)).contitextProject).toBe('team/demo');
+  expect(await f.integration.defaultProject(store.ownerId)).toBe('team/demo');
+  expect(await f.integration.recording(store.ownerId,room.id)).toMatchObject({reason:'empty'});
+});
+
+it('resolves the room on the first handoff read without assuming consent',async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  await pool.query("UPDATE rooms SET contitext_project='demo',record_milestones=NULL WHERE id=$1",[f.room.id]);
+  const read=()=>f.app.request('/v1/rooms/'+f.room.id+'/contitext',{headers:{authorization:'Bearer '+f.key}});
+  expect((await read()).status).toBe(409);
+  f.state.names=['team/demo'];
+  const response=await read();
+  expect(response.status).toBe(200);
+  expect(await store.getRoom(f.room.id)).toMatchObject({contitextProject:'team/demo',recordMilestones:null});
+  expect(f.calls).toHaveLength(0);
+});
+
+it('preserves ordinary development text and removes delimited paths and device codes',async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  const prose='The code is ready for review; access token handling was fixed. The code is in PR 12.';
+  const text=prose+' Enter code 938175 on the page. See `/workspace/private.md` and [/workspace/draft.txt].';
+  const id=await store.transaction(c=>enqueueContitext(c,f.room.id,{...entry(),text}));
+  await f.send();
+  const stored=(await pool.query('SELECT payload FROM contitext_outbox WHERE id=$1',[id])).rows[0].payload.text;
+  for (const value of [stored,f.calls[0]?.body.text,(await f.status()).last.text]) {
+    expect(value).toContain(prose);
+    expect(value).not.toMatch(/938175|workspace|private\.md|draft\.txt/);
+  }
 });

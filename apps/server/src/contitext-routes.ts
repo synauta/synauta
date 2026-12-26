@@ -4,6 +4,7 @@ import type { OpenAPIHono } from '@hono/zod-openapi';
 import { ContitextProjectRef, ErrorResponse, IdParam } from '@synauta/contracts';
 import type { ContitextIntegration } from './contitext.js';
 import type { RoomStore } from './store.js';
+import {DomainError} from './errors.js';
 import { readCookie } from './browser-auth.js';
 
 const FLOW_COOKIE = 'synauta_contitext_flow';
@@ -22,6 +23,8 @@ const base = '/v1/integrations/contitext';
 /** Workspace routes for the optional Contitext link. */
 export function registerContitext(app: OpenAPIHono, store: RoomStore, contitext: ContitextIntegration) {
   const owner = store.ownerId;
+  store.resolveLegacyProjects = () => contitext.resolveLegacy(owner);
+  void store.resolveLegacyProjects();
   app.openapi(createRoute({method: 'get', path: base, security, responses: {...errors, 200: json(Status)}}), async c => c.json(await contitext.status(owner), 200));
   app.openapi(createRoute({method: 'post', path: `${base}/link`, security, responses: {...errors, 200: json(z.object({url: z.string()}))}}), async c => {
     const {url, binding} = await contitext.start(owner);
@@ -32,9 +35,20 @@ export function registerContitext(app: OpenAPIHono, store: RoomStore, contitext:
   app.openapi(createRoute({method: 'put', path: `${base}/default`, security, request: {body: {required: true, content: {'application/json': {schema: z.strictObject({project: ContitextProjectRef.nullable()})}}}}, responses: {...errors, 200: json(Status)}}), async c => {
     await contitext.setDefault(owner, c.req.valid('json').project); return c.json(await contitext.status(owner), 200);
   });
+  const recording = z.object({
+    reason:z.enum(['choice_required','sign_in_again','undecided','off','pending','empty','no_write_permission','project_unavailable','unavailable']).nullable(),
+    last:z.object({id:z.string(),kind:z.string(),text:z.string(),at:z.string()}).nullable(),
+  }).nullable();
+  app.openapi(createRoute({method:'get',path:'/v1/rooms/{id}/contitext/recording',security,request:{params:IdParam},
+    responses:{...errors,200:json(recording)}}), async c => c.json(recording.parse(await contitext.recording(owner,c.req.valid('param').id)),200));
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/contitext', security, request: {params: IdParam, query: z.object({fresh: z.enum(['1']).optional()})}, responses: {...errors, 200: json(Handoff.nullable())}}), async c => {
-    const room = await store.getRoom(c.req.valid('param').id);
+    let room = await store.getRoom(c.req.valid('param').id);
+    if (room.contitextProject && !room.contitextProject.includes('/')) {
+      await contitext.resolveLegacy(owner);
+      room = await store.getRoom(room.id);
+    }
     if (!room.contitextProject) return c.json(null, 200);
+    if (!room.contitextProject.includes('/')) throw new DomainError('contitext_choice_required',409);
     return c.json(await contitext.handoff(owner, room.contitextProject, c.req.valid('query').fresh === '1'), 200);
   });
 }
