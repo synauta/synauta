@@ -5,6 +5,7 @@ import { OpenAPIHono } from '@hono/zod-openapi';
 import { PairingPoll, DeviceRequestCreate, LoginPoll, LoginRequestCreate } from '@synauta/contracts';
 import { createLoginRequest, pollLoginRequest, tokenOwner } from './access.js';
 import { createDeviceRequest, pollDeviceRequest } from './device-requests.js';
+import {deliverContitext} from './contitext-outbox.js';
 import { ContitextIntegration, CONTITEXT_DEFAULT_API } from './contitext.js';
 import { createApp, type AppDependencies } from './app.js';
 import { BrowserAuth, RateLimit } from './browser-auth.js';
@@ -151,6 +152,9 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
       for (const row of (await pool.query<{id: string}>('SELECT id FROM owners ORDER BY id')).rows) {
         await new AttachmentService(pool, row.id, storage).recover();
       }
+    },
+    async deliverProjectEntry() {
+      if (contitext) await deliverContitext(pool,contitext);
     },
     async deliverNotifications() {
       for(const owner of (await pool.query<{id:string}>('SELECT id FROM owners ORDER BY id')).rows) {

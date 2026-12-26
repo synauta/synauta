@@ -30,6 +30,7 @@ try {
   await workspaces.restoreSessions();
   await workspaces.recover();
   const maintenance = startTaskScheduler(() => workspaces.maintain());
+  const projectWorker=startNotificationWorker(()=>workspaces.deliverProjectEntry(),'Contitext');
   const notificationWorker=startNotificationWorker(()=>workspaces.deliverNotifications());
   const app = workspaces.app;
   const server = serve({fetch: app.fetch, port: config.port, hostname: config.host}, () => { console.info('Synauta listening');  });
@@ -38,7 +39,7 @@ try {
     if (closing) return;
     closing = true;
     const timeout = setTimeout(() => process.exit(1), 10000).unref();
-    void Promise.all([maintenance.stop(),notificationWorker.stop()]).finally(() => { if ('closeAllConnections' in server) server.closeAllConnections(); server.close(() => { void database.end().finally(() => { clearTimeout(timeout); process.exit(0); }); }); });
+    void Promise.all([maintenance.stop(),notificationWorker.stop(),projectWorker.stop()]).finally(() => { if ('closeAllConnections' in server) server.closeAllConnections(); server.close(() => { void database.end().finally(() => { clearTimeout(timeout); process.exit(0); }); }); });
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);

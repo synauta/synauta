@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
+import {ContitextProjectRef} from '@synauta/contracts';
+import type {Delivery} from './contitext-outbox.js';
 import type { Pool } from 'pg';
 import { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -17,7 +19,8 @@ const HANDOFF_MS = 60 * 1000;
 const ProtectedResource = z.object({resource: z.string().url(), authorization_servers: z.array(z.string().url()).min(1)});
 const AuthorizationServer = z.object({issuer: z.string().url(), authorization_endpoint: z.string().url(), token_endpoint: z.string().url(), registration_endpoint: z.string().url().optional()});
 const Me = z.object({user: z.string().min(1).max(200), name: z.string().nullable().optional()});
-const Project = z.object({project: z.string(), full_name: z.string(), display_name: z.string().nullable().optional(), role: z.string(), state: z.string()});
+const ExactProject = ContitextProjectRef.refine(value=>value.includes('/'));
+const Project = z.object({project: z.string(), full_name: ExactProject, display_name: z.string().nullable().optional(), role: z.string(), state: z.string()});
 const Status = z.object({full_name: z.string(), display_name: z.string().nullable().optional(), latest_handoff: z.object({payload: z.record(z.string(), z.unknown()), author: z.string().nullable().optional(), created_at: z.string()}).nullable()});
 
 export type ContitextProject = {ref: string; fullName: string; displayName: string; role: string};
@@ -86,7 +89,12 @@ export class ContitextIntegration {
     const token = z.object({access_token: z.string().min(1).max(4096)}).parse(await response.json()).access_token;
     const me = Me.parse(await this.api(token, '/v1/me'));
     await this.pool.query(`INSERT INTO contitext_links(owner_id,api_url,account,token) VALUES ($1,$2,$3,$4)
-      ON CONFLICT (owner_id) DO UPDATE SET api_url=EXCLUDED.api_url,account=EXCLUDED.account,token=EXCLUDED.token`, [flow.ownerId, this.apiUrl, me.user, this.seal(token)]);
+      ON CONFLICT (owner_id) DO UPDATE SET
+      connection_id=CASE WHEN (contitext_links.account,contitext_links.api_url)=(EXCLUDED.account,EXCLUDED.api_url)
+        THEN contitext_links.connection_id ELSE EXCLUDED.connection_id END,
+      default_project=CASE WHEN (contitext_links.account,contitext_links.api_url)=(EXCLUDED.account,EXCLUDED.api_url)
+        THEN contitext_links.default_project END,api_url=EXCLUDED.api_url,account=EXCLUDED.account,token=EXCLUDED.token`, [flow.ownerId, this.apiUrl, me.user, this.seal(token)]);
+    for (const key of this.handoffs.keys()) if (key.startsWith(flow.ownerId + ':')) this.handoffs.delete(key);
     return flow.ownerId;
   }
 
@@ -97,12 +105,25 @@ export class ContitextIntegration {
 
   async projects(ownerId: string): Promise<ContitextProject[]> {
     const link = (await this.link(ownerId))!;
-    return z.array(Project).parse(await this.api(link.token, '/v1/projects')).map(p => ({ref: p.project, fullName: p.full_name, displayName: p.display_name ?? p.project, role: p.role}));
+    // Count archived names too. An active namesake cannot take over a legacy room.
+    const projects = z.array(Project).parse(await this.api(link.token, '/v1/projects?archived=true'));
+    // A short name alone is never sent to an agent or used for writing.
+    const active = projects.filter(p=>p.state==='active');
+    const names = projects.map(p=>p.full_name);
+    await this.pool.query(`WITH matches AS (
+      SELECT split_part(ref,'/',2) AS short,min(ref) AS full_name FROM unnest($2::text[]) ref
+      GROUP BY 1 HAVING count(*)=1 AND min(ref)=ANY($3::text[])
+    ), defaults AS (UPDATE contitext_links l SET default_project=m.full_name FROM matches m
+        WHERE l.connection_id=$1 AND l.default_project=m.short)
+      UPDATE rooms r SET contitext_project=m.full_name FROM matches m
+      WHERE r.contitext_connection=$1 AND r.contitext_project=m.short AND r.record_milestones IS NOT TRUE`, [link.connectionId,names,active.map(p=>p.full_name)]);
+    return active.map(p => ({ref: p.full_name, fullName: p.full_name, displayName: p.display_name ?? p.project, role: p.role}));
   }
 
   async setDefault(ownerId: string, project: string | null) {
-    await this.link(ownerId, true);
-    await this.pool.query('UPDATE contitext_links SET default_project=$2 WHERE owner_id=$1', [ownerId, project]);
+    const link = (await this.link(ownerId))!;
+    if (project && !project.includes('/')) throw new DomainError('contitext_choice_required',409);
+    await this.pool.query('UPDATE contitext_links SET default_project=$2 WHERE connection_id=$1', [link.connectionId, project]);
   }
 
   async defaultProject(ownerId: string): Promise<string | null> {
@@ -115,9 +136,10 @@ export class ContitextIntegration {
     if (!fresh && cached && Date.now() - cached.at < HANDOFF_MS) return cached.value;
     const link = await this.link(ownerId, false);
     if (!link) return null;
-    const resolved = z.object({full_name: z.string()}).parse(await this.api(link.token, `/v1/resolve?project=${encodeURIComponent(project)}`));
-    const [owner, name] = resolved.full_name.split('/');
+    if (!ExactProject.safeParse(project).success) throw new DomainError('contitext_choice_required',409);
+    const [owner, name] = project.split('/');
     const status = Status.parse(await this.api(link.token, `/v1/projects/${encodeURIComponent(owner!)}/${encodeURIComponent(name!)}`));
+    if (status.full_name !== project) throw new DomainError('contitext_project_unavailable',404);
     const payload = status.latest_handoff?.payload ?? {};
     const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim().slice(0, 2000) : null;
     const value: ContitextHandoff = {project, displayName: status.display_name ?? project, summary: text(payload.summary), nextAction: text(payload.next_action),
@@ -126,13 +148,62 @@ export class ContitextIntegration {
     return value;
   }
 
-  private async link(ownerId: string, required = true): Promise<{account: string; token: string; defaultProject: string | null} | null> {
-    const row = (await this.pool.query<{account: string; token: string; default_project: string | null; api_url: string}>('SELECT * FROM contitext_links WHERE owner_id=$1', [ownerId])).rows[0];
+  /** The room pins a connection, never a copy of its bearer token. */
+  async write(row: Delivery) {
+    if (!ExactProject.safeParse(row.project).success) return {failure:'project_unavailable'};
+    const link = (await this.pool.query<{token:string}>(`SELECT l.token FROM rooms r
+      JOIN contitext_links l ON l.connection_id=r.contitext_connection
+      JOIN contitext_outbox o ON o.room_id=r.id AND o.binding=r.contitext_binding
+      WHERE o.id=$1 AND l.connection_id=$2 AND l.api_url=$3 AND r.contitext_project=$4 AND r.record_milestones`,
+      [row.id,row.connection,this.apiUrl,row.project])).rows[0];
+    if (!link) return {failure:'sign_in_again'};
+    let token: string;
+    try { token=this.open(link.token); } catch { return {failure:'sign_in_again'}; }
+    const {target,text,next_action} = row.payload;
+    const url = `${this.origin}/#room=${row.room_id}&${target.kind}=${target.id}`;
+    const summary = `${text}\nSynauta · ${row.actor.kind} ${row.actor.name} · ${url}`;
+    const handoff = row.kind === 'handoff';
+    const body = handoff ? {summary,next_action:next_action || 'No further action.'} : {kind:row.kind,text:summary};
+    // https://github.com/contitext/contitext/blob/main/docs/api.md#http
+    const path = '/v1/projects/'+row.project.split('/').map(encodeURIComponent).join('/')+(handoff?'/handoffs':'/events');
+    try {
+      const response = await this.fetcher(this.apiUrl+path, {method:'POST', redirect:'error',
+        headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},
+        body:JSON.stringify({...body,agent:'Synauta',idempotency_key:row.id}), signal:AbortSignal.timeout(8000)});
+      if (response.status===401) return {failure:'sign_in_again'};
+      if (response.status===403) return {failure:'no_write_permission'};
+      if (response.status===404) return {failure:'project_unavailable'};
+      if (!response.ok) return {failure:'unavailable'};
+      const receipt = z.object({id:z.uuid(),created_at:z.iso.datetime({offset:true})}).parse(await response.json());
+      return {failure:null,receipt};
+    } catch { return {failure:'unavailable'}; }
+  }
+
+  async recording(ownerId:string, roomId:string) {
+    const row = (await this.pool.query(`SELECT r.contitext_project AS project,r.record_milestones AS enabled,l.token,
+      last.entry_id,last.kind,last.payload->>'text' AS text,last.written_at,pending.failure,pending.id AS pending
+      FROM rooms r LEFT JOIN contitext_links l ON l.connection_id=r.contitext_connection AND l.api_url=$3
+      LEFT JOIN LATERAL (SELECT * FROM contitext_outbox WHERE room_id=r.id AND binding=r.contitext_binding
+        AND written_at IS NOT NULL ORDER BY written_at DESC LIMIT 1) last ON true
+      LEFT JOIN LATERAL (SELECT id,failure FROM contitext_outbox WHERE room_id=r.id AND binding=r.contitext_binding
+        AND written_at IS NULL ORDER BY attempts DESC,created_at LIMIT 1) pending ON true
+      WHERE r.owner_id=$1 AND r.id=$2`,[ownerId,roomId,this.apiUrl])).rows[0];
+    if (!row) throw new DomainError('room_not_found',404);
+    if (!row.project) return null;
+    let linked = false;
+    try { linked = Boolean(row.token && this.open(row.token)); } catch { /* require a new sign-in */ }
+    const reason = !row.project.includes('/') ? 'choice_required' : !linked ? 'sign_in_again'
+      : row.enabled === null ? 'undecided' : !row.enabled ? 'off' : row.failure ?? (row.pending ? 'pending' : row.entry_id ? null : 'empty');
+    return {reason,last:row.entry_id ? {id:row.entry_id,kind:row.kind,text:row.text,at:row.written_at.toISOString()} : null};
+  }
+
+  private async link(ownerId: string, required = true): Promise<{connectionId:string; account: string; token: string; defaultProject: string | null} | null> {
+    const row = (await this.pool.query<{connection_id:string; account: string; token: string; default_project: string | null; api_url: string}>('SELECT * FROM contitext_links WHERE owner_id=$1', [ownerId])).rows[0];
     if (!row || row.api_url !== this.apiUrl) { if (required) throw new DomainError('contitext_not_linked', 409); return null; }
     let token: string;
     try { token = this.open(row.token); }
     catch { if (required) throw new DomainError('contitext_relink_required', 409); return null; }
-    return {account: row.account, token, defaultProject: row.default_project};
+    return {connectionId:row.connection_id, account: row.account, token, defaultProject: row.default_project};
   }
 
   private async api(token: string, path: string): Promise<unknown> {

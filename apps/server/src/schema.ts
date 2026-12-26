@@ -84,6 +84,7 @@ export const goalProgress = pgTable('goal_progress', {
 /** A workspace's optional link to a Contitext account; the token is encrypted at rest. */
 export const contitextLinks = pgTable('contitext_links', {
   ownerId: uuid('owner_id').primaryKey().references(() => owners.id, {onDelete: 'cascade'}),
+  connectionId: uuid('connection_id').defaultRandom().notNull().unique(),
   apiUrl: text('api_url').notNull(),
   account: text('account').notNull(),
   token: text('token').notNull(),
@@ -137,6 +138,9 @@ export const participantTemplates = pgTable('participant_templates', {
 }, t => [check('template_billing', sql`${t.billing} IN ('subscription','metered','own_hardware','unknown')`), check('template_adapter_kind', sql`(${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible') OR (${t.kind} = 'agent' AND ${t.adapter} IN ('claude-agent','codex','external-agent') AND ${t.executionTarget} <> 'server')`)]);
 export const rooms = pgTable('rooms', {
   advisorId: uuid('advisor_id'),
+  contitextConnection: uuid('contitext_connection'),
+  recordMilestones: boolean('record_milestones'),
+  contitextBinding: uuid('contitext_binding').defaultRandom().notNull(),
   /** v0.4.4: turns that may run at once when plan items are independent. */
   parallelItems: integer('parallel_items').default(3).notNull(),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
@@ -509,3 +513,27 @@ export const advisorThreads = pgTable('advisor_threads', {
   claimed: boolean('claimed').default(false).notNull(), deadline: timestamp('deadline',{withTimezone:true}),
 }, t => [index('advisor_target').on(t.roomId,t.kind,t.targetId), uniqueIndex('advisor_job').on(t.jobId),
   index('advisor_queue').on(t.runnerId).where(sql`${t.jobId} IS NOT NULL`)]);
+
+/** A pending suggestion uses a future due time until a milestone releases it.
+ * Event keys also identify a single turn, plan outcome or room/day checkpoint. */
+export const contitextOutbox = pgTable('contitext_outbox', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  roomId: uuid('room_id').notNull().references(() => rooms.id, {onDelete: 'cascade'}),
+  binding: uuid('binding').notNull(),
+  connection: uuid('connection').notNull(),
+  project: text('project').notNull(),
+  eventKey: text('event_key').notNull(),
+  kind: text('kind').notNull(),
+  actor: jsonb('actor').notNull(),
+  payload: jsonb('payload').notNull(),
+  createdAt: timestamp('created_at', {withTimezone:true}).defaultNow().notNull(),
+  dueAt: timestamp('due_at', {withTimezone:true}).defaultNow().notNull(),
+  attempts: integer('attempts').default(0).notNull(),
+  failure: text('failure'),
+  writtenAt: timestamp('written_at', {withTimezone:true}),
+  entryId: text('entry_id'),
+}, t => [
+  uniqueIndex('contitext_event').on(t.roomId, t.eventKey),
+  index('contitext_due').on(t.dueAt).where(sql`${t.writtenAt} IS NULL`),
+  index('contitext_receipts').on(t.roomId, t.binding, t.writtenAt),
+]);
