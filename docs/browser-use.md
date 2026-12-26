@@ -64,7 +64,7 @@ args = ["chrome-devtools-mcp@latest"]
 
 ### Other agents
 
-Hermes and other ACP programs have their own way to add MCP servers; follow
+Hermes, Grok Build and other ACP programs have their own way to add MCP servers; follow
 their documentation. Synauta cannot check their settings, so setup shows their
 browser tool as "not checked".
 

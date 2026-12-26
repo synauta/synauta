@@ -22,6 +22,7 @@ import type { AcpConfig, AgentConfig } from './config.js';
 import { containsPrivate, launchEnvironment, privateValues, redactPrivate, stateEnvironment } from './environment.js';
 import { RoomTools } from './room-tools.js';
 import { printable, type PermissionHandler } from './permissions.js';
+import { GROK_PLAN_METHODS, planAnswer, planPermission, planRequest } from './grok.js';
 
 type Session = {id: string; delivered: number; tools: RoomTools;
   /** How this session started; the first turn reports it, later turns in it are `continued` (P6). */
@@ -121,8 +122,7 @@ export class AcpExecutor implements Executor {
     catch (error) {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP process failed to start', {cause: error});}
     if (this.stopping) {this.connecting.delete(child); await this.terminate(child); throw new Error('ACP connection is stopping');}
     let state: Process | undefined;
-    const connection = acp.client({name: 'synauta'})
-      .onRequest('session/request_permission', async ({params}) => {
+    const decide = async (params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> => {
         const active = state?.active;
         if (!active || active.advisor || active.sessionId !== params.sessionId || active.signal.aborted) return {outcome: {outcome: 'cancelled'}};
         // Decline rather than showing an incomplete or misleading approval.
@@ -141,7 +141,11 @@ export class AcpExecutor implements Executor {
         // In the background the decline notice stays visible for the rest of the turn.
         if (!background) await active.report({state:'working',summary:'Permission prompt resolved; agent turn resumed.'});
         return response;
-      })
+    };
+    const client = acp.client({name: 'synauta'}).onRequest('session/request_permission', ({params}) => decide(params));
+    // Grok Build asks for approval of its plan with a request of its own; the owner answers it like any other step.
+    for (const method of GROK_PLAN_METHODS) client.onRequest(method, planRequest, async ({params}) => planAnswer(await decide(planPermission(params))));
+    const connection = client
       .onNotification('session/update', ({params}) => {
         const active = state?.active;
         if (!active || params.sessionId !== active.sessionId || active.signal.aborted) return;
@@ -363,7 +367,7 @@ export class AcpExecutor implements Executor {
     // Files the agent may share by path (P4): its working folder and the folders its local operator allowed.
     // Never the connection's state or credential, or any browser profile its settings configure for this folder.
     const browsers = await configuredBrowsers(agent.harness?.kind, agent.cwd, stateEnvironment(agent)).catch(() => []);
-    const privateRoots = this.config.agents.flatMap(a => [a.env?.CODEX_HOME, a.env?.CLAUDE_CONFIG_DIR, a.env?.HERMES_HOME, a.setup?.stateVariable && a.env?.[a.setup.stateVariable]]
+    const privateRoots = this.config.agents.flatMap(a => [a.env?.CODEX_HOME, a.env?.CLAUDE_CONFIG_DIR, a.env?.HERMES_HOME, a.env?.GROK_HOME, a.setup?.stateVariable && a.env?.[a.setup.stateVariable]]
       .flatMap(dir => dir ? [resolve(a.cwd, dir)] : []));
     session.tools.attach = attachScope(agent, this.config.connection, [...profileExclusions(browsers), ...privateRoots]);
     // An exiting agent can give its only explanation on stderr. Keep just the recognized

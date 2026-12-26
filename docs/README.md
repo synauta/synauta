@@ -40,6 +40,7 @@ Read each ADR's status and superseding references when consulting older decision
 - [Accepted 0.2 scope and limitations](verification/v0.2-acceptance.md)
 - [OIDC and workspace isolation evidence](verification/oidc-workspaces.md)
 - [Integrating accepted work from the room (0.4.2 dogfood)](verification/v0.4.2-room-integration.md)
+- [Grok Build in a room (0.4.5)](verification/v0.4.5-grok-build.md)
 - [Tool sign-in and browser-approval reconnect (0.4.2 dogfood)](verification/v0.4.2-signin-reconnect.md)
 - [Changelog](../CHANGELOG.md)
 
