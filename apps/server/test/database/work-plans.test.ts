@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.1 work plans: proposed items, owner selection, and items running one after another.
+import {asAssistant} from '../../src/assistant.js';
+import * as outbox from '../../src/contitext-outbox.js';
+import {checkpoint,enqueueSuggestion} from '../../src/contitext-outbox.js';
+import {itemTransition,planTransition,recordDecision} from '../../src/milestones.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
@@ -20,7 +24,7 @@ async function setup() {
   const a = await store.createModel({name: 'Maker', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reviewer', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
-  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
+  for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software:testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch', 'work-status'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
   return {room, a, b, maker, reviewer};
 }
 // Not software: a plan for an event, as any owner might start.
@@ -174,4 +178,199 @@ it('stops a plan: no further items start, and a stopped plan takes no changes', 
   expect(stopped.state).toBe('stopped');
   expect(stopped.items.map(i => i.status)).toEqual(['accepted', 'selected']);
   await expect(store.work.plans.start(plan.id, [plan.items[1]!.id])).rejects.toMatchObject({code: 'work_plan_stopped'});
+});
+
+async function recording(id:string) {
+  await pool.query("UPDATE rooms SET contitext_project='example/demo',contitext_connection=gen_random_uuid(),record_milestones=true WHERE id=$1",[id]);
+}
+async function entries(id:string) {
+  return (await pool.query("SELECT *,due_at<=now() AS due FROM contitext_outbox WHERE room_id=$1 ORDER BY created_at",[id])).rows;
+}
+
+it('records three accepted items as one plan handoff, with distinct decisions and one UTC checkpoint', async ({onTestFinished})=>{
+  const {room,a,b,maker,reviewer} = await setup();
+  await recording(room.id);
+  onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
+  const plans = store.work.plans;
+  const plan = await plans.create(room.id,{autonomy:'every_step',title:'Spring',items:['Venue','Travel','Agenda'].map(t=>spec(maker.id,reviewer.id,t))});
+  await plans.updateItem(plan.id,plan.items[2]!.id,{spec:spec(maker.id,reviewer.id,'Short agenda')});
+  const running = await plans.start(plan.id,plan.items.map(i=>i.id));
+  const first = running.items[0]!.workItemId!;
+  await turn((await claim(a.executionTarget))!,{type:'question',question:'Which dates?',options:[]});
+  expect((await entries(room.id)).filter(r=>r.due)).toHaveLength(1);
+  await asAssistant({id:randomUUID(),name:'Planner',rooms:[room.id],acceptWork:false,startPlans:false},
+    ()=>store.work.decide(first,'answer','May for better weather.'));
+  await toReady(a,b);
+  await store.work.decide(first,'send_back','Include accessible seating.');
+  for (let i=0;i<3;i++) {
+    await toReady(a,b);
+    const item = (await plans.get(plan.id)).items[i]!;
+    await store.work.decide(item.workItemId!,'accept','');
+    const queued = await entries(room.id);
+    expect(queued.filter(r=>r.kind==='handoff')).toHaveLength(0);
+    expect(queued.filter(r=>r.kind==='checkpoint')).toHaveLength(1);
+  }
+  const queued = await entries(room.id);
+  expect(queued.filter(r=>r.kind==='decision').map(r=>r.payload.text)).toEqual([
+    expect.stringContaining('Short agenda'),expect.stringContaining('May for better weather.'),expect.stringContaining('Include accessible seating.')]);
+  expect(queued.find(r=>r.payload.text.includes('May for better weather.')).actor).toEqual({kind:'agent',name:'Assistant Planner'});
+  const daily = queued.find(r=>r.kind==='checkpoint');
+  expect(daily.due).toBe(false);
+  expect(daily.due_at.toISOString()).toMatch(/T00:00:00.000Z$/);
+  expect(daily.payload.text).toContain('Venue, Travel, Short agenda');
+  // Move the plan's closing event across UTC midnight before the worker has run.
+  const update = outbox.checkpoint;
+  const midnight = vi.spyOn(outbox,'checkpoint').mockImplementation((c,roomId,planId,change)=>update(c,roomId,planId,change,daily.due_at));
+  try { await plans.control(plan.id,'accept'); } finally { midnight.mockRestore(); }
+  await expect(plans.control(plan.id,'accept')).rejects.toThrow();
+  const all = await entries(room.id);
+  expect(all).toHaveLength(5);
+  const end = all.filter(r=>r.kind==='handoff');
+  expect(end).toHaveLength(1);
+  expect(end[0].payload).toMatchObject({target:{kind:'plan',id:plan.id},next_action:expect.any(String)});
+  expect(end[0].payload.text).toMatch(/completed[\s\S]*Venue — Draft ready.[\s\S]*Short agenda[\s\S]*Open:/);
+  expect(JSON.stringify(all)).not.toContain('Synthetic turn reply');
+});
+
+it('cancels the same-day checkpoint on stop, even if an active child later finishes',async ({onTestFinished})=>{
+  const {room,a,b,maker,reviewer}=await setup();
+  await recording(room.id);
+  onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
+  const plans=store.work.plans;
+  const p=await plans.create(room.id,{title:'Spring',autonomy:'every_step',items:[spec(maker.id,reviewer.id,'Venue')]});
+  const run=await plans.start(p.id,[p.items[0]!.id]);
+  await toReady(a,b);
+  expect((await entries(room.id)).map(r=>r.kind)).toEqual(['checkpoint']);
+  await plans.control(p.id,'stop',false,undefined,'Venue unavailable.');
+  await store.work.decide(run.items[0]!.workItemId!,'accept','');
+  expect(await entries(room.id)).toMatchObject([{kind:'handoff',payload:{text:expect.stringContaining('Venue unavailable.')}}]);
+});
+
+it('keeps chat, progress, turns, ordinary questions, approvals, retries and review rounds out of standalone handoffs',async ({onTestFinished})=>{
+  const {room,a,b,maker,reviewer}=await setup();
+  await recording(room.id);
+  onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
+  await store.postMessage(room.id,'Unrelated chat',randomUUID());
+  const item=await store.work.create(room.id,{...spec(maker.id,reviewer.id,'Venue'),planFirst:true});
+  await turn((await claim(a.executionTarget))!,{type:'plan',plan:'Compare venues.'});
+  await store.work.decide(item.id,'accept','');
+  const w=(await claim(a.executionTarget))!;
+  await runners.event(a.executionTarget.slice(7),EventPost.parse({runId:w.lease.runId,fencingToken:w.lease.fencingToken,sequence:1,event:{type:'work_status',state:'working',summary:'Comparing venues'}}));
+  expect(await entries(room.id)).toEqual([]);
+  await runners.complete(a.executionTarget.slice(7),CompletePost.parse({runId:w.lease.runId,fencingToken:w.lease.fencingToken,status:'failed',errorCode:'adapter_failed',text:''}));
+  expect(await entries(room.id)).toEqual([]);
+  await store.work.decide(item.id,'answer','Retry the failed turn.');
+  await turn((await claim(a.executionTarget))!,{type:'question',question:'Which day?',options:[]});
+  expect(await entries(room.id)).toEqual([]);
+  await store.work.decide(item.id,'answer','');
+  await toReady(a,b);
+  expect(await entries(room.id)).toEqual([]);
+  await store.work.decide(item.id,'send_back','');
+  await toReady(a,b);
+  expect(await entries(room.id)).toEqual([]);
+  await store.work.decide(item.id,'accept','');
+  expect(await entries(room.id)).toMatchObject([{kind:'handoff',payload:{target:{kind:'item',id:item.id},text:expect.stringContaining('Draft ready.')}}]);
+  const other=await store.work.create(room.id,spec(maker.id,reviewer.id,'Travel'));
+  await store.work.decide(other.id,'stop','Trip cancelled.');
+  expect((await entries(room.id))[1].payload.text).toContain('Trip cancelled.');
+});
+
+it('freezes only open plans at the UTC boundary and keeps each room separate',async({onTestFinished})=>{
+  const one=await setup(), two=await setup();
+  const a=randomUUID(), b=randomUUID();
+  const accepted={title:'A',accepted:{id:randomUUID(),title:'Venue'},actor:{kind:'person' as const,name:'Room owner'}};
+  const wait={title:'B',actor:{kind:'agent' as const,name:'Coordinator'}};
+  const before=new Date('2025-01-31T23:59:59.999Z'), after=new Date('2025-02-01T00:00:00Z');
+  for (const {room} of [one,two]) {
+    await recording(room.id);
+    onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
+  }
+  await store.transaction(async c=>{
+    await checkpoint(c,one.room.id,a,accepted,before);
+    await checkpoint(c,one.room.id,a,accepted,before);
+    await checkpoint(c,one.room.id,b,wait,before);
+    await checkpoint(c,two.room.id,b,wait,before);
+    await checkpoint(c,one.room.id,b,null,before);
+    await checkpoint(c,one.room.id,a,null,after);
+    await checkpoint(c,one.room.id,b,wait,after);
+  });
+  const rows=await entries(one.room.id);
+  expect(rows).toHaveLength(2);
+  const first=rows.find(r=>r.payload.text.includes('2025-01-31'));
+  expect(first.due_at).toEqual(after);
+  expect(first.payload.text.match(/Venue/g)).toHaveLength(1);
+  expect(first.payload.text).not.toContain('Requested owner input');
+  const second=rows.find(r=>r.payload.text.includes('2025-02-01'));
+  expect(second.payload.text).toContain('Requested owner input');
+  expect(second.payload.text).not.toContain('Venue');
+  expect(await entries(two.room.id)).toHaveLength(1);
+});
+
+it('does not queue automatic, scheduled or marked results without a recording project',async()=>{
+  const {room}=await setup();
+  const row={room_id:room.id,id:randomUUID(),decision_id:randomUUID(),title:'Plan'};
+  for (const value of [false,null,true]) {
+    await pool.query("UPDATE rooms SET contitext_connection=gen_random_uuid(),record_milestones=$2,contitext_project=CASE WHEN $2 THEN NULL ELSE 'team/demo' END WHERE id=$1",[room.id,value]);
+    await store.transaction(async c=>{
+      await recordDecision(c,row,'plan','example','Revised','Shorter agenda');
+      await planTransition(c,row,'done',true);
+      await planTransition(c,row,'completed',false);
+      await itemTransition(c,row,'accepted');
+      await enqueueSuggestion(c,room.id,randomUUID(),{kind:'question',text:'When?',agent:'Maker',target:{kind:'plan',id:row.id}});
+    });
+    expect(await entries(room.id)).toEqual([]);
+  }
+});
+
+it('records definitive failures, a marked result and automatic completion once per event, atomically',async({onTestFinished})=>{
+  const {room}=await setup();
+  await recording(room.id);
+  onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
+  const row={room_id:room.id,id:randomUUID(),decision_id:randomUUID(),title:'Plan'};
+  const work={...row,id:randomUUID(),title:'Venue'};
+  const turnId=randomUUID();
+  const mark={kind:'question' as const,agent:'Analyst',text:'Confirm seating?',target:{kind:'item' as const,id:work.id}};
+  await expect(store.transaction(async c=>{
+    await planTransition(c,row,'failed',false,'No venue available.');
+    throw new Error('rollback');
+  })).rejects.toThrow('rollback');
+  expect(await entries(room.id)).toEqual([]);
+  await store.transaction(async c=>{
+    await enqueueSuggestion(c,room.id,turnId,mark);
+    await enqueueSuggestion(c,room.id,turnId,{...mark,text:'Second suggestion'});
+  });
+  expect(await entries(room.id)).toMatchObject([{kind:'question',due:false,payload:{text:mark.text}}]);
+  const complete={...row,id:randomUUID(),decision_id:randomUUID()};
+  await store.transaction(async c=>{
+    for (let i=0;i<2;i++) {
+      await planTransition(c,row,'failed',false,'No venue available.');
+      await itemTransition(c,work,'failed','Budget exhausted.');
+      await planTransition(c,complete,'completed',false);
+    }
+  });
+  const rows=await entries(room.id);
+  expect(rows).toHaveLength(4);
+  expect(rows.every(r=>r.due)).toBe(true);
+  expect(rows.find(r=>r.payload.target.id===row.id).payload.text).toContain('No venue available.');
+  expect(rows.find(r=>r.kind==='handoff' && r.payload.target.id===work.id).payload.text).toContain('Budget exhausted.');
+  expect(rows.find(r=>r.payload.target.id===complete.id).actor.name).toBe('Synauta automation');
+});
+
+it('keeps the accepting assistant and final briefing across an asynchronous finish',async ({onTestFinished})=>{
+  const {room,a,b,maker,reviewer}=await setup();
+  await recording(room.id);
+  onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
+  const item=await store.work.create(room.id,{...spec(maker.id,reviewer.id,'Venue'),finishInstruction:'Prepare booking details.'});
+  await toReady(a,b);
+  await asAssistant({id:randomUUID(),name:'Planner',rooms:[room.id],acceptWork:true,startPlans:false},
+    ()=>store.work.decide(item.id,'accept',''));
+  expect(await entries(room.id)).toEqual([]);
+  await runners.register(a.executionTarget.slice(7),{protocol:'v1',software:testSoftware,
+    features:['task-handoff','execution-timing','dispatch','owner-briefing'],instances:[{id:a.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+  await turn((await claim(a.executionTarget))!,{type:'ready_for_review',summary:'Booking prepared.',outputs:[],checks:'',
+    briefing:{done:'Reserved the hall.',problems:'Catering undecided.',decision:'No decision needed.',next:'Choose a menu.'}});
+  const [entry]=await entries(room.id);
+  expect(entry.actor).toEqual({kind:'agent',name:'Assistant Planner'});
+  expect(entry.payload.text).toMatch(/Booking prepared.*Reserved the hall.*Catering undecided/);
+  expect(entry.payload.next_action).toBe('Choose a menu.');
 });

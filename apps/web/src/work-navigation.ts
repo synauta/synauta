@@ -15,6 +15,8 @@ export function destination(hash: string): {room?: string; id?: string | undefin
   if (/^#(inbox|work|goals|rules)$/.test(hash)) return {kind:hash.slice(1)};
   const page = /^#(approval|digest|decision|work)=([a-f0-9-]{36})$/.exec(hash);
   if (page) return {kind:page[1]!, id:page[2]!};
+  const message = /^#room=([a-f0-9-]{36})&message=([1-9][0-9]{0,9})$/.exec(hash);
+  if (message) return {room:message[1]!, kind:'message', id:message[2]};
   const room = /^#room=([a-f0-9-]{36})(?:&(?:(work|settings|tasks|schedules|participants)|(item|plan|turn|task|schedule)=([a-f0-9-]{36})))?$/.exec(hash);
   if (!room) return null;
   return {room:room[1]!, kind:room[2] ?? room[3] ?? 'room', id:room[4]};

@@ -84,7 +84,7 @@ export const WorkPlanItemUpdate = z.strictObject({
   milestone: z.string().trim().max(1000).nullable().optional(),
 }).refine(v => v.spec !== undefined || v.selected !== undefined || v.dependsOn !== undefined || v.independent !== undefined || v.milestone !== undefined, 'Change the item or its selection');
 /** `accept` completes a plan whose selected items have all completed (P2). */
-export const WorkPlanControl = z.strictObject({decisionId: EntityId.optional(), action: z.enum(['pause', 'resume', 'stop', 'accept'])});
+export const WorkPlanControl = z.strictObject({reason:z.string().trim().max(2000).optional(), decisionId: EntityId.optional(), action: z.enum(['pause', 'resume', 'stop', 'accept'])});
 /**
  * A proposed item is not selected; a selected item waits for its turn; a blocked item waits for an
  * item that ended without being accepted; a started item has its work item's state.

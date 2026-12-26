@@ -81,7 +81,7 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/extend', security, request: {params: IdParam, body: body(WorkPlanExtend)}, responses: {...errors, 200: plan()}}),
     async c => c.json(await plans.extend(c.req.valid('param').id, WorkPlanExtend.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/control', security, request: {params: IdParam, body: body(WorkPlanControl)}, responses: {...errors, 200: plan()}}),
-    async c => { const input = WorkPlanControl.parse(await c.req.json()); return c.json(await plans.control(c.req.valid('param').id, input.action, false, input.decisionId), 200); });
+    async c => { const input = WorkPlanControl.parse(await c.req.json()); return c.json(await plans.control(c.req.valid('param').id, input.action, false, input.decisionId, input.reason), 200); });
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/answer', security, request: {params: IdParam, body: body(WorkPlanAnswer)}, responses: {...errors, 200: plan()}}),
     async c => { const body = WorkPlanAnswer.parse(await c.req.json()); return c.json(await plans.answer(c.req.valid('param').id, body.note, body.questionId, body.decisionId), 200); });
 }
