@@ -254,6 +254,13 @@ it.each(['SIGTERM','SIGHUP'] as const)('cleans up detached ACP children on %s du
     await expect.poll(()=>{try{process.kill(pid,0);return true;}catch{return false;}}).toBe(false);
   } finally {child.kill('SIGKILL');if(pid)try{process.kill(-pid,'SIGKILL');}catch{/* Already stopped. */}}
 });
+it('says on Windows what to do instead, also in a terminal that is not interactive',async()=>{
+  const {setupAcp}=await import('../dist/setup.js');
+  const real=Object.getOwnPropertyDescriptor(process,'platform')!;
+  Object.defineProperty(process,'platform',{...real,value:'win32'});
+  try {await expect(setupAcp({server:'https://example.invalid'})).rejects.toThrow(/not directly on Windows.*WSL2.*agent-setup\.md#windows/);}
+  finally {Object.defineProperty(process,'platform',real);}
+});
 it.each(['SIGINT','SIGTERM','SIGHUP'] as const)('exits the interactive wizard on %s while waiting for input',async signal=>{
   const moduleUrl=new URL('../dist/setup.js',import.meta.url).href;
   const child=spawn(process.execPath,['--input-type=module','-e',`import {setupAcp} from ${JSON.stringify(moduleUrl)}; process.stdin.isTTY=true;process.stdout.isTTY=true;try{await setupAcp({server:'https://example.invalid',code:'ABCD-1234-EF56'});}catch{process.exitCode=1;}`],{stdio:['pipe','pipe','pipe']});
