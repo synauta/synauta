@@ -7,7 +7,7 @@ import type {AgentConfig} from './config.js';
 // Store no paths, arguments, replies or profile contents. Changing the launch
 // configuration or the program version invalidates a positive probe.
 function identity(agent: AgentConfig, version: string | undefined) {
-  return createHash('sha256').update(JSON.stringify([agent.command, agent.args, agent.cwd, agent.harness, agent.env, version])).digest('hex');
+  return createHash('sha256').update(JSON.stringify(['stream-v2', agent.command, agent.args, agent.cwd, agent.harness, agent.env, version])).digest('hex');
 }
 const recordPath = (root: string, agent: AgentConfig) => join(root, 'advice-' + agent.instanceId + '.json');
 

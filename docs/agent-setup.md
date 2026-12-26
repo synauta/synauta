@@ -77,8 +77,10 @@ other response leave it alone. Restart running agents after changing it.
 An unknown wait means the program did not expose a usable value. It gives
 no assurance that the program will wait for a whole turn.
 
-Before it finishes, setup asks each agent for a one-word reply. With room for
-two concurrent calls it also tests one separate read-only advice session.
+With room for two concurrent calls, setup asks each agent to count to 100.
+Once the count starts streaming, a separate read-only advice session must
+reply before the count finishes. With room for one call, setup asks only
+for a one-word reply.
 These checks can use up to two replies per agent from your allowance.
 Advice stays queued when parallel replies cannot be verified. An agent that
 fails is listed with the reason and, for common causes, the fix: for example

@@ -4,7 +4,7 @@
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline';
-import {readFile, appendFile, access} from 'node:fs/promises';
+import {readFile, appendFile, access, mkdir, rmdir} from 'node:fs/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 const sessions = new Map(); const pending = new Map(); let next = 0;
@@ -13,6 +13,15 @@ const record = value => process.argv[2] ? appendFile(process.argv[2], JSON.strin
 const request = (method, params) => new Promise(resolve => {const id=++next;pending.set(id,resolve);write({id,method,params});});
 const update = (sessionId, update) => write({method:'session/update',params:{sessionId,update}});
 const text = (sessionId, text) => update(sessionId,{sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
+const tick = () => new Promise(resolve=>setTimeout(resolve,80));
+const lock = process.argv[2]+'.lock';
+async function acquire() {
+  if(!process.argv.includes('--serial'))return;
+  for(;;){
+    try { await mkdir(lock); return; }
+    catch(error){ if(error.code!=='EEXIST')throw error; await tick(); }
+  }
+}
 async function handle(message) {
   if (!message.method) {pending.get(message.id)?.(message.result);pending.delete(message.id);return;}
   const {id,method,params}=message;
@@ -60,6 +69,11 @@ async function handle(message) {
     const session=sessions.get(params.sessionId);session.prompt=id;
     const input=params.prompt.filter(c=>c.type==='text').map(c=>c.text).join('\n');
     if(session.advisor){
+      if(process.argv.includes('--paired')){
+        await record({type:'advice-requested'});
+        await acquire();
+        await tick();
+      }
       if(process.argv.includes('--no-advice'))process.exit(7);
       if(input.includes('fixture:exit-advisor'))process.exit(7);
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]});
@@ -86,9 +100,21 @@ async function handle(message) {
     if(!input.includes('Shared room context follows as JSON:')){
       const mode=process.argv[3]??'ok';
       if(process.argv.includes('--paired')){
+        await acquire();
         await record({type:'work-started'});
-        await new Promise(resolve=>setTimeout(resolve,400));
+        if(input.includes('Count from 1 to 100')){
+          const numbers=Array.from({length:100},(_,i)=>i+1);
+          const size=process.argv.includes('--buffered')?100:20;
+          while(numbers.length){
+            await tick();
+            text(params.sessionId,numbers.splice(0,size).join(' ')+(numbers.length?' ':' ok'));
+          }
+          if(size===100) { await tick(); await tick(); }
+        } else text(params.sessionId,'ok');
         await record({type:'work-finished'});
+        write({id,result:{stopReason:'end_turn'}});
+        if(process.argv.includes('--serial'))await rmdir(lock);
+        return;
       }
       if(mode==='echo-local'){
         process.stderr.write(process.env.LOCAL_MARKER);
