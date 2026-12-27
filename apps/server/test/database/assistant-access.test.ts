@@ -275,6 +275,9 @@ it('starts and accepts only with the matching permission, and names it', async (
   // A draft is free, also with a selected item, a lead or milestones to come.
   const plan = await ok(none, 'POST', `/v1/rooms/${a.id}/plans`, {title: 'Offsite', autonomy: 'every_step', items: [a.spec('One'), a.spec('Two'), a.spec('Three')]});
   const [one, two, three] = items(plan), path = `/v1/plans/${String(plan.id)}`;
+  await store.work.plans.update(String(plan.id), {finalApproval:true});
+  expect((await call(both.headers, "PATCH", path, {finalApproval:false})).status).toBe(403);
+  expect((await call(both.headers, "POST", path + "/start", {itemIds:[one!.id], finalApproval:false})).status).toBe(403);
   await ok(none, 'PATCH', path, {autonomy: 'milestones'});
   await ok(none, 'PATCH', `${path}/items/${three!.id}`, {selected: true, dependsOn: [two!.id]});
   // It asks at milestones, so it accepts by itself: starting needs both.
@@ -342,7 +345,7 @@ it('needs both permissions for whatever puts work to run in a plan that accepts 
   await a.turn((await a.claim())!, ready);
   await a.turn((await a.claim(a.b))!, {...approve, criteria: [{criterion: 1, status: 'met', reason: 'It fits.'}]});
   // The review accepted the item without the owner, and nothing else is selected.
-  expect(await store.work.plans.get(plan.id)).toMatchObject({state: 'done', items: [{status: 'accepted'}, {}, {}]});
+  expect(await store.work.plans.get(plan.id)).toMatchObject({state: 'completed', items: [{status: 'accepted'}, {}, {}]});
   await refused(start, 'accept_work', 'PATCH', second!, {selected: true});
   await refused(accept, 'start_plans', 'PATCH', second!, {selected: true});
   expect((await call(both.headers, 'PATCH', second!, {selected: true})).json).toMatchObject({state: 'running'});

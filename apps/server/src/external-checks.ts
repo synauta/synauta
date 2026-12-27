@@ -67,7 +67,7 @@ type Delivered = {commit: string | null; unknown: boolean; byMaker: boolean;
  * Readings of the same check on the same commit replace each other by observation time, keeping the one they
  * replaced as provenance. A report counts (is current) when it ran on the delivered commit, it is not on a
  * commit known only by a shortened id, a later result did not hand in another commit on its branch, and the
- * maker did not hand the output in again after it without reporting the check. A run on a commit always counts: a
+ * maker did not hand it in again without confirming the same full revision. A run on a commit always counts: a
  * `not_applicable` report never replaces a report of a run on the same commit, whichever is newer. For each output and check:
  * - the newest current report decides: it blocks unless it passes;
  * - an older report it outdates is history, replaced by it; a report on a shortened id only by a decider with a
@@ -81,7 +81,7 @@ type Delivered = {commit: string | null; unknown: boolean; byMaker: boolean;
 export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], options: GateOptions = {}): {checks: CheckView[]; hidden: number; hiddenCurrent: number; outputKeys: string[]; blocking: CheckView[]; settled: CheckView[]; required: number; requiredChecks: RequiredCheck[]; deliveredRevisions: Record<string, string | null>} {
   const latest = new Map<string, Report>();
   /** The maker's latest hand-in of each output: the checks it reported, a commit it listed on the same branch, and its newest named commit. */
-  const handedIn = new Map<string, {at: number; round: number; stage: string; names: Set<string>; commit: string | null; revision: Report | null}>();
+  const handedIn = new Map<string, {at: number; round: number; names: Set<string>; shortened: Set<string>; commit: string | null; revision: Report | null}>();
   /** The full commits (or UNKNOWN) of the latest maker or finish result that handed in commits on each branch. */
   const slots = new Map<string, {at: number; commits: string[]}>();
   /** For outputs without a commit of their own: the newest check that names the full commit it ran on. */
@@ -100,11 +100,17 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
       const identity = outputIdentity(o);
       if (!order.has(identity)) order.set(identity, order.size);
       outputs.set(identity, o);
-      if (turn.stage !== 'review') {
+      // A finish may link the reviewed PR again. Keep the original maker's pin when
+      // no new reading is supplied for that PR and the integration names that exact head.
+      const repeated = turn.stage === 'finish' && r.type === 'ready_for_review' && o.kind === 'pull_request'
+        && r.integration && handedIn.get(identity)?.revision?.check.revision?.toLowerCase() === r.integration.sourceRevision
+        && !checks.some(c => c.output === i + 1);
+      if (turn.stage !== 'review' && !repeated) {
         // A branch handed in with a commit on it is delivered at that commit, whether or not checks name it.
         const onBranch = o.kind === 'branch' ? r.outputs.find(x => x.kind === 'commit' && x.branch === o.branch && x.repository.toLowerCase() === o.repository.toLowerCase()) : undefined;
         // A re-report whose commit is unknown does not keep a known report current.
-        handedIn.set(identity, {at, round: turn.round, stage: turn.stage, names: new Set(checks.filter(c => c.output === i + 1 && !commitOf(o, c).unknown).map(c => checkNameKey(c.name))),
+        handedIn.set(identity, {at, round: turn.round, names: new Set(checks.filter(c => c.output === i + 1 && !commitOf(o, c).unknown).map(c => checkNameKey(c.name))),
+          shortened: new Set(checks.filter(c => c.output === i + 1 && commitOf(o,c).unknown).map(c => checkNameKey(c.name))),
           commit: onBranch?.kind === 'commit' ? fullCommitId(onBranch.commit) ?? UNKNOWN : null, revision: null});
       }
       // Only a hand-in moves a branch: a verdict listing another commit on it does not.
@@ -168,8 +174,8 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
       : target.unknown ? 'The output was handed in at a commit named by a shortened id, so no check can be matched to it. Hand it in with the full commit id.'
       // A reading that does not say its commit counts only in the result that delivered the commit.
       : target.commit && ran !== target.commit && !(ran === null && target.at === at) ? `${ran ? `It ran on ${short(ran)}` : 'It does not say which commit it ran on'}; ${target.byMaker ? 'the maker handed this output in at' : 'the newest check of this output ran on'} ${short(target.commit)}.`
-      // A finish that reports the same full commit again (a reconciled retry) changes nothing on it: its earlier readings still hold.
-      : again && again.at > at && !again.names.has(checkNameKey(check.name)) && !(again.stage === 'finish' && output.kind === 'commit' && fullCommitId(output.commit)) ? `The maker handed in this output again in round ${again.round}; nobody has reported this check since.` : null;
+      // A repeated full commit keeps its readings. A shortened replacement cannot confirm one.
+      : again && again.at > at && !again.names.has(checkNameKey(check.name)) && !(ran && ran === target.commit && target.byMaker && !again.shortened.has(checkNameKey(check.name))) ? `The maker handed in this output again in round ${again.round}; nobody has reported this check since.` : null;
     return {view: {output, name: check.name, system: check.system ?? null, status: check.status, url: check.url ?? null, revision: ran,
       observedAt: check.observedAt, summary: check.summary ?? null, reportedBy: turn.stage === 'review' ? 'reviewer' as const : 'maker' as const,
       participantId: turn.participantId, round: turn.round, turnId: turn.turnId, current: !staleReason, staleReason, commitUnknown: unknown, outputKey: identity,
@@ -187,7 +193,7 @@ export function externalCheckViews(turns: ReportedTurn[], shown: Output[] = [], 
   const blocking = views.map(v => v.view).filter(v => v.blocking).sort((a, b) => BLOCKING_ORDER.indexOf(blockingKind(a)) - BLOCKING_ORDER.indexOf(blockingKind(b)));
   const settled = views.map(v => v.view).filter(v => v.settled);
   // The required checks a reviewer must evaluate on the delivered commit: each check of a listed output, once.
-  const requiredChecks = [...new Map(views.filter(v => v.view.required && outputKeys.includes(v.view.outputKey))
+  const requiredChecks = [...new Map(views.filter(v => v.view.required && !v.view.supersededBy && outputKeys.includes(v.view.outputKey))
     .map(v => { const d = delivered.get(v.identity)!; return [`${v.view.outputKey}\u0000${checkNameKey(v.view.name)}`, {outputKey: v.view.outputKey, name: v.view.name, revision: d.commit, revisionUnknown: d.unknown}] as const; })).values()];
   const deliveredRevisions = Object.fromEntries([...delivered].map(([k, d]) => [k, d.commit]));
   return {checks: views.slice(0, EXTERNAL_CHECK_VIEW_LIMIT).map(v => v.view), hidden: left.length, hiddenCurrent: left.filter(v => v.view.current).length, outputKeys, blocking, settled, required: requiredChecks.length, requiredChecks, deliveredRevisions};
@@ -282,7 +288,9 @@ const blockingKind = (v: CheckView) => v.current ? v.status as Exclude<typeof BL
 export function gate(views: CheckView[], outputKeys: readonly string[], options: GateOptions = {}): CheckView[] {
   const shown = new Set(outputKeys), notRequired = options.notRequired ?? [];
   for (const v of views) {
-    v.required = checkRequired(v.name, notRequired);
+    const excluded = v.current && v.output.kind === 'pull_request' && v.status === 'not_applicable'
+      && v.applicability?.excludedEvent === 'pull_request' && !contradicted.has(v);
+    v.required = !excluded && checkRequired(v.name, notRequired);
     const candidate = wouldBlock.has(v) ? wouldBlock.get(v)! : v.supersededBy ? null : v.current ? statusReason(v) : staleBlock(v);
     const counts = v.required && shown.has(v.outputKey) && candidate !== null;
     const settling = counts && v.current && v.status === 'not_applicable' ? settle(v, options.accepted ?? []) : null;

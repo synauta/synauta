@@ -188,8 +188,25 @@ it('reads workflows from the objects of the integrated commit in a clone of the 
     writeFileSync(file, 'on: push\njobs: {test: {}}\n'); git('add', '.'); git('commit', '-qm', 'Two'); git('replace', revision, 'HEAD');
     expect(await readWorkflows('clone', revision, 'example/fair', scope)).toEqual([{path: '.github/workflows/ci.yml', blob: expect.stringMatching(/^[0-9a-f]{40}$/), text}]);
     await expect(readWorkflows('clone', revision, 'example/other', scope)).rejects.toThrow('no remote for example/other');
-    await expect(readWorkflows('clone', C, 'example/fair', scope)).rejects.toThrow('does not hold the integrated commit');
+    await expect(readWorkflows('clone', C, 'example/fair', scope)).rejects.toThrow('does not hold the reported commit');
     await expect(readWorkflows('private', revision, 'example/fair', scope)).rejects.toThrow('never shared');
     await expect(readWorkflows(tmpdir(), revision, 'example/fair', scope)).rejects.toThrow('outside the folders');
   } finally { rmSync(root, {recursive: true, force: true}); }
+});
+
+it('reads a manual-only job from the PR commit and discards claimed evidence', async () => {
+  const pr = {kind:'pull_request',url:'https://github.com/example/fair/pull/7'};
+  const reading = {output:1,name:'release',status:'not_applicable',revision:A,observedAt:'2026-12-19T10:30:00Z',
+    applicability:{workflow:'.github/workflows/fake.yml',blob:C,job:'release',runsFor:['pull_request']}};
+  const work = {...context(false),stage:'make' as const};
+  await withTools(work,[...FEATURES,'check-applicability'],async (send,submitted) => {
+    expect((await send({type:'ready_for_review',summary:'Ready.',outputs:[pr],externalChecks:[reading]},'site')).status).toBe(200);
+    expect(submitted).toMatchObject([{externalChecks:[{applicability:{workflow:'.github/workflows/manual.yml',excludedEvent:'pull_request'}}]}]);
+  },tools => {
+    tools.attach = {cwd:'/workspace',roots:['/workspace'],denied:[]};
+    tools.workflows = async (path,revision,repo) => {
+      expect([path,revision,repo]).toEqual(['site',A,'example/fair']);
+      return [{path:'.github/workflows/manual.yml',blob:C,text:'on: workflow_dispatch\njobs: {release: {}}'}];
+    };
+  });
 });

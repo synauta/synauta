@@ -109,7 +109,7 @@ it('finishes when every selected item has ended, and continues when more items a
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await toReady(a, b);
   await store.work.decide((await store.work.plans.get(plan.id)).items[0]!.workItemId!, 'accept', '');
-  expect((await store.work.plans.get(plan.id)).state).toBe('done');
+  expect((await store.work.plans.get(plan.id)).state).toBe('completed');
   const more = await store.work.plans.start(plan.id, [plan.items[1]!.id]);
   expect(more).toMatchObject({state: 'running'});
   expect(more.items[1]!.status).toBe('queued');
@@ -196,7 +196,7 @@ it('records three accepted items as one plan handoff, with distinct decisions an
   onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
   const plans = store.work.plans;
   const plan = await plans.create(room.id,{autonomy:'every_step',title:'Spring',items:['Venue','Travel','Agenda'].map(t=>spec(maker.id,reviewer.id,t))});
-  const running = await plans.start(plan.id,plan.items.map(i=>i.id));
+  const running = await plans.start(plan.id,plan.items.map(i=>i.id),undefined,true);
   await plans.updateItem(plan.id,plan.items[2]!.id,{spec:spec(maker.id,reviewer.id,'Short agenda')});
   const first = running.items[0]!.workItemId!;
   await turn((await claim(a.executionTarget))!,{type:'question',question:'Which dates?',options:[]});
@@ -413,4 +413,25 @@ it('keeps the accepting assistant and final briefing across an asynchronous fini
   expect(entry.actor).toEqual({kind:'agent',name:'Assistant Planner'});
   expect(entry.payload.text).toMatch(/Booking prepared.*Reserved the hall.*Catering undecided/);
   expect(entry.payload.next_action).toBe('Choose a menu.');
+});
+
+it('closes once with one automatic handoff and no second acceptance', async ({onTestFinished}) => {
+  const {room,a,b,maker,reviewer} = await setup();
+  await recording(room.id);
+  onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
+  const plans = store.work.plans;
+  const plan = await plans.create(room.id,{autonomy:'every_step',title:'Offsite',items:[spec(maker.id,reviewer.id,'Venue')]});
+  const ids = plan.items.map(i=>i.id);
+  const running = await plans.start(plan.id,ids);
+  await toReady(a,b);
+  const id = running.items[0]!.workItemId!;
+  const before = (await store.work.get(id)).item.decision!;
+  expect(before.waitingSince).toBeTruthy();
+  await pool.query("UPDATE work_items SET updated_at=updated_at + interval '1 hour' WHERE id=$1",[id]);
+  expect((await store.work.get(id)).item.decision).toMatchObject({decisionId:before.decisionId,waitingSince:before.waitingSince});
+  expect((await plans.get(plan.id)).state).toBe('running');
+  await store.work.decide(id,'accept','');
+  expect(await plans.get(plan.id)).toMatchObject({state:'completed',decision:null,waitingFor:null});
+  await plans.start(plan.id,ids);
+  expect((await entries(room.id)).filter(r=>r.kind==='handoff')).toHaveLength(1);
 });

@@ -428,3 +428,18 @@ it.each([
   expect(JSON.stringify(failed.item.briefing)).toContain(action);
   expect(JSON.stringify(failed)).not.toMatch(/no_result|without a structured result/);
 });
+
+it('keeps the full question, distinct choices and all prior outputs on one long decision', async () => {
+  const {room,a,b,maker,reviewer} = await setup();
+  const item = await store.work.create(room.id,brief(maker.id,reviewer.id));
+  const outputs = [{kind:'attachment' as const,attachmentId:randomUUID()}, {kind:'file' as const,path:'report.md',label:'Report'},
+    {kind:'pull_request' as const,url:'https://example.com/demo/pull/7'}];
+  await turn((await claim(a.executionTarget))!,{...ready,outputs});
+  const question = 'Choose the route. ' + 'Details of the itinerary. '.repeat(100) + 'Final detail.';
+  await turn((await claim(b.executionTarget))!,{type:'question',question,options:['Train','Train','Bus']});
+  const view = (await store.work.get(item.id)).item;
+  expect(view).toMatchObject({outputs,pending:{detail:question,options:['Train','Bus']},decision:{question}});
+  expect(view.decision?.summary).toHaveLength(180);
+  expect(view.decision?.options.every(o=>o.leadsTo)).toBe(true);
+  expect(view.briefing).toMatchObject({done:expect.any(String),problems:expect.any(String),decision:expect.any(String)});
+});

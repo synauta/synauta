@@ -27,23 +27,33 @@ export class RoomTools {
   /** Reads the workflow files of a commit from the agent's own clone (check-applicability); unset means it is unavailable. */
   workflows: ((checkout: string, revision: string, repository: string, scope: AttachScope) => Promise<WorkflowFile[]>) | undefined;
   /**
-   * Fills in why each check reported as `not_applicable` does not run for the integrated commit, from its workflow there,
+   * Fills in why each check reported as `not_applicable` does not run for this event, from its workflow there,
    * or says why that is not shown. What the agent wrote about it is dropped.
    */
-  private async readApplicability(result: TurnResultInput, repository: string, checkout: string | undefined): Promise<string | null> {
-    if (result.type !== 'ready_for_review' || !result.integration) return null;
+  private async readApplicability(result: TurnResultInput, repository: string | undefined, checkout: string | undefined): Promise<string | null> {
+    if (result.type !== 'ready_for_review' && result.type !== 'verdict') return null;
+    const integration = result.type === 'ready_for_review' ? result.integration : null;
     const checks = result.externalChecks?.filter(c => c.status === 'not_applicable') ?? [];
-    for (const c of checks) { delete c.applicability; c.system ??= GITHUB_ACTIONS; }
-    const ours = checks.filter(c => checkNameKey(c.system!) === checkNameKey(GITHUB_ACTIONS) && c.revision?.toLowerCase() === result.integration!.integratedRevision);
-    if (!ours.length) return null;
     const instead = 'If its result is only missing, report "unavailable" with a summary';
-    if (!this.attach || !this.workflows) return `"not_applicable" cannot be shown here. ${instead}`;
-    let files: WorkflowFile[];
-    try { files = await this.workflows(checkout ?? '.', result.integration.integratedRevision, repository, this.attach); }
-    catch (error) { return `the workflows of the integrated commit could not be read: ${error instanceof AttachError ? error.message : 'Git failed'}. Give "checkout", the path of your clone that holds that commit. ${instead}`; }
-    for (const c of ours) {
-      const found = pullRequestJob(files, c.name);
-      if ('problem' in found) return `check "${c.name}" is not shown to run only for pull requests: ${found.problem}. ${instead}`;
+    const cache = new Map<string, WorkflowFile[]>();
+    for (const c of checks) {
+      delete c.applicability;
+      c.system ??= GITHUB_ACTIONS;
+      if (checkNameKey(c.system) !== checkNameKey(GITHUB_ACTIONS)) continue;
+      const output = result.outputs[c.output - 1];
+      const pr = output?.kind === 'pull_request' && /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/[1-9][0-9]*\/?$/.exec(output.url);
+      const repo = integration ? repository : pr && pr[1];
+      const revision = c.revision?.toLowerCase();
+      if (!repo || !revision || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision) || (integration && revision !== integration.integratedRevision)) continue;
+      if (!this.attach || !this.workflows) return `"not_applicable" cannot be shown here. ${instead}`;
+      const key = repo + ':' + revision;
+      let files = cache.get(key);
+      try {
+        files ??= await this.workflows(checkout ?? '.', revision, repo, this.attach);
+        cache.set(key, files);
+      } catch (error) { return `the workflows of the reported commit could not be read: ${error instanceof AttachError ? error.message : 'Git failed'}. Give "checkout", the path of your clone that holds that commit. ${instead}`; }
+      const found = pullRequestJob(files, c.name, integration ? 'push' : 'pull_request');
+      if ('problem' in found) return `check "${c.name}" is not shown to ${integration ? 'run only for pull requests' : 'require manual dispatch'}: ${found.problem}. ${instead}`;
       c.applicability = found.applicability;
     }
     return null;
@@ -161,11 +171,11 @@ export class RoomTools {
           // Each external check is about one of the result's outputs, with a summary when it fails (Q2).
           const known=active.work.features?.includes('check-applicability');
           const unshown=!known&&(result.type==='ready_for_review'||result.type==='verdict')&&result.externalChecks?.some(c=>c.status==='not_applicable')?'"not_applicable" is not known to this server: report "unavailable" with a summary'
-            :turn.stage==='finish'&&turn.finish&&known?await this.readApplicability(result,turn.finish.target.repository,value.checkout):null;
+            :known ? await this.readApplicability(result,turn.finish?.target.repository,value.checkout) : null;
           if(this.active!==active)throw new Error();
           const checks=unshown??((result.type==='ready_for_review'||result.type==='verdict')&&result.externalChecks?externalChecksProblem(result.outputs,result.externalChecks)
-            // Only for what a finish integrated (check-applicability).
-            ??notApplicableProblem(turn.stage==='finish'?turn.finish??null:null,result.type==='verdict'?{externalChecks:result.externalChecks}:result)
+            // Keep event exclusions scoped to the correct output.
+            ??notApplicableProblem(turn.stage==='finish'?turn.finish??null:null,result)
             // Only a finish may report more than EXTERNAL_CHECKS_MAX checks: every required check and failure fits (finish-recovery).
             ??(result.externalChecks.length>EXTERNAL_CHECKS_MAX&&!(turn.stage==='finish'&&turn.finish&&active.work.features?.includes('finish-recovery'))?`at most ${EXTERNAL_CHECKS_MAX} external checks in one result`:null):null);
           // An approval cannot stand while a required check is known to fail (Q2); the server checks again.

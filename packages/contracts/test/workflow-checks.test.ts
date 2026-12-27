@@ -43,3 +43,23 @@ it('leaves open whatever does not show it for certain', () => {
   expect(pullRequestJob(two, 'preflight')).toEqual({problem: expect.stringContaining('several jobs')});
   expect(pullRequestJob(two, 'CI / preflight')).toHaveProperty('applicability');
 });
+
+it('requires an unambiguous manual event for a release job on a PR', () => {
+  const job = "release:\n    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'";
+  const excluded = (text:string) => pullRequestJob([file(text)], 'release', 'pull_request');
+  expect(excluded(flow(ALL,job))).toMatchObject({applicability:{excludedEvent:'pull_request',runsFor:['workflow_dispatch']}});
+  expect(excluded(flow(ALL,job + " || github.event_name == 'pull_request'"))).toHaveProperty('problem');
+  expect(excluded(flow(ALL,'release: {}'))).toHaveProperty('problem');
+  expect(excluded(flow('workflow_dispatch','release: {}'))).toHaveProperty('applicability');
+});
+
+it('distinguishes an explicit status on the PR head from an opaque script or a different target', () => {
+  const post = "await github.rest.repos.createCommitStatus({owner: context.repo.owner, repo: context.repo.repo, sha: context.payload.pull_request.head.sha, context: 'Contributor status', state: 'success'});";
+  const job = (script:string) => 'policy:\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          script: |\n            ' + script;
+  const result = (body:string, on='pull_request') => read(flow(on,body),'Contributor status');
+  expect(result(job(post))).toMatchObject({applicability:{job:'policy',statusContext:'Contributor status',runsFor:['pull_request']}});
+  expect(result('policy:\n    steps:\n      - run: node scripts/report.mjs --report')).toHaveProperty('problem');
+  expect(result(job(post.replace('context.payload.pull_request.head.sha','context.sha')))).toHaveProperty('problem');
+  expect(result(job(post),'[pull_request, push]')).toHaveProperty('problem');
+  expect(result(job('// ' + post))).toHaveProperty('problem');
+});
