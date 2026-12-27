@@ -114,13 +114,15 @@ export async function itemTransition(c:PoolClient,item:Row,state:string,note='',
   }
 }
 
-export async function saveMessage(store:RoomStore,roomId:string,messageId:string,kind:'decision'|'question') {
+export async function saveMessage(store:RoomStore,roomId:string,messageId:string,kind:'decision'|'question',project:string) {
   ownerOnly('save a message to the project');
   return store.transaction(async c=>{
     const room = await store.room(c,roomId,true);
     const message = (await c.query('SELECT author,assistant,seq,body FROM messages WHERE room_id=$1 AND id=$2',[roomId,messageId])).rows[0];
     if (!message) throw new DomainError('message_not_found',404);
     if (!room.record_milestones || !room.contitext_connection || !String(room.contitext_project).includes('/')) throw new DomainError('recording_disabled',409);
+    // The person agreed to this project. Another tab may have changed the room's project since.
+    if (room.contitext_project !== project) throw new DomainError('contitext_project_changed',409);
     const author = message.assistant ? 'Assistant '+message.assistant.name : message.author;
     const id = await enqueueContitext(c,roomId,{kind,eventKey:'message:'+messageId,actor:decidedBy(),
       target:{kind:'message',id:messageId,seq:message.seq},text:`${author}: ${message.body}`});

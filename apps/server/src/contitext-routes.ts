@@ -42,10 +42,10 @@ export function registerContitext(app: OpenAPIHono, store: RoomStore, contitext:
     await contitext.setDefault(owner, c.req.valid('json').project); return c.json(await contitext.status(owner), 200);
   });
   app.openapi(createRoute({method:'post',path:'/v1/rooms/{id}/contitext/save',security,request:{params:IdParam,
-    body:{required:true,content:{'application/json':{schema:z.strictObject({messageId:EntityId,kind:z.enum(['decision','question'])})}}}},
+    body:{required:true,content:{'application/json':{schema:z.strictObject({messageId:EntityId,kind:z.enum(['decision','question']),project:ExactRef})}}}},
     responses:{...errors,200:json(z.object({queued:z.boolean()}))}}), async c => {
-      const {messageId,kind} = c.req.valid('json');
-      return c.json(await saveMessage(store,c.req.valid('param').id,messageId,kind),200);
+      const {messageId,kind,project} = c.req.valid('json');
+      return c.json(await saveMessage(store,c.req.valid('param').id,messageId,kind,project),200);
     });
   const recording = z.object({
     reason:z.enum(['choice_required','sign_in_again','undecided','off','pending','empty','no_write_permission','project_unavailable','unavailable']).nullable(),
