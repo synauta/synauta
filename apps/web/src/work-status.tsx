@@ -30,9 +30,10 @@ function RunningTurn({status, changed}: {status: WorkStatus; changed?: () => unk
     try { await api(`/v1/work/${status.workItemId}/${path}`, 'POST', body); await changed?.(); return true; }
     catch (e) { setError(errorText(e)); return false; } finally { setBusy(false); }
   };
-  const left = Date.parse(turn.deadlineAt) - now;
+  const resume = turn.pausedUntil ? Date.parse(turn.pausedUntil) : now;
+  const left = Date.parse(turn.deadlineAt) - Math.max(now, resume);
   return <div className="running-turn">
-    <div className="turn-time"><strong>{timeLeft(left)}</strong><small>until <time dateTime={turn.deadlineAt}>{new Date(turn.deadlineAt).toLocaleTimeString()}</time></small>
+    <div className="turn-time"><strong>{timeLeft(left)}</strong><small>{resume > now ? 'Paused for approval' : <>until <time dateTime={turn.deadlineAt}>{new Date(turn.deadlineAt).toLocaleTimeString()}</time></>}</small>
       {turn.controls && <span><button className="small-button" disabled={busy} onClick={() => void act('extend-turn', {minutes: 30})}>Extend turn 30 min</button><button className="small-button" disabled={busy} onClick={() => void act('extend-turn', {minutes: 60})}>Extend turn 1 h</button></span>}</div>
     {!turn.controls && <small className="muted">This agent's connector cannot take more time, guidance or show its steps. Update the connector to use them.</small>}
     {turn.controls && <form className="turn-guidance" onSubmit={event => { event.preventDefault(); if (text.trim()) void act('guidance', {text: text.trim()}).then(ok => { if (ok) setText(''); }); }}>

@@ -505,6 +505,13 @@
       "when": 1798322890491,
       "tag": "0071_lapsed_steps",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1798327872198,
+      "tag": "0072_step_clock",
+      "breakpoints": true
     }
   ]
 }

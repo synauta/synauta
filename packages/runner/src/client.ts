@@ -72,7 +72,7 @@ export type TurnChannel = {
   delivered(ids: string[]): Promise<void>;
 };
 /** One agent step the owner answers in Synauta, with the agent's own options. */
-export type StepQuestion = {requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
+export type StepQuestion = {requestedAt?:string;requestKey:string;title:string;detail:string;options:StepApprovalOptionInput[]};
 export type StepAnswer = {status:'selected'|'lapsed'|'expired'|'cancelled';optionId:string|null};
 export interface Executor {
   advise?(instanceId:string, context:string, signal:AbortSignal):Promise<string>;
@@ -256,7 +256,7 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'program-checks','check-applicability','advisor','standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'step-clock','program-checks','check-applicability','advisor','standing-grants','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){
@@ -420,12 +420,15 @@ export class RunnerClient {
       if (timeout) clearTimeout(timeout);
       timeout = setTimeout(() => controller.abort(work.deadlineReason ?? 'run_timeout'), Math.max(1, deadline - Date.now()));
     };
-    const apply = (response: unknown) => {
-      const control = RunnerControl.parse(response);
+    // A heartbeat already in flight before a step paused or resumed must not
+    // overwrite the deadline returned by that newer step response.
+    const apply = async (response: Promise<unknown>) => {
+      const previous = deadline;
+      const control = RunnerControl.parse(await response);
       for (const lease of control.leases) if (lease.runId === work.lease.runId) leaseUntil = Date.parse(lease.expiresAt);
       if (longTurns) {
         // The owner extended the turn: the local timer follows the server's deadline.
-        for (const item of control.deadlines ?? []) if (item.runId === work.lease.runId && Date.parse(item.deadlineAt) !== deadline) { deadline = Date.parse(item.deadlineAt); if (timeout) arm(); }
+        if (deadline === previous) for (const item of control.deadlines ?? []) if (item.runId === work.lease.runId && Date.parse(item.deadlineAt) !== deadline) { deadline = Date.parse(item.deadlineAt); if (timeout) arm(); }
         for (const item of control.guidance ?? []) if (item.runId === work.lease.runId && !handed.has(item.id)) guidance.set(item.id, item.text);
       }
       if (interrupted) { interrupted = false; console.error('Connection to Synauta restored; the reply continues.'); }
@@ -448,12 +451,11 @@ export class RunnerClient {
     const heartbeat = setInterval(() => {
       if (heartbeatBusy) return;
       heartbeatBusy = true;
-      void whileLeased(() => this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
+      void apply(whileLeased(() => this.retry('/v1/runners/' + this.runnerId + '/heartbeat', {
         runnerId: this.runnerId,
         software:this.software,
         leases: [fences],
-      }))
-        .then(apply)
+      })))
         .catch(() => controller.abort('connection_lost'))
         .finally(() => {
           heartbeatBusy = false;
@@ -465,7 +467,7 @@ export class RunnerClient {
       const next=eventQueue.then(async()=>{
         if(eventsUnavailable)return;
         const body={...fences,sequence:++sequence,event:value};
-        try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',body,controller.signal)));}
+        try {await apply(whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',body,controller.signal)));}
         catch(error){if(value.type!=='work_status')throw error;eventsUnavailable=true;}
       });
       eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next;
@@ -475,7 +477,7 @@ export class RunnerClient {
     const optional=(value:z.infer<typeof RunEvent>)=>{
       const next=eventQueue.then(async()=>{
         if(eventsUnavailable||activityUnavailable||controller.signal.aborted)return;
-        try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:value},controller.signal)));sequence++;}
+        try {await apply(whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:value},controller.signal)));sequence++;}
         catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){activityUnavailable=true;return;}throw error;}
       });
       eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));return next.catch(()=>{});
@@ -537,26 +539,40 @@ export class RunnerClient {
           if(!work.features?.includes('step-approvals')||controller.signal.aborted)return cancelled;
           const both=AbortSignal.any([signal,controller.signal]),fencingToken=work.lease.fencingToken;
           const path='/v1/runs/'+work.lease.runId+'/step-approvals';
+          const {requestedAt, ...request}=question;
+          const clock=work.features.includes('step-clock');
+          const readState=(value:unknown)=>{
+            const state=StepApprovalState.parse(value);
+            // Re-arm immediately, even if the original turn ends before the next heartbeat.
+            if(clock && state.deadlineAt){deadline=Date.parse(state.deadlineAt);arm();}
+            return state;
+          };
           let id:string|undefined;
           // Nobody can use an answer any more: close the request before the owner gives one. A server without this
           // refuses it and closes the request with the turn.
           const lapse=async()=>{
             if(!id||controller.signal.aborted)return;
-            await this.retry(path+'/'+id,{fencingToken,lapsed:true},controller.signal).catch(()=>{});
+            await this.retry(path+'/'+id,{fencingToken,lapsed:true},controller.signal).then(readState).catch(()=>{});
           };
           // Any failure reads as "not approved": the step never runs on an uncertain answer.
           try {
             const secret=readSecret(this.config.credentialFile),hide=(text:string)=>text.replaceAll(secret,'[redacted]');
             // Not aborted with the agent's request: the server may have stored it, and then it has to be closed.
-            let state=StepApprovalState.parse(await this.retry(path,{fencingToken,...question,title:hide(question.title),detail:hide(question.detail)},controller.signal));
+            let state=readState(await this.retry(path,{fencingToken,...request,...(clock ? {requestedAt} : {}),title:hide(question.title),detail:hide(question.detail)},controller.signal));
             id=state.id;
             while(state.status==='pending'){
               both.throwIfAborted();
-              await new Promise<void>((resolve,reject)=>{const timer=setTimeout(resolve,2000);both.addEventListener('abort',()=>{clearTimeout(timer);reject(new Error('aborted'));},{once:true});});
-              state=StepApprovalState.parse(await this.retry(path+'/'+state.id,{fencingToken},both));
+              const delay=state.expiresAt ? Math.max(1,Math.min(2000,Date.parse(state.expiresAt)-Date.now())) : 2000;
+              await new Promise<void>((resolve,reject)=>{
+                const abort=()=>{clearTimeout(timer);reject(new Error('aborted'));};
+                const timer=setTimeout(()=>{both.removeEventListener('abort',abort);resolve();},delay);
+                both.addEventListener('abort',abort,{once:true});
+              });
+              state=readState(await this.retry(path+'/'+state.id,{fencingToken},both));
             }
             if(controller.signal.aborted)return cancelled;
-            if(signal.aborted){await lapse();return lapsed;}
+            if(signal.aborted || (state.status==='selected' && state.expiresAt && Date.now()>=Date.parse(state.expiresAt)
+              && question.options.some(o=>o.optionId===state.optionId && o.kind.startsWith('allow')))){await lapse();return lapsed;}
             return {status:state.status,optionId:state.optionId};
           } catch {
             if(controller.signal.aborted)return cancelled;
@@ -568,7 +584,7 @@ export class RunnerClient {
           let outcome:string|null=null;
           // A rejected result consumes no event sequence, so the agent can correct it within the turn.
           const next=eventQueue.then(async()=>{
-            try {apply(await whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'turn_result',result}},controller.signal)));sequence++;}
+            try {await apply(whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'turn_result',result}},controller.signal)));sequence++;}
             catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){outcome=error.code??'turn_result_rejected';return;}throw error;}
           });
           eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));

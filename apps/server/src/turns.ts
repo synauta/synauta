@@ -48,7 +48,7 @@ export async function runningTurn(c: PoolClient, itemId: unknown, lock = false):
 }
 export function runningTurnView(row: Row | undefined) {
   if (!row || !(row.deadline_at instanceof Date) || !(row.started_at instanceof Date)) return null;
-  return {runId: String(row.id), participantId: String(row.participant_id), startedAt: iso(row.started_at), deadlineAt: iso(row.deadline_at), controls: hasLongTurns(row)};
+  return {runId: String(row.id), participantId: String(row.participant_id), startedAt: iso(row.started_at), deadlineAt: iso(row.deadline_at), ...(row.step_pause_until ? {pausedUntil: iso(row.step_pause_until)} : {}), controls: hasLongTurns(row)};
 }
 
 /** Guidance for these runs, newest last. Pending guidance of a run that ended was never given: it shows as expired. */

@@ -3,16 +3,21 @@ import type { Pool, PoolClient } from 'pg';
 
 // An expired lease bounds our knowledge of execution. A later recovery sweep
 // must not charge the intervening offline time as if the agent were still leased.
-export const executionSecondsSql = (alias: string, until = 'clock_timestamp()') =>
+const occupiedSecondsSql = (alias: string, until = 'clock_timestamp()') =>
   `greatest(0,extract(epoch FROM least(${alias}.finished_at,${alias}.lease_expires_at,${alias}.deadline_at,${until})-${alias}.started_at))`;
+
+// A live wait counts only until its cutoff, even if the next poll is late.
+export const executionSecondsSql = (q: string, until = 'clock_timestamp()') =>
+  `greatest(0,${occupiedSecondsSql(q, until)} - ${q}.step_wait_ms/1000 -
+    coalesce(greatest(0,extract(epoch FROM least(${q}.finished_at,${q}.lease_expires_at,${q}.deadline_at,${q}.step_pause_until,${until})-${q}.step_paused_at)),0))`;
 
 /**
  * Cost of a run (P5). What the agent reported counts first. A metered run without a report is estimated:
- * from the agent's estimate per run, else from its estimated hourly price and the run's execution time.
+ * from the agent's estimate per run, else from its estimated hourly price and occupied time, including waits.
  * Other runs without a report have no known cost.
  */
 export const reportedCostSql = (q: string) => `(${q}.usage->>'costUsd')::numeric`;
-export const estimatedCostSql = (q: string) => `CASE WHEN ${q}.billing='metered' AND ${q}.started_at IS NOT NULL THEN coalesce(${q}.reserved_cost_usd,${q}.hourly_usd*${executionSecondsSql(q)}/3600) END`;
+export const estimatedCostSql = (q: string) => `CASE WHEN ${q}.billing='metered' AND ${q}.started_at IS NOT NULL THEN coalesce(${q}.reserved_cost_usd,${q}.hourly_usd*${occupiedSecondsSql(q)}/3600) END`;
 /** Reported or estimated cost of a run, or null when unknown. */
 export const knownCostSql = (q: string) => `coalesce(${reportedCostSql(q)},${estimatedCostSql(q)})`;
 /** What cost limits count: metered runs only. */
@@ -74,5 +79,7 @@ export function runTiming(row: Record<string, unknown>, now = Date.now()) {
   const stamp=(v:unknown)=>v instanceof Date?v.getTime():typeof v==='string'?Date.parse(v):null;
   const start=stamp(row.started_at),created=stamp(row.created_at) ?? now;
   const end=Math.min(now,...[row.finished_at,row.lease_expires_at,row.deadline_at].map(stamp).filter((n):n is number=>n!==null));
-  return {executionSeconds:start===null?0:Math.max(0,(end-start)/1000),waitingSeconds:Math.max(0,((start ?? stamp(row.finished_at) ?? now)-created)/1000),executionRemainingSeconds:row.status==='running'?Math.max(0,((stamp(row.deadline_at) ?? now)-now)/1000):0};
+  const pauseEnd=stamp(row.step_pause_until) ?? now;
+  const wait=Number(row.step_wait_ms ?? 0)+Math.max(0,Math.min(end,pauseEnd)-(stamp(row.step_paused_at) ?? end));
+  return {executionSeconds:start===null?0:Math.max(0,(end-start-wait)/1000),waitingSeconds:Math.max(0,((start ?? stamp(row.finished_at) ?? now)-created)/1000),executionRemainingSeconds:row.status==='running'?Math.max(0,((stamp(row.deadline_at) ?? now)-Math.max(now,pauseEnd))/1000):0};
 }

@@ -176,7 +176,11 @@ After downtime, one catch-up digest covers changes since the prior cutoff rather
 than sending every missed day's email. Frozen historical reports are not rewritten.
 
 In-app digests need no outbound provider. Optional email and signed Webhook
-notifications cover digests and action-approval requests/outcomes. They do not yet
+notifications cover digests, action-approval requests and outcomes, and open
+agent step requests. A step generates one request per enabled channel with
+the agent name, room name and a link to the room. It omits the operation,
+arguments, options and item title. There is no step outcome notification.
+These channels do not yet
 notify platform trial-access approvals. Destinations are configured privately by
 the operator; the workspace owner must then enable each channel. The UI displays
 the recipient or Webhook origin. Changing a destination invalidates old consent;

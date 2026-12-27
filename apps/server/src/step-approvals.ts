@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { pauseStep, finishStepWait } from './step-clock.js';
 import { closeAdvice, correctAdvice } from './advisor-history.js';
 import { createRoute, z, type OpenAPIHono } from '@hono/zod-openapi';
 import type { PoolClient } from 'pg';
@@ -18,13 +19,13 @@ const joins = `step_approvals s JOIN rooms r ON r.id=s.room_id JOIN room_partici
 const CLOSED: Record<string, string> = {
   selected: 'This request was already answered. Your choice was not used.',
   lapsed: 'The agent stopped waiting before you answered, so the step was not done and nothing was allowed. If it still needs the step, it can ask you again.',
-  expired: 'The turn ran out of time before you answered, so the step was not done and nothing was allowed. If it still needs the step, it can ask you again.',
+  expired: 'The time to answer ended, so the step was not done and nothing was allowed. If it still needs the step, it can ask you again.',
   cancelled: 'The turn was stopped before you answered, so the step was not done and nothing was allowed.',
 };
 function view(row: Row): StepApproval {
   return StepApprovalView.parse({id: row.id, roomId: row.room_id, roomTitle: row.room_title, runId: row.run_id, participantId: row.participant_id,
     agentName: row.agent_name, title: row.title, detail: row.detail, options: row.options, status: row.status, optionId: row.option_id ?? null,
-    createdAt: iso(row.created_at), expiresAt: iso(row.expires_at), decidedAt: row.decided_at ? iso(row.decided_at) : null,
+    createdAt: iso(row.created_at), expiresAt: iso(row.expires_at), programExpiresAt: row.program_expires_at ? iso(row.program_expires_at) : null, decidedAt: row.decided_at ? iso(row.decided_at) : null,
     itemId: row.item_id ?? null, itemTitle: row.item_title ?? null});
 }
 /**
@@ -59,9 +60,10 @@ export class StepApprovals {
       // on the earlier one, so nobody answered it: it is closed instead of blocking
       // every later step in this run.
       await lapseSteps(this.runners.store, c, 's.run_id=$1', [runId]);
-      return (await c.query<Row>(`INSERT INTO step_approvals(owner_id,room_id,run_id,participant_id,runner_id,fencing_token,request_key,title,detail,options,expires_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [this.ownerId, run.room_id, runId, run.participant_id, runnerId, input.fencingToken, input.requestKey,
-        input.title, input.detail, JSON.stringify(input.options), run.deadline_at])).rows[0]!;
+      const timing = await pauseStep(c, runId, input.requestedAt);
+      return (await c.query<Row>(`INSERT INTO step_approvals(owner_id,room_id,run_id,participant_id,runner_id,fencing_token,request_key,title,detail,options,expires_at,created_at,program_expires_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`, [this.ownerId, run.room_id, runId, run.participant_id, runnerId, input.fencingToken, input.requestKey,
+        input.title, input.detail, JSON.stringify(input.options), timing.cutoff, timing.start, timing.program])).rows[0]!;
     });
     return this.state(runnerId, runId, String(row.id), input.fencingToken);
   }
@@ -87,14 +89,16 @@ export class StepApprovals {
   /** The connector's poll. A stale lease answers cancelled so the agent never waits on a dead run. */
   async state(runnerId: string, runId: string, id: string, fence: number) {
     await this.settle('s.id=$2', [id]);
-    const row = (await this.runners.store.pool.query<Row>('SELECT s.* FROM step_approvals s WHERE s.id=$1 AND s.run_id=$2 AND s.runner_id=$3 AND s.owner_id=$4', [id, runId, runnerId, this.ownerId])).rows[0];
+    const row = (await this.runners.store.pool.query<Row>('SELECT s.*,q.deadline_at,q.runner_features FROM step_approvals s JOIN runs q ON q.id=s.run_id WHERE s.id=$1 AND s.run_id=$2 AND s.runner_id=$3 AND s.owner_id=$4', [id, runId, runnerId, this.ownerId])).rows[0];
     if (!row) throw new DomainError('step_approval_not_found', 404);
     if (Number(row.fencing_token) !== fence) return StepApprovalState.parse({id, status: 'cancelled', optionId: null});
-    return StepApprovalState.parse({id, status: row.status, optionId: row.option_id ?? null});
+    const timing = (row.runner_features as string[]).includes('step-clock')
+      ? {deadlineAt: iso(row.deadline_at), expiresAt: iso(row.expires_at)} : {};
+    return StepApprovalState.parse({...timing, id, status: row.status, optionId: row.option_id ?? null});
   }
   async pending(roomId?: string) {
     await this.settle(roomId ? 's.room_id=$2' : 'true', roomId ? [roomId] : []);
-    const rows = (await this.runners.store.pool.query<Row>(`SELECT ${columns} FROM ${joins} WHERE s.owner_id=$1 AND s.status='pending'${roomId ? ' AND s.room_id=$2' : ''} ORDER BY s.created_at`, roomId ? [this.ownerId, roomId] : [this.ownerId])).rows;
+    const rows = (await this.runners.store.pool.query<Row>(`SELECT ${columns} FROM ${joins} WHERE s.owner_id=$1 AND s.status='pending' AND s.expires_at>clock_timestamp()${roomId ? ' AND s.room_id=$2' : ''} ORDER BY s.created_at`, roomId ? [this.ownerId, roomId] : [this.ownerId])).rows;
     return rows.map(view);
   }
   async decide(id: string, optionId: string) {
@@ -108,7 +112,14 @@ export class StepApprovals {
       const row = (await c.query<Row>(`SELECT ${columns} FROM ${joins} WHERE s.id=$1 AND s.owner_id=$2 FOR UPDATE OF s`, [id, this.ownerId])).rows[0]!;
       if (row.status !== 'pending') return String(row.status);
       if (!(row.options as {optionId: string}[]).some(option => option.optionId === optionId)) throw new DomainError('step_approval_option_unknown', 400);
-      const updated = (await c.query<Row>("UPDATE step_approvals SET status='selected',option_id=$2,decided_at=clock_timestamp() WHERE id=$1 RETURNING decided_at", [id, optionId])).rows[0]!;
+      const updated = (await c.query<Row>(`WITH instant AS (SELECT clock_timestamp() AS t)
+        UPDATE step_approvals s SET status='selected',option_id=$2,decided_at=t FROM runs q,instant
+        WHERE s.id=$1 AND q.id=s.run_id AND s.expires_at>t AND q.lease_expires_at>t RETURNING s.decided_at`, [id, optionId])).rows[0];
+      if (!updated) {
+        await closeSteps(this.runners.store, c, roomId);
+        return 'lapsed';
+      }
+      await finishStepWait(c, id);
       const option = (row.options as {optionId: string; name: string}[]).find(item => item.optionId === optionId)!;
       await closeAdvice(c, id, option.name);
       // The room keeps a plain record of who decided what; the step's details stay private.
