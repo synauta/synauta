@@ -209,7 +209,7 @@ export function forAssistant(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).flatMap(([key, v]): [string, unknown][] => {
     if (['waitReason', 'reason', 'errorCode'].includes(key) && ELSEWHERE.has(v as string)) return [[key, 'waiting_for_agent']];
     if (key === 'stepApprovals' && Array.isArray(v)) return [[key, v.map(withoutStep)]];
-    if (key === 'missedSteps' && Array.isArray(v)) return [[key, v.map(withoutStep)]];
+    if ((key === 'missedSteps' || key === 'stepRequests') && Array.isArray(v)) return [[key, v.map(withoutStep)]];
     if (key === 'signIn' && v && typeof v === 'object') {
       // The card has both fields always; an agent's result has them only when it sent them.
       const shown = Object.entries(v).filter(([k]) => k !== 'url' && k !== 'code');

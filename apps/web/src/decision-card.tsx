@@ -2,7 +2,7 @@
 // P10 decision cards: what to decide, the options with what each leads to, and a recommendation.
 import { navigate } from './work-navigation.js';
 import type { ReactNode } from 'react';
-import { Advisor } from './advisor.js';
+import { CardHelp, CardOptions, LongText, type CardOption } from './owner-card.js';
 import type { AdvisorInput, WorkItem } from '@synauta/contracts';
 
 type DecisionCard = NonNullable<WorkItem['decision']>;
@@ -10,50 +10,49 @@ type Action = DecisionCard['options'][number]['action'];
 /** Options that need a note from the owner. */
 export const NEEDS_NOTE: Action[] = ['send_back', 'revise'];
 
-export function DecisionCardView({roomId, card, busy, note, choose, requireAnswer, requireWaiver, secondaryActions, selected, body}: {
-  /** Shown between the question and the options, such as the steps nobody answered. */
-  body?: ReactNode;
+/**
+ * A decision about a work item or a plan. The question comes first, then what belongs to it (`body`, such as the steps
+ * nobody answered), what the owner can write (`input`), and every option once, with what it leads to.
+ */
+export function DecisionCardView({roomId, card, busy, note, choose, requireAnswer, requireWaiver, secondaryActions, selected, body, input}: {
+  body?: ReactNode; input?: ReactNode;
   roomId?: string; selected?: number; secondaryActions?: ReactNode; requireAnswer?: boolean; requireWaiver?: boolean;
   card: DecisionCard; busy: boolean; note: string; choose: (action: Action, label: string) => void;
 }) {
-  const options = card.options.map((o, i) => {
-    const duplicate = card.options.some((other, n) => n !== i && other.label === o.label);
+  const options = card.options.map((o, i): CardOption => {
     const missing = o.action === 'start_selected' && !selected ? 'Select an item first' : !note.trim() && (NEEDS_NOTE.includes(o.action) ? 'Write a note first'
       : o.action === 'answer' && requireAnswer ? 'Write or choose an answer first'
       : o.action === 'accept' && requireWaiver ? 'Explain why you waive the checks first' : '');
-    return <li key={i}>
-      <button type="button" className={i === 0 ? 'primary' : o.action === 'stop' ? 'danger-outline' : ''} disabled={busy || !!missing}
-        title={missing || undefined} onClick={() => choose(o.action, o.label)}>{duplicate ? `${i + 1}. ${o.label}` : o.label}</button>
-      <small className="muted">{missing && <strong>{missing}. </strong>}{o.leadsTo}</small></li>;
+    return {key: String(i), label: o.label, leadsTo: o.leadsTo, ...missing ? {missing} : {}, ...i === 0 ? {tone: 'primary' as const} : o.action === 'stop' ? {tone: 'danger' as const} : {},
+      choose: () => choose(o.action, o.label)};
   });
-  // A missed step has three short answers; none of them is worth hiding.
-  const shown = card.options.some(o => o.action === 'ask_again') ? options.length : 2;
   return <div className="decision-card">
-    <p className="decision-question"><strong>{card.question}</strong></p>
+    <div className="decision-question"><LongText text={card.question}/></div>
     {body}
     {card.recommendation && <p className="decision-recommendation">Recommended: {card.recommendation}</p>}
     {card.byDefault && <p className="decision-default small-note">If you do not answer by {new Date(card.byDefault.at).toLocaleString()}, Synauta chooses "{card.byDefault.label}". {roomId && <button type="button" onClick={() => navigate('#room='+roomId+'&settings')}>Room settings</button>}</p>}
-    {options.length > 0 && <ul className="decision-options">{options.slice(0, shown)}</ul>}
-    {(options.length > shown || secondaryActions) && <details><summary>More actions</summary>
-      {options.length > shown && <ul className="decision-options">{options.slice(shown)}</ul>}
-      {secondaryActions}
-    </details>}
+    {input}
+    <CardOptions options={options} busy={busy}/>
+    {secondaryActions && <details><summary>More actions</summary>{secondaryActions}</details>}
   </div>;
 }
 
-/** Every typed decision uses the same identity for the form, advisor and history. */
-export function DecisionFrame({kind, id, roomId, decisionId, pending = true, children, evidence, busy, step}: {
+/**
+ * What every card has around its content. The identity is the same for the form, the help and the history.
+ * `ownerOnly` holds what only the owner may see and use, such as a sign-in page and its code: it is rendered here and
+ * nowhere else, never in messages, answers or an agent's text.
+ */
+export function DecisionFrame({kind, id, roomId, decisionId, pending = true, children, evidence, ownerOnly, busy, step}: {
   kind: Extract<AdvisorInput, {op: 'ask'}>['target']['kind']; id: string; roomId: string;
-  decisionId?: string | undefined; pending?: boolean; evidence?: ReactNode; children?: ReactNode; busy: boolean; step: string;
+  decisionId?: string | undefined; pending?: boolean; evidence?: ReactNode; ownerOnly?: ReactNode; children?: ReactNode; busy: boolean; step: string;
 }) {
   const key = [kind, id, decisionId ?? id].join('/');
   return <div className="owner-decision" data-decision={key} key={key}>
-    {pending && <><strong>Needs you · {step}</strong>{evidence}
-      <Advisor kind={kind} roomId={roomId} id={id}/>
-    </>}
-    <Advisor kind={kind} roomId={roomId} id={id} history/>
-    {busy && <span role="status">Saving decision…</span>}
+    {pending && <><strong className="card-step">Needs you · {step}</strong>{evidence}</>}
+    {ownerOnly && <div className="card-owner-only">{ownerOnly}</div>}
     {children}
+    {busy && <span role="status">Saving decision…</span>}
+    <CardHelp kind={kind} roomId={roomId} id={id} pending={pending}/>
   </div>;
 }
 

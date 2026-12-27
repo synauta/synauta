@@ -68,6 +68,6 @@ it('keeps all step options on the same card with the advisor closed', () => {
   const item = {roomId: 'room', id: 'step', agentName: 'Maker', title: 'Write report', status: 'pending', expiresAt: new Date(Date.now()+60000).toISOString(),
     options: ['Allow once', 'Decline', 'Always allow'].map(name => ({optionId: name, name, kind: 'allow_once'}))} as StepApproval;
   const html = renderToStaticMarkup(createElement(StepApprovalCard, {item, done: () => {}}));
-  expect(html).toMatch(/Ask advisor.*Allow once.*Decline.*More actions.*Always allow/);
+  expect(html).toMatch(/Allow once.*Decline.*Always allow.*Ask advisor/);
   expect(html).not.toContain('disabled');
 });
