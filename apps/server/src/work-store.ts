@@ -10,6 +10,8 @@ import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
 import type { WorkDecision } from '@synauta/contracts';
 import { onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { cleanProjectText, enqueueSuggestion } from './contitext-outbox.js';
+import type { PreparedContext } from './context.js';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -30,6 +32,10 @@ import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type S
 type Row = Record<string, unknown>;
 /** A result as a connector can read it: recovery fields and integrations each reach only connectors that negotiated them. */
 const integrations = (features: string[], result: TurnResultInput): TurnResultInput => {
+  if (!features.includes('contitext-recording') && result.suggestion) {
+    result = {...result};
+    delete result.suggestion;
+  }
   const known = features.includes('check-applicability') ? result : withoutApplicability(TurnResult.parse(result));
   const recovered = features.includes('finish-recovery') ? known : withoutFinishRecovery(TurnResult.parse(known));
   return features.includes('finish-integration') ? recovered : withoutIntegration(TurnResult.parse(recovered));
@@ -621,6 +627,7 @@ export class WorkStore {
       await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": your answer is kept. Another item of the plan is working, so this one goes on when that one finishes or stops for you.`, {destination: {kind: 'item', id: String(item.id)}});
       return;
     }
+    this.store.refreshProject(room);
     // Q2: only an agent whose connector reports integrations carries out a finish with a target; otherwise the owner reassigns or reconnects.
     if (next.stage === 'finish' && item.finish_target) {
       // Without a reviewed branch at a known commit there is nothing to integrate: the work goes back to the maker, not to a finish.
@@ -901,6 +908,12 @@ export class WorkStore {
     const signIn = result.type === 'sign_in' && features.includes('tool-sign-in');
     if (!STAGE_RESULTS[turn.stage as Stage].includes(result.type) && !split && !signIn) throw new DomainError('result_not_allowed_for_stage', 409, {allowed: STAGE_RESULTS[turn.stage as Stage]});
     const parsed = TurnResult.parse(result);
+    if (parsed.suggestion) {
+      if (!features.includes('contitext-recording')) throw new DomainError('feature_not_negotiated', 409);
+      const code = parsed.type === 'sign_in' && parsed.signIn.code;
+      const value = parsed.suggestion.text;
+      parsed.suggestion.text = cleanProjectText(code ? value.split(code).join('[redacted]') : value).slice(0, 1000) || '[redacted]';
+    }
     if (parsed.type === 'sign_in') {
       // Only what the tool shows in public; nothing that looks like a credential is stored (tool-sign-in).
       // The whole result: the request and the briefing, which the room posts as a message.
@@ -984,7 +997,22 @@ export class WorkStore {
     // A connector without the feature never sends one; a briefing it could not have negotiated is not stored.
     if (parsed.briefing && !(run.runner_features as string[] | null)?.includes('owner-briefing')) delete parsed.briefing;
     // A replay compares content, not key order: jsonb does not keep the order the result was sent in.
-    if (turn.result) { if (canonical(turn.result) === canonical(parsed)) return; throw new DomainError('turn_result_already_recorded', 409); }
+    if (turn.result) {
+      if (canonical(turn.result) === canonical(parsed)) return;
+      throw new DomainError(parsed.suggestion ? 'only_one_suggestion_per_turn' : 'turn_result_already_recorded', 409);
+    }
+    if (parsed.suggestion) {
+      const context = (run.context_snapshot as PreparedContext).contitext;
+      const room = await this.store.room(c, String(run.room_id));
+      if (!context?.recording || !room.record_milestones || context.project !== room.contitext_project)
+        throw new DomainError('recording_changed_submit_without_suggestion', 409);
+      const participant = (await c.query<{handle:string}>('SELECT handle FROM room_participants WHERE id=$1', [turn.participant_id])).rows[0]!;
+      const agent = '@' + participant.handle;
+      const target = {kind:'item' as const, id:String(turn.work_item_id)};
+      const queued = await enqueueSuggestion(c, String(run.room_id), String(turn.id), {...parsed.suggestion, agent, target});
+      if (queued) await this.store.append(c, String(run.room_id), 'system', 'Work item',
+        `${agent} suggested a ${parsed.suggestion.kind} for ${context.project}: ${parsed.suggestion.text}`, {destination:target});
+    }
     await c.query('UPDATE work_turns SET result=$2 WHERE id=$1', [turn.id, JSON.stringify(parsed)]);
   }
 

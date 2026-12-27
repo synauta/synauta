@@ -12,6 +12,7 @@ export type Entry = {
   dueAt?: Date;
 } & ({kind: 'decision' | 'question' | 'checkpoint'} | {kind: 'handoff'; nextAction: string});
 
+export {clean as cleanProjectText};
 function clean(value: string) {
   return publicText(value, 4000)
     .replace(/\b(?:access[ _-]?token|(?:sign[ -]?in|verification|device|user|one[ -]?time)[ _-]?code|otp|code)\b["']?\s*[:=]\s*["']?[^\s,;"']+/gi,'[redacted]')

@@ -11,7 +11,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
 import { WORK_LIMIT_DEFAULTS, ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork, type GrantUseInput, type TurnResultInput, type WorkflowFile } from '@synauta/contracts';
-import { continuationPrompt, guidancePrompt, ownershipPrompt, roomRulesPrompt, workTurnPrompt } from './work-prompt.js';
+import { contitextPrompt, continuationPrompt, guidancePrompt, ownershipPrompt, roomRulesPrompt, workTurnPrompt } from './work-prompt.js';
 import { commandName, classifyFailure, ReportedFailure, agentExited, type Executor, type AdapterResult, type StepQuestion, type StepAnswer, type TurnChannel } from '@synauta/runner';
 import { NoticeFilter } from './notices.js';
 import { ActivityRelay } from './activity.js';
@@ -130,7 +130,7 @@ export class AcpExecutor implements Executor {
     void active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'}).catch(() => {});
     return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
   }
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','sign-in-on-open','work-failures','advisor','check-applicability','program-checks',...this.config.approvals==='synauta'?['step-approvals' as const,'step-clock' as const]:[]];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','contitext-recording','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','sign-in-on-open','work-failures','advisor','check-applicability','program-checks',...this.config.approvals==='synauta'?['step-approvals' as const,'step-clock' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -531,7 +531,7 @@ export class AcpExecutor implements Executor {
         SIGN_IN,
         ...(work.context.rules ? [roomRulesPrompt(work.context.rules)] : []),
         ...(work.task?.work&&work.features?.includes('dispatch') ? [workTurnPrompt(work.task.work, work.features ?? [])] : []),
-        ...(work.context.contitext ? [`This room works on Contitext project ${JSON.stringify(work.context.contitext.project)}. If you have your own Contitext connection, pass this project to its tools to read the latest handoff and to record decisions or a handoff; Synauta does not act in Contitext for you.${work.context.contitext.handoff ? ` Latest handoff, as last seen by Synauta:\n${work.context.contitext.handoff}` : ''}`] : []),
+        ...contitextPrompt(work.context.contitext, Boolean(item)),
         'Shared room context follows as JSON:', JSON.stringify({title: work.context.roomTitle, participants: work.context.participants, summary: work.context.summary, triggerMessageId: trigger.id,
           messages: messages.map(({id, seq, author, body, late, attachments}) => ({id, seq, author, body, late, attachments: attachments.map(({id, filename, mediaType}) => ({id, filename, mediaType}))}))}),
       ].join('\n')}];
