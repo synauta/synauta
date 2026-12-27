@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: `synauta inbox`, `plan`, `watch`, `work` and `file`: the whole loop of a plan from the command line.
 import { readFile, writeFile } from 'node:fs/promises';
-import { EntityId, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
+import { CODE_RULE, EntityId, named, parseCode, type CodeTarget, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
 import { CliError, commands, EXIT, fitting, pages, short, usage, type ExitCode } from './answer.js';
 import { planRequest, planSummary, seatId } from './plan.js';
 import { turnSeconds, withTimeLeft } from './turns.js';
@@ -37,6 +37,16 @@ export class Loop {
   private has(key: string) { return this.values[key] !== undefined; }
   private allowed(command: string, ...keys: string[]) { const extra = Object.keys(this.values).find(k => !keys.includes(k)); if (extra) throw usage(`${command} does not take --${extra}. See --help.`); }
   private id(key: string) { const v = this.text(key); if (!EntityId.safeParse(v).success) throw usage(`--${key} must be an id`); return v; }
+  /** An id, or a code such as WEB-23 or WEB-P2. */
+  private async named(key: 'plan' | 'item') {
+    const value = this.text(key);
+    if (EntityId.safeParse(value).success) return value;
+    if (!parseCode(value)?.ref) throw usage(`--${key} must be an id or a code such as ${key === 'plan' ? 'WEB-P2' : 'WEB-23'}`);
+    const found = await this.get<CodeTarget>(`/v1/codes/${encodeURIComponent(value.trim())}`), id = found.kind !== key ? null : key === 'plan' ? found.planId : found.itemId;
+    if (!id) throw found.kind === key ? new CliError(`${found.code} has not started yet. Look at it in its plan.`, EXIT.conflict, 'item_not_started', {next: [this.run('plan', 'item', '--plan', found.planId!, '--item', found.code)]})
+      : usage(`${found.code} is a ${found.kind === 'item' ? 'work item' : found.kind}, not ${key === 'plan' ? 'a plan' : 'a work item'}`);
+    return id;
+  }
   private async file(key: string) {
     const path = this.text(key);
     let text: string;
@@ -49,15 +59,15 @@ export class Loop {
   private number(key: string, min: number, max: number, whole = true) { const n = Number(this.text(key)); if (!Number.isFinite(n) || n < min || n > max || (whole && !Number.isInteger(n))) throw usage(`--${key} must be a ${whole ? 'whole ' : ''}number from ${min} to ${max}`); return n; }
 
   private async look(rooms = false, get = this.get): Promise<Look> {
-    const [me, list] = await Promise.all([this.assistant ? get<{assistant?: {startPlans: boolean; acceptWork: boolean}}>('/v1/me') : null, rooms ? get<{id: string; title: string}[]>('/v1/rooms') : null]);
-    return {run: this.run, page: this.page, access: me ? me.assistant ?? {startPlans: false, acceptWork: false} : null, ...list ? {rooms: new Map(list.map(r => [r.id, r.title]))} : {}};
+    const [me, list] = await Promise.all([this.assistant ? get<{assistant?: {startPlans: boolean; acceptWork: boolean}}>('/v1/me') : null, rooms ? get<{id: string; title: string; code?: string}[]>('/v1/rooms') : null]);
+    return {run: this.run, page: this.page, access: me ? me.assistant ?? {startPlans: false, acceptWork: false} : null, ...list ? {rooms: new Map(list.map(r => [r.id, [r.code, r.title].filter(Boolean).join(' ')]))} : {}};
   }
-  /** ROOM is an id or an exact title. */
+  /** ROOM is an id, a code or an exact title. */
   private async room() {
     const value = this.text('room');
     let id = value;
     if (!EntityId.safeParse(value).success) {
-      const matches = (await this.get<{id: string; title: string; status: string}[]>('/v1/rooms')).filter(r => r.title === value && r.status !== 'archived');
+      const matches = (await this.get<{id: string; title: string; status: string; code?: string}[]>('/v1/rooms')).filter(r => (r.title === value || r.code === value.toUpperCase()) && r.status !== 'archived');
       if (matches.length !== 1) throw new CliError(matches.length ? 'Several rooms have that title; use its id. List them with: synauta room list' : 'This sign-in can use no room with that title. List the rooms with: synauta room list', matches.length ? EXIT.usage : EXIT.notFound, matches.length ? 'usage' : 'room_not_found');
       id = matches[0]!.id;
     }
@@ -68,8 +78,8 @@ export class Loop {
   private seat(seats: Seat[], handle: string) {
     try { return seatId(seats, handle); } catch (e) { throw usage(`${(e as Error).message}. It has: ${seats.filter(s => s.enabled).map(s => '@' + s.handle).join(', ') || 'none'}`); }
   }
-  private async plan(id = this.id('plan')) { this.link = this.page.inbox; const plan = await this.get<WorkPlan>(`/v1/plans/${id}`); this.link = this.page.plan(plan.roomId, plan.id); return plan; }
-  private async item(id = this.id('item')) { this.link = this.page.item(id); return (await this.get<{item: WorkItem} & Record<string, unknown>>(`/v1/work/${id}`)); }
+  private async plan(known?: string) { const id = known ?? await this.named('plan'); this.link = this.page.inbox; const plan = await this.get<WorkPlan>(`/v1/plans/${id}`); this.link = this.page.plan(plan.roomId, plan.id); return plan; }
+  private async item(known?: string) { const id = known ?? await this.named('item'); this.link = this.page.item(id); return (await this.get<{item: WorkItem} & Record<string, unknown>>(`/v1/work/${id}`)); }
   /** With --wait, the choice counts only for the wait the caller saw. */
   private same(now: string) { if (this.has('wait') && this.values.wait !== now) throw new CliError('This changed since you looked. Nothing was done; look at it again before you decide.', EXIT.conflict, 'decision_closed_or_changed'); }
 
@@ -79,7 +89,7 @@ export class Loop {
   private async planAnswer(plan: WorkPlan) {
     const [look, seats] = await Promise.all([this.look(), this.seats(plan.roomId)]), reading = await readPlan(this.get, look, plan);
     const unstarted = plan.items.find(i => !i.workItemId);
-    return {...planSummary(plan, seats), asks: plan.autonomy === 'milestones' ? 'milestones: a reviewer\'s approval accepts an item' : 'every-step: you accept every item',
+    return {...plan.code ? {naming: CODE_RULE} : {}, ...planSummary(plan, seats), asks: plan.autonomy === 'milestones' ? 'milestones: a reviewer\'s approval accepts an item' : 'every-step: you accept every item',
       waiting: reading.waits.slice(0, WITH_ITEMS), ...reading.waits.length > WITH_ITEMS ? {moreWaiting: reading.waits.length - WITH_ITEMS} : {}, link: this.link,
       next: this.next(reading.waits, reading.ended ? [] : ['--plan', plan.id], [...reading.waits.length > WITH_ITEMS ? [this.run('inbox', '--room', plan.roomId)] : [], ...unstarted ? [this.run('plan', 'item', '--plan', plan.id, '--item', unstarted.position)] : [], ...plan.state === 'running' ? [this.run('plan', 'pause', '--plan', plan.id)] : []])};
   }
@@ -87,7 +97,7 @@ export class Loop {
     this.link = this.page.item(item.id, item.roomId);
     const reading = await readItem(this.get, await this.look(), item), time = withTimeLeft({item}).timeLeft;
     const outputs = fitting(item.outputs, OUTPUTS_MAX), moreOutputs = item.outputs.length - outputs.length;
-    return {id: item.id, title: item.title, state: item.state, outcome: item.outcome, ...step(item) ? {step: step(item)} : {}, ...item.planId ? {plan: {id: item.planId, ...item.planTitle ? {title: item.planTitle} : {}}} : {},
+    return {...item.code ? {code: item.code, naming: CODE_RULE} : {}, id: item.id, title: item.title, state: item.state, outcome: item.outcome, ...step(item) ? {step: step(item)} : {}, ...item.planId ? {plan: {id: item.planId, ...item.planTitle ? {title: item.planTitle} : {}}} : {},
       ...time ? {timeLeft: time} : {}, ...item.waitReason ? {waitReason: item.waitReason} : {},
       criteria: item.criteria, outputs, ...moreOutputs ? {moreOutputs} : {}, ...item.blockingChecks.length ? {blockingChecks: blockingNames(item, 20)} : {},
       ...item.lastResult ? {lastResult: short(item.lastResult, 1500)} : {}, waiting: reading.waits, link: this.link,
@@ -140,7 +150,7 @@ export class Loop {
     const room = this.has('room') ? await this.room() : undefined, {waits} = await readInbox(this.get, await this.look(true), room);
     const {rows, total, page, pages: count} = this.paged(waits, PER_PAGE), at = room ? ['--room', room] : [];
     this.link = this.page.inbox;
-    return {summary: total ? `${total} thing${total === 1 ? ' needs' : 's need'} the owner.` : 'Nothing needs the owner.', total, page, pages: count, waiting: rows, link: this.link,
+    return {summary: total ? `${total} thing${total === 1 ? ' needs' : 's need'} the owner.` : 'Nothing needs the owner.', ...total ? {naming: CODE_RULE} : {}, total, page, pages: count, waiting: rows, link: this.link,
       next: [...page < count ? [this.run('inbox', ...at, '--page', page + 1)] : [], ...nextFor(rows[0]).slice(0, 4)]};
   }
   /** A step, an action or a Council decision: read all of it, or decide it with the owner's own sign-in. */
@@ -176,27 +186,28 @@ export class Loop {
     this.allowed('watch', 'plan', 'item', 'room', 'minutes', 'seen');
     if (['plan', 'item', 'room'].filter(k => this.has(k)).length !== 1) throw usage('Use watch with one of --plan ID, --item ID or --room ROOM');
     const minutes = watchMinutes(this.values.minutes as string | undefined), seen = typeof this.values.seen === 'string' ? this.values.seen.split(',').map(s => s.trim()).filter(Boolean) : [];
-    const target: Target = this.has('room') ? {kind: 'room', id: await this.room()} : this.has('plan') ? {kind: 'plan', id: this.id('plan')} : {kind: 'item', id: this.id('item')};
+    const target: Target = this.has('room') ? {kind: 'room', id: await this.room()} : this.has('plan') ? {kind: 'plan', id: await this.named('plan')} : {kind: 'item', id: await this.named('item')};
     const once = async (before: Reading | undefined, timeout: number) => {
       const get: Get = path => this.get(path, timeout);
       const reading = await read(get, await this.look(target.kind === 'room', get), target, before);
       this.link = reading.link; return reading;
     };
     const {result, reading, fresh, connectionLost} = await watch(once, {minutes, seen, ...this.interval ? {interval: this.interval} : {}});
-    const known = reading.waits.map(w => w.id), what = `"${reading.title}"`;
+    const known = reading.waits.map(w => w.id), what = named(reading.code, reading.title);
     const summary = result === 'needs_person' ? `${what} needs a person: ${fresh[0]!.question}${fresh.length > 1 ? ` And ${fresh.length - 1} more.` : ''}`
       : result === 'ended' ? target.kind === 'room' ? `${what}: ${reading.ended}.` : `${what} ended: ${reading.ended!.replaceAll('_', ' ')}.` : `${what} did not need anything new within ${minutes} minute${minutes === 1 ? '' : 's'}.`;
     const again = [`--${target.kind}`, target.id, ...known.length ? ['--seen', known.join(',')] : []];
-    return {exit: result === 'time_limit' ? EXIT.timeLimit : EXIT.ok, answer: {result, summary: short(summary, 600), [target.kind]: target.id, progress: reading.progress, waiting: fresh.slice(0, PER_PAGE), ...fresh.length > PER_PAGE ? {more: fresh.length - PER_PAGE} : {},
+    return {exit: result === 'time_limit' ? EXIT.timeLimit : EXIT.ok, answer: {result, summary: short(summary, 600), ...reading.code ? {code: reading.code} : {}, [target.kind]: target.id, progress: reading.progress, waiting: fresh.slice(0, PER_PAGE), ...fresh.length > PER_PAGE ? {more: fresh.length - PER_PAGE} : {},
       ...known.length > fresh.length ? {stillWaiting: known.length - fresh.length} : {}, ...connectionLost ? {connectionLost} : {}, link: reading.link,
       next: result === 'ended' ? target.kind === 'room' ? [this.run('work', 'list', '--room', target.id)] : [this.run('work', 'show', `--${target.kind}`, target.id)]
         : [...nextFor(fresh[0]), this.run('watch', ...again), ...result === 'time_limit' && target.kind !== 'room' ? [this.run('work', 'show', `--${target.kind}`, target.id)] : []]}};
   }
 
-  /** An item of the plan by its number or id. */
+  /** An item of the plan by its code, its number in the order or its id. */
   private planItem(plan: WorkPlan, value = this.text('item')): PlanItem {
-    const found = plan.items.find(i => i.id === value || String(i.position) === value.replace(/^#/, ''));
-    if (!found) throw new CliError(`The plan has no item ${short(value, 40)}. It has: ${plan.items.map(i => i.position).join(', ') || 'none'}`, EXIT.notFound, 'work_plan_item_not_found');
+    const code = value.trim().toUpperCase();
+    const found = plan.items.find(i => i.id === value || i.code === code || String(i.position) === value.replace(/^#/, ''));
+    if (!found) throw new CliError(`The plan has no item ${short(value, 40)}. It has: ${plan.items.map(i => i.code ?? i.position).join(', ') || 'none'}`, EXIT.notFound, 'work_plan_item_not_found');
     return found;
   }
   /** What --title, --brief and the like change in an item. */
@@ -221,10 +232,10 @@ export class Loop {
   }
   private async itemShown(plan: WorkPlan, i: PlanItem) {
     const seats = await this.seats(plan.roomId), {brief, acceptance, planFirst, finishInstruction, finishTarget, limits} = i.spec;
-    const at = ['--plan', plan.id, '--item', i.position], following = plan.items.find(x => x.position > i.position);
-    return {...planSummary({...plan, items: [i]}, seats).items[0]!, dependsOn: i.dependsOn.map(d => plan.items.find(x => x.id === d)?.position ?? null), selected: i.selected, milestone: i.milestone, brief, acceptance, planFirst, finishInstruction, finishTarget, limits, link: this.link,
+    const at = ['--plan', plan.id, '--item', i.code ?? i.position], following = plan.items.find(x => x.position > i.position);
+    return {...planSummary({...plan, items: [i]}, seats).items[0]!, dependsOn: i.dependsOn.map(d => { const on = plan.items.find(x => x.id === d); return on?.code ?? on?.position ?? null; }), selected: i.selected, milestone: i.milestone, brief, acceptance, planFirst, finishInstruction, finishTarget, limits, link: this.link,
       next: [...!i.workItemId ? [this.run('plan', 'edit', ...at, '--brief', 'FILE'), this.run('plan', 'remove', ...at)] : [this.run('work', 'show', '--item', i.workItemId)], ...['stopped', 'failed'].includes(i.status) ? [this.run('plan', 'rerun', ...at)] : [],
-        ...following ? [this.run('plan', 'item', '--plan', plan.id, '--item', following.position)] : [], this.run('work', 'show', '--plan', plan.id)]};
+        ...following ? [this.run('plan', 'item', '--plan', plan.id, '--item', following.code ?? following.position)] : [], this.run('work', 'show', '--plan', plan.id)]};
   }
   private async plans(action: string): Promise<Answer> {
     const name = `plan ${action}`, control = async (what: string) => {
@@ -275,7 +286,7 @@ export class Loop {
         const added = after.items.find(i => !plan.items.some(x => x.id === i.id)) ?? after.items.at(-1)!;
         if (Object.keys(place).length) {
           try { after = await this.request(`/v1/plans/${plan.id}/items/${added.id}`, place, {method: 'PATCH'}) as WorkPlan; }
-          catch (e) { if (e instanceof CliError) throw new CliError(`Item ${added.position} was added, but without ${Object.keys(place).join(', ')}: ${e.message}`, e.exit, e.code, {...e.details, next: [this.run('plan', 'item', '--plan', plan.id, '--item', added.position)]}); throw e; }
+          catch (e) { if (e instanceof CliError) throw new CliError(`Item ${added.code ?? added.position} was added, but without ${Object.keys(place).join(', ')}: ${e.message}`, e.exit, e.code, {...e.details, next: [this.run('plan', 'item', '--plan', plan.id, '--item', added.position)]}); throw e; }
         }
         return {answer: await this.itemShown(after, after.items.find(i => i.id === added.id)!)};
       }
@@ -347,14 +358,14 @@ export class Loop {
         this.link = this.page.plan(plan.roomId, plan.id);
         return {answer: await this.planAnswer(plan)};
       }
-      case 'note': { this.allowed(name, 'item', 'text'); this.link = this.page.item(this.id('item')); return {answer: await this.itemAnswer(await this.request(`/v1/work/${this.id('item')}/notes`, {note: this.text('text')}) as WorkItem)}; }
-      case 'stop': { this.allowed(name, 'item'); this.link = this.page.item(this.id('item')); return {answer: await this.itemAnswer(await this.request(`/v1/work/${this.id('item')}/stop`, {}) as WorkItem)}; }
+      case 'note': { this.allowed(name, 'item', 'text'); this.link = this.page.item(await this.named('item')); return {answer: await this.itemAnswer(await this.request(`/v1/work/${await this.named('item')}/notes`, {note: this.text('text')}) as WorkItem)}; }
+      case 'stop': { this.allowed(name, 'item'); this.link = this.page.item(await this.named('item')); return {answer: await this.itemAnswer(await this.request(`/v1/work/${await this.named('item')}/stop`, {}) as WorkItem)}; }
       case 'extend-turn': {
-        this.allowed(name, 'item', 'minutes'); this.link = this.page.item(this.id('item'));
-        return {answer: await this.itemAnswer(await this.request(`/v1/work/${this.id('item')}/extend-turn`, {minutes: this.number('minutes', 5, 240)}) as WorkItem)};
+        this.allowed(name, 'item', 'minutes'); this.link = this.page.item(await this.named('item'));
+        return {answer: await this.itemAnswer(await this.request(`/v1/work/${await this.named('item')}/extend-turn`, {minutes: this.number('minutes', 5, 240)}) as WorkItem)};
       }
       case 'guide': {
-        this.allowed(name, 'item', 'text'); const id = this.id('item'); this.link = this.page.item(id);
+        this.allowed(name, 'item', 'text'); const id = await this.named('item'); this.link = this.page.item(id);
         const sent = await this.request(`/v1/work/${id}/guidance`, {text: this.text('text')}) as object;
         return {answer: {guidance: sent, link: this.link, next: [this.run('watch', '--item', id)]}};
       }

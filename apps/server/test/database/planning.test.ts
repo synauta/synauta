@@ -110,8 +110,8 @@ it('revises the proposal with the owner\'s note and keeps the items the owner ch
   const w = (await claim(a.executionTarget))!;
   expect(w.task?.work?.round).toBe(2);
   expect(w.task?.work?.carry).toContain('Add a thank-you event');
-  expect(w.task?.work?.planning?.items.filter(i => i.kept).map(i => i.title)).toEqual(['Book the park for 12 April', 'Borrow tools']);
-  const kept = w.task!.work!.planning!.items.find(i => i.title.startsWith('Book'))!.id;
+  expect(w.task?.work?.planning?.items.filter(i => i.kept).map(i => i.title)).toEqual(['NEI-1 Book the park for 12 April', 'NEI-3 Borrow tools']);
+  const kept = w.task!.work!.planning!.items.find(i => i.title.includes('Book'))!.id;
   await turn(w, {type: 'proposal', summary: '', briefing: briefing('Added a thank-you event.'), items: [item('thanks', 'Thank-you picnic', {dependsOn: [kept]})]} as never);
   view = await store.work.plans.get(plan.id);
   expect(view.items.map(i => i.spec.title)).toEqual(['Book the park for 12 April', 'Borrow tools', 'Thank-you picnic']);
@@ -147,9 +147,9 @@ it('starts items when their dependencies are accepted, and a stopped item holds 
   view = await store.work.plans.get(plan.id);
   expect(view.state).toBe('running');
   expect(view.items.map(i => i.status)).toEqual(['stopped', 'blocked', 'queued', 'blocked']);
-  expect(view.items[3]!.blockedBy).toBe('"Recruit volunteers" is blocked');
+  expect(view.items[3]!.blockedBy).toBe('NEI-2 "Recruit volunteers" is blocked');
   expect(view.briefing).toMatchObject({reason: 'plan_status'});
-  expect(view.briefing!.problems).toContain('"Recruit volunteers", "Print posters"');
+  expect(view.briefing!.problems).toContain('NEI-2 "Recruit volunteers", NEI-4 "Print posters"');
   // The Inbox shows the plan, since items wait for the owner's decision.
   expect((await store.work.plans.waiting()).map(p => p.id)).toEqual([plan.id]);
   // When the tools are accepted nothing else can run: the plan pauses for the owner.
@@ -181,7 +181,7 @@ it('lets a maker split its plan item, and the owner approves the split at the ga
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   const w = (await claim(a.executionTarget))!;
   // The owner follows a plan item by its number and step, in the turn's title and in the item.
-  expect(w.task?.title).toBe('#1 · make 1 · Organise the day');
+  expect(w.task?.title).toBe('NEI-1 · make 1 · Organise the day');
   expect((await store.work.get((await store.work.plans.get(plan.id)).items[0]!.workItemId!)).item.planPosition).toBe(1);
   // A maker of a plan item may split it.
   expect(w.task?.work?.allowedResults).toEqual(['ready_for_review', 'blocked', 'question', 'split']);
@@ -278,7 +278,7 @@ it('keeps a kept item\'s prerequisite through a revision: replaced by the same k
   // Starting the volunteers alone does not run them before the new park.
   view = await store.work.plans.start(plan.id, [view.items[1]!.id]);
   expect(view.items[1]!.status).toBe('blocked');
-  expect(view.items[1]!.blockedBy).toBe('"Book the park for 12 April" is not selected');
+  expect(view.items[1]!.blockedBy).toBe('NEI-5 "Book the park for 12 April" is not selected');
 });
 
 it('runs a revised item and an edited item that depends on it in the default order', async () => {
@@ -730,7 +730,7 @@ it('passes an unselected part and offers plan acceptance after the selected work
   expect(next.items[3]!.status).toBe('queued');
   const done = await accept(next.items[3]!.workItemId!);
   expect(done).toMatchObject({state: 'done', waitingFor: 'acceptance'});
-  expect(done.briefing?.done).toContain('Not selected: "Borrow tools"');
+  expect(done.briefing?.done).toContain('Not selected: NEI-4 "Borrow tools"');
   expect(done.briefing?.problems).not.toContain('Borrow tools');
   expect(await store.work.plans.control(view.id, 'accept')).toMatchObject({state: 'completed', outcome: 'completed', waitingFor: null});
 });
@@ -759,8 +759,8 @@ it('holds dependants for a blocked or stopped selected part and reports only tha
   const resumed = await store.work.plans.control(view.id, 'resume');
   const done = await accept(resumed.items[3]!.workItemId!);
   expect(done).toMatchObject({state: 'done', outcome: 'ended_unmet', waitingFor: null});
-  expect(done.briefing?.done).toContain('Not selected: "Borrow tools"');
-  expect(done.briefing?.problems).toContain('Ended unmet: "Book the park".');
+  expect(done.briefing?.done).toContain('Not selected: NEI-4 "Borrow tools"');
+  expect(done.briefing?.problems).toContain('Ended unmet: NEI-3 "Book the park".');
   await expect(store.work.plans.control(view.id, 'accept')).rejects.toMatchObject({code: 'work_plan_not_complete'});
 });
 

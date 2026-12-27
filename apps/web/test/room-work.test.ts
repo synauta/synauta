@@ -9,7 +9,7 @@ import { RUNNER_UPGRADE } from '@synauta/contracts';
 import { WorkRow, WorkItemDetail, itemState, planProgressText } from '../src/work.js';
 
 const spec = (title: string) => ({title, brief: title, acceptance: [], playbook: 'make_and_review', makerId: 'm', reviewerIds: ['r'], planFirst: false, finishInstruction: null, limits: {}, messageIds: [], attachmentIds: []});
-const entry = (id: string, position: number, extra: object = {}) => ({id, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, replacedBy: [], milestone: null, ...extra});
+const entry = (id: string, position: number, extra: object = {}) => ({id, code: `WEB-${position}`, position, spec: spec(`Step ${position}`), selected: true, workItemId: null, status: 'selected', dependsOn: [], independent: false, origin: 'planner', edited: false, waived: false, replacedBy: [], milestone: null, ...extra});
 const plan = (extra: object = {}) => ({id: 'p1', roomId: 'r1', title: 'Clean-up day', state: 'running', waitingFor: null, items: [
   entry('a', 1, {workItemId: 'w1', status: 'accepted', milestone: 'Try the map.'}),
   entry('b', 2, {workItemId: 'w2', status: 'working'}),
@@ -39,15 +39,14 @@ it('puts a plan that waits for you first, before items that wait', () => {
 it('counts selected items, names the item under way and the next milestone not yet accepted', () => {
   const p = planProgress(plan());
   expect([p.accepted, p.total, p.current.map(i => i.id), p.nextMilestone?.id]).toEqual([1, 3, ['b'], 'c']);
-  expect(planProgressText(plan())).toBe('1 of 3 selected items accepted · now #2 Step 2 · next milestone #3');
+  expect(planProgressText(plan())).toBe('1 of 3 selected items accepted · now WEB-2 Step 2 · next milestone WEB-3');
   // With the room's items, the step the item under way is at follows its number.
-  expect(planProgressText(plan(), [item('w2', {planId: 'p1', stage: 'review', round: 3})])).toBe('1 of 3 selected items accepted · now #2 (review 3) Step 2 · next milestone #3');
+  expect(planProgressText(plan(), [item('w2', {planId: 'p1', stage: 'review', round: 3})])).toBe('1 of 3 selected items accepted · now WEB-2 (review 3) Step 2 · next milestone WEB-3');
 });
 
-it('names a work item by its plan number and step', () => {
-  expect(itemStep({planPosition: 10, stage: 'make', round: 1})).toBe('#10 · make 1');
-  expect(itemStep({planPosition: null, stage: 'review', round: 2})).toBe('review 2');
-  expect(itemStep({planPosition: 4, stage: null, round: 0})).toBe('#4');
+it('names the step a work item is at', () => {
+  expect(itemStep({stage: 'make', round: 1})).toBe('make 1');
+  expect(itemStep({stage: null, round: 0})).toBe('');
 });
 
 it('shows in the bar what waits for you, otherwise the running plans, and nothing in a quiet room', () => {
@@ -90,7 +89,7 @@ it('shows concurrent plans, standalone work, the next milestone and distinct wai
   const live = [...items, waiting];
   const html = renderToStaticMarkup(createElement(RoomPresent, {items:live, plans:[plan(), plan({id:'p2',title:'Second',items:[]})],
     waiting:roomWork(live, [plan()]).waiting, open:()=>{}, actions:[], decisions:[]}));
-  for (const label of ['Clean-up day','1 of 3','next milestone #3','Second','w2','solo','Choose a venue','Open decision']) expect(html).toContain(label);
+  for (const label of ['Clean-up day','1 of 3','next milestone WEB-3','Second','w2','solo','Choose a venue','Open decision']) expect(html).toContain(label);
   expect(html).not.toContain('w1');
   expect(activityFor(live,'maker')).toEqual([waiting]);
   expect(activityFor([{...waiting,state:'accepted'}],'maker')).toEqual([]);
@@ -108,7 +107,7 @@ it('uses only structured system references and labels current status separately 
 
 it('tells items at work from queued ones, and says what a queued item waits for', () => {
   const running = plan(), text = planProgressText({...running, items: running.items.map(i => i.id === 'b' ? {...i, status: 'queued' as const} : i)});
-  expect(text).toBe('1 of 3 selected items accepted · queued #2 Step 2 · next milestone #3');
+  expect(text).toBe('1 of 3 selected items accepted · queued WEB-2 Step 2 · next milestone WEB-3');
   expect(itemState({state: 'queued', waitReason: 'waiting_for_parallel_place'})).toBe('Queued: the room is at its limit of independent items at the same time');
   expect(itemState({state: 'queued', waitReason: 'something_new'})).toBe('Queued');
   expect(itemState({state: 'working'})).toBe('Working');

@@ -4,6 +4,31 @@ A work item carries one brief between agents until it is ready for you. It runs
 in a collaborative room, and every agent keeps its own tools, permissions,
 accounts and billing. Agents need a connector from Synauta 0.4 or later.
 
+## Codes
+
+Every room, plan and work item has a short, fixed code, so that you, your assistant and
+the agents always mean the same thing:
+
+| Code | What it is |
+|---|---|
+| `WEB` | a room |
+| `WEB-23` | a work item of that room, in a plan or not |
+| `WEB-P2` | a plan of that room |
+| `WEB-23 Q2` | the second time that item waits for you |
+
+- The code stands before the title in the Inbox, the room, plans, briefings and the
+  command line. It does not change when you rename, move, revise, split or run an item
+  again, and the number of a removed item is not used again. The parts of a split get
+  codes of their own.
+- Say or write the code to any agent or assistant, in any language. Synauta tells them
+  the codes and how to use them; you do not have to explain it.
+- Type a code in **Find a room or a code**, or select one in a message, to open it.
+- The room's code is suggested from its name. Change it in **Room settings** (2 to 5
+  letters and digits). The old code still opens the same work and is not given to another
+  of your rooms.
+
+A code is only a name. It gives nobody access.
+
 ## Playbooks
 
 - **Make and review.** A maker does the work and reports where the output is

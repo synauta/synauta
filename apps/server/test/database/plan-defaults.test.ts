@@ -56,7 +56,7 @@ it('goes on with the next item while one waits for the owner, and holds the answ
   let view = await store.work.plans.get(plan.id);
   expect(view.items.map(i => i.status)).toEqual(['waiting_for_you', 'queued']);
   const second = (await claim(a.executionTarget))!;
-  expect(second.task?.work?.title).toBe('Recruit volunteers');
+  expect(second.task?.work?.title).toBe('NEI-2 Recruit volunteers');
   // The owner answers while the second works: the first is held, one item at a time.
   await store.work.decide(view.items[0]!.workItemId!, 'answer', 'The big park.');
   expect((await work(view.items[0]!.workItemId!)).state).toBe('queued');
@@ -68,7 +68,7 @@ it('goes on with the next item while one waits for the owner, and holds the answ
   view = await store.work.plans.get(plan.id);
   expect(view.items[1]!.status).toBe('accepted');
   const resumed = (await claim(a.executionTarget))!;
-  expect(resumed.task?.work).toMatchObject({title: 'Book the park', stage: 'make'});
+  expect(resumed.task?.work).toMatchObject({title: 'NEI-1 Book the park', stage: 'make'});
   expect(resumed.task?.work?.carry).toContain('The big park.');
 });
 
@@ -90,7 +90,7 @@ it('releases a held item after the room stops keeping plans going, and holds an 
   await turn(working, ready);
   await turn((await claim(b.executionTarget))!, approve);
   expect((await work(second!)).state).toBe('accepted');
-  expect((await claim(a.executionTarget))!.task?.work?.title).toBe('Book the park');
+  expect((await claim(a.executionTarget))!.task?.work?.title).toBe('NEI-1 Book the park');
 });
 
 it('holds an answer while the next item\'s turn is queued but not yet claimed', async () => {
@@ -101,7 +101,7 @@ it('holds an answer while the next item\'s turn is queued but not yet claimed', 
   const first = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
   await store.work.decide(first, 'answer', 'The big park.');
   expect((await work(first)).state).toBe('queued');
-  expect((await claim(a.executionTarget))!.task?.work?.title).toBe('Recruit volunteers');
+  expect((await claim(a.executionTarget))!.task?.work?.title).toBe('NEI-2 Recruit volunteers');
   expect(await claim(a.executionTarget)).toBeNull();
 });
 
@@ -114,7 +114,7 @@ it('lets a held item go on when the item ahead of it is paused', async () => {
   await store.work.decide(first!, 'answer', 'The big park.');
   expect((await work(first!)).state).toBe('queued');
   await store.work.control(second!, true);
-  expect((await claim(a.executionTarget))!.task?.work?.title).toBe('Book the park');
+  expect((await claim(a.executionTarget))!.task?.work?.title).toBe('NEI-1 Book the park');
 });
 
 it('does not run a turn again by default when the owner cancelled it', async () => {

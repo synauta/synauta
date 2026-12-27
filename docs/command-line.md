@@ -48,8 +48,9 @@ finished plan. With `every-step` you accept every item. Change it later with
 | `work refuse-step` | does not allow that step: the agent finds another way or stops; only with your own sign-in |
 | `plan accept` | completes a plan whose selected items are all completed |
 
-`--item` takes the item's number in the plan for `plan` commands, and the work
-item's id for `work` and `watch`.
+A [code](work-items.md#codes) works wherever an id does: `--room WEB`,
+`--plan WEB-P2`, `--item WEB-23`. For `plan` commands `--item` also takes the item's
+number in the plan's order.
 
 ## Inbox
 

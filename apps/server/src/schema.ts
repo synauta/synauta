@@ -141,6 +141,8 @@ export const participantTemplates = pgTable('participant_templates', {
 }, t => [check('template_billing', sql`${t.billing} IN ('subscription','metered','own_hardware','unknown')`), check('template_adapter_kind', sql`(${t.kind} = 'model' AND ${t.adapter} = 'openai-compatible') OR (${t.kind} = 'agent' AND ${t.adapter} IN ('claude-agent','codex','external-agent') AND ${t.executionTarget} <> 'server')`)]);
 export const rooms = pgTable('rooms', {
   advisorId: uuid('advisor_id'),
+  /** The room's short code, the first part of every work code. The database gives both (migration 0073). */
+  code: text('code').default('').notNull(), nextRef: integer('next_ref').default(1).notNull(), nextPlanRef: integer('next_plan_ref').default(1).notNull(),
   contitextConnection: uuid('contitext_connection'),
   recordMilestones: boolean('record_milestones'),
   contitextBinding: uuid('contitext_binding').defaultRandom().notNull(),
@@ -156,6 +158,11 @@ export const rooms = pgTable('rooms', {
   checksNotRequired: jsonb('checks_not_required').default([]).notNull(),
   decideAfterMinutes: integer('decide_after_minutes').default(240), summary: jsonb('summary'), summaryUptoSeq: integer('summary_upto_seq'), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull()
 }, t => [check('rooms_parallel_items', sql`${t.parallelItems} BETWEEN 1 AND 6`), check('rooms_status', sql`${t.status} IN ('active','archived')`), check('rooms_mode', sql`${t.mode} IN ('human_only','collaborative')`)]);
+/** Every code a room has or had: a code keeps finding its room and is never given to another. */
+export const roomCodes = pgTable('room_codes', {
+  ownerId: uuid('owner_id').notNull().references(() => owners.id), code: text('code').notNull(),
+  roomId: uuid('room_id').notNull().references(() => rooms.id),
+}, t => [primaryKey({columns: [t.ownerId, t.code]}), check('room_codes_code', sql`${t.code} ~ '^[A-Z][A-Z0-9]{1,4}$'`)]);
 export const roomParticipants = pgTable('room_participants', {
   id: uuid('id').defaultRandom().primaryKey(), roomId: uuid('room_id').notNull().references(() => rooms.id),
   templateId: uuid('template_id').notNull().references(() => participantTemplates.id), handle: text('handle').notNull(), displayName: text('display_name').notNull(),
@@ -360,6 +367,8 @@ export const notificationDeliveries = pgTable('notification_deliveries', {
 // v0.4 Dispatch. A work item carries one brief between roles by a built-in
 // playbook; each turn is one room task for one participant.
 export const workItems = pgTable('work_items', {
+  /** The part of the code after the room's: '23', or the plan's 'P2' for its planning and lead turns. */
+  ref: text('ref').default('').notNull(), questions: integer('questions').default(0).notNull(),
   decisionId: uuid('decision_id').defaultRandom().notNull(),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), brief: text('brief').notNull(),
@@ -381,7 +390,7 @@ export const workItems = pgTable('work_items', {
   // Q2: the reviewed branch-and-commit pairs the finish may integrate, and the checks required on a new integrated commit; null until accepted.
   finishSources: jsonb('finish_sources'), finishRequiredChecks: jsonb('finish_required_checks'),
   assistant: jsonb('assistant'),
-}, t => [index('work_items_room').on(t.roomId), index('work_items_owner_state').on(t.ownerId, t.state),
+}, t => [index('work_items_room').on(t.roomId), index('work_items_ref').on(t.roomId, t.ref), index('work_items_owner_state').on(t.ownerId, t.state),
   check('work_items_outcome', sql`${t.outcome} IS NULL OR ${t.outcome} IN ('completed','blocked','needs_you','ended_unmet')`),
   check('work_items_playbook', sql`${t.playbook} IN ('make_and_review','review','plan','lead')`),
   check('work_items_state', sql`${t.state} IN ('queued','working','waiting_for_agent','waiting_for_you','ready_for_you','finishing','accepted','stopped','failed')`),
@@ -403,6 +412,7 @@ export const workTurns = pgTable('work_turns', {
 // v0.4.1 work plans: a goal with proposed work items the owner selects and starts.
 // Selected items run one after another; each becomes an ordinary work item when it starts.
 export const workPlans = pgTable('work_plans', {
+  ref: text('ref').default('').notNull(),
   decisionId: uuid('decision_id').defaultRandom().notNull(),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), goal: text('goal').default('').notNull(),
@@ -423,9 +433,11 @@ export const workPlans = pgTable('work_plans', {
   // The assistant that last changed it; `text` names the one that wrote the goal or the integration instruction.
   assistant: jsonb('assistant'),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(), updatedAt: timestamp('updated_at', {withTimezone: true}).defaultNow().notNull(),
-}, t => [index('work_plans_room').on(t.roomId), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`),
+}, t => [index('work_plans_room').on(t.roomId), uniqueIndex('work_plans_ref').on(t.roomId, t.ref), check('work_plans_state', sql`${t.state} IN ('draft','running','paused','done','completed','stopped')`),
   check('work_plans_autonomy', sql`${t.autonomy} IN ('milestones','every_step')`)]);
 export const workPlanItems = pgTable('work_plan_items', {
+  /** Kept when the item moves, changes or runs again. */
+  ref: text('ref').default('').notNull(),
   id: uuid('id').defaultRandom().primaryKey(), planId: uuid('plan_id').notNull().references(() => workPlans.id),
   position: integer('position').notNull(), spec: jsonb('spec').notNull(), selected: boolean('selected').default(false).notNull(),
   workItemId: uuid('work_item_id').unique().references(() => workItems.id), createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
@@ -439,7 +451,7 @@ export const workPlanItems = pgTable('work_plan_items', {
   milestone: text('milestone'), milestoneAt: timestamp('milestone_at', {withTimezone: true}),
   // The assistant that last changed it; `text` names the one that wrote its text. Both stay after later changes by the owner.
   assistant: jsonb('assistant'),
-}, t => [index('work_plan_items_plan').on(t.planId, t.position), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split','lead')`)]);
+}, t => [index('work_plan_items_plan').on(t.planId, t.position), uniqueIndex('work_plan_items_ref').on(t.planId, t.ref), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split','lead')`)]);
 // v0.4.1 (P6): the owner's guidance to a running turn, given to its agent without stopping it.
 export const runGuidance = pgTable('run_guidance', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),

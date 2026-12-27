@@ -138,7 +138,7 @@ it('ends unmet at a limit and when stopped, and a plan with unmet items cannot b
   // Every selected item has ended, not all completed: the plan ended unmet and cannot be accepted.
   view = await store.work.plans.get(plan.id);
   expect(view).toMatchObject({state: 'done', outcome: 'ended_unmet', waitingFor: null});
-  expect(view.briefing?.problems).toContain('Ended unmet: "Book the hall", "Print the flyers". The plan cannot complete with them.');
+  expect(view.briefing?.problems).toContain('Ended unmet: NF-1 "Book the hall", NF-2 "Print the flyers". The plan cannot complete with them.');
   await expect(store.work.plans.control(plan.id, 'accept')).rejects.toMatchObject({code: 'work_plan_not_complete'});
 });
 

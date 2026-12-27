@@ -1119,7 +1119,11 @@ export const WorkItemView = z.strictObject({
   briefing: StoredBriefing.nullable().default(null),
   /** The work plan the item belongs to, or plans for. */
   planId: EntityId.nullable().default(null),
-  /** The item's number in its plan, so the owner can follow it as "#10 · make 1"; null outside a plan. */
+  /** The item's fixed code, such as "WEB-23"; a plan's planning and lead turns have the plan's. Null from an older server. */
+  code: z.string().nullable().default(null),
+  /** The code of what the item asks the owner now, such as "WEB-23 Q2". */
+  questionCode: z.string().nullable().default(null),
+  /** The item's place in its plan's order; null outside a plan. It changes when items are added or split: use the code as a name. */
   planPosition: z.number().int().min(1).nullable().default(null),
   /** How the item stands for the owner (P2). */
   outcome: WorkOutcome.nullable().default(null),

@@ -17,6 +17,7 @@
 // neither takes the one-at-a-time place nor holds the next item in the order; only the
 // items that depend on it wait for it.
 import { dependencyCycle } from '@synauta/contracts';
+import { quoted } from './briefing.js';
 
 export type ScheduleItem = {id: string; title: string; selected: boolean; started: boolean; state: string | null; dependsOn: string[]; independent: boolean; waived: boolean; replacedBy?: string[]};
 export type Schedule = {startable: string[]; blocked: Map<string, string>};
@@ -74,9 +75,9 @@ export function schedule(items: ScheduleItem[], keepGoing = false): Schedule {
     for (const id of prerequisites(item)) {
       const p = byId.get(id)!;
       if (met(p)) continue;
-      if (p.started && UNACCEPTED.includes(String(p.state))) reason = `"${p.title}" ended as ${p.state}`;
-      else if (!p.started && !p.selected) reason = `"${p.title}" is not selected`;
-      else if (!p.started && blocker(p)) reason = `"${p.title}" is blocked`;
+      if (p.started && UNACCEPTED.includes(String(p.state))) reason = `${quoted(p.title)} ended as ${p.state}`;
+      else if (!p.started && !p.selected) reason = `${quoted(p.title)} is not selected`;
+      else if (!p.started && blocker(p)) reason = `${quoted(p.title)} is blocked`;
       if (reason) break;
     }
     visiting.delete(item.id);
