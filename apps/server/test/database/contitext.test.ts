@@ -6,9 +6,9 @@ import {deliverContitext,enqueueContitext} from '../../src/contitext-outbox.js';
 
 import {testSoftware} from './software.js';
 import {randomUUID} from 'node:crypto';
-import {afterAll,beforeAll,beforeEach,expect,it} from 'vitest';
+import {afterAll,beforeAll,beforeEach,expect,it,vi} from 'vitest';
 import pg from 'pg';
-import {CompletePost} from '@synauta/contracts';
+import {CompletePost,EventPost,WorkItemCreate,type RemoteWork} from '@synauta/contracts';
 import {applyMigrations} from '../../src/database.js';
 import {RoomStore} from '../../src/store.js';
 import {RunnerStore} from '../../src/runner-store.js';
@@ -101,7 +101,7 @@ it('restores the project for a capable agent without a project picker or handoff
   const room=await store.createRoom({title:'Legacy',contitextProject:'sample/synauta'});
   await pool.query("UPDATE rooms SET contitext_project='synauta',record_milestones=NULL WHERE id=$1",[room.id]);
   createApp({ownerToken:'a'.repeat(64),store,contitext:integration,ready:async()=>{}});
-  await expectAgentProject(room.id,'sample/synauta',null);
+  await expectAgentProject(room.id,'sample/synauta','Streaming fixes landed.\nNext: Deploy to next.');
   expect((await store.getRoom(room.id)).recordMilestones).toBeNull();
 });
 
@@ -110,10 +110,10 @@ const entry = () => ({
   target:{kind:'item' as const,id:randomUUID()},text:'Keep the draft.',
 });
 
-async function fixture() {
+async function fixture(mode: 'collaborative' | 'human_only' = 'human_only') {
   const saved = new Map<string,{id:string;created_at:string}>();
   const calls:{path:string;body:Record<string,string>;auth:string|undefined}[]=[];
-  const state = {mode:'ok',status:200,account:'sample',archived:'',names:['sample/demo','team/demo']};
+  const state = {latency:0,handoff:'',reads:0,mode:'ok',status:200,account:'sample',archived:'',names:['sample/demo','team/demo']};
   function signal() {
     let resolve!:()=>void;
     const promise=new Promise<void>(done=>{resolve=done;});
@@ -147,7 +147,13 @@ async function fixture() {
         .map(full_name=>({full_name,project:full_name,role:'writer',state:full_name===state.archived?'archived':'active'})));
     }
     if (state.mode==='down') throw new TypeError('connection refused');
-    if (path==='/v1/projects/team/demo' && init?.method!=='POST') return Response.json({full_name:'team/demo',latest_handoff:null});
+    if (path==='/v1/projects/team/demo' && init?.method!=='POST') {
+      state.reads++;
+      if (state.latency) await new Promise(resolve=>setTimeout(resolve,state.latency));
+      if (state.mode==='slow-read') await release.promise;
+      return Response.json({full_name:'team/demo',latest_handoff:state.handoff
+        ? {payload:{summary:state.handoff,next_action:'Book the hall.'},created_at:new Date().toISOString()} : null});
+    }
     if (path.startsWith('/v1/projects/')) return fetch('http://127.0.0.1:'+address.port+path,
       {...init,...(state.mode==='timeout'?{signal:AbortSignal.timeout(100)}:{})});
     return fetcher(input,init);
@@ -156,7 +162,7 @@ async function fixture() {
   const restart=()=>new ContitextIntegration(pool,origin,key,api,transport);
   const integration=restart();
   await link(integration);
-  const room=await store.createRoom({title:'Example',contitextProject:'team/demo'});
+  const room=await store.createRoom({title:'Example',mode,contitextProject:'team/demo'});
   const app=createApp({ownerToken:key,store,contitext:integration,ready:async()=>{}});
   const status=async()=>{
     const res=await app.request('/v1/rooms/'+room.id+'/contitext/recording',{headers:{authorization:'Bearer '+key}});
@@ -171,7 +177,7 @@ async function fixture() {
     server.close();
     await store.updateRoom(room.id,{contitextProject:null});
   };
-  return {app,key,room,integration,calls,saved,state,status,send,due,close,arrived,release};
+  return {app,key,room,integration,restart,calls,saved,state,status,send,due,close,arrived,release};
 }
 
 it('commits with the event and replays the same request across timeouts, lost responses, lease expiry and restart',async({onTestFinished})=>{
@@ -388,4 +394,140 @@ it('saves only one chosen message, with a working room link, author and recorder
     await f.send();
     expect(f.calls).toHaveLength(2);
   }
+});
+
+async function planFixture(f: Awaited<ReturnType<typeof fixture>>, waiting = false) {
+  // New workspace and integration, with only the persisted account and room. No page reads.
+  store = new RoomStore(pool, store.ownerId);
+  const app = createApp({ownerToken:f.key, store, contitext:f.restart(), ready:async()=>{}});
+  const runners = new RunnerStore(store);
+  async function agent(handle:string, position:number) {
+    const {runner:{id},credential} = await runners.create(handle);
+    const model = await store.createModel({name:handle, providerRef:'external', model:'fixture', executionTarget:'runner:'+id});
+    await runners.register(id, {protocol:'v1',software:testSoftware,features:['execution-timing','task-handoff','dispatch',
+      'criteria-status','owner-briefing','work-planning','contitext-project',...position===0 ? ['contitext-recording' as const] : []],
+      instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+    const person = await store.addParticipant(f.room.id,{modelId:model.id,handle,displayName:handle,position});
+    const longPoll = async () => {
+      const response = await app.request('/v1/runs/claim', {
+        method:'POST', headers:{authorization:'Bearer '+credential,'content-type':'application/json'},
+        body:JSON.stringify({runnerId:id,requestId:randomUUID(),waitSeconds:20}),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json() as {work:RemoteWork}).work;
+    };
+    return {id:person.id,longPoll,claim:async()=>(await runners.claim(id,randomUUID())).work!};
+  }
+  const maker = await agent('builder',0), reviewer = await agent('checker',1);
+  const item = WorkItemCreate.parse({title:'Choose a venue',brief:'Find a hall.',acceptance:['A venue is chosen.'],makerId:maker.id,reviewerIds:[reviewer.id]});
+  const plan = await store.work.plans.create(f.room.id,{title:'Fair',items:[item]});
+  let first: Promise<RemoteWork> | undefined;
+  if (waiting) {
+    const claims = vi.spyOn(store,'claim');
+    first = maker.longPoll();
+    await vi.waitFor(()=>expect(claims).toHaveBeenCalled());
+    expect(await claims.mock.results[0]!.value).toBeNull();
+    claims.mockRestore();
+  }
+  await store.work.plans.start(plan.id,[plan.items[0]!.id]);
+  const briefing = {done:'Chosen.',problems:'None.',decision:'None.',next:'Book.'};
+  const submit = (w:RemoteWork,result:object,sequence=1)=>runners.event(w.instance.executionTarget.slice(7),
+    EventPost.parse({runId:w.lease.runId,fencingToken:w.lease.fencingToken,sequence,event:{type:'turn_result',result:{...result,briefing}}}));
+  const complete = (w:RemoteWork)=>runners.complete(w.instance.executionTarget.slice(7),
+    CompletePost.parse({runId:w.lease.runId,fencingToken:w.lease.fencingToken,status:'succeeded',text:'Done.'}));
+  return {maker,reviewer,submit,complete,plan,first};
+}
+
+it('includes a delayed handoff on the first claim of a connector already waiting at plan start',async({onTestFinished})=>{
+  const f=await fixture('collaborative'); onTestFinished(f.close);
+  f.state.latency=600;
+  f.state.handoff='Use the north entrance.';
+  const {first}=await planFixture(f,true);
+  expect((await first)?.context.contitext?.handoff).toBe('Use the north entrance.\nNext: Book the hall.');
+  expect(f.state.reads).toBe(1);
+});
+
+it('replaces a cached handoff on plan start even when the copy is still recent',async({onTestFinished})=>{
+  const f=await fixture('collaborative'); onTestFinished(f.close);
+  f.state.handoff='Original venue.';
+  await f.integration.handoff(store.ownerId,'team/demo');
+  f.state.latency=300;
+  f.state.handoff='New venue.';
+  const {maker}=await planFixture(f);
+  expect((await maker.claim()).context.contitext?.handoff).toBe('New venue.\nNext: Book the hall.');
+  expect(f.state.reads).toBe(2);
+});
+
+it('loads a cold handoff, records one redacted result suggestion without agent tools, and supports a legacy reviewer',async({onTestFinished})=>{
+  const f=await fixture('collaborative'); onTestFinished(f.close);
+  f.state.handoff='Use the town centre.';
+  const {maker,reviewer,submit,complete,plan}=await planFixture(f);
+  const w=await maker.claim();
+  expect(w.context.contitext).toEqual({project:'team/demo',handoff:'Use the town centre.\nNext: Book the hall.',recording:true});
+  expect(f.state.reads).toBe(1);
+  const result={type:'ready_for_review',summary:'Chosen.',suggestion:{kind:'decision',text:'Use the library. code 783921 /workspace/private.md access_token=synthetic-value'}};
+  await submit(w,result);
+  await submit(w,result,2);
+  await expect(submit(w,{...result,suggestion:{kind:'question',text:'Which day?'}},3)).rejects.toMatchObject({code:'only_one_suggestion_per_turn'});
+  const messages=(await pool.query("SELECT body FROM messages WHERE room_id=$1 AND body LIKE '%suggested a decision%' ",[f.room.id])).rows;
+  expect(messages).toHaveLength(1);
+  expect(messages[0].body).toContain('@builder suggested a decision for team/demo: Use the library.');
+  await f.send();
+  expect(f.calls).toHaveLength(0);
+  // Only the handoff cache is aged. Lease and plan clocks stay in real time.
+  f.state.handoff='The library is confirmed.';
+  const clock=vi.spyOn(Date,'now').mockReturnValue(Date.now()-61000);
+  try { await f.integration.handoff(store.ownerId,'team/demo',true); }
+  finally { clock.mockRestore(); }
+  f.state.handoff='Use the main entrance.';
+  await complete(w);
+  const review=await reviewer.claim();
+  expect(review.context.contitext).toEqual({project:'team/demo',handoff:'Use the main entrance.\nNext: Book the hall.'});
+  expect(f.state.reads).toBe(3);
+  expect(review.task?.work?.previous[0]?.result).toEqual({type:'ready_for_review',summary:'Chosen.',checks:'',outputs:[]});
+  await submit(review,{type:'verdict',verdict:'approve',summary:'Confirmed.',criteria:[{criterion:1,status:'met',reason:'Confirmed.'}]});
+  await complete(review);
+  expect((await store.work.plans.get(plan.id)).items[0]?.status).toBe('accepted');
+  await store.work.plans.control(plan.id,'accept');
+  await f.send(); await f.send(); await f.send();
+  expect(f.calls).toHaveLength(2);
+  expect(f.calls.filter(c=>c.body.kind==='decision').map(c=>c.body.text)).toEqual([expect.stringContaining('Use the library.')]);
+  const stored=(await pool.query('SELECT result FROM work_turns WHERE id=$1',[w.task!.work!.turnId])).rows;
+  expect(JSON.stringify([stored,messages,f.calls.map(c=>c.body)])).not.toMatch(/783921|private\.md|synthetic-value/);
+});
+
+it('bounds the wait for a stalled read and delivers a question once at the UTC day boundary',async({onTestFinished})=>{
+  const f=await fixture('collaborative'); onTestFinished(f.close);
+  f.state.mode='slow-read';
+  const {maker,submit,complete}=await planFixture(f);
+  const started=Date.now();
+  const w=await maker.claim();
+  expect(Date.now()-started).toBeLessThan(2000);
+  expect(w.context.contitext?.handoff).toBeNull();
+  expect(f.state.reads).toBe(1);
+  f.release.resolve();
+  await submit(w,{type:'ready_for_review',summary:'Ready.',suggestion:{kind:'question',text:'Which entrance?'}});
+  await complete(w);
+  await f.send();
+  expect(f.calls).toHaveLength(0);
+  const rows=await pool.query("SELECT due_at AT TIME ZONE 'UTC' = date_trunc('day',created_at AT TIME ZONE 'UTC') + interval '1 day' AS midnight FROM contitext_outbox WHERE room_id=$1 AND kind='question'",[f.room.id]);
+  expect(rows.rows).toEqual([{midnight:true}]);
+  await f.due(); await f.send(); await f.send();
+  expect(f.calls.map(c=>c.body.kind)).toEqual(['question']);
+});
+
+it('continues after a failed project read and refuses a suggestion with recording off',async({onTestFinished})=>{
+  const f=await fixture('collaborative'); onTestFinished(f.close);
+  f.state.mode='down';
+  await store.updateRoom(f.room.id,{recordMilestones:false});
+  const {maker,submit,complete}=await planFixture(f);
+  const started=Date.now();
+  const w=await maker.claim();
+  expect(Date.now()-started).toBeLessThan(900);
+  expect(w.context.contitext).toEqual({project:'team/demo',handoff:null,recording:false});
+  const result={type:'ready_for_review',summary:'Ready.'};
+  await expect(submit(w,{...result,suggestion:{kind:'decision',text:'Keep.'}})).rejects.toMatchObject({code:'recording_changed_submit_without_suggestion'});
+  await submit(w,result);
+  await complete(w);
+  expect((await pool.query('SELECT * FROM contitext_outbox WHERE room_id=$1',[f.room.id])).rows).toEqual([]);
 });
