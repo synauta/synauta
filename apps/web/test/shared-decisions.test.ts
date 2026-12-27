@@ -139,3 +139,40 @@ it('keeps required room settings, the plan and running turn controls reachable f
   const html = render(h(WorkItemDetail,{id:item.id,participants:[],back:noop,initial:item}));
   expect(html).toMatch(/Open plan · Spring.*Work item · Festival.*Open running turn.*Room settings/);
 });
+
+it('asks about a missed step in the card without listing the options that its buttons are', () => {
+  const list = 'Choose one: have the agent ask you again, do not allow it, or stop the work.';
+  const question = '"Publish the notes" needs your permission for a step. Nobody answered in time, so it was not done. How should it go on?';
+  const item = {...split, planId: null, title: 'Publish the notes', pending: {kind: 'permission' as const, detail: 'The owner declined the push.'},
+    missedSteps: [{id: 'step', title: 'git push origin work/example', details: null}],
+    briefing: {...split.briefing!, reason: 'missed_steps', done: 'The agent stopped.', problems: 'The step was not done.', decision: list, next: 'If it asks again, you see the step.'},
+    decision: {...split.decision!, question, recommendation: null, options: [
+      {action: 'ask_again' as const, label: 'Ask me again', leadsTo: 'You see a new request.'},
+      {action: 'refuse_step' as const, label: 'Do not allow', leadsTo: 'The agent is told that you refused.'},
+      {action: 'stop' as const, label: 'Stop work item', leadsTo: 'The work ends here.'}]}} as unknown as WorkItem;
+  for (const view of [h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: []}), h(WorkInboxItem, {item, openWork: noop})]) {
+    const html = render(view);
+    expect(html).not.toContain('Choose one');
+    expect(html.match(/How should it go on\?/g)).toHaveLength(1);
+    expect(html).toMatch(/The step was not done\..*What you need to decide.*How should it go on\?.*git push origin work\/example.*Ask me again.*You see a new request.*Do not allow.*The agent is told that you refused.*Stop work item.*The work ends here/);
+  }
+  // Once it is over, the briefing is history and keeps its full text.
+  expect(render(h(WorkItemDetail, {id: item.id, initial: {...item, state: 'stopped', pending: null, decision: null}, back: noop, participants: []}))).toContain(list);
+});
+
+it('keeps what an agent or a reviewer wrote about the decision, and what has to be repaired first', () => {
+  const card = (briefing: object) => render(h(WorkItemDetail, {id: split.id, initial: {...split, briefing: {...split.briefing!, ...briefing}} as WorkItem, back: noop, participants: []}));
+  expect(card({source: 'agent', reason: null, decision: 'Choose one: the park or the hall.'})).toContain('Choose one: the park or the hall.');
+  const reviews = card({source: 'agent', reason: 'reviews', decision: 'Accept the work, send it back, or stop it.\n@remy approved: Read the budget first.'});
+  expect(reviews).toContain('@remy approved: Read the budget first.');
+  expect(reviews).not.toContain('Accept the work, send it back');
+  expect(card({reason: 'turn_failed', decision: 'Select a supported model, then run the turn again.'})).toContain('Select a supported model');
+});
+
+it('shows what an item depends on beside its maker and reviewer, also after that is completed', () => {
+  const entry = plan.items[0]!;
+  for (const status of ['working', 'completed'] as const) {
+    const initialPlan = {...plan, items: [{...entry, id: 'first', code: 'PR-1', workItemId: 'first-item', status}, {...entry, code: 'PR-2', position: 2, dependsOn: ['first']}]} as WorkPlan;
+    expect(render(h(WorkItemDetail, {id: split.id, initial: split, initialPlan, back: noop, participants: []}))).toMatch(/Maker .*Reviewer .* · depends on PR-1 · Used/);
+  }
+});

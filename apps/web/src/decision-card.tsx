@@ -14,7 +14,9 @@ export const NEEDS_NOTE: Action[] = ['send_back', 'revise'];
  * A decision about a work item or a plan. The question comes first, then what belongs to it (`body`, such as the steps
  * nobody answered), what the owner can write (`input`), and every option once, with what it leads to.
  */
-export function DecisionCardView({roomId, card, busy, note, choose, requireAnswer, requireWaiver, secondaryActions, selected, body, input}: {
+export function DecisionCardView({roomId, card, busy, note, choose, requireAnswer, requireWaiver, secondaryActions, selected, body, input, asked = false}: {
+  /** The briefing above already asks the question. */
+  asked?: boolean;
   body?: ReactNode; input?: ReactNode;
   roomId?: string; selected?: number; secondaryActions?: ReactNode; requireAnswer?: boolean; requireWaiver?: boolean;
   card: DecisionCard; busy: boolean; note: string; choose: (action: Action, label: string) => void;
@@ -27,7 +29,7 @@ export function DecisionCardView({roomId, card, busy, note, choose, requireAnswe
       choose: () => choose(o.action, o.label)};
   });
   return <div className="decision-card">
-    <div className="decision-question"><LongText text={card.question}/></div>
+    {!asked && <div className="decision-question"><LongText text={card.question}/></div>}
     {body}
     {card.recommendation && <p className="decision-recommendation">Recommended: {card.recommendation}</p>}
     {card.byDefault && <p className="decision-default small-note">If you do not answer by {new Date(card.byDefault.at).toLocaleString()}, Synauta chooses "{card.byDefault.label}". {roomId && <button type="button" onClick={() => navigate('#room='+roomId+'&settings')}>Room settings</button>}</p>}
