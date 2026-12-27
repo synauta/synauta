@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorkItem } from '@synauta/contracts';
-import { CHECK_STATUS, ExternalChecks, Outputs, checksRollup, hiddenChecksText, itemChecks, resultChecks, safeCheckUrl, type CheckRow } from '../src/work.js';
+import { CHECK_STATUS, ExternalChecks, Outputs, checksRollup, checksSummary, hiddenChecksText, itemChecks, resultChecks, safeCheckUrl, type CheckRow } from '../src/work.js';
 
 const PR = {kind: 'pull_request' as const, url: 'https://example.com/fair/pull/7'};
 const at = '2026-12-19T10:00:00Z';
@@ -24,6 +24,24 @@ it('shows each status with its name, link, commit and when it was read', () => {
   expect(html).toContain('No access to the check.');
   expect(html).toContain('Checks: 1 failing, 1 unavailable, 1 pending, 1 cancelled, 1 does not run here, 1 passing');
   expect(html).not.toContain('Stale');
+  // What passed or does not run here is folded.
+  const [open, folded] = html.split('<details>');
+  expect(open).toContain('CLA'); expect(open).not.toContain('lint'); expect(folded).toContain('<summary>Show 2 other checks</summary>'); expect(folded).toContain('preflight');
+});
+
+it('says in one sentence that all checks passed, and folds them with the results that no longer count', () => {
+  const replaced = {current: false, supersededBy: {status: 'passing' as const, observedAt: at, reportedBy: 'maker' as const, round: 2}, staleReason: 'It ran on an earlier commit.'};
+  const html = renderToStaticMarkup(createElement(ExternalChecks, {checks: [row('build', 'passing', {current: true}), row('lint', 'passing', {current: true, supersedes: {status: 'passing', observedAt: at, reportedBy: 'reviewer', round: 1}}), row('build', 'failing', replaced)]}));
+  expect(html).toMatch(/^<div class="external-checks"><small class="muted">All 2 checks passed<\/small><details><summary>Show 2 checks and 1 earlier result<\/summary>/);
+  expect(html).not.toContain('Replaces the'); expect(html).not.toContain('It ran on an earlier commit.');
+  expect(checksSummary([row('build', 'failing', replaced)])).toBe('No check result for this version');
+});
+
+it('names a blocking check once on a card that lists it above', () => {
+  const checks = [row('CLA', 'unavailable', {current: true, blocking: true}), row('test', 'passing', {current: false, blocking: true}), row('lint', 'passing', {current: true})];
+  const open = (blockingListed: boolean) => renderToStaticMarkup(createElement(ExternalChecks, {checks, blockingListed})).split('<details>')[0]!;
+  expect(open(false)).toContain('CLA'); expect(open(false)).toContain('test'); expect(open(false)).not.toContain('lint');
+  expect(open(true)).toBe('<div class="external-checks"><small class="muted">Checks: 1 unavailable, 2 passing · 1 stale</small>');
 });
 
 it('marks stale reports with the reason, and links only web addresses', () => {
