@@ -63,10 +63,10 @@ export class RoomStore {
   private readonly lockedRooms = new WeakMap<PoolClient, Set<string>>();
   /** False when this deployment has no Contitext integration: new rooms then get no default project. */
   contitextDefaults = true;
-  prefetchHandoff?: (project: string, fresh: boolean) => void;
+  prefetchHandoff?: (project: string, fresh: boolean) => Promise<void> | undefined;
   refreshProject(room: Row, fresh = false) {
     if (typeof room.contitext_project === 'string' && room.contitext_project.includes('/'))
-      this.prefetchHandoff?.(room.contitext_project, fresh);
+      return this.prefetchHandoff?.(room.contitext_project, fresh);
   }
   resolveLegacyProjects?: () => Promise<void>;
   constructor(readonly pool: Pool, readonly ownerId: string) {}
@@ -558,7 +558,8 @@ export class RoomStore {
   }
   async claim(leaseSeconds = 30, remote?: {runnerId: string; requestId: string; recover?: boolean}): Promise<ClaimedRun | null> {
     if (!remote) return null;
-    return this.transaction(async client => {
+    let handoff: Promise<void> | undefined;
+    const attempt = () => this.transaction(async client => {
       await admissionLock(client,this.ownerId);
       const runner=(await client.query<Row>("SELECT * FROM runners WHERE id=$1 AND owner_id=$2 AND status='active' FOR SHARE",[remote.runnerId,this.ownerId])).rows[0];
       if(!runner)return null;
@@ -574,7 +575,10 @@ export class RoomStore {
       if(!candidate)return null;
       visited.add(candidate.id);
       const room=await this.room(client,candidate.roomId,true);
-      this.refreshProject(room);
+      if (!handoff && (runner.features as string[]).includes('contitext-project')) {
+        handoff = this.refreshProject(room);
+        if (handoff) return null;
+      }
       // Concurrent message/task mutations use the room lock. Re-read the selected
       // head after acquiring it instead of dispatching a stale round snapshot.
       const current=(await this.fairAdmission.candidates(client,candidate.roomId)).find(v=>!v.blocked&&same(v,candidate));
@@ -700,6 +704,12 @@ export class RoomStore {
       return {run: runView(result.rows[0]!), fence: Number(result.rows[0]!.fencing_token), limits, model: modelView(model), handle: String(participant.handle), context, collaborative: root.state.mode === 'collaborative' && room.mode === 'collaborative'};
       }
     });
+    const result = await attempt();
+    if (!handoff) return result;
+    // No room or admission lock, lease or execution clock while the read runs.
+    // Select again in case the work changed or another connector claimed it.
+    await handoff;
+    return attempt();
   }
   async claimed(client: Pool | PoolClient, row: Row): Promise<ClaimedRun> {
     const room = await this.room(client, String(row.room_id));

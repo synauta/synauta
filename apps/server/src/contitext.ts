@@ -149,14 +149,25 @@ export class ContitextIntegration {
     return (await this.pool.query<{default_project: string | null}>('SELECT default_project FROM contitext_links WHERE owner_id=$1', [ownerId])).rows[0]?.default_project ?? null;
   }
 
-  // Start before work is dispatched. Admission always uses the last usable copy,
-  // even when the remote service is slow or unavailable.
-  private readonly refreshing = new Set<string>();
+  // All claims share one deadline measured from the start of the read.
+  // A late response can still refresh the cache for subsequent turns.
+  private readonly refreshing = new Map<string, Promise<void>>();
   prefetch(ownerId: string, project: string, fresh = false) {
     const key = ownerId + ':' + project;
-    if (this.refreshing.has(key)) return;
-    this.refreshing.add(key);
-    void this.handoff(ownerId, project, fresh).catch(() => null).finally(() => this.refreshing.delete(key));
+    const pending = this.refreshing.get(key);
+    if (pending) return pending;
+    const cached = this.handoffs.get(key);
+    if (!fresh && cached && Date.now() - cached.at < HANDOFF_MS) return;
+    const ready = new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 1000);
+      void this.handoff(ownerId, project, fresh).catch(() => null).finally(() => {
+        clearTimeout(timer);
+        this.refreshing.delete(key);
+        resolve();
+      });
+    });
+    this.refreshing.set(key, ready);
+    return ready;
   }
 
   /** The project's latest handoff, cached briefly. Null when the workspace is not linked. */

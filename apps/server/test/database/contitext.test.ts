@@ -113,7 +113,7 @@ const entry = () => ({
 async function fixture(mode: 'collaborative' | 'human_only' = 'human_only') {
   const saved = new Map<string,{id:string;created_at:string}>();
   const calls:{path:string;body:Record<string,string>;auth:string|undefined}[]=[];
-  const state = {handoff:'',reads:0,mode:'ok',status:200,account:'sample',archived:'',names:['sample/demo','team/demo']};
+  const state = {latency:0,handoff:'',reads:0,mode:'ok',status:200,account:'sample',archived:'',names:['sample/demo','team/demo']};
   function signal() {
     let resolve!:()=>void;
     const promise=new Promise<void>(done=>{resolve=done;});
@@ -149,6 +149,7 @@ async function fixture(mode: 'collaborative' | 'human_only' = 'human_only') {
     if (state.mode==='down') throw new TypeError('connection refused');
     if (path==='/v1/projects/team/demo' && init?.method!=='POST') {
       state.reads++;
+      if (state.latency) await new Promise(resolve=>setTimeout(resolve,state.latency));
       if (state.mode==='slow-read') await release.promise;
       return Response.json({full_name:'team/demo',latest_handoff:state.handoff
         ? {payload:{summary:state.handoff,next_action:'Book the hall.'},created_at:new Date().toISOString()} : null});
@@ -395,31 +396,67 @@ it('saves only one chosen message, with a working room link, author and recorder
   }
 });
 
-async function planFixture(f: Awaited<ReturnType<typeof fixture>>) {
+async function planFixture(f: Awaited<ReturnType<typeof fixture>>, waiting = false) {
   // New workspace and integration, with only the persisted account and room. No page reads.
   store = new RoomStore(pool, store.ownerId);
-  createApp({ownerToken:f.key, store, contitext:f.restart(), ready:async()=>{}});
+  const app = createApp({ownerToken:f.key, store, contitext:f.restart(), ready:async()=>{}});
   const runners = new RunnerStore(store);
   async function agent(handle:string, position:number) {
-    const id = (await runners.create(handle)).runner.id;
+    const {runner:{id},credential} = await runners.create(handle);
     const model = await store.createModel({name:handle, providerRef:'external', model:'fixture', executionTarget:'runner:'+id});
     await runners.register(id, {protocol:'v1',software:testSoftware,features:['execution-timing','task-handoff','dispatch',
       'criteria-status','owner-briefing','work-planning','contitext-project',...position===0 ? ['contitext-recording' as const] : []],
       instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]});
     const person = await store.addParticipant(f.room.id,{modelId:model.id,handle,displayName:handle,position});
-    return {id:person.id,claim:async()=>(await runners.claim(id,randomUUID())).work!};
+    const longPoll = async () => {
+      const response = await app.request('/v1/runs/claim', {
+        method:'POST', headers:{authorization:'Bearer '+credential,'content-type':'application/json'},
+        body:JSON.stringify({runnerId:id,requestId:randomUUID(),waitSeconds:20}),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json() as {work:RemoteWork}).work;
+    };
+    return {id:person.id,longPoll,claim:async()=>(await runners.claim(id,randomUUID())).work!};
   }
   const maker = await agent('builder',0), reviewer = await agent('checker',1);
   const item = WorkItemCreate.parse({title:'Choose a venue',brief:'Find a hall.',acceptance:['A venue is chosen.'],makerId:maker.id,reviewerIds:[reviewer.id]});
   const plan = await store.work.plans.create(f.room.id,{title:'Fair',items:[item]});
+  let first: Promise<RemoteWork> | undefined;
+  if (waiting) {
+    const claims = vi.spyOn(store,'claim');
+    first = maker.longPoll();
+    await vi.waitFor(()=>expect(claims).toHaveBeenCalled());
+    expect(await claims.mock.results[0]!.value).toBeNull();
+    claims.mockRestore();
+  }
   await store.work.plans.start(plan.id,[plan.items[0]!.id]);
   const briefing = {done:'Chosen.',problems:'None.',decision:'None.',next:'Book.'};
   const submit = (w:RemoteWork,result:object,sequence=1)=>runners.event(w.instance.executionTarget.slice(7),
     EventPost.parse({runId:w.lease.runId,fencingToken:w.lease.fencingToken,sequence,event:{type:'turn_result',result:{...result,briefing}}}));
   const complete = (w:RemoteWork)=>runners.complete(w.instance.executionTarget.slice(7),
     CompletePost.parse({runId:w.lease.runId,fencingToken:w.lease.fencingToken,status:'succeeded',text:'Done.'}));
-  return {maker,reviewer,submit,complete,plan};
+  return {maker,reviewer,submit,complete,plan,first};
 }
+
+it('includes a delayed handoff on the first claim of a connector already waiting at plan start',async({onTestFinished})=>{
+  const f=await fixture('collaborative'); onTestFinished(f.close);
+  f.state.latency=600;
+  f.state.handoff='Use the north entrance.';
+  const {first}=await planFixture(f,true);
+  expect((await first)?.context.contitext?.handoff).toBe('Use the north entrance.\nNext: Book the hall.');
+  expect(f.state.reads).toBe(1);
+});
+
+it('replaces a cached handoff on plan start even when the copy is still recent',async({onTestFinished})=>{
+  const f=await fixture('collaborative'); onTestFinished(f.close);
+  f.state.handoff='Original venue.';
+  await f.integration.handoff(store.ownerId,'team/demo');
+  f.state.latency=300;
+  f.state.handoff='New venue.';
+  const {maker}=await planFixture(f);
+  expect((await maker.claim()).context.contitext?.handoff).toBe('New venue.\nNext: Book the hall.');
+  expect(f.state.reads).toBe(2);
+});
 
 it('loads a cold handoff, records one redacted result suggestion without agent tools, and supports a legacy reviewer',async({onTestFinished})=>{
   const f=await fixture('collaborative'); onTestFinished(f.close);
@@ -459,11 +496,13 @@ it('loads a cold handoff, records one redacted result suggestion without agent t
   expect(JSON.stringify([stored,messages,f.calls.map(c=>c.body)])).not.toMatch(/783921|private\.md|synthetic-value/);
 });
 
-it('does not wait for a stalled read and delivers a question once at the UTC day boundary',async({onTestFinished})=>{
+it('bounds the wait for a stalled read and delivers a question once at the UTC day boundary',async({onTestFinished})=>{
   const f=await fixture('collaborative'); onTestFinished(f.close);
   f.state.mode='slow-read';
   const {maker,submit,complete}=await planFixture(f);
+  const started=Date.now();
   const w=await maker.claim();
+  expect(Date.now()-started).toBeLessThan(2000);
   expect(w.context.contitext?.handoff).toBeNull();
   expect(f.state.reads).toBe(1);
   f.release.resolve();
@@ -482,7 +521,9 @@ it('continues after a failed project read and refuses a suggestion with recordin
   f.state.mode='down';
   await store.updateRoom(f.room.id,{recordMilestones:false});
   const {maker,submit,complete}=await planFixture(f);
+  const started=Date.now();
   const w=await maker.claim();
+  expect(Date.now()-started).toBeLessThan(900);
   expect(w.context.contitext).toEqual({project:'team/demo',handoff:null,recording:false});
   const result={type:'ready_for_review',summary:'Ready.'};
   await expect(submit(w,{...result,suggestion:{kind:'decision',text:'Keep.'}})).rejects.toMatchObject({code:'recording_changed_submit_without_suggestion'});
