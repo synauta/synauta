@@ -121,6 +121,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     DELETE /v1/integrations/contitext
     POST /v1/integrations/contitext/link
     GET /v1/integrations/contitext/projects
+    GET /v1/integrations/contitext/readers
     PUT /v1/integrations/contitext/default
     GET /v1/governance
     PUT /v1/governance

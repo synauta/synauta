@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### A room keeps its Contitext project up to date
+
+- **Room settings → Contitext project → Record milestones** lets Synauta write a
+  room's results and decisions to its project. The setting says what is sent and
+  who can read it, and warns when the project is shared or belongs to somebody
+  else. Rooms that already have a project ask you once; nothing is sent before.
+- The top of the room's right panel shows the project with its last entry, or why
+  there is none, and the room's repository. It replaces the strip under the header.
+- With a Contitext account linked, creating a room asks for its project or **None**.
+- **Save to project** on a message keeps it as a decision or a question. See
+  [Contitext projects in rooms](docs/contitext.md).
+
 ### One code for each piece of work
 
 - Rooms, plans and work items have fixed codes, such as `WEB`, `WEB-P2` and `WEB-23`.
