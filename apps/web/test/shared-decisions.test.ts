@@ -5,8 +5,10 @@ import { expect, it, vi } from 'vitest';
 import type { Approval, GovernanceDecision, WorkItem, WorkPlan } from '@synauta/contracts';
 import { ApprovalCard } from '../src/approval-inbox.js';
 import { DecisionCard } from '../src/governance.js';
-import { pendingWork, roomWorkBar } from '../src/room-work.js';
-import { DecisionLinks, PlanDetail, RoomDecisions, WorkInboxItem, WorkItemDetail } from '../src/work.js';
+import { NeedsYou } from '../src/needs-you.js';
+import { ownerWaits } from '../src/waits.js';
+import { pendingWork } from '../src/room-work.js';
+import { PlanDetail, WorkInboxItem, WorkItemDetail } from '../src/work.js';
 import { submitDecision } from '../src/decision-state.js';
 
 const noop = () => {};
@@ -28,15 +30,12 @@ const plan = {
   limits: split.limits, totals: split.used, checksNotRequired: [], measures: {decisions: 1, workedSeconds: 30, waitedSeconds: 10},
 } as unknown as WorkPlan;
 
-it('renders one localized split in the room, plan, item and Inbox with a single side-panel link', () => {
-  const {waiting} = roomWorkBar([split], [plan]);
-  expect(waiting.map(w => w.kind)).toEqual(['item']);
-  const links = render(h(DecisionLinks, {waiting, open: noop}));
-  expect(links).toMatch(/Festival.*拆分工作吗？.*Open decision/);
-  expect(links).not.toContain('Split it');
-  const detail = {participants: [], back: noop};
+it('renders one localized split once in the room panel, plan, item and Inbox, with each option as its button only', () => {
+  const data = {items: [split], plans: [plan], actions: [], steps: [], decisions: []};
+  const waits = ownerWaits(data, 'room'), detail = {participants: [], back: noop};
+  expect(waits.map(w => w.kind)).toEqual(['item']);
   const views = [
-    h(RoomDecisions, {waiting, expanded: split.id, setExpanded: noop, open: noop}),
+    h(NeedsYou, {waits, plans: [plan], reloadSteps: noop, links: {openItem: noop, openPlan: noop, openRoom: noop}}),
     h(PlanDetail, {...detail, initial: plan, id: plan.id, items: [split], openItem: noop}),
     h(WorkItemDetail, {...detail, initial: split, id: split.id}),
     h(WorkInboxItem, {item: split, openWork: noop}),
@@ -44,9 +43,8 @@ it('renders one localized split in the room, plan, item and Inbox with a single 
   for (const view of views) {
     const html = render(view);
     expect(html.match(/data-decision="item\/one\/wait"/g)).toHaveLength(1);
-    expect(html).toContain('Compared venues');
-    expect(html).toMatch(/Ask advisor.*Advisor history.*textarea.*拆分工作吗？.*Check both venues.*Split it.*Write a note first.*Keep it whole.*More actions.*Stop work item.*Pause.*Extend/);
-    expect(html.match(/>Split it</g)).toHaveLength(1);
+    expect(html).toMatch(/Compared venues.*拆分工作吗？.*Check both venues.*textarea.*Split it.*Run the parts.*Keep it whole.*Write a note first.*Continue the item.*Stop work item.*Keep the results.*More actions.*Pause.*Extend.*Ask advisor.*Advisor history/);
+    for (const label of ['Split it', 'Keep it whole', 'Stop work item']) expect(html.match(new RegExp(`>${label}<`, 'g'))).toHaveLength(1);
   }
 });
 
@@ -102,11 +100,11 @@ it('locks a submission across surfaces and unlocks a failed attempt', async () =
 
 it('shares history and status without losing approval payload, confirmation or Council choices', () => {
   const common = {id: 'request', roomId: 'room', status: 'pending', dissent: [], createdAt: updatedAt};
-  const approval = {...common, expiresAt: '2099-01-01', action: {name: 'Write report'}} as unknown as Approval;
+  const approval = {...common, expiresAt: '2099-01-01', rationale: 'It is due.', action: {name: 'Write report'}} as unknown as Approval;
   const props = {busy: false, decide: async () => {}, openRoom: noop};
-  expect(render(h(ApprovalCard, {...props, approval}))).toMatch(/Write report.*action\/request\/request.*Ask advisor.*Advisor history.*checkbox.*disabled=""[^>]*>Approve this action once.*Reject action/s);
-  const decision = {...common, classificationInput: {}, statement: 'Revise the rule'} as unknown as GovernanceDecision;
-  expect(render(h(DecisionCard, {...props, decision}))).toMatch(/Revise the rule.*council\/request\/request.*Ask advisor.*Advisor history.*Approve decision.*Reject.*More actions.*Write a question first.*Ask for more/);
+  expect(render(h(ApprovalCard, {...props, approval}))).toMatch(/Write report.*action\/request\/request.*checkbox.*disabled=""[^>]*>Approve this action once.*Reject action.*Ask advisor.*Advisor history/s);
+  const decision = {...common, classificationInput: {}, rationale: 'It is unclear.', statement: 'Revise the rule'} as unknown as GovernanceDecision;
+  expect(render(h(DecisionCard, {...props, decision}))).toMatch(/Revise the rule.*council\/request\/request.*Approve decision.*Reject.*Ask for more.*Write a question first.*Ask advisor.*Advisor history/);
 });
 
 it('keeps passive lead work out of the count while preserving item recovery controls', () => {

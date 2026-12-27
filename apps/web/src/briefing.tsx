@@ -2,6 +2,7 @@
 // Briefings for the owner (P6): shown first wherever work stops for the owner, above the technical detail.
 import { useState, type ReactNode } from 'react';
 import type { WorkItem } from '@synauta/contracts';
+import { LongText } from './owner-card.js';
 import { BRIEFING_LANGUAGES, BRIEFING_LANGUAGE_PATTERN, briefingHeadings, builtInBriefingLanguage, renderedBriefingLanguage } from '@synauta/contracts/briefing-language';
 
 export type BriefingValue = NonNullable<WorkItem['briefing']>;
@@ -13,16 +14,19 @@ export function briefingSource(briefing: BriefingValue, name: (participantId: st
   return `Briefing built by Synauta from what is known${briefing.fallback ? ` (no built-in ${briefing.language} text, shown in English)` : ''}`;
 }
 
-/** The four parts of a briefing, in order, marked with the language they are written in. */
-export function BriefingCard({briefing, name = () => 'the agent'}: {briefing: BriefingValue; name?: (participantId: string) => string}) {
+/**
+ * The parts of a briefing, in order, marked with the language they are written in: long ones as a summary that opens.
+ * Beside the options, Synauta's own text about what happens next is left out: each option says that itself.
+ */
+export function BriefingCard({briefing, name = () => 'the agent', deciding = false}: {briefing: BriefingValue; name?: (participantId: string) => string; deciding?: boolean}) {
   const language = renderedBriefingLanguage(briefing), h = briefingHeadings(language);
-  const part = (heading: string, text: string) => <div className="briefing-part"><strong>{heading}</strong><p className="pre">{text}</p></div>;
+  const part = (heading: string, text: string) => <div className="briefing-part"><strong>{heading}</strong><LongText text={text}/></div>;
   return <section className={`briefing ${briefing.source}`} aria-label="Briefing" lang={language}>
     <small className="muted briefing-source" lang="en">{briefingSource(briefing, name)}</small>
     {part(h.done, briefing.done)}
     {part(h.problems, briefing.problems)}
     {part(h.decision, briefing.decision)}
-    {part(h.next, briefing.next)}
+    {!(deciding && briefing.source === 'system') && part(h.next, briefing.next)}
   </section>;
 }
 
