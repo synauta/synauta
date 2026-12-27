@@ -4,7 +4,7 @@
 // The goal here is not software: a neighbourhood clean-up day.
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
@@ -722,17 +722,17 @@ async function partialSplit(milestone?: string) {
   return {view, accept, maker: a.executionTarget};
 }
 
-it('passes an unselected part and offers plan acceptance after the selected work completes', async () => {
+it('passes an unselected part and completes automatically after the selected work completes', async () => {
   const {view, accept} = await partialSplit();
   const next = await accept(view.items[1]!.workItemId!);
   expect(next.items[0]!.outcome).toBe('completed');
   expect(next.items[2]).toMatchObject({status: 'proposed', outcome: null, blockedBy: null});
   expect(next.items[3]!.status).toBe('queued');
   const done = await accept(next.items[3]!.workItemId!);
-  expect(done).toMatchObject({state: 'done', waitingFor: 'acceptance'});
+  expect(done).toMatchObject({state: 'completed', waitingFor: null});
   expect(done.briefing?.done).toContain('Not selected: NEI-4 "Borrow tools"');
   expect(done.briefing?.problems).not.toContain('Borrow tools');
-  expect(await store.work.plans.control(view.id, 'accept')).toMatchObject({state: 'completed', outcome: 'completed', waitingFor: null});
+  expect(done.outcome).toBe('completed');
 });
 
 it('restores a reselected part before starting the following item', async () => {
@@ -770,4 +770,28 @@ it('reaches the original milestone when the selected parts are accepted', async 
   expect(paused).toMatchObject({state: 'paused', briefing: {reason: 'plan_milestone'}});
   expect(paused.items[3]!.status).toBe('selected');
   expect((await store.work.plans.control(view.id, 'resume')).items[3]!.status).toBe('queued');
+});
+
+it.each(['stop', 'accept'] as const)('completes once when the final revision ends with %s and no more work selected', async action => {
+  const {room, organiser, a, b} = await setup();
+  await pool.query("UPDATE rooms SET contitext_project='example/demo',contitext_connection=gen_random_uuid(),record_milestones=true WHERE id=$1", [room.id]);
+  onTestFinished(async () => { await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1', [room.id]); });
+  const handoffs = async () => (await pool.query("SELECT payload FROM contitext_outbox WHERE room_id=$1 AND kind='handoff'", [room.id])).rows;
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park.', planner: {participantId: organiser.id}});
+  const propose = async (key: string, title: string) => turn((await claim(a.executionTarget))!, {
+    type: 'proposal', summary: title, briefing: briefing(title), items: [item(key, title)],
+  } as TurnResultInput);
+  await propose('tools', 'Borrow tools');
+  const proposal = await store.work.plans.get(plan.id);
+  const started = await store.work.plans.start(plan.id, [proposal.items[0]!.id]);
+  await toReady(a.executionTarget, b.executionTarget);
+  const revision = await store.work.plans.revise(plan.id, 'Consider another activity.');
+  await store.work.decide(started.items[0]!.workItemId!, 'accept', '');
+  expect((await store.work.plans.get(plan.id)).state).toBe('running');
+  await propose('thanks', 'Thank volunteers');
+  expect(await store.work.plans.get(plan.id)).toMatchObject({state: 'running', planningWait: revision.planningItemId});
+  expect(await handoffs()).toHaveLength(0);
+  await store.work.decide(revision.planningItemId!, action, '');
+  expect(await store.work.plans.get(plan.id)).toMatchObject({state: 'completed', waitingFor: null, decision: null});
+  expect(await handoffs()).toMatchObject([{payload: {target: {kind: 'plan', id: plan.id}}}]);
 });

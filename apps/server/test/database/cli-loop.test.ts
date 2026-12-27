@@ -133,8 +133,7 @@ it('takes a goal to an accepted plan with only the command line', {timeout: 9000
   const item = (await ok('work', 'show', '--plan', plan)).items[1].workItemId as string;
   expect(await ok('work', 'accept', '--item', item)).toMatchObject({state: 'accepted'});
   const done = await ok('watch', '--plan', plan);
-  expect(done.waiting[0]).toMatchObject({kind: 'plan', needs: 'acceptance'});
-  expect(await ok('plan', 'accept', '--plan', plan)).toMatchObject({state: 'completed', outcome: 'completed', waiting: []});
+  expect(done.waiting).toEqual([]);
   expect(await ok('watch', '--plan', plan)).toMatchObject({result: 'ended', summary: expect.stringMatching(/^[A-Z0-9]+-P1 "Clean-up day" ended: completed\.$/)});
 });
 

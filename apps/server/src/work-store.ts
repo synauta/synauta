@@ -182,7 +182,10 @@ export class WorkStore {
       fields.decision_id = randomUUID();
     }
     // Each time the item turns to the owner is a question of its own: "WEB-23 Q2".
-    if (input.state && ['waiting_for_you','ready_for_you'].includes(input.state)) fields.questions = Number(item.questions ?? 0) + 1;
+    if (input.state && ['waiting_for_you','ready_for_you'].includes(input.state)) {
+      fields.questions = Number(item.questions ?? 0) + 1;
+      fields.waiting_since = (await c.query('SELECT now() AS since')).rows[0].since;
+    } else if (input.state) fields.waiting_since = null;
     const entries = Object.entries(fields);
     if (!entries.length) return;
     // A sign-in request ends when the item stops waiting for it, however that happens (tool-sign-in).
@@ -247,13 +250,13 @@ export class WorkStore {
       ...result?.type === 'question' ? {question: result.question} : {},
       merged: alreadyIntegrated ? {branch: alreadyIntegrated.target.branch, revision: alreadyIntegrated.integratedRevision} : null,
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn, proposalCount, missedSteps: missed.length}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, blockers: checks.blockingChecks.map(v => v.name + ': ' + (v.blockingReason ?? v.status)), unresolved, held, signIn, proposalCount, missedSteps: missed.length}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     const code = await this.code(db, row), asks = ['waiting_for_you','ready_for_you'].includes(String(row.state)) && Number(row.questions) > 0 && !String(row.ref).startsWith('P');
     return WorkItemView.parse({...actorOf(row), code, questionCode: asks ? `${code} Q${row.questions}` : null, id: row.id, ...waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, alreadyIntegrated, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, lastParticipantId: last?.participant_id, turnAgent: last?.display_name, planTitle: plan?.title, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision: identifyDecision(decision, row.decision_id), ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, lastParticipantId: last?.participant_id, turnAgent: last?.display_name, planTitle: plan?.title, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision: identifyDecision(decision, row.decision_id, row.waiting_since), ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       ...open?.task_state === 'awaiting_approval' && open.approval_id ? {approvalId: open.approval_id} : {},
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn, missedSteps: missed.map(({participantId: _p, ...step}) => { void _p; return step; }), ...preparingSignIn && !row.pending ? {preparingSignIn} : {},
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
@@ -966,10 +969,10 @@ export class WorkStore {
         // Only a finish with a target may report more than EXTERNAL_CHECKS_MAX checks (finish-recovery).
         if (parsed.type === 'ready_for_review' && (parsed.externalChecks?.length ?? 0) > EXTERNAL_CHECKS_MAX && !(turn.stage === 'finish' && turn.finish_target && features.includes('finish-recovery')))
           throw new DomainError('external_checks_invalid', 409, {problem: `at most ${EXTERNAL_CHECKS_MAX} external checks in one result`});
-        // A check its system does not run for a commit is reported only by a connector that knows it, for what a finish integrated.
+        // Evidence for a manual job on a PR is never valid for the integrated commit.
         if (parsed.externalChecks.some(k => k.status === 'not_applicable')) {
           const problem = !features.includes('check-applicability') ? 'this connector cannot report "not_applicable": update it'
-            : notApplicableProblem(turn.stage === 'finish' && turn.finish_target ? await this.finishSpec(c, await this.item(c, String(turn.work_item_id), false)) : null, parsed.type === 'verdict' ? {externalChecks: parsed.externalChecks} : parsed);
+            : notApplicableProblem(turn.stage === 'finish' && turn.finish_target ? await this.finishSpec(c, await this.item(c, String(turn.work_item_id), false)) : null, parsed);
           if (problem) throw new DomainError('external_checks_invalid', 409, {problem});
         }
       }
@@ -1135,7 +1138,11 @@ export class WorkStore {
       await this.wait(c, item, {kind: 'sign_in', detail: clip(`${r.tool} needs a sign-in${r.computer ? ` on ${r.computer}` : ''}${r.deferred ? ': open the card to start sign-in' : r.flow === 'command' ? ': run the command on the card there' : ': open the page on the card and complete it'}.`, 4000)}, again, await this.resultBriefing(c, item, turn, result, 'question'), !turn.issue_sign_in);
       return;
     }
-    if (result.type === 'question') { await this.wait(c, item, {kind: 'question', detail: [result.question, ...result.options.map((o, i) => `${i + 1}. ${o}`)].join('\n'), ...result.options.length ? {options: result.options} : {}}, again, await this.resultBriefing(c, item, turn, result, 'question')); return; }
+    if (result.type === 'question') {
+      const options = [...new Set(result.options)];
+      await this.wait(c, item, {kind: 'question', detail: result.question, ...options.length ? {options} : {}}, again, await this.resultBriefing(c, item, turn, result, 'question'));
+      return;
+    }
     if (result.type === 'blocked' && turn.stage === 'finish' && item.finish_target && result.finishProblem) {
       // A conflict or a changed target stops the finish for the owner; nothing is resolved automatically (finish-recovery).
       // Required checks that block are listed before the problem.
@@ -1152,7 +1159,7 @@ export class WorkStore {
     }
     // Known from the records of the turn's requests, not from how the agent describes its problem.
     const missed = result.type === 'blocked' ? (await itemSteps(c, item.id)).missed.length : 0;
-    if (result.type === 'blocked' && missed) { await this.wait(c, item, {kind: 'permission', detail: `${result.reason}\nNeeded: ${result.needed}`}, again, await this.system(c, item, {reason: 'missed_steps', count: missed})); return; }
+    if (result.type === 'blocked' && missed) { await this.wait(c, item, {kind: 'permission', detail: 'Nobody answered the missed step in time. A note cannot allow it.'}, again, await this.system(c, item, {reason: 'missed_steps', count: missed})); return; }
     if (result.type === 'blocked') { await this.wait(c, item, {kind: 'blocked', detail: `${result.reason}\nNeeded: ${result.needed}`}, again, await this.resultBriefing(c, item, turn, result, 'blocked')); return; }
     if (turn.stage === 'finish') {
       // Q2: an integration is checked again as it completes, against the rules as they stand now, such as a check
@@ -1312,9 +1319,12 @@ export class WorkStore {
       const decision = (rule: DelegationRule) => group.find(e => e.detail.rule === rule)?.detail;
       const split = decision('scopedSplit'), approval = decision('acceptReview');
       const limits = decision('extendLimits');
-      const plan = (await c.query<Row>(`SELECT p.*,i.id AS original,i.replaced_by FROM work_plan_items i
-        JOIN work_plans p ON p.id=i.plan_id WHERE i.work_item_id=$1 FOR UPDATE`, [id])).rows[0];
-      if (plan && (!['running', 'done'].includes(String(plan.state)) || plan.lead_id)) throw stale;
+      const plan = (await c.query<Row>(`SELECT p.*,i.id AS original,i.replaced_by,
+        p.updated_at=(SELECT created_at FROM work_events WHERE id=$2) AS same_transition FROM work_plan_items i
+        JOIN work_plans p ON p.id=i.plan_id WHERE i.work_item_id=$1 FOR UPDATE`, [id, eventId])).rows[0];
+      // Undo can reopen only the automatic completion caused by this very acceptance.
+      const autoClosed = approval && item.state === 'accepted' && plan?.state === 'completed' && plan.same_transition && !plan.final_approval;
+      if (plan && ((!autoClosed && !['running', 'done'].includes(String(plan.state))) || plan.lead_id)) throw stale;
       let next = item.next_turn as NextTurn | null;
       if (split) {
         if (!plan || item.state !== 'stopped' || canonical(plan.replaced_by) !== canonical(split.items)) throw stale;
@@ -1332,7 +1342,7 @@ export class WorkStore {
       } else if (item.state === 'accepted' && approval) {
         if (plan && (await c.query(`SELECT 1 FROM work_plan_items i JOIN work_items w ON w.id=i.work_item_id
           WHERE i.plan_id=$1 AND w.id<>$2 AND w.created_at >= (SELECT created_at FROM work_events WHERE id=$3)`, [plan.id, id, eventId])).rowCount) throw stale;
-        if (plan?.state === 'done') await c.query("UPDATE work_plans SET state='running',updated_at=now() WHERE id=$1", [plan.id]);
+        if (plan && (plan.state === 'done' || autoClosed)) await c.query("UPDATE work_plans SET state='running',waiting_since=NULL,updated_at=now() WHERE id=$1", [plan.id]);
       } else {
         next ??= await this.withdrawUnstarted(c, room, item);
         if (!next) throw stale;

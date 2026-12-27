@@ -527,7 +527,7 @@ it('loads a cold handoff, records one redacted result suggestion without agent t
   await submit(review,{type:'verdict',verdict:'approve',summary:'Confirmed.',criteria:[{criterion:1,status:'met',reason:'Confirmed.'}]});
   await complete(review);
   expect((await store.work.plans.get(plan.id)).items[0]?.status).toBe('accepted');
-  await store.work.plans.control(plan.id,'accept');
+  expect((await store.work.plans.get(plan.id)).state).toBe('completed');
   await f.send(); await f.send(); await f.send();
   expect(f.calls).toHaveLength(2);
   expect(f.calls.filter(c=>c.body.kind==='decision').map(c=>c.body.text)).toEqual([expect.stringContaining('Use the library.')]);

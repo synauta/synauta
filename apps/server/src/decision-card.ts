@@ -17,6 +17,7 @@ export type ItemFacts = {title: string; state: string; playbook: string; finishi
   finishRequired?: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean;
   /** Required external checks that block completion (Q2): accepting waives them, and the card says so first. */
   blocking?: number;
+  blockers?: string[];
   proposalCount?: number;
   /** How many steps of the last turn nobody answered. */
   missedSteps?: number;
@@ -174,7 +175,7 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'finish_no_source': { const c = t.finish_no_source(f.title); return {question: c.q, options: [opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'finish_conflict': { const c = f.merged ? t.finish_merged(f.title) : t.finish_conflict(f.title); return {question: c.q, options: [opt('answer', c.answer), opt('send_back', c.back), stop], recommendation: (f.unresolved ?? f.blocking) ? `${t.blockingRec(f.unresolved ?? f.blocking ?? 0).split(/[.。]/)[0]}. ${c.rec}` : c.rec, byDefault: null}; }
     case 'finish_unassigned': { const c = t.finish_unassigned(f.title); return {question: c.q, options: [opt('answer', c.answer), stop], recommendation: c.rec, byDefault: null}; }
-    case 'checks_blocking': { const c = t.checks_blocking(f.title); return {question: c.q, options: [opt('send_back', c.back), accept, stop], recommendation: null, byDefault: null}; }
+    case 'checks_blocking': { const c = t.checks_blocking(f.title); return {question: [c.q, ...f.blockers ?? []].join('\n'), options: [opt('send_back', c.back), accept, stop], recommendation: null, byDefault: null}; }
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec, byDefault: null}; }
     case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
@@ -219,6 +220,9 @@ export function checkDecision(row: { [key: string]: unknown }, expected?: string
   if (expected !== undefined && expected !== row.decision_id) throw new DomainError('decision_closed_or_changed', 409);
 }
 
-export function identifyDecision(card: Card | null, id: unknown): Card | null {
-  return card && {...card, decisionId: String(id)};
+export function identifyDecision(card: Card | null, id: unknown, since?: unknown): Card | null {
+  if (!card) return null;
+  const text = card.question.trim().replace(/\s+/g, ' ');
+  return {...card, decisionId: String(id), ...(since instanceof Date ? {waitingSince: since.toISOString()} : {}),
+    ...(text.length > 180 ? {summary: text.slice(0, 179) + '…'} : {})};
 }

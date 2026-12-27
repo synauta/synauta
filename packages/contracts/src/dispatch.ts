@@ -185,7 +185,7 @@ export const FailedCheck = z.strictObject({name: z.string().max(200), at: z.iso.
    * system does not run it for that commit. Only then may a later reading say `not_applicable`.
    */
   ran: z.boolean().optional()});
-type FinishResultParts = {outputs?: z.infer<typeof OutputReference>[] | undefined; integration?: FinishIntegrationInput | undefined; externalChecks?: {output: number; name: string; status?: string | undefined; revision?: string | undefined; observedAt?: string | undefined}[] | undefined};
+type FinishResultParts = {outputs?: z.infer<typeof OutputReference>[] | undefined; integration?: FinishIntegrationInput | undefined; externalChecks?: {output: number; name: string; status?: string | undefined; applicability?: {excludedEvent?: string | undefined} | undefined; revision?: string | undefined; observedAt?: string | undefined}[] | undefined};
 /**
  * The failures a finish result integrating `integratedRevision` must resolve, and those it cannot (finish-recovery).
  * A failure on a commit that an attempt recorded or pushed (bound) is resolved only by readings of that commit; one
@@ -266,14 +266,17 @@ export function finishResultProblem(spec: FinishSpec, result: FinishResultParts)
   return claimed;
 }
 /**
- * Why a result may not report a check as `not_applicable`, or null (check-applicability). Only a finish with a target
- * may, on the very commit it integrated: before a merge every check of the work is read as it is. A check that an
+ * Validate event evidence separately for a manual-only job on a PR and for a PR-only check after integration. A check that an
  * earlier attempt read as having run on that commit runs there, so its result is read instead. Shared by the connector
  * and the server; whether such a report settles the check is the server's decision alone.
  */
 export function notApplicableProblem(spec: Pick<FinishSpec, 'target' | 'integrated' | 'failedChecks'> | null, result: FinishResultParts): string | null {
   for (const c of result.externalChecks ?? []) {
     if (c.status !== 'not_applicable') continue;
+    if (c.applicability?.excludedEvent === 'pull_request') {
+      if (!spec && !result.integration && result.outputs?.[c.output - 1]?.kind === 'pull_request') continue;
+      return 'a pull request exclusion cannot be used for a finish';
+    }
     const on = spec && result.integration ? result.integration.integratedRevision : null;
     if (!spec || !on) return `check "${c.name}" is reported as "not_applicable", which is only for the commit a finish with a target integrated: report the status its system shows, or "unavailable" when you cannot read it`;
     if (readingCommit({outputs: result.outputs ?? []}, spec.target, c) !== on) return `check "${c.name}" is reported as "not_applicable" on another output: report it only for the integrated commit ${on}`;
@@ -394,8 +397,7 @@ export const ExternalCheckStatus = z.enum(['pending', 'passing', 'failing', 'can
 /** The statuses that are no run of a check: its result could not be read, or its system does not run it for the commit. */
 export const NOT_A_RUN: readonly z.infer<typeof ExternalCheckStatus>[] = ['unavailable', 'not_applicable'];
 /**
- * Why a check does not run for an integrated commit (check-applicability): its workflow at that commit runs it only for
- * pull requests. The connector reads the workflow from the commit and fills this in; an agent cannot supply it.
+ * Why a check does not run for this event, from the workflow at the reported commit. The connector reads the workflow from the commit and fills this in; an agent cannot supply it.
  */
 export const CheckApplicability = z.strictObject({
   /** The workflow file, in the target's repository at the check's commit. */
@@ -405,7 +407,9 @@ export const CheckApplicability = z.strictObject({
   /** The job that is the check, as the workflow names it. */
   job: z.string().min(1).max(200),
   /** The events the job runs for: only these, so never a push to the target. */
-  runsFor: z.array(z.enum(['pull_request', 'pull_request_target'])).min(1).max(2),
+  runsFor: z.array(z.enum(['pull_request', 'pull_request_target', 'workflow_dispatch'])).min(1).max(2),
+  excludedEvent: z.literal('pull_request').optional(),
+  statusContext: z.string().min(1).max(200).optional(),
 });
 /** At most this many external checks in one result. */
 export const EXTERNAL_CHECKS_MAX = 40;
@@ -473,6 +477,10 @@ function applicabilityProblem(output: z.infer<typeof OutputReference>, c: z.infe
   if (c.url) return 'is not_applicable but links to a run in "url": a check that ran is reported with its result';
   if (!c.revision || !checkCommit(output, c).ran) return 'is not_applicable: name the full commit id in "revision"';
   if (!c.system || checkNameKey(c.system) !== checkNameKey(GITHUB_ACTIONS)) return `is not_applicable, which can be shown only for checks of ${GITHUB_ACTIONS}: report "unavailable" for another system`;
+  if (a.excludedEvent) {
+    if (output.kind !== 'pull_request' || a.statusContext || a.runsFor.some(e => e !== 'workflow_dispatch')) return 'does not show a manual-only job on a pull request';
+  } else if (a.runsFor.includes('workflow_dispatch')) return 'does not show a pull-request-only check';
+  if (a.statusContext) return a.statusContext === c.name ? null : 'names a different commit status';
   if (!jobHasCheck(a.job, c.name)) return `is not_applicable, but the workflow's job "${a.job}" is another check`;
   return null;
 }
@@ -981,6 +989,8 @@ export const STAGE_RESULTS: Record<z.infer<typeof WorkStage>, z.infer<typeof Tur
  */
 export const OwnerDecisionAction = z.enum(['accept', 'send_back', 'answer', 'stop', 'resume', 'revise', 'extend', 'signed_in', 'decline_sign_in', 'renew_sign_in', 'start_all', 'start_selected', 'ask_again', 'refuse_step']);
 export const DecisionCard = z.strictObject({
+  waitingSince: z.iso.datetime().optional(),
+  summary: z.string().optional(),
   /** Version of the wait, also used for advisor history and conditional owner actions. */
   decisionId: EntityId.optional(),
   question: z.string(),
@@ -994,7 +1004,7 @@ export const DecisionCard = z.strictObject({
 export const WorkPending = z.strictObject({
   kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in', 'permission']),
   detail: z.string().max(4000).default(''),
-  /** The answers an agent's question offers, so the owner can pick one; the detail lists them too. */
+  /** Distinct answers an agent offers, separate from the question text. */
   options: z.array(z.string().max(500)).max(8).optional(),
 });
 export const WorkTurnView = z.strictObject({
