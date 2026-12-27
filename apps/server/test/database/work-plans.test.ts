@@ -415,9 +415,10 @@ it('keeps the accepting assistant and final briefing across an asynchronous fini
   expect(entry.payload.next_action).toBe('Choose a menu.');
 });
 
-it('closes once with one automatic handoff and no second acceptance', async () => {
+it('closes once with one automatic handoff and no second acceptance', async ({onTestFinished}) => {
   const {room,a,b,maker,reviewer} = await setup();
   await recording(room.id);
+  onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
   const plans = store.work.plans;
   const plan = await plans.create(room.id,{autonomy:'every_step',title:'Offsite',items:[spec(maker.id,reviewer.id,'Venue')]});
   const ids = plan.items.map(i=>i.id);

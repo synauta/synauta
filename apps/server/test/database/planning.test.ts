@@ -4,7 +4,7 @@
 // The goal here is not software: a neighbourhood clean-up day.
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
@@ -775,6 +775,7 @@ it('reaches the original milestone when the selected parts are accepted', async 
 it.each(['stop', 'accept'] as const)('completes once when the final revision ends with %s and no more work selected', async action => {
   const {room, organiser, a, b} = await setup();
   await pool.query("UPDATE rooms SET contitext_project='example/demo',contitext_connection=gen_random_uuid(),record_milestones=true WHERE id=$1", [room.id]);
+  onTestFinished(async () => { await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1', [room.id]); });
   const handoffs = async () => (await pool.query("SELECT payload FROM contitext_outbox WHERE room_id=$1 AND kind='handoff'", [room.id])).rows;
   const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park.', planner: {participantId: organiser.id}});
   const propose = async (key: string, title: string) => turn((await claim(a.executionTarget))!, {
