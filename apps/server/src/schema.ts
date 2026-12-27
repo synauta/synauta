@@ -151,7 +151,7 @@ export const rooms = pgTable('rooms', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id), title: text('title').notNull(),
   status: text('status').default('active').notNull(), paused: boolean('paused').default(false).notNull(), pinned: boolean('pinned').default(false).notNull(), mode: text('mode').default('human_only').notNull(), limits: jsonb('limits').notNull(),
   nextSeq: integer('next_seq').default(0).notNull(), nextRunSeq: integer('next_run_seq').default(0).notNull(),
-  repositoryBindingId: uuid('repository_binding_id'), contitextProject: text('contitext_project'), rules: text('rules').notNull().default(''), rulesTemplate: text('rules_template'), briefingLanguage: text('briefing_language').notNull().default('en'),
+  repositoryBindingId: uuid('repository_binding_id'), contitextProject: text('contitext_project'), rules: text('rules').notNull().default(''), rulesTemplate: text('rules_template'), rulesTemplateVersion: integer('rules_template_version'), briefingLanguage: text('briefing_language').notNull().default('en'),
   // P10: minutes a decision that can be undone waits for the owner; null: every decision waits.
   standingGrants: jsonb('standing_grants').notNull().default([]),
   delegation: jsonb('delegation'),
@@ -555,3 +555,21 @@ export const contitextOutbox = pgTable('contitext_outbox', {
   index('contitext_due').on(t.dueAt).where(sql`${t.writtenAt} IS NULL`),
   index('contitext_receipts').on(t.roomId, t.binding, t.writtenAt),
 ]);
+
+// A separate scope leaves room for team ownership without making a null owner public.
+export const roomTemplates = pgTable('room_templates', {
+  id: text('id').primaryKey(),
+  scope: text('scope').notNull(),
+  ownerId: uuid('owner_id').references(() => owners.id),
+  version: integer('version').notNull().default(1),
+  archived: boolean('archived').notNull().default(false),
+}, t => [check('room_template_scope', sql`(${t.scope} = 'site' AND ${t.ownerId} IS NULL) OR (${t.scope} = 'mine' AND ${t.ownerId} IS NOT NULL)`)]);
+
+export const roomTemplateVersions = pgTable('room_template_versions', {
+  templateId: text('template_id').notNull().references(() => roomTemplates.id),
+  version: integer('version').notNull(),
+  name: text('name').notNull(),
+  description: text('description').notNull(),
+  rules: text('rules').notNull(),
+  createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
+}, t => [primaryKey({columns: [t.templateId, t.version]})]);
