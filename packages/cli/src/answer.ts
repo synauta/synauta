@@ -68,6 +68,8 @@ const ADVICE: Record<string, string> = {
   room_not_found: 'There is no such room, or this sign-in may not use it. List the rooms with: synauta room list',
   work_plan_not_found: 'There is no such plan, or this sign-in may not use its room.',
   work_item_not_found: 'There is no such work item, or this sign-in may not use its room.',
+  code_not_found: 'Nothing has this code, or this sign-in may not use its room.',
+  room_code_taken: 'Another of your rooms has or had this code. Choose another one.',
   work_plan_item_not_found: 'The plan has no such item any more. Look at its items again.',
   work_decision_not_allowed: 'This choice is not possible now. Look at the item again and use one of the commands it lists.',
   decision_closed_or_changed: 'This was decided or changed in the meantime. Nothing was done; look at it again before you decide.',

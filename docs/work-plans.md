@@ -326,7 +326,7 @@ synauta watch --plan ID
 plan document in `FILE`; the title defaults to its first line. With `--plan` and
 `--text` it asks the planner for a revision. `work show --plan` lists the plan's
 items in order, with status, outcome, maker and reviewers, dependencies by
-position, and the plan's outcome, briefing and totals. `synauta plan` changes, starts,
+code, and the plan's outcome, briefing and totals. `synauta plan` changes, starts,
 pauses, answers and accepts it, and `synauta watch` waits for it: see
 [Plans from the command line](command-line.md).
 

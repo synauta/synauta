@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: reads what a plan, a work item, a room or the Inbox needs from a person, and waits for the next change.
 import type { StepApproval, WaitingRequestItem, WorkItem, WorkPlan } from '@synauta/contracts';
+import { named } from '@synauta/contracts';
 import { CliError, EXIT, usage } from './answer.js';
 import { draftWait, itemWait, itemWaits, pendingWork, planWait, requestWait, step, stepWait, type Look, type Wait } from './waits.js';
 
 export type Get = <T>(path: string, timeout?: number) => Promise<T>;
 export type Target = {kind: 'plan' | 'item' | 'room'; id: string};
 /** One reading: what waits, whether the work ended, and how far it is. */
-export interface Reading {title: string; link: string; waits: Wait[]; ended: string | null; progress: object; open?: string[]}
+export interface Reading {title: string; code?: string | null; link: string; waits: Wait[]; ended: string | null; progress: object; open?: string[]}
 
 const OPEN = new Set<string>(['queued', 'working', 'waiting_for_agent', 'finishing', 'waiting_for_you', 'ready_for_you']);
 const RUNNING = new Set<string>(['working', 'finishing']);
@@ -31,10 +32,10 @@ export async function readPlan(get: Get, look: Look, plan: WorkPlan): Promise<Re
   const waits = [...waitingItems.map(i => itemWait(i, look, plan)), ...waitingPlans.map(p => planWait(p, look)), ...await inside(get, look, plan.roomId, waiting, running)];
   if (!waits.length && plan.state === 'draft' && !(planning && OPEN.has(planning.state))) waits.push(draftWait(plan, look));
   const counted = plan.items.filter(i => i.selected && !i.replacedBy.length), current = plan.items.filter(i => i.workItemId && OPEN.has(i.status));
-  return {title: plan.title, link: look.page.plan(plan.roomId, plan.id), waits,
+  return {title: plan.title, code: plan.code, link: look.page.plan(plan.roomId, plan.id), waits,
     ended: ['completed', 'stopped'].includes(plan.state) || (plan.state === 'done' && !plan.waitingFor && !waits.length) ? plan.outcome ?? plan.state : null,
     progress: {state: plan.state, accepted: counted.filter(i => i.status === 'accepted').length, selected: counted.length,
-      ...planning && OPEN.has(planning.state) ? {planning: planning.state} : {}, current: current.map(i => ({item: i.position, title: i.spec.title, status: i.status}))}};
+      ...planning && OPEN.has(planning.state) ? {planning: planning.state} : {}, current: current.map(i => ({...i.code ? {code: i.code} : {}, item: i.position, title: i.spec.title, status: i.status}))}};
 }
 
 export async function readItem(get: Get, look: Look, item: WorkItem): Promise<Reading> {
@@ -45,7 +46,7 @@ export async function readItem(get: Get, look: Look, item: WorkItem): Promise<Re
     const plan = await get<WorkPlan>(`/v1/plans/${item.planId}`);
     if (plan.state === 'paused') waits.push(planWait(plan, look));
   }
-  return {title: item.title, link: look.page.item(item.id, item.roomId), waits, ended: OPEN.has(item.state) ? null : item.outcome ?? item.state,
+  return {title: item.title, code: item.questionCode ?? item.code, link: look.page.item(item.id, item.roomId), waits, ended: OPEN.has(item.state) ? null : item.outcome ?? item.state,
     progress: {state: item.state, ...step(item) ? {step: step(item)} : {}, ...item.waitReason ? {waitReason: item.waitReason} : {}, ...item.paused ? {paused: true} : {}}};
 }
 
@@ -62,13 +63,13 @@ export async function readInbox(get: Get, look: Look, room?: string) {
  */
 async function readRoom(get: Get, look: Look, id: string, before?: Reading): Promise<Reading> {
   const {items, plans, waits} = await readInbox(get, look, id), planning = new Set(items.filter(i => i.playbook === 'plan' && OPEN.has(i.state)).map(i => i.id));
-  const planned = plans.map(p => ({id: p.id, title: p.title, outcome: p.outcome, open: ['running', 'paused'].includes(p.state) || Boolean(p.planningItemId && planning.has(p.planningItemId)) || p.waitingFor === 'acceptance'}));
+  const planned = plans.map(p => ({id: p.id, name: named(p.code, p.title), outcome: p.outcome, open: ['running', 'paused'].includes(p.state) || Boolean(p.planningItemId && planning.has(p.planningItemId)) || p.waitingFor === 'acceptance'}));
   const openPlans = new Set(planned.filter(p => p.open).map(p => p.id)), left = new Set(items.filter(i => OPEN.has(i.state)).map(i => i.planId));
-  const ours = [...planned, ...items.filter(i => !i.planId || !openPlans.has(i.planId)).map(i => ({id: i.id, title: i.title, outcome: i.outcome, open: OPEN.has(i.state)}))];
+  const ours = [...planned, ...items.filter(i => !i.planId || !openPlans.has(i.planId)).map(i => ({id: i.id, name: named(i.code, i.title), outcome: i.outcome, open: OPEN.has(i.state)}))];
   const open = ours.filter(w => w.open), over = ours.filter(w => !w.open && !left.has(w.id) && before?.open?.includes(w.id));
   return {title: look.rooms?.get(id) ?? 'Room', link: look.page.roomWork(id), waits, open: open.map(w => w.id),
-    ended: over.length ? over.map(w => `"${w.title}" ${w.outcome ?? 'ended'}`).join(', ') : open.length ? null : 'no work is under way',
-    progress: {underWay: open.slice(0, 20).map(w => w.title)}};
+    ended: over.length ? over.map(w => `${w.name} ${w.outcome ?? 'ended'}`).join(', ') : open.length ? null : 'no work is under way',
+    progress: {underWay: open.slice(0, 20).map(w => w.name)}};
 }
 
 export async function read(get: Get, look: Look, target: Target, before?: Reading): Promise<Reading> {

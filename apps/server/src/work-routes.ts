@@ -2,7 +2,7 @@
 // v0.4 Dispatch: work item API. Only the owner creates and steers work items.
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
-import { EntityId, ErrorResponse, IdParam, WorkChecksUpdate, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanExtend, WorkPlanItemRerun, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanAnswer, WorkPlanEventView, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
+import { CodeView, EntityId, ErrorResponse, IdParam, WorkChecksUpdate, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanExtend, WorkPlanItemRerun, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanAnswer, WorkPlanEventView, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
 import { AdvisorRequest, AdvisorView } from '@synauta/contracts';
 import { AdvisorStore } from './advisor-store.js';
 import type { RoomStore } from './store.js';
@@ -25,6 +25,8 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     async c => { await store.getRoom(c.req.valid('param').id); return c.json(await work.list(c.req.valid('param').id), 200); });
   app.openapi(createRoute({method: 'get', path: '/v1/work', security, responses: {...errors, 200: json(z.array(WorkItemView), 'Work items, waiting for you first')}}),
     async c => c.json(await work.list(), 200));
+  app.openapi(createRoute({method: 'get', path: '/v1/codes/{code}', security, request: {params: z.object({code: z.string().max(40)})}, responses: {...errors, 200: json(CodeView, 'The room, plan or work item a code such as WEB-23 stands for')}}),
+    async c => c.json(await store.findCode(c.req.valid('param').code), 200));
   app.openapi(createRoute({method: 'get', path: '/v1/work/{id}', security, request: {params: IdParam}, responses: {...errors, 200: json(WorkDetail)}}),
     async c => c.json(await work.get(c.req.valid('param').id), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/decision', security, request: {params: IdParam, body: body(WorkDecision)}, responses: {...errors, 200: json(WorkItemView)}}),

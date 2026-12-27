@@ -84,7 +84,8 @@ command that uses a server uses the assistant's sign-in instead, and never yours
 sign-in here, they use the assistant's. Otherwise configure
 SYNAUTA_URL (default http://127.0.0.1:18790) and SYNAUTA_OWNER_TOKEN_FILE
 (default .local/secrets/owner-token); setting either uses the owner key.
-ROOM is a room ID or its exact title. N in --item N is the item's number in the plan.
+ROOM is a room ID, its code or its exact title. A code works wherever an ID does: --room WEB, --plan WEB-P2,
+--item WEB-23. N in --item N is the item's code, or its number in the plan.
 ITEM OPTIONS: --title TITLE --brief FILE --acceptance FILE (one criterion per line) --maker HANDLE
 --reviewer HANDLE --after 1,2|none --independent yes|no --selected yes|no --milestone TEXT|none
 --finish TEXT|none --finish-repository REPOSITORY|none --plan-first --turn-hours HOURS

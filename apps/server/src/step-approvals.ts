@@ -12,9 +12,9 @@ import { allows, closeSteps, lapseSteps, STEP_OVER } from './step-records.js';
 
 type Row = Record<string, unknown>;
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
-const columns = `s.*,r.title AS room_title,p.display_name AS agent_name,i.id AS item_id,i.title AS item_title`;
+const columns = `s.*,r.title AS room_title,p.display_name AS agent_name,i.id AS item_id,i.title AS item_title,work_code(s.room_id,i.ref) AS item_code`;
 const joins = `step_approvals s JOIN rooms r ON r.id=s.room_id JOIN room_participants p ON p.id=s.participant_id
-  LEFT JOIN LATERAL (SELECT w.work_item_id AS id,wi.title FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id JOIN work_turns w ON w.task_id=a.task_id JOIN work_items wi ON wi.id=w.work_item_id WHERE q.id=s.run_id LIMIT 1) i ON true`;
+  LEFT JOIN LATERAL (SELECT w.work_item_id AS id,wi.title,wi.ref FROM runs q JOIN task_attempts a ON a.chain_id=q.chain_id JOIN work_turns w ON w.task_id=a.task_id JOIN work_items wi ON wi.id=w.work_item_id WHERE q.id=s.run_id LIMIT 1) i ON true`;
 /** Why a request can no longer be answered, for the owner who tried. */
 const CLOSED: Record<string, string> = {
   selected: 'This request was already answered. Your choice was not used.',
@@ -26,7 +26,7 @@ function view(row: Row): StepApproval {
   return StepApprovalView.parse({id: row.id, roomId: row.room_id, roomTitle: row.room_title, runId: row.run_id, participantId: row.participant_id,
     agentName: row.agent_name, title: row.title, detail: row.detail, options: row.options, status: row.status, optionId: row.option_id ?? null,
     createdAt: iso(row.created_at), expiresAt: iso(row.expires_at), programExpiresAt: row.program_expires_at ? iso(row.program_expires_at) : null, decidedAt: row.decided_at ? iso(row.decided_at) : null,
-    itemId: row.item_id ?? null, itemTitle: row.item_title ?? null});
+    itemId: row.item_id ?? null, itemTitle: row.item_title ?? null, itemCode: row.item_code ?? null});
 }
 /**
  * Agent step approvals answered in Synauta. The connector chose to ask here (it

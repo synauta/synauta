@@ -55,6 +55,7 @@ export const StepApprovalView = z.strictObject({
   /** The work item whose turn asks, so a card can name it and appear with it. */
   itemId: EntityId.nullable().default(null),
   itemTitle: z.string().nullable().default(null),
+  itemCode: z.string().nullable().default(null),
 });
 /** A step that nobody answered in the turn that just ended. It was not done, and it can no longer be allowed. */
 export const MissedStepView = z.strictObject({

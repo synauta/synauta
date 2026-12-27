@@ -41,8 +41,8 @@ it('shows the setup command for the owner\'s assistant with a copy button', () =
 it('names the assistant and the owner, and leaves the owner\'s own work as before', () => {
   expect(as(createElement(ActedBy, {actor}))).toBe('by Hermes for Sam');
   const events = [{id: '1', type: 'created', detail: {items: ['One']}, createdAt: at}, {id: '2', type: 'item_added', detail: {title: 'Two'}, actor, createdAt: at}, {id: '3', type: 'started', detail: {itemIds: ['x']}, actor, createdAt: at}];
-  const history = as(createElement(PlanEvents, {events, plan: {items: [{id: 'x', position: 1, spec: {title: 'One'}}]} as unknown as Parameters<typeof PlanEvents>[0]['plan']}));
-  expect(history).toMatch(/^Items started: #1 Oneby Hermes for Sam.*Item added: Twoby Hermes for Sam.*Plan createdby you/s);
+  const history = as(createElement(PlanEvents, {events, plan: {items: [{id: 'x', code: 'WEB-1', position: 1, spec: {title: 'One'}}]} as unknown as Parameters<typeof PlanEvents>[0]['plan']}));
+  expect(history).toMatch(/^Items started: WEB-1 Oneby Hermes for Sam.*Item added: Twoby Hermes for Sam.*Plan createdby you/s);
   const item = (list: Parameters<typeof AssistantEvents>[0]['events']) => as(createElement(AssistantEvents, {events: list, name: () => 'Codex'}));
   expect(item([{id: '1', type: 'decision', detail: {decision: 'accept'}, actor, createdAt: at}, {id: '2', type: 'reassigned', detail: {role: 'maker', participantId: 'p'}, actor, createdAt: at}])).toMatch(/Accepted by Hermes for Sam.*Made Codex the maker by Hermes for Sam/);
   expect(item([{id: '1', type: 'paused', detail: {}, createdAt: at}, {id: '2', type: 'note', detail: {note: 'n'}, actor, createdAt: at}])).toBe('');

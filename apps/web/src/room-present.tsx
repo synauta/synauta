@@ -3,6 +3,7 @@ import type { Approval, GovernanceDecision, Message, WorkItem, WorkPlan } from '
 import { itemWaits, planProgress, type RoomWorkList, type WorkTarget } from './room-work.js';
 import { DecisionLinks, itemState, planNeeds, STATE } from './work.js';
 import { navigate } from './work-navigation.js';
+import { Code } from './work-code.js';
 
 const live = (item: WorkItem) => !['accepted','failed','stopped'].includes(item.state);
 export function activityFor(items: WorkItem[], participant: string) {
@@ -12,8 +13,8 @@ export function activityFor(items: WorkItem[], participant: string) {
 
 export function ActivityLink({item, open}: {item: WorkItem; open: (target: WorkTarget) => void}) {
   return <button className="present-link" onClick={() => open({kind:'item', id:item.id})}>
-    {item.pending?.kind === 'with_lead' ? 'With the lead' : itemWaits(item) ? 'Needs you' : itemState(item)} · {item.title}
-    {item.stage && <small>{item.planPosition ? `#${item.planPosition} · ` : ''}Turn · {item.stage} · round {item.round}</small>}
+    {item.pending?.kind === 'with_lead' ? 'With the lead' : itemWaits(item) ? 'Needs you' : itemState(item)} · <Code code={item.code}/>{item.title}
+    {item.stage && <small>Turn · {item.stage} · round {item.round}</small>}
   </button>;
 }
 
@@ -36,9 +37,9 @@ export function RoomPresent({items, plans, waiting, actions, decisions, open}: {
       const progress = planProgress(plan);
       return <section key={plan.id}>
         <button className="present-link" onClick={() => open({kind:'plan', id:plan.id})}>
-          <strong>Plan · {plan.title}</strong>
+          <strong>Plan · <Code code={plan.code}/>{plan.title}</strong>
           <small>{planNeeds(plan)} · {progress.accepted} of {progress.total} selected work items accepted
-            {progress.nextMilestone && ' · next milestone #'+progress.nextMilestone.position}</small>
+            {progress.nextMilestone && ' · next milestone '+progress.nextMilestone.code}</small>
         </button>
         {items.filter(i => i.planId === plan.id && live(i)).map(i => <ActivityLink key={i.id} item={i} open={open}/>)}
       </section>;
