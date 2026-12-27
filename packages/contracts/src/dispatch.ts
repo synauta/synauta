@@ -6,7 +6,7 @@ import { GITHUB_ACTIONS, jobHasCheck } from './workflow-checks.js';
 import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
 import { publicText } from './public-text.js';
-import { MissedStepView } from './step-approvals.js';
+import { MissedStepView, StepRecordView } from './step-approvals.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
@@ -1002,6 +1002,8 @@ export const WorkTurnView = z.strictObject({
   id: EntityId, round: z.number().int(), stage: WorkStage, role: WorkRole, participantId: EntityId, taskId: EntityId,
   state: z.enum(['open', 'done', 'failed', 'cancelled']), result: TurnResult.nullable(), reason: z.string().nullable(),
   createdAt: z.iso.datetime(), finishedAt: z.iso.datetime().nullable(),
+  /** The steps the agent asked permission for in this turn, with what Synauta recorded about each, in the order they were asked. */
+  stepRequests: z.array(StepRecordView).default([]),
 });
 /**
  * How a work item stands for the owner (P2). Null while the work goes on normally.

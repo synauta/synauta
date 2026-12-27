@@ -76,7 +76,7 @@ it('waits for permission when an older connector ends the turn with a request op
   await end(s, w);
   const waiting = await s.view();
   expect(waiting).toMatchObject({state: 'waiting_for_you', outcome: 'needs_you', stage: 'make', pending: {kind: 'permission'}, missedSteps: [{id, title: PUSH, agentName: 'Maker'}]});
-  expect(waiting.decision).toMatchObject({question: '"Publish the notes" needs your permission for a step. Nobody answered in time, so it was not done.'});
+  expect(waiting.decision).toMatchObject({question: '"Publish the notes" needs your permission for a step. Nobody answered in time, so it was not done. How should it go on?'});
   expect(waiting.decision?.options.map(o => o.action)).toEqual(['ask_again', 'refuse_step', 'stop']);
   expect(waiting.briefing?.problems).toContain('You did not refuse it');
   await expect(steps.decide(id, 'yes')).rejects.toMatchObject({code: 'step_approval_closed'});
@@ -188,4 +188,25 @@ it('keeps a refusal when another step with the same title is allowed, also after
   await store.work.decide(s.item.id, 'answer', 'Go on.');
   const {carry} = (await s.claim()).task!.work!;
   expect(carry).toContain(refused); expect(carry).not.toContain(B);
+});
+it('records the outcome of each step beside the turn, whatever the agent says about it', async () => {
+  const s = await setup(), w = await s.claim();
+  await steps.decide((await ask(s, w, 'Read the notes')).id, 'yes');
+  await steps.decide((await ask(s, w, 'Delete the draft')).id, 'no');
+  await lapse(s, w, (await ask(s, w)).id);
+  const outcomes = async () => (await store.work.get(s.item.id)).turns.map(t => t.stepRequests.map(r => [r.title, r.outcome]));
+  const {id} = await ask(s, w, 'Send the notes');
+  expect((await outcomes())[0]?.at(-1)).toEqual(['Send the notes', 'open']);
+  await lapse(s, w, id);
+  await end(s, w);
+  const [turn] = (await store.work.get(s.item.id)).turns;
+  // The agent's own words stay as they were; the record says what happened.
+  expect(turn?.result).toMatchObject({reason: 'The owner declined the push.'});
+  expect(await outcomes()).toEqual([[['Read the notes', 'allowed'], ['Delete the draft', 'refused'], [PUSH, 'unanswered'], ['Send the notes', 'unanswered']]]);
+  await store.work.decide(s.item.id, 'refuse_step', '');
+  expect((await outcomes())[0]).toEqual([['Read the notes', 'allowed'], ['Delete the draft', 'refused'], [PUSH, 'refused_later'], ['Send the notes', 'refused_later']]);
+  const next = await s.claim();
+  await ask(s, next, 'Bind the notes');
+  await store.stopRun(next.lease.runId);
+  expect((await outcomes())[1]).toEqual([['Bind the notes', 'stopped']]);
 });

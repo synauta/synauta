@@ -63,6 +63,18 @@ export const MissedStepView = z.strictObject({
   id: EntityId, title: z.string(), detail: z.string(), agentName: z.string(), endedAt: z.iso.datetime(),
 }).openapi('MissedStep');
 export type MissedStep = z.infer<typeof MissedStepView>;
+/**
+ * What Synauta recorded about a step that an agent asked permission for during a turn, for the item's history. It stands
+ * beside the agent's own account of the turn, which can call an unanswered request a refusal. `unanswered`: nobody
+ * answered in time; `refused_later`: nobody answered in time, and the owner refused the step afterwards on the item's
+ * card; `stopped`: the turn was stopped first.
+ */
+export const StepRecordView = z.strictObject({
+  id: EntityId, title: z.string(), detail: z.string(), agentName: z.string(),
+  outcome: z.enum(['open', 'allowed', 'refused', 'unanswered', 'refused_later', 'stopped']),
+  askedAt: z.iso.datetime(), endedAt: z.iso.datetime().nullable(),
+}).openapi('StepRecord');
+export type StepRecord = z.infer<typeof StepRecordView>;
 export const StepApprovalDecision = z.strictObject({optionId: z.string().min(1).max(200)});
 export type StepApprovalOptionInput = z.infer<typeof StepApprovalOption>;
 export type StepApprovalRequestInput = z.infer<typeof StepApprovalRequest>;
