@@ -41,7 +41,7 @@ export async function readWorkflows(checkout: string, revision: string, reposito
   const remotes = await run(['config', '--get-regexp', '^remote\\..*\\.url$'], 'that folder is no clone with a remote');
   const bare = (s: string) => s.trim().toLowerCase().replace(/\/+$/, '').replace(/\.git$/, ''), wanted = bare(repository);
   if (!remotes.split('\n').some(line => { const url = bare(line.slice(line.indexOf(' ') + 1)); return url === wanted || url.endsWith(`/${wanted}`) || url.endsWith(`:${wanted}`); })) throw new AttachError(`that clone has no remote for ${repository}`);
-  const listed = await run(['ls-tree', '-z', '--full-tree', `${revision}^{commit}`, '.github/workflows/'], 'that clone does not hold the integrated commit: fetch it');
+  const listed = await run(['ls-tree', '-z', '--full-tree', `${revision}^{commit}`, '.github/workflows/'], 'that clone does not hold the reported commit: fetch it');
   const files = listed.split('\0').flatMap(entry => { const m = /^100(?:644|755) blob ([0-9a-f]+)\t(.+\.ya?ml)$/.exec(entry); return m ? [{blob: m[1]!, path: m[2]!}] : []; });
   if (files.length > 100) throw new AttachError('the commit has more than 100 workflows');
   return Promise.all(files.map(async f => ({...f, text: await run(['cat-file', 'blob', f.blob], `${f.path} cannot be read there`)})));

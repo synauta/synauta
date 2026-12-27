@@ -722,17 +722,17 @@ async function partialSplit(milestone?: string) {
   return {view, accept, maker: a.executionTarget};
 }
 
-it('passes an unselected part and offers plan acceptance after the selected work completes', async () => {
+it('passes an unselected part and completes automatically after the selected work completes', async () => {
   const {view, accept} = await partialSplit();
   const next = await accept(view.items[1]!.workItemId!);
   expect(next.items[0]!.outcome).toBe('completed');
   expect(next.items[2]).toMatchObject({status: 'proposed', outcome: null, blockedBy: null});
   expect(next.items[3]!.status).toBe('queued');
   const done = await accept(next.items[3]!.workItemId!);
-  expect(done).toMatchObject({state: 'done', waitingFor: 'acceptance'});
+  expect(done).toMatchObject({state: 'completed', waitingFor: null});
   expect(done.briefing?.done).toContain('Not selected: NEI-4 "Borrow tools"');
   expect(done.briefing?.problems).not.toContain('Borrow tools');
-  expect(await store.work.plans.control(view.id, 'accept')).toMatchObject({state: 'completed', outcome: 'completed', waitingFor: null});
+  expect(done.outcome).toBe('completed');
 });
 
 it('restores a reselected part before starting the following item', async () => {

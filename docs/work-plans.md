@@ -145,17 +145,21 @@ blocked, needs you or ended unmet. An item that has not started is blocked while
 it waits for work that ended without being accepted. An item replaced by a
 split shows its parts' outcome together. The plan shows an outcome too.
 
-A plan **completes** only when every selected item is completed and you accept
-the plan:
+A running plan **completes automatically** when every selected item is
+completed. A split counts through its selected parts. An open decision,
+a permission wait, an outstanding lead or planning turn, or a milestone pause
+keeps the plan open. An item that ended unmet prevents completion even if you
+let its dependants continue. Rerun it or stop the plan.
 
-- When every selected item has ended and all are completed, the plan is in the
-  **Inbox** as **Ready to accept**, with a briefing. Select **Accept plan** to
-  complete it.
-- When an item ended unmet, the plan ends as **Ended unmet** and cannot be
-  accepted. Add and select items for the work left, or stop the plan.
+To keep a separate decision, select **Ask me for final approval** before
+starting. Only the owner can change this setting. The plan then waits in
+the Inbox for **Accept plan** once all selected work is completed. Plans
+already waiting for that decision keep it. Selecting more work reopens a
+completed plan with the same setting.
 
-Selecting more items in a done or completed plan runs it again, and it needs your
-acceptance again once those items are completed.
+When milestone recording is on, the transition to completed queues one
+project handoff in the same transaction. Repeating Start without adding
+work does not send another.
 
 ## Splitting an item
 
@@ -339,13 +343,14 @@ pauses, answers and accepts it, and `synauta watch` waits for it: see
   `independent`, `origin` (`owner`, `planner`, `split` or `lead`), `edited`, `waived`,
   `milestone`, `replacedBy`, `blockedBy` and `outcome`, and the plan's
   `plannerId`, `planningItemId`, `briefing`, `totals`, `outcome`, `autonomy`,
-  `decision`, `measures`, `leadId`, `integration`, `leadItems` and `waitingFor`
+  `decision`, `finalApproval`, `measures`, `leadId`, `integration`, `leadItems` and `waitingFor`
   (`paused`, `proposal`, `split`, `lead`, `blocked`, `acceptance` or null). Work
   items carry `decision` too.
 - `POST /v1/rooms/{id}/plans` takes `autonomy` (`milestones`, the default, or
   `every_step`) and `lead` (`participantId`, `integration`);
   `PATCH /v1/plans/{id}` (`autonomy`, `lead`, or `lead: null` to remove it)
-  changes them.
+  changes them. The owner can set `finalApproval` (default false) with this
+  PATCH or with `POST /v1/plans/{id}/start`. Omitting it preserves the choice.
 - `POST /v1/plans/{id}/answer` (`note`) answers the lead's question; without one,
   `work_plan_no_question`.
 - Change items with `POST /v1/plans/{id}/items`,

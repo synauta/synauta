@@ -370,6 +370,7 @@ export const workItems = pgTable('work_items', {
   /** The part of the code after the room's: '23', or the plan's 'P2' for its planning and lead turns. */
   ref: text('ref').default('').notNull(), questions: integer('questions').default(0).notNull(),
   decisionId: uuid('decision_id').defaultRandom().notNull(),
+  waitingSince: timestamp('waiting_since', {withTimezone:true}),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), brief: text('brief').notNull(),
   acceptance: jsonb('acceptance').default([]).notNull(), playbook: text('playbook').notNull(), playbookSnapshot: jsonb('playbook_snapshot').notNull(),
@@ -412,8 +413,10 @@ export const workTurns = pgTable('work_turns', {
 // v0.4.1 work plans: a goal with proposed work items the owner selects and starts.
 // Selected items run one after another; each becomes an ordinary work item when it starts.
 export const workPlans = pgTable('work_plans', {
+  finalApproval: boolean('final_approval').default(false).notNull(),
   ref: text('ref').default('').notNull(),
   decisionId: uuid('decision_id').defaultRandom().notNull(),
+  waitingSince: timestamp('waiting_since', {withTimezone:true}),
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), goal: text('goal').default('').notNull(),
   state: text('state').default('draft').notNull(), pending: text('pending'), briefing: jsonb('briefing'),

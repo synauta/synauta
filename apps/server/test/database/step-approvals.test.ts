@@ -136,9 +136,11 @@ it('keeps the agent and the original execution allowance after ten minutes, once
 
 it('uses the original program request time, lapses at 300 seconds and charges late polling as execution', async () => {
   const {runnerId,runId,fence} = await claimed(['execution-timing','step-approvals','program-checks']);
+  await pool.query("UPDATE runs SET deadline_at=clock_timestamp()+interval '2 hours' WHERE id=$1",[runId]);
   const requestedAt = new Date(Date.now()-5000).toISOString();
   const first = await approvals.request(runnerId,runId,{...ask(fence),requestedAt});
   const [card] = await approvals.pending();
+  expect(card).toMatchObject({title:ask(fence).title,detail:ask(fence).detail,options});
   expect(card?.programExpiresAt).toBe(new Date(Date.parse(requestedAt)+300000).toISOString());
   expect(card?.expiresAt).toBe(card?.programExpiresAt);
   await advance(runId,300);

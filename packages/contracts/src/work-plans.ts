@@ -55,17 +55,17 @@ export const WorkPlanCreate = z.strictObject({
   planner: z.strictObject({participantId: EntityId, messageIds: ids, attachmentIds: ids}).optional(),
 }).refine(v => !v.planner || v.goal.length > 0 || v.planner.messageIds.length > 0 || v.planner.attachmentIds.length > 0, 'A planner needs a goal or a plan document');
 /** Changes how much the plan asks the owner (P10). */
-export const WorkPlanUpdate = z.strictObject({autonomy: WorkPlanAutonomy.optional(),
+export const WorkPlanUpdate = z.strictObject({finalApproval: z.boolean().optional(), autonomy: WorkPlanAutonomy.optional(),
   /** The plan's lead, or null for none (P10). */
   lead: z.strictObject({participantId: EntityId, integration: z.string().trim().max(4000).default('')}).nullable().optional(),
   /** External check names the plan's items do not require (Q2), for example a contributor agreement gate. */
   checksNotRequired: ChecksNotRequired.optional(),
-}).refine(v => v.autonomy !== undefined || v.lead !== undefined || v.checksNotRequired !== undefined, 'Change the plan');
+}).refine(v => v.finalApproval !== undefined || v.autonomy !== undefined || v.lead !== undefined || v.checksNotRequired !== undefined, 'Change the plan');
 /** The owner's answer to the lead's question (P10): the plan continues and the lead goes on with it. */
 export const WorkPlanAnswer = z.strictObject({decisionId: EntityId.optional(), note: z.string().trim().min(1).max(6000), questionId: EntityId.optional()});
 /** Asks the planner to propose the items again, with the owner's note. */
 export const WorkPlanRevise = z.strictObject({decisionId: EntityId.optional(), note: z.string().trim().min(1).max(6000)});
-export const WorkPlanStart = z.strictObject({decisionId: EntityId.optional(),
+export const WorkPlanStart = z.strictObject({finalApproval: z.boolean().optional(), decisionId: EntityId.optional(),
   itemIds: z.array(EntityId).min(1).max(WORK_PLAN_MAX_ITEMS).refine(v => new Set(v).size === v.length, 'Duplicate item'),
 });
 /** Changes an item that has not started. */
@@ -135,6 +135,7 @@ export const WorkPlanView = z.strictObject({
   waitingFor: z.enum(['paused', 'proposal', 'split', 'lead', 'blocked', 'acceptance']).nullable().default(null),
   /** How the plan stands for the owner, as for a work item (P2). */
   outcome: WorkOutcome.nullable().default(null),
+  finalApproval: z.boolean().optional(),
   autonomy: WorkPlanAutonomy.default('every_step'),
   /** The plan's lead and how it integrates accepted work, and the lead's work items, newest first (P10). */
   leadId: EntityId.nullable().default(null), integration: z.string().default(''),

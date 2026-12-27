@@ -213,3 +213,34 @@ it('cleans what agents wrote, and summarizes checks for the next agent', () => {
     {output: 1, name: 'e2e', status: 'pending', revision: 'abcdef1', observedAt: 'x'}]);
   expect(lines).toBe(`- Fair PR (https://example.com/fair/pull/7): 1 failing, 1 pending with unknown commit, 1 passing\n  - failing: test @ ${A.slice(0, 12)} (Two failures.) https://example.com/runs/1\n  - pending: e2e @ commit unknown (shortened id)`);
 });
+
+it('keeps the newest full-revision reading when the same PR head is delivered again', () => {
+  const history = [
+    turn(1, 'make', 1, ready([pr], [check('lint', 'failing', {revision:A})])),
+    turn(2, 'review', 1, verdict([pr], [check('lint', 'passing', {revision:A, observedAt:'2026-12-19T12:00:00Z'})])),
+  ];
+  const deliver = (revision:string) => externalCheckViews([...history, turn(3,'make',2,ready([pr],[check('build','passing',{revision})]))], [pr]);
+  expect(deliver(A).blocking).toEqual([]);
+  expect(deliver(B).blocking).toMatchObject([{name:'lint',current:false}]);
+});
+
+it('excludes only a confirmed dispatch-only job on a pull request', () => {
+  const applicability = {workflow:'.github/workflows/ci.yml',blob:B,job:'release',runsFor:['workflow_dispatch'],excludedEvent:'pull_request'};
+  const report = (name:string,status:string,over={}) => check(name,status,{revision:A,system:'GitHub Actions',...over});
+  const gate = externalCheckViews([turn(1,'make',1,ready([pr],[
+    report('release','not_applicable',{applicability}),report('missing','unavailable'),report('failed','failing')
+  ]))],[pr]);
+  expect(gate.blocking.map(c=>c.name)).toEqual(['failed','missing']);
+  expect(gate.required).toBe(2);
+});
+
+it.each([false,true])('a failed acceptance reading cannot settle a job or script status (script %s)', script => {
+  const name = 'Contribution', system = 'GitHub Actions';
+  const output = {kind:'commit' as const,repository:'example/fair',branch:'next',commit:B};
+  const applicability = {workflow:'.github/workflows/ci.yml',blob:A,job:script?'policy':name,runsFor:['pull_request'],...script?{statusContext:name}:{}};
+  const merged = turn(3,'finish',1,ready([output],[check(name,'not_applicable',{system,revision:B,applicability})]));
+  const result = externalCheckViews([merged],[output],{accepted:[{turnId:id(3),sourceRevision:A,integratedRevision:B,
+    reviewed:[{name,system,status:'failing',passed:false,observedAt:'2026-12-19T09:00:00Z',reportedBy:'maker',round:1,turnId:id(1)}]}]});
+  expect(result.settled).toEqual([]);
+  expect(result.blocking[0]?.blockingReason).toContain('did not pass');
+});

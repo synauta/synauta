@@ -18,15 +18,17 @@ beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO o
 
 const options = [{optionId: 'yes', name: 'Allow once', kind: 'allow_once' as const}, {optionId: 'no', name: 'Deny', kind: 'reject_once' as const}];
 const PUSH = 'git push origin work/example';
-async function setup() {
+async function setup(inPlan = false) {
   const room = await store.createRoom({title: 'Permission room', mode: 'collaborative', limits: {}});
   const a = await store.createModel({name: 'Maker', providerRef: 'mock', model: 'a'}), b = await store.createModel({name: 'Reviewer', providerRef: 'mock', model: 'b'});
   const maker = await store.addParticipant(room.id, {modelId: a.id, handle: 'maker', displayName: 'Maker', position: 0});
   const reviewer = await store.addParticipant(room.id, {modelId: b.id, handle: 'reviewer', displayName: 'Reviewer', position: 1});
   for (const m of [a, b]) await runners.register(m.executionTarget.slice(7), {protocol: 'v1', software: testSoftware, features: ['task-handoff', 'execution-timing', 'dispatch', 'step-approvals'], instances: [{id: m.id, capabilities: chatCapabilities}], repositoryBindings: []});
-  const item = await store.work.create(room.id, WorkItemCreate.parse({title: 'Publish the notes', brief: 'Publish the meeting notes.', makerId: maker.id, reviewerIds: [reviewer.id]}));
+  const spec = WorkItemCreate.parse({title: 'Publish the notes', brief: 'Publish the meeting notes.', makerId: maker.id, reviewerIds: [reviewer.id]});
+  const plan = inPlan ? await store.work.plans.create(room.id,{title:'Notes',autonomy:'milestones',items:[spec]}) : null;
+  const item = plan ? {id:(await store.work.plans.start(plan.id,[plan.items[0]!.id])).items[0]!.workItemId!} : await store.work.create(room.id,spec);
   const machine = a.executionTarget.slice(7);
-  return {room, item, machine, claim: async () => (await runners.claim(machine, randomUUID())).work!, view: async () => (await store.work.get(item.id)).item,
+  return {room, plan, item, machine, claim: async () => (await runners.claim(machine, randomUUID())).work!, view: async () => (await store.work.get(item.id)).item,
     said: async () => (await pool.query<{body: string}>("SELECT body FROM messages WHERE room_id=$1 AND author_kind='system' AND author='Approval' ORDER BY seq", [room.id])).rows.map(r => r.body)};
 }
 type Setup = Awaited<ReturnType<typeof setup>>;
@@ -188,4 +190,17 @@ it('keeps a refusal when another step with the same title is allowed, also after
   await store.work.decide(s.item.id, 'answer', 'Go on.');
   const {carry} = (await s.claim()).task!.work!;
   expect(carry).toContain(refused); expect(carry).not.toContain(B);
+});
+
+it('keeps the plan open for one permission decision without calling silence a refusal', async () => {
+  const s = await setup(true), w = await s.claim();
+  await ask(s,w);
+  await end(s,w);
+  const view = await s.view();
+  expect(view.pending?.kind).toBe('permission');
+  expect(view.pending?.detail).not.toContain('declined');
+  expect(view.decision?.waitingSince).toBeTruthy();
+  expect(await store.work.plans.get(s.plan!.id)).toMatchObject({state:'running',decision:null});
+  await expect(store.work.plans.control(s.plan!.id,'accept')).rejects.toMatchObject({code:'work_plan_not_complete'});
+  expect(await steps.pending(s.room.id)).toEqual([]);
 });
