@@ -224,7 +224,7 @@
 .work-timeline li.open{border-color:#3a7ca5}.work-timeline li.failed,.work-timeline li.cancelled{border-color:#c98b8b}
 .work-turn-head{display:flex;gap:10px;flex-wrap:wrap;align-items:baseline}
 .work-result{margin-top:6px}
-.findings{padding-left:18px}.findings code,.outputs code{font-size:12px}
+.outputs{display:grid;gap:8px;margin:8px 0;padding:0;list-style:none}.findings{padding-left:18px}.findings code,.outputs code{font-size:12px}
 .severity{display:inline-block;font-size:11px;text-transform:uppercase;border-radius:6px;padding:0 6px;margin-right:6px;background:#eef4f4}
 .severity.high,.severity.critical{background:#f6dede}
 .inbox-section{margin:16px 0}.inbox-item{display:flex;justify-content:space-between;gap:12px;align-items:center;border:1px solid #d3e1e3;border-radius:12px;padding:10px 14px;margin:6px 0;background:white}
