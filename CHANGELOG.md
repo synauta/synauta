@@ -27,6 +27,11 @@
   *(0.4.5 CLI)*
 - `GET /v1/codes/{code}` tells what a code stands for.
 
+### Shorter cards
+
+- A card shows only the checks that need attention, each once. Passing checks are one
+  sentence, and the full list with earlier results is folded.
+
 ## 0.4.4 — 2026-12-25
 
 Upgrade the server first, then the connectors. 0.4.x connectors keep working
