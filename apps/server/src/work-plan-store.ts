@@ -784,6 +784,18 @@ export class WorkPlanStore {
   /** Called when a work item ends. Caller holds the room lock. */
   async afterItem(c: PoolClient, item: Row) {
     if (item.playbook === 'lead') { await this.leadEnded(c, item); return; }
+    if (item.playbook === 'plan') {
+      // The last selected item may have finished while this revision was open.
+      // A planner has no work_plan_items row and ending it never selects new work.
+      const plan = (await c.query<Row>("SELECT * FROM work_plans WHERE planning_item_id=$1 AND state='running' FOR UPDATE", [item.id])).rows[0];
+      if (plan) {
+        const items = await this.items(c, plan.id);
+        if (this.complete(items, this.outcomes(items, this.scheduleOf(items).blocked))) {
+          await this.advance(c, await this.store.room(c, String(plan.room_id)), plan);
+        }
+      }
+      return;
+    }
     const link = (await c.query<Row>('SELECT plan_id,waived,milestone FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0];
     if (!link) return;
     const plan = await this.plan(c, String(link.plan_id));

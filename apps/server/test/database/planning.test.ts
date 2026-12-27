@@ -771,3 +771,26 @@ it('reaches the original milestone when the selected parts are accepted', async 
   expect(paused.items[3]!.status).toBe('selected');
   expect((await store.work.plans.control(view.id, 'resume')).items[3]!.status).toBe('queued');
 });
+
+it.each(['stop', 'accept'] as const)('completes once when the final revision ends with %s and no more work selected', async action => {
+  const {room, organiser, a, b} = await setup();
+  await pool.query("UPDATE rooms SET contitext_project='example/demo',contitext_connection=gen_random_uuid(),record_milestones=true WHERE id=$1", [room.id]);
+  const handoffs = async () => (await pool.query("SELECT payload FROM contitext_outbox WHERE room_id=$1 AND kind='handoff'", [room.id])).rows;
+  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Clean-up day', goal: 'A clean park.', planner: {participantId: organiser.id}});
+  const propose = async (key: string, title: string) => turn((await claim(a.executionTarget))!, {
+    type: 'proposal', summary: title, briefing: briefing(title), items: [item(key, title)],
+  } as TurnResultInput);
+  await propose('tools', 'Borrow tools');
+  const proposal = await store.work.plans.get(plan.id);
+  const started = await store.work.plans.start(plan.id, [proposal.items[0]!.id]);
+  await toReady(a.executionTarget, b.executionTarget);
+  const revision = await store.work.plans.revise(plan.id, 'Consider another activity.');
+  await store.work.decide(started.items[0]!.workItemId!, 'accept', '');
+  expect((await store.work.plans.get(plan.id)).state).toBe('running');
+  await propose('thanks', 'Thank volunteers');
+  expect(await store.work.plans.get(plan.id)).toMatchObject({state: 'running', planningWait: revision.planningItemId});
+  expect(await handoffs()).toHaveLength(0);
+  await store.work.decide(revision.planningItemId!, action, '');
+  expect(await store.work.plans.get(plan.id)).toMatchObject({state: 'completed', waitingFor: null, decision: null});
+  expect(await handoffs()).toMatchObject([{payload: {target: {kind: 'plan', id: plan.id}}}]);
+});
