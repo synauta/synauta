@@ -91,6 +91,8 @@ export const WorkPlanControl = z.strictObject({reason:z.string().trim().max(2000
  */
 export const WorkPlanItemStatus = z.enum(['proposed', 'selected', 'blocked', ...WorkState.options]);
 export const WorkPlanItemView = z.strictObject({
+  /** Its fixed code, such as "WEB-23"; the position is only its place in the order. Null from an older server. */
+  code: z.string().nullable().default(null),
   id: EntityId, position: z.number().int().min(1), spec: WorkItemCreate, selected: z.boolean(),
   workItemId: EntityId.nullable(), status: WorkPlanItemStatus,
   dependsOn: z.array(EntityId).default([]), independent: z.boolean().default(false),
@@ -114,6 +116,8 @@ export const WorkPlanItemView = z.strictObject({
 export const WorkPlanView = z.strictObject({
   delegation: RoomDelegation.optional(),
   roomChecksNotRequired: ChecksNotRequired.optional(),
+  /** Its fixed code, such as "WEB-P2". Null from an older server. */
+  code: z.string().nullable().default(null),
   id: EntityId, roomId: EntityId, title: z.string(), goal: z.string(), state: WorkPlanState,
   /** Why the plan waits for the owner, when it is paused. */
   pending: z.string().nullable(),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
 import { navigate } from './work-navigation.js';
+import { Code } from './work-code.js';
 import { Advisor } from './advisor.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
@@ -65,7 +66,7 @@ function useWork(path: string, every = 5000) {
 export function WorkRow({item, names, open}: {item: WorkItem; names: Map<string, string>; open: () => void}) {
   const holder = names.get(item.currentParticipantId ?? item.lastParticipantId ?? '') ?? item.turnAgent;
   return <button className={`work-row ${waits(item) ? 'waiting' : ''}`} onClick={open}>
-    <span className="work-row-title"><strong>{item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</strong><small>{[item.planTitle, item.stage ? `Turn · ${item.stage} · round ${item.round}` : `round ${item.round}`, holder, item.playbook === 'make_and_review' ? '' : PLAYBOOK[item.playbook]].filter(Boolean).join(' · ')}</small>
+    <span className="work-row-title"><strong><Code code={item.questionCode ?? item.code}/>{item.title}</strong><small>{[item.planTitle, item.stage ? `Turn · ${item.stage} · round ${item.round}` : `round ${item.round}`, holder, item.playbook === 'make_and_review' ? '' : PLAYBOOK[item.playbook]].filter(Boolean).join(' · ')}</small>
       {item.upgradeConnector && <ConnectorUpgrade compact name={item.upgradeConnector}/>}
       {item.pending?.kind === 'turn_failed' && <small>{item.pending.detail}</small>}</span>
     <span className="work-row-meta"><span><OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{item.pending ? PENDING[item.pending.kind] : itemState(item)}{item.paused ? ' · paused' : ''}</span></span>
@@ -106,13 +107,13 @@ export const itemState = (item: Pick<WorkItem, 'state' | 'waitReason'>) =>
  */
 export function planProgressText(plan: WorkPlan, items: readonly WorkItem[] = []) {
   const p = planProgress(plan);
-  const line = (list: typeof p.current) => list.map(i => { const w = items.find(x => x.id === i.workItemId); return `#${i.position}${w?.stage ? ` (${w.stage} ${w.round})` : ''} ${i.spec.title}`; }).join(', ');
+  const line = (list: typeof p.current) => list.map(i => { const w = items.find(x => x.id === i.workItemId); return `${i.code}${w?.stage ? ` (${w.stage} ${w.round})` : ''} ${i.spec.title}`; }).join(', ');
   const now = line(p.current.filter(i => i.status !== 'queued')), queued = line(p.current.filter(i => i.status === 'queued'));
-  return [`${p.accepted} of ${p.total} selected item${p.total === 1 ? '' : 's'} accepted`, now ? `now ${now}` : '', queued ? `queued ${queued}` : '', p.nextMilestone ? `next milestone #${p.nextMilestone.position}` : ''].filter(Boolean).join(' · ');
+  return [`${p.accepted} of ${p.total} selected item${p.total === 1 ? '' : 's'} accepted`, now ? `now ${now}` : '', queued ? `queued ${queued}` : '', p.nextMilestone ? `next milestone ${p.nextMilestone.code}` : ''].filter(Boolean).join(' · ');
 }
 function PlanRow({plan, items, open}: {plan: WorkPlan; items: readonly WorkItem[]; open: () => void}) {
   return <button className={`work-row plan-row ${plan.state === 'paused' || plan.waitingFor ? 'waiting' : ''}`} onClick={open}>
-    <span className="work-row-title"><strong>{plan.title}</strong><small>Plan · {planProgressText(plan, items)}</small></span>
+    <span className="work-row-title"><strong><Code code={plan.code}/>{plan.title}</strong><small>Plan · {planProgressText(plan, items)}</small></span>
     <span className="work-row-meta"><span><OutcomeBadge outcome={plan.outcome}/> <span className="work-state">{planNeeds(plan)}</span></span></span></button>;
 }
 
@@ -173,7 +174,7 @@ export function RoomWorkBar({bar, items, open}: {
     <strong>Needs you</strong>
     <RoomDecisions {...{waiting, expanded, setExpanded, open}}/>
     </>
-    : <span className="work-bar-entries">{bar.running.slice(0, all ? undefined : 2).map(plan => <button key={plan.id} className="text-button" onClick={() => open({kind: 'plan', id: plan.id})}>Plan “{plan.title}”: {planProgressText(plan, items)}</button>)}{bar.running.length > 2 && <button onClick={() => setAll(!all)}>{all ? 'Show fewer' : 'Show all'}</button>}</span>}
+    : <span className="work-bar-entries">{bar.running.slice(0, all ? undefined : 2).map(plan => <button key={plan.id} className="text-button" onClick={() => open({kind: 'plan', id: plan.id})}>Plan <Code code={plan.code}/>“{plan.title}”: {planProgressText(plan, items)}</button>)}{bar.running.length > 2 && <button onClick={() => setAll(!all)}>{all ? 'Show fewer' : 'Show all'}</button>}</span>}
   </div>;
 }
 
@@ -186,7 +187,7 @@ export function RoomDecisions({waiting, expanded, setExpanded, open}: {
     const id = w.kind === 'plan' ? w.plan.id : w.item.id;
     return <div key={id}>
       <button type="button" className="text-button" aria-expanded={expanded === id} onClick={() => setExpanded(expanded === id ? null : id)}>
-        {w.kind === 'plan' ? `Plan “${w.plan.title}” · ${planNeeds(w.plan)}` : `${w.item.title} · ${w.item.pending ? PENDING[w.item.pending.kind] : STATE[w.item.state]}`}
+        {w.kind === 'plan' ? `Plan ${w.plan.code} “${w.plan.title}” · ${planNeeds(w.plan)}` : `${w.item.questionCode ?? w.item.code} ${w.item.title} · ${w.item.pending ? PENDING[w.item.pending.kind] : STATE[w.item.state]}`}
       </button>
       {expanded === id && (w.kind === 'plan'
         ? <PlanInboxItem plan={w.plan} openPlan={() => open({kind: 'plan', id})}/>
@@ -249,7 +250,7 @@ export function WorkInboxItem({item, room, openWork, openPlan, initialPlan}: {op
   const participants = useParticipants(item.roomId);
   // Where the item is, so the owner knows which room and plan item asks: "Synauta 0.4.2 · #10 · make 2".
   const where = [room, item.planTitle, itemStep(item), participants.find(p => p.id === (item.currentParticipantId ?? item.lastParticipantId))?.displayName ?? item.turnAgent].filter(Boolean).join(' · ');
-  return <div className="inbox-item inbox-act"><div className="inbox-act-head">{where && <div className="work-room">{where}</div>}<strong>{item.title}</strong> <OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{status}</span>
+  return <div className="inbox-item inbox-act"><div className="inbox-act-head">{where && <div className="work-room">{where}</div>}<strong><Code code={item.questionCode ?? item.code}/>{item.title}</strong> <OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{status}</span>
     <small className="muted"> · waiting since {ago(item.updatedAt)}</small> <button className="small-button" onClick={() => openWork(item.id)}>{item.playbook === 'plan' ? 'Open planning turn' : item.playbook === 'lead' ? 'Open lead turn' : 'Open work item'}</button>
       {item.planId && openPlan && <button className="small-button" onClick={() => openPlan(item.roomId, item.planId!)}>Open plan</button>}</div>
     <WorkItemDetail id={item.id} initial={item} {...initialPlan ? {initialPlan} : {}} participants={participants} back={() => openWork(item.id)} gateOnly/></div>;
@@ -268,7 +269,7 @@ export function WorkInbox({items, plans, openWork, openRoom, openPlan}: {items: 
 export function PlanInboxItem({plan, room, openRoom, openPlan}: {plan: WorkPlan; room?: string; openRoom?: (id: string) => void; openPlan?: (roomId: string, planId: string) => void}) {
   const open = () => openPlan ? openPlan(plan.roomId, plan.id) : openRoom?.(plan.roomId);
   const participants = useParticipants(plan.roomId);
-  return <div className="inbox-item inbox-act"><div className="inbox-act-head">{room && <div className="work-room">{room}</div>}<strong>{plan.title}</strong> <OutcomeBadge outcome={plan.outcome}/> <span className="work-state paused">{planNeeds(plan)}</span>
+  return <div className="inbox-item inbox-act"><div className="inbox-act-head">{room && <div className="work-room">{room}</div>}<strong><Code code={plan.code}/>{plan.title}</strong> <OutcomeBadge outcome={plan.outcome}/> <span className="work-state paused">{planNeeds(plan)}</span>
     <small className="muted"> · {plan.state === 'paused' ? 'paused' : 'updated'} {ago(plan.updatedAt)}</small> {(openPlan || openRoom) && <button className="small-button" onClick={open}>Open plan</button>}</div>
     <PlanDetail id={plan.id} initial={plan} participants={participants} back={open} openItem={open} gateOnly/></div>;
 }
@@ -341,12 +342,12 @@ function RerunItem({planId, item, participants, busy, act}: {planId: string; ite
   const [maker, setMaker] = useState(item.spec.makerId ?? ''), [reviewer, setReviewer] = useState(item.spec.reviewerIds[0] ?? '');
   const agents = participants.filter(p => p.enabled);
   const review = item.spec.playbook === 'review';
-  if (!open) return <div className="form-actions"><button className="primary" disabled={busy} onClick={() => setOpen(true)}>Run #{item.position} again…</button></div>;
+  if (!open) return <div className="form-actions"><button className="primary" disabled={busy} onClick={() => setOpen(true)}>Run {item.code} again…</button></div>;
   const reviewers = [reviewer, ...item.spec.reviewerIds.slice(1)].filter((v, n, all) => v && all.indexOf(v) === n);
   const choose = (value: string, set: (v: string) => void, label: string) => <label>{label}<select value={value} onChange={e => set(e.target.value)}>
     {agents.map(p => <option key={p.id} value={p.id}>{p.displayName} (@{p.handle})</option>)}</select></label>;
   return <form className="work-gate rerun-form" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${planId}/items/${item.id}/rerun`, 'POST', agents.length ? {...review ? {} : {makerId: maker}, reviewerIds: reviewers} : {})).then(() => setOpen(false)); }}>
-    <strong>Run #{item.position} again</strong>
+    <strong>Run {item.code} again</strong>
     <small className="muted">The earlier attempt stays in the history. Items that depend on this one wait for it again.</small>
     {agents.length > 0 && <div className="rerun-agents">{!review && choose(maker, setMaker, 'Maker')}{choose(reviewer, setReviewer, 'Reviewer')}</div>}
     {!review && maker && reviewers.includes(maker) && <p className="error">The maker cannot also review the work.</p>}
@@ -488,7 +489,7 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
       }}/>}
       </DecisionFrame> : !derived && plan.briefing && <BriefingCard briefing={plan.briefing} name={name}/>}
       {editable && ended.length > 0 && <div className="plan-ended">{ended.map(i => <div key={i.id} className="plan-ended-item">
-        <span>#{i.position} {i.spec.title} <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span></span>
+        <span><Code code={i.code}/>{i.spec.title} <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span></span>
         <RerunItem planId={id} item={i} participants={participants} busy={busy} act={act}/></div>)}</div>}
       {plan.pending && (!derived || plan.decision) && (plan.briefing ? <TechnicalDetail open><p className="pre">{plan.pending}</p></TechnicalDetail> : <p className="pre">{plan.pending}</p>)}</div>;
   const planExtend = extend && <form className="work-gate" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/extend`, 'POST', {decisionId, seconds: Math.round(extend.hours * 3600), costUsd: extend.cost.trim() ? Number(extend.cost) : null})).then(() => setExtend(null)); }}>
@@ -512,7 +513,7 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
   const toggle = (itemId: string) => setChecked(prev => toggleChecked(prev, itemId));
   return <div className="work-detail">
     <div className="work-detail-head"><button className="text-button" onClick={back}>← Room work</button></div>
-    <h2>Plan · {plan.title}</h2>
+    <h2>Plan · <Code code={plan.code}/>{plan.title}</h2>
     <p className="muted"><OutcomeBadge outcome={plan.outcome}/> {PLAN_STATE[plan.state]} · {planProgressText(plan, items)} · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
     <p className="muted plan-measures">{planMeasures(plan)}</p>
     {planGate}{planExtend}{itemGates}
@@ -554,7 +555,7 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
     <ol className="plan-items">{plan.items.map(i => <li key={i.id} className={`plan-item ${i.status}`}>
       <div className="plan-item-head">
         {showSelection && selection.selectable.includes(i) ? <input type="checkbox" aria-label={`Select ${i.spec.title}`} checked={checked.has(i.id)} onChange={() => toggle(i.id)}/> : <span className="plan-item-mark" aria-hidden="true">{i.status === 'accepted' ? '✓' : i.workItemId ? '•' : i.selected ? '○' : ''}</span>}
-        <button className="text-button plan-item-title" onClick={() => setOpen(open === i.id ? null : i.id)}><strong>{i.position}. {i.spec.title}</strong></button>
+        <button className="text-button plan-item-title" onClick={() => setOpen(open === i.id ? null : i.id)}><strong><Code code={i.code}/>{i.spec.title}</strong></button>
         <span><OutcomeBadge outcome={i.outcome}/> <span className={`work-state ${i.status}`}>{ITEM_STATUS(i.status)}</span></span>
       </div>
       <small className="muted">{i.spec.playbook === 'review' ? 'Review' : `Maker ${name(i.spec.makerId)}`} · Reviewer {i.spec.reviewerIds.map(name).join(', ')}{i.spec.planFirst ? ' · plan first' : ''}{dependencies(plan, i)}{i.independent ? ' · runs independently' : ''}{i.origin === 'planner' ? ' · proposed by the planner' : i.origin === 'split' ? ' · from a split' : i.origin === 'lead' ? ' · added by the lead' : ''}{i.waived ? ' · others go on without it' : ''}{i.milestone ? ' · milestone' : ''}</small>
@@ -587,7 +588,7 @@ const PLAN_EVENT: Record<string, string> = {created: 'Plan created', changed: 'P
 /** What was done to a plan and by whom, latest first (v0.4.4). Work the server did by itself is not in it. */
 export function PlanEvents({events, plan}: {events: WorkEvent[]; plan: Pick<WorkPlan, 'items'>}) {
   const about = (e: WorkEvent) => e.type === 'started' && Array.isArray(e.detail.itemIds)
-    ? plan.items.filter(i => (e.detail.itemIds as unknown[]).includes(i.id)).map(i => `#${i.position} ${i.spec.title}`).join(', ')
+    ? plan.items.filter(i => (e.detail.itemIds as unknown[]).includes(i.id)).map(i => `${i.code} ${i.spec.title}`).join(', ')
     : String(e.detail.title ?? e.detail.note ?? '');
   return <ol className="plan-history">{events.slice().reverse().map(e => <li key={e.id}><strong>{PLAN_EVENT[e.type] ?? e.type.replaceAll('_', ' ')}</strong>{about(e) && <span>: {about(e)}</span>}
     <small className="muted">{e.actor ? <ActedBy actor={e.actor}/> : 'by you'} · {ago(e.createdAt)}</small></li>)}</ol>;
@@ -633,17 +634,17 @@ export function PlanSelectionBar({selection, busy, selectAll, unselectAll}: {sel
     <span className="muted" aria-live="polite">{selection.state === 'none' ? `None of ${total} proposed items chosen` : selection.state === 'all' ? `All ${total} proposed items chosen` : `${on} of ${total} proposed items chosen`}{others ? `, and ${others} other${others === 1 ? '' : 's'} you chose` : ''}</span>
   </div>;
 }
-/** "Depends on 1, 3": the plan positions of an item's dependencies. */
+/** "Depends on WEB-1, WEB-3": the codes of an item's dependencies, in plan order. */
 export function dependencies(plan: WorkPlan, item: PlanItem) {
-  const positions = item.dependsOn.map(d => plan.items.find(i => i.id === d)?.position).filter((n): n is number => n !== undefined).sort((a, b) => a - b);
-  return positions.length ? ` · depends on ${positions.join(', ')}` : '';
+  const codes = plan.items.filter(i => item.dependsOn.includes(i.id)).map(i => i.code);
+  return codes.length ? ` · depends on ${codes.join(', ')}` : '';
 }
 /** Which items must be accepted first, and whether the item may run beside the one-at-a-time order. */
 function DependencyFields({plan, item, busy, save}: {plan: WorkPlan; item: PlanItem; busy: boolean; save: (change: {dependsOn?: string[]; independent?: boolean}) => Promise<void>}) {
   const [deps, setDeps] = useState<string[]>(item.dependsOn);
   const others = plan.items.filter(i => i.id !== item.id);
   return <fieldset className="plan-dependencies"><legend>Depends on</legend>
-    {others.length === 0 ? <p className="muted">No other items.</p> : others.map(o => <label key={o.id} className="check"><input type="checkbox" checked={deps.includes(o.id)} onChange={e => setDeps(e.target.checked ? [...deps, o.id] : deps.filter(d => d !== o.id))}/> {o.position}. {o.spec.title}</label>)}
+    {others.length === 0 ? <p className="muted">No other items.</p> : others.map(o => <label key={o.id} className="check"><input type="checkbox" checked={deps.includes(o.id)} onChange={e => setDeps(e.target.checked ? [...deps, o.id] : deps.filter(d => d !== o.id))}/> <Code code={o.code}/>{o.spec.title}</label>)}
     <label className="check"><input type="checkbox" checked={item.independent} disabled={busy} onChange={e => void save({independent: e.target.checked})}/> Can run independently: start as soon as its dependencies are accepted, beside other items made by other agents</label>
     <button type="button" disabled={busy || JSON.stringify([...deps].sort()) === JSON.stringify([...item.dependsOn].sort())} onClick={() => void save({dependsOn: deps})}>Save dependencies</button>
   </fieldset>;
@@ -972,8 +973,8 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
         </>}>
         {proposal && selection && <>
           {canStart && <PlanSelectionBar selection={selection} busy={busy} selectAll={() => chooseItems(checkAll(selected, selection))} unselectAll={() => chooseItems(uncheckAll(selected, selection))}/>}
-          <ol className="inbox-proposed">{selection.selectable.map(i => <li key={i.id} value={i.position}>
-            <label>{canStart && <input type="checkbox" checked={selected.has(i.id)} onChange={() => chooseItems(toggleChecked(selected, i.id))}/>}{i.spec.title}</label>
+          <ol className="inbox-proposed">{selection.selectable.map(i => <li key={i.id}>
+            <label>{canStart && <input type="checkbox" checked={selected.has(i.id)} onChange={() => chooseItems(toggleChecked(selected, i.id))}/>}<Code code={i.code}/>{i.spec.title}</label>
             <small>{dependencies(proposal, i)} {i.spec.brief}</small></li>)}</ol>
           {proposal.state === 'paused' && <small>Select work in the paused plan. It starts when you resume the plan.</small>}
         </>}
@@ -1003,7 +1004,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     <div className="work-detail-head"><button className="text-button" onClick={back}>{backLabel}</button>{openRoom && <button className="small-button" onClick={openRoom}>Open room</button>}</div>
     {item.planId && backLabel !== '← Plan' && <button onClick={() => navigate(`#room=${item.roomId}&plan=${item.planId}`)}>Open plan · {item.planTitle ?? plan?.title}</button>}
     {item.planId && backLabel === '← Plan' && item.planTitle && <div className="work-room">Plan · {item.planTitle}</div>}
-    <h2>{item.playbook === 'plan' ? 'Planning turn' : item.playbook === 'lead' ? 'Lead turn' : 'Work item'} · {item.planPosition ? `#${item.planPosition} ` : ''}{item.title}</h2>
+    <h2>{item.playbook === 'plan' ? 'Planning turn' : item.playbook === 'lead' ? 'Lead turn' : 'Work item'} · <Code code={item.questionCode ?? item.code}/>{item.title}</h2>
     {steps.filter(step => step.itemId === item.id).map(step => <StepApprovalCard key={step.id} item={step} done={reloadSteps}/>)}
     {item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
     <p className="muted"><OutcomeBadge outcome={item.outcome}/> {item.stage ? `Turn · ${item.stage} · round ${item.round} · ` : ''}{itemState(item)}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId || item.lastParticipantId ? ` · ${name(item.currentParticipantId ?? item.lastParticipantId!)}` : ''}</p>

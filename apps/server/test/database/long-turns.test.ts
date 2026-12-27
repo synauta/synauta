@@ -86,7 +86,7 @@ it('shows the time left and lets the owner extend a running turn; the new deadli
   expect(Date.parse(most.turn!.deadlineAt) - Date.parse(work.deadlineAt)).toBeGreaterThan(59 * 60000);
   await expect(store.work.extendTurn(item.id, 30)).rejects.toMatchObject({code: 'work_allowance_used_up'});
   expect((await store.work.get(item.id)).events.filter(e => e.type === 'turn_extended')).toHaveLength(2);
-  expect((await store.history(room.id, 0, 200)).messages.some(m => m.body.includes("gave @writer's turn on \"Summarise the survey\" 30 more minutes"))).toBe(true);
+  expect((await store.history(room.id, 0, 200)).messages.some(m => m.body.includes(`gave @writer's turn on ${most.code} "Summarise the survey" 30 more minutes`))).toBe(true);
 });
 
 it('shows the agent\'s steps in the room, bounded, without anything but kind, title and status', async () => {

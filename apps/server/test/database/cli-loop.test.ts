@@ -115,7 +115,7 @@ it('takes a goal to an accepted plan with only the command line', {timeout: 9000
   // Review and change the items.
   expect(await ok('plan', 'item', '--plan', plan, '--item', '1')).toMatchObject({position: 1, title: 'Book the park', brief: 'Book the park for the clean-up day.', acceptance: ['Book the park is confirmed'], maker: '@maker'});
   expect(await ok('plan', 'edit', '--plan', plan, '--item', '2', '--title', 'Print and hang posters', '--brief', await file('Print twenty and hang them.'), '--acceptance', await file('- Twenty posters hang'), '--after', '1'))
-    .toMatchObject({title: 'Print and hang posters', brief: 'Print twenty and hang them.', acceptance: ['Twenty posters hang'], dependsOn: [1]});
+    .toMatchObject({title: 'Print and hang posters', brief: 'Print twenty and hang them.', acceptance: ['Twenty posters hang'], dependsOn: [expect.stringMatching(/^[A-Z0-9]+-1$/)]});
   await ok('plan', 'remove', '--plan', plan, '--item', '3');
   expect(await ok('plan', 'add', '--plan', plan, '--title', 'Thank the volunteers', '--brief', await file('Write a note.'), '--reviewer', 'reviewer', '--after', '2', '--selected', 'no')).toMatchObject({title: 'Thank the volunteers', maker: null});
   // Start two of the three, follow, answer the question, accept each item.
@@ -135,7 +135,7 @@ it('takes a goal to an accepted plan with only the command line', {timeout: 9000
   const done = await ok('watch', '--plan', plan);
   expect(done.waiting[0]).toMatchObject({kind: 'plan', needs: 'acceptance'});
   expect(await ok('plan', 'accept', '--plan', plan)).toMatchObject({state: 'completed', outcome: 'completed', waiting: []});
-  expect(await ok('watch', '--plan', plan)).toMatchObject({result: 'ended', summary: '"Clean-up day" ended: completed.'});
+  expect(await ok('watch', '--plan', plan)).toMatchObject({result: 'ended', summary: expect.stringMatching(/^[A-Z0-9]+-P1 "Clean-up day" ended: completed\.$/)});
 });
 
 it('pauses, resumes, runs again and stops a plan, and answers its lead', {timeout: 90000}, async () => {
@@ -148,7 +148,7 @@ it('pauses, resumes, runs again and stops a plan, and answers its lead', {timeou
   const venue = (await plans.get(plan.id)).items[0]!.workItemId!;
   await ok('work', 'stop', '--item', venue);
   const ended = (await ok('work', 'show', '--plan', plan.id)).waiting[0];
-  await offered(exitOf(ended, 'Run #1 again').command);
+  await offered(exitOf(ended, '-1 again').command);
   expect((await plans.get(plan.id)).items[0]!).toMatchObject({status: 'queued'});
   // A lead that asks: the option itself is the command.
   await plans.update(plan.id, {lead: {participantId: r.agents.planner!.id, integration: ''}});
@@ -188,13 +188,13 @@ it('keeps watching a room while an item of a stopped plan goes on', {timeout: 60
   const turn = await r.claim('maker'), before = run(['watch', '--room', r.id, '--minutes', '1']);
   await new Promise(resolve => setTimeout(resolve, 2500));
   await ok('plan', 'stop', '--plan', plan.id);
-  expect(await run(['watch', '--room', r.id, '--minutes', '0.05'])).toMatchObject({code: 3, json: {result: 'time_limit', progress: {underWay: ['Venue']}}});
+  expect(await run(['watch', '--room', r.id, '--minutes', '0.05'])).toMatchObject({code: 3, json: {result: 'time_limit', progress: {underWay: [expect.stringMatching(/^[A-Z0-9]+-1 "Venue"$/)]}}});
   // A watch from before the stop goes on too, until the item needs a person.
   await r.finish('maker', turn, question);
   const asked = await before; expect(asked).toMatchObject({code: 0, json: {result: 'needs_person', waiting: [{needs: 'question', title: 'Venue'}]}});
   const last = run(['watch', '--room', r.id, '--minutes', '1', '--seen', asked.json.waiting[0].id]);
   await new Promise(resolve => setTimeout(resolve, 2500)); await ok('work', 'stop', '--item', (await store.work.plans.get(plan.id)).items[0]!.workItemId!);
-  expect(await last).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringContaining('"Venue" ended_unmet')}});
+  expect(await last).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringMatching(/-1 "Venue" ended_unmet/)}});
 });
 
 it('leaves out whole outputs that do not fit, and says where all of them are', {timeout: 60000}, async () => {
@@ -230,7 +230,7 @@ it('returns from watch within seconds, waits out a lost connection, skips what w
   // A room: ends when its work ends.
   const other = run(['watch', '--room', r.title, '--minutes', '1', '--seen', (await ok('inbox')).waiting[0].id]);
   await new Promise(resolve => setTimeout(resolve, 2500)); await store.work.decide(item.id, 'stop', '');
-  expect(await other).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringContaining('"Venue" ended_unmet')}});
+  expect(await other).toMatchObject({code: 0, json: {result: 'ended', summary: expect.stringMatching(/-1 "Venue" ended_unmet/)}});
   // Without a server there is nothing to wait for.
   await hangUp(); expect(await run(['watch', '--item', item.id])).toMatchObject({code: 8, error: {error: 'unreachable'}}); await listen(port);
 });
@@ -293,6 +293,11 @@ it('tells an assistant which permission is missing and where the owner can do it
   const item = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
   expect(await as('work', 'accept', '--item', item)).toMatchObject({code: 5, error: {permission: 'accept_work', link: expect.stringContaining(item)}});
   expect(await as('work', 'extend', '--item', item)).toMatchObject({code: 5, error: {error: 'assistant_not_allowed', link: expect.stringContaining(item)}});
+  // It learns the codes and the rule with the answers, and can use a code in place of an id.
+  const {code} = (await store.work.get(item)).item;
+  expect(inbox.json).toMatchObject({naming: expect.stringContaining('fixed codes'), waiting: [{code: `${code} Q1`}]});
+  expect(await as('work', 'show', '--item', code!.toLowerCase())).toMatchObject({code: 0, json: {id: item, code, naming: expect.stringContaining('fixed codes')}});
+  expect(await as('work', 'show', '--item', (await store.work.list(other.id))[0]!.code!)).toMatchObject({code: 6, error: {error: 'code_not_found'}});
   // Something in another room does not exist for it.
   expect(await as('watch', '--room', other.id)).toMatchObject({code: 6});
   // It learns that an action and a Council decision wait, not what they are, and cannot decide them.

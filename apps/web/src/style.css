@@ -365,3 +365,6 @@ a.button:not(.sign-in-open):hover { background:#edf7f6; }
   .settings-form > label, .settings-form > form > label { grid-template-columns:minmax(0,1fr); }
   .room-rules-template label { flex-basis:100%; }
 }
+.work-code,.room-code{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.work-code{padding:.05em .4em;border-radius:5px;background:#e8f0f3;color:#29505e;font-size:.85em}
+.room-row .room-code{flex:0 0 auto;font-size:.68rem;opacity:.75;min-width:2.4rem}

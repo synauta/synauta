@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { PoolClient } from 'pg';
 import type { z } from '@hono/zod-openapi';
-import { publicText, type AdvisorTarget, type AdvisorEvent } from '@synauta/contracts';
+import { CODE_RULE, publicText, type AdvisorTarget, type AdvisorEvent } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
 import { DomainError } from './errors.js';
 import { closeAdvice } from './advisor-history.js';
@@ -71,7 +71,7 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
       CASE WHEN type='note' THEN detail->>'note' END AS note,assistant FROM work_events WHERE work_item_id=$1 ORDER BY created_at,id`,[itemId])).rows
       .map(({assistant,...e}: Row)=>({...e,note:e.note?markedRow({assistant},String(e.note)):null}));
     const by = (row.references as {by?: string} | null)?.by;
-    itemContext = {...by?{notice:workTextNotice(by)}:{},title:item.title,brief:item.brief,acceptance:item.acceptance,briefing:item.briefing,
+    itemContext = {...by?{notice:workTextNotice(by)}:{},code:item.questionCode ?? item.code,title:item.title,brief:item.brief,acceptance:item.acceptance,briefing:item.briefing,
       turns,history,outputs:item.outputs};
   }
   if (planId) {
@@ -88,9 +88,9 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
       decision = {...plan.decision, pending:plan.pending, briefing:plan.briefing};
     }
     const repeats = repeatsNotice(await store.assistantText(c,{kind:'plan',id:planId}));
-    planContext = {...textBy(row)||repeats?{notice:workTextNotice(textBy(row))||repeats}:{},title:plan.title,goal:plan.goal,state:plan.state,
-      items:plan.items.map(({spec,status,position,dependsOn,milestone}) => ({
-        position,title:spec.title,brief:spec.brief,acceptance:spec.acceptance,status,dependsOn,milestone,
+    planContext = {...textBy(row)||repeats?{notice:workTextNotice(textBy(row))||repeats}:{},code:plan.code,title:plan.title,goal:plan.goal,state:plan.state,
+      items:plan.items.map(({spec,code,status,position,dependsOn,milestone}) => ({
+        code,position,title:spec.title,brief:spec.brief,acceptance:spec.acceptance,status,dependsOn,milestone,
       }))};
   }
   return {decisionId,question,planner,reviewers,excluded,context:{decision,plan:planContext,item:itemContext}};
@@ -98,6 +98,6 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
 
 export function advisorContext(card: Card, events: Event[]) {
   const conversation = events.filter(e => e.type === 'owner' || e.type === 'advisor');
-  return JSON.stringify({...card.context, conversation}, (_key, value: unknown) =>
+  return JSON.stringify({naming:CODE_RULE, ...card.context, conversation}, (_key, value: unknown) =>
     typeof value === 'string' ? publicText(value,20000) : value);
 }

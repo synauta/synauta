@@ -44,9 +44,8 @@ export function roomWork(items: readonly WorkItem[], plans: readonly WorkPlan[])
   };
 }
 
-/** Where a work item is, as the owner follows it: "#10 · make 1", or "make 1" outside a plan. */
-export const itemStep = (item: Pick<WorkItem, 'planPosition' | 'stage' | 'round'>) =>
-  [item.planPosition ? `#${item.planPosition}` : '', item.stage ? `${item.stage} ${item.round}` : ''].filter(Boolean).join(' · ');
+/** The step a work item is at: "make 1". Its code stands beside its title. */
+export const itemStep = (item: Pick<WorkItem, 'stage' | 'round'>) => item.stage ? `${item.stage} ${item.round}` : '';
 
 export interface PlanProgress { accepted: number; total: number; current: PlanItem[]; nextMilestone: PlanItem | null }
 /** How far a plan is: selected items accepted, the items under way and the next milestone not yet accepted. */

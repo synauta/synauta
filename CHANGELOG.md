@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### One code for each piece of work
+
+- Rooms, plans and work items have fixed codes, such as `WEB`, `WEB-P2` and `WEB-23`.
+  They stand before the title everywhere, and stay the same when an item is renamed,
+  moved or run again. `WEB-23 Q2` is the second question of that item. Existing rooms get
+  a suggested code; change it in **Room settings**. See
+  [Codes](docs/work-items.md#codes).
+- The room's agents, the advisor and your assistant learn the codes and the rule from
+  Synauta. You do not have to tell them.
+- The command line takes a code wherever it takes an id: `synauta work show --item WEB-23`.
+  *(0.4.5 CLI)*
+- `GET /v1/codes/{code}` tells what a code stands for.
+
 ## 0.4.4 — 2026-12-25
 
 Upgrade the server first, then the connectors. 0.4.x connectors keep working

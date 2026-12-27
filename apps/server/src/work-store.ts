@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
 import type { WorkDecision } from '@synauta/contracts';
-import { onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { named, onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
 import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
@@ -157,7 +157,7 @@ export class WorkStore {
 
   /** A work item row, locked for update by default. */
   async item(c: PoolClient, id: string, lock = true) {
-    const row = (await c.query<Row>(`SELECT * FROM work_items WHERE id=$1 AND owner_id=$2${lock ? ' FOR UPDATE' : ''}`, [id, this.store.ownerId])).rows[0];
+    const row = (await c.query<Row>(`SELECT *,work_code(room_id,ref) AS code FROM work_items WHERE id=$1 AND owner_id=$2${lock ? ' FOR UPDATE' : ''}`, [id, this.store.ownerId])).rows[0];
     if (!row) throw new DomainError('work_item_not_found', 404);
     return row;
   }
@@ -175,6 +175,8 @@ export class WorkStore {
       await closeAdvice(c, item.decision_id, input.state, '', false);
       fields.decision_id = randomUUID();
     }
+    // Each time the item turns to the owner is a question of its own: "WEB-23 Q2".
+    if (input.state && ['waiting_for_you','ready_for_you'].includes(input.state)) fields.questions = Number(item.questions ?? 0) + 1;
     const entries = Object.entries(fields);
     if (!entries.length) return;
     // A sign-in request ends when the item stops waiting for it, however that happens (tool-sign-in).
@@ -240,7 +242,8 @@ export class WorkStore {
       merged: alreadyIntegrated ? {branch: alreadyIntegrated.target.branch, revision: alreadyIntegrated.integratedRevision} : null,
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
       unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, unresolved, held, signIn, proposalCount, missedSteps: missed.length}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
-    return WorkItemView.parse({...actorOf(row), id: row.id, ...waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
+    const code = await this.code(db, row), asks = ['waiting_for_you','ready_for_you'].includes(String(row.state)) && Number(row.questions) > 0 && !String(row.ref).startsWith('P');
+    return WorkItemView.parse({...actorOf(row), code, questionCode: asks ? `${code} Q${row.questions}` : null, id: row.id, ...waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, alreadyIntegrated, limits: row.limits, state: row.state, stage: row.stage ?? null,
@@ -479,46 +482,50 @@ export class WorkStore {
    * start throws instead of leaving the item waiting, so a work plan can roll it back and pause.
    */
   /**
-   * `planId`: the plan the item belongs to, so its first turn is held to the plan's allowance (P5). `textBy`: the
+   * `planRef`: its number, when it is an item of a plan. `planId`: the plan the item belongs to, so its first turn is held to the plan's allowance (P5). `textBy`: the
    * assistant that wrote the item's text, which its agents are told; `by`: the assistant that made the item itself.
    */
-  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null, planPosition: number | null = null, textBy?: string | null, by: string | null = null) {
+  async createIn(c: PoolClient, room: Row, input: WorkItemInput, strict = false, planId: string | null = null, planRef: string | null = null, textBy?: string | null, by: string | null = null) {
     const roomId = String(room.id);
     await this.validate(c, room, input);
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
     const limits = WorkLimits.parse(input.limits);
     const playbook = PLAYBOOKS[input.playbook];
     // The brief is posted once; every turn reads it from the room and from its instructions.
-    const itemId = randomUUID();
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(textBy), input.brief, input.acceptance.length ? 'Acceptance criteria:\n' + input.acceptance.map(a => `- ${a}`).join('\n') : '', input.finishInstruction ? `Finish instruction: ${input.finishInstruction}` : '', input.finishTarget ? `Finish target: ${targetText(input.finishTarget)}` : ''].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
-    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,finish_target,id,assistant)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'queued',NULL,1,$14,$15,$16) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(input.acceptance), input.playbook, JSON.stringify(playbook),
+    const itemId = randomUUID(), ref = planRef ?? await this.nextRef(c, roomId);
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${room.code}-${ref} ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(textBy), input.brief, input.acceptance.length ? 'Acceptance criteria:\n' + input.acceptance.map(a => `- ${a}`).join('\n') : '', input.finishInstruction ? `Finish instruction: ${input.finishInstruction}` : '', input.finishTarget ? `Finish target: ${targetText(input.finishTarget)}` : ''].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,finish_target,id,assistant,ref)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'queued',NULL,1,$14,$15,$16,$17) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(input.acceptance), input.playbook, JSON.stringify(playbook),
       input.makerId ?? null, JSON.stringify(input.reviewerIds), input.planFirst, input.finishInstruction, JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds, ...textBy ? {by: textBy} : {}}), JSON.stringify(limits),
-      input.finishTarget ? JSON.stringify(input.finishTarget) : null, itemId, by])).rows[0]!;
+      input.finishTarget ? JSON.stringify(input.finishTarget) : null, itemId, by, ref])).rows[0]!;
     await this.event(c, row, 'created', {playbook: input.playbook, version: playbook.version}, by);
     const first: NextTurn = input.playbook === 'review'
       ? {stage: 'review', role: 'reviewer', participantId: input.reviewerIds[0]!, round: 1, carry: ''}
       : {stage: input.planFirst ? 'plan' : 'make', role: 'maker', participantId: input.makerId!, round: 1, carry: ''};
     // start updates the row it is given, and the caller returns this row.
-    row.plan_id = planId; row.plan_position = planPosition;
+    row.plan_id = planId;
     await this.start(c, room, row, first, strict);
     return row;
   }
 
+  /** Takes the room's next number, as the database does for a row without one. */
+  private async nextRef(c: PoolClient, roomId: string) {
+    return (await c.query<{ref: string}>('UPDATE rooms SET next_ref=next_ref+1 WHERE id=$1 RETURNING (next_ref-1)::text AS ref', [roomId])).rows[0]!.ref;
+  }
   /**
    * Creates and starts the work item that runs a plan's planning turns (P1). Its brief is the goal;
    * its role holder is the planner. Caller holds the room lock.
    */
-  async createPlanning(c: PoolClient, room: Row, input: {title: string; brief: string; plannerId: string; messageIds: string[]; attachmentIds: string[]; carry: string; textBy?: string | null}) {
+  async createPlanning(c: PoolClient, room: Row, input: {ref: string; title: string; brief: string; plannerId: string; messageIds: string[]; attachmentIds: string[]; carry: string; textBy?: string | null}) {
     const roomId = String(room.id);
     await this.participant(c, roomId, input.plannerId, 'planner');
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
     const playbook = PLAYBOOKS.plan;
     const itemId = randomUUID();
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
-    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id)
-      VALUES ($1,$2,$3,$4,'[]','plan',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(playbook), input.plannerId,
-      JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({})), itemId])).rows[0]!;
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${room.code}-${input.ref} ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id,ref)
+      VALUES ($1,$2,$3,$4,'[]','plan',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9,$10) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(playbook), input.plannerId,
+      JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({})), itemId, input.ref])).rows[0]!;
     await this.event(c, row, 'created', {playbook: 'plan', version: playbook.version});
     await this.start(c, room, row, {stage: 'planning', role: 'planner', participantId: input.plannerId, round: 1, carry: input.carry});
     return row;
@@ -527,15 +534,15 @@ export class WorkStore {
    * Starts a lead turn for a plan (P10): a work item of its own, so it has the same limits, visibility and
    * briefings as other work. `lead` says why the lead is called. Caller holds the room lock.
    */
-  async createLead(c: PoolClient, room: Row, input: {title: string; brief: string; leadId: string; carry: string; textBy?: string | null; lead: {reason: 'accepted' | 'out_of_rounds' | 'owner_answered'; itemId: string | null; itemTitle: string; planId: string}}) {
+  async createLead(c: PoolClient, room: Row, input: {ref: string; title: string; brief: string; leadId: string; carry: string; textBy?: string | null; lead: {reason: 'accepted' | 'out_of_rounds' | 'owner_answered'; itemId: string | null; itemTitle: string; planId: string}}) {
     const roomId = String(room.id);
     await this.participant(c, roomId, input.leadId, 'lead');
     const playbook = PLAYBOOKS.lead;
     const itemId = randomUUID();
-    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}, about: {kind: 'plan', id: input.lead.planId}});
-    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id)
-      VALUES ($1,$2,$3,$4,'[]','lead',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9) RETURNING *`, [this.store.ownerId, roomId, input.title.slice(0, 200), input.brief.slice(0, 20000), JSON.stringify(playbook), input.leadId,
-      JSON.stringify({briefMessageId: brief.id, messageIds: [], attachmentIds: [], lead: input.lead, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({rounds: 1})), itemId])).rows[0]!;
+    const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${room.code}-${input.ref} ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}, about: {kind: 'plan', id: input.lead.planId}});
+    const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id,ref)
+      VALUES ($1,$2,$3,$4,'[]','lead',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9,$10) RETURNING *`, [this.store.ownerId, roomId, input.title.slice(0, 200), input.brief.slice(0, 20000), JSON.stringify(playbook), input.leadId,
+      JSON.stringify({briefMessageId: brief.id, messageIds: [], attachmentIds: [], lead: input.lead, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({rounds: 1})), itemId, input.ref])).rows[0]!;
     await this.event(c, row, 'created', {playbook: 'lead', version: playbook.version});
     row.plan_id = input.lead.planId;
     await this.start(c, room, row, {stage: 'lead', role: 'lead', participantId: input.leadId, round: 1, carry: input.carry});
@@ -611,6 +618,15 @@ export class WorkStore {
     return true;
   }
 
+  /** The item's code. Rows from other queries do not bring it. */
+  async code(c: PoolClient | Pool, item: Row) {
+    return String(item.code ??= (await c.query<{code: string}>('SELECT work_code($1,$2) AS code', [item.room_id, item.ref])).rows[0]!.code);
+  }
+  /** The item in a sentence for the room: `WEB-23 "Choose a venue"`. */
+  private async named(c: PoolClient, item: Row) { return named(await this.code(c, item), String(item.title)); }
+  /** The item where one text names it, such as a briefing: `WEB-23 Choose a venue`. */
+  private async label(c: PoolClient, item: Row) { return `${await this.code(c, item)} ${String(item.title)}`; }
+
   /** Starts a turn, or parks the item when paused or out of allowance. Caller holds the room lock. */
   private async start(c: PoolClient, room: Row, item: Row, next: NextTurn, strict = false) {
     if (item.paused) { await this.set(c, item, {state: 'queued', next_turn: next, pending: null}); await this.plans.placeFreed(c, item); return; }
@@ -618,7 +634,7 @@ export class WorkStore {
     if (await this.plans.holds(c, item)) {
       await this.set(c, item, {state: 'queued', next_turn: next, pending: null});
       await this.event(c, item, 'held', {});
-      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": your answer is kept. Another item of the plan is working, so this one goes on when that one finishes or stops for you.`, {destination: {kind: 'item', id: String(item.id)}});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item ${await this.named(c, item)}: your answer is kept. Another item of the plan is working, so this one goes on when that one finishes or stops for you.`, {destination: {kind: 'item', id: String(item.id)}});
       return;
     }
     // Q2: only an agent whose connector reports integrations carries out a finish with a target; otherwise the owner reassigns or reconnects.
@@ -716,8 +732,7 @@ export class WorkStore {
   }
   /** Posts the briefing to the room, first, with a pointer to the technical detail. */
   private async announce(c: PoolClient, item: Row, kind: 'item' | 'done', briefing: StoredBriefingValue) {
-    const position = (await c.query<{position: number}>('SELECT position FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0]?.position;
-    await this.store.append(c, String(item.room_id), 'system', 'Work item', briefingMessage(kind, `${position ? `#${position} ` : ''}${String(item.title)}`, briefing), {destination: {kind: 'item', id: String(item.id)}});
+    await this.store.append(c, String(item.room_id), 'system', 'Work item', briefingMessage(kind, await this.label(c, item), briefing), {destination: {kind: 'item', id: String(item.id)}});
   }
   /**
    * P10: the default Synauta takes for an item waiting for the owner, and when; null when it waits for the owner.
@@ -741,7 +756,7 @@ export class WorkStore {
       const what = taken.action === 'accept' ? 'approved the maker\'s plan' : 'ran the failed turn again (once; another failure waits for the owner)';
       await this.event(c, item, 'default_taken', {decision: taken.action, minutes});
       await this.delegated(c, item, 'timedDefault', {description: `After ${minutes} minutes Synauta ${what}.`, readOnly: true});
-      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": no answer after ${minutes} minutes, so Synauta ${what}, as the room's settings allow.`, {destination: {kind: 'item', id: String(item.id)}});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item ${await this.named(c, item)}: no answer after ${minutes} minutes, so Synauta ${what}, as the room's settings allow.`, {destination: {kind: 'item', id: String(item.id)}});
       await closeAdvice(c, item.decision_id, 'automatic ' + taken.action, '', false);
       await this.decideIn(c, room, item, taken.action, '');
     });
@@ -766,15 +781,15 @@ export class WorkStore {
     rows.sort((x, y) => order.indexOf(String(x.participant_id)) - order.indexOf(String(y.participant_id)));
     const language = rows.find(r => r.briefing_language)?.briefing_language as string | undefined ?? await this.language(c, item.room_id);
     const reviews = rows.flatMap(r => { const result = TurnResult.parse(r.result); return result.type === 'verdict' ? [{handle: String(r.handle), verdict: result.verdict, briefing: result.briefing ?? null}] : []; });
-    return reviewsBriefing(reviews, String(item.title), language);
+    return reviewsBriefing(reviews, await this.label(c, item), language);
   }
   private async system(c: PoolClient, item: Row, stop: SystemStop) {
-    return systemBriefing(stop, String(item.title), await this.language(c, item.room_id));
+    return systemBriefing(stop, await this.label(c, item), await this.language(c, item.room_id));
   }
   /** The briefing a turn result brought, or one Synauta builds when an older connector could not send it. */
   private async resultBriefing(c: PoolClient, item: Row, turn: Row, result: TurnResultInput, legacy: Extract<SystemStop, {reason: 'legacy_connector'}>['result']) {
     const language = await this.turnLanguage(c, item, turn);
-    return result.briefing ? agentBriefing(result.briefing, String(turn.participant_id), language) : systemBriefing({reason: 'legacy_connector', result: legacy}, String(item.title), language);
+    return result.briefing ? agentBriefing(result.briefing, String(turn.participant_id), language) : systemBriefing({reason: 'legacy_connector', result: legacy}, await this.label(c, item), language);
   }
 
   /** Task instructions for a turn (at most 6,000 characters); the room holds the full record. */
@@ -783,7 +798,7 @@ export class WorkStore {
     const notes = (await c.query<{detail: {note: string; messageId: string}}>("SELECT detail FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 4", [item.id])).rows.map(r => r.detail);
     const playbook = PLAYBOOKS[item.playbook as keyof typeof PLAYBOOKS];
     const acceptance = (item.acceptance as string[]);
-    const header = [`Work item "${item.title}" · ${playbook.label} · stage ${next.stage}, round ${next.round} · turn ${used.turns + 1} · your role: ${next.role}`, workTextNotice(refs.by) || repeatsNotice(await this.store.assistantText(c, {kind: 'item', id: String(item.id)})),
+    const header = [`Work item ${await this.named(c, item)} · ${playbook.label} · stage ${next.stage}, round ${next.round} · turn ${used.turns + 1} · your role: ${next.role}`, workTextNotice(refs.by) || repeatsNotice(await this.store.assistantText(c, {kind: 'item', id: String(item.id)})),
       STAGE_GUIDE[next.stage], 'If you cannot continue, end with submit_turn_result type "blocked" (reason, what is needed) or "question" (the question for the owner). Exactly one result ends the turn.',
       next.stage === 'finish' && item.finish_instruction ? `Finish instruction: ${item.finish_instruction}` : '',
       next.stage === 'finish' && item.finish_target ? finishTargetLine(await this.finishSpec(c, item)) : '',
@@ -793,9 +808,7 @@ export class WorkStore {
     const room = 'The full brief, notes and earlier results are in this room\'s conversation.';
     let instructions = `${header}\n\n${brief}`;
     if (instructions.length > 5900) instructions = `${header.slice(0, 4500)}\n\n${brief.slice(0, Math.max(0, 5800 - Math.min(header.length, 4500)))}…\n\n${room}`;
-    // The first turn of a plan item starts before the plan links the item, so its number comes with the row.
-    const position = item.plan_position as number | null ?? (await c.query<{position: number}>('SELECT position FROM work_plan_items WHERE work_item_id=$1', [item.id])).rows[0]?.position;
-    return {title: `${position ? `#${position} · ` : ''}${next.stage} ${next.round} · ${String(item.title).slice(0, 150)}`, instructions: instructions.slice(0, 6000), expectedResult: STAGE_RESULTS[next.stage].join(', '),
+    return {title: `${await this.code(c, item)} · ${next.stage} ${next.round} · ${String(item.title).slice(0, 150)}`, instructions: instructions.slice(0, 6000), expectedResult: STAGE_RESULTS[next.stage].join(', '),
       participantId: next.participantId, messageIds: [...new Set([refs.briefMessageId, ...refs.messageIds, ...notes.map(n => n.messageId)])].slice(0, 8), attachmentIds: refs.attachmentIds};
   }
 
@@ -842,7 +855,7 @@ export class WorkStore {
   /** The full context of a work turn, for connectors that negotiated `dispatch`. */
   async context(chainId: string, features: string[] = []): Promise<WorkTurnContextInput | undefined> {
     const db = this.store.pool;
-    const turn = (await db.query<Row>(`SELECT w.*,i.title,i.brief,i."references"->>'by' AS text_by,i.acceptance,i.finish_instruction,i.finish_target,i.finish_source_branch,i.accepted_revision,i.playbook,i.maker_id,i.paused,r.paused AS room_paused,r.status AS room_status,r.standing_grants,r.delegation,r.briefing_language AS room_briefing_language,${parallelTaskSql('w.task_id')} AS side_by_side FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
+    const turn = (await db.query<Row>(`SELECT w.*,work_code(i.room_id,i.ref) AS code,i.title,i.brief,i."references"->>'by' AS text_by,i.acceptance,i.finish_instruction,i.finish_target,i.finish_source_branch,i.accepted_revision,i.playbook,i.maker_id,i.paused,r.paused AS room_paused,r.status AS room_status,r.standing_grants,r.delegation,r.briefing_language AS room_briefing_language,${parallelTaskSql('w.task_id')} AS side_by_side FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id JOIN rooms r ON r.id=i.room_id
       WHERE a.chain_id=$1 AND i.owner_id=$2`, [chainId, this.store.ownerId])).rows[0];
     if (!turn) return undefined;
     const notes = (await db.query<{note: string; by: string | null}>("SELECT detail->>'note' AS note,assistant->>'name' AS by FROM work_events WHERE work_item_id=$1 AND type='note' ORDER BY created_at DESC LIMIT 20", [turn.work_item_id])).rows.map(r => marked(r.by, r.note).slice(0, 4000)).reverse();
@@ -879,7 +892,7 @@ export class WorkStore {
       notRequired: features.includes('room-checks') ? gate.checksNotRequired : gate.checksNotRequired.slice(0, CHECKS_NOT_REQUIRED_MAX * 2),
       failing: knownFailing(gate.blocking, gate.deliveredRevisions).slice(0, 80),
     } : undefined;
-    return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: turn.title, playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
+    return WorkTurnContext.parse({itemId: turn.work_item_id, turnId: turn.id, title: `${await this.code(db, turn)} ${turn.title}`.slice(0, 200), playbook: turn.playbook, stage: turn.stage, role: turn.role, round: turn.round,
       ...(features.includes('standing-grants') ? {standingGrants: await this.grants(db, turn, features)} : {}),
       ...features.includes('sign-in-on-open') && turn.issue_sign_in ? {issueSignIn: turn.issue_sign_in} : {},
       allowedResults: [...STAGE_RESULTS[turn.stage as Stage], ...splits ? ['split'] : [], ...features.includes('tool-sign-in') ? ['sign_in'] : []], brief: turn.brief, acceptance: turn.acceptance, finishInstruction: turn.finish_instruction ?? null, notes, previous, carry: [guard, workTextNotice(turn.text_by as string | null) || repeatsNotice(await this.store.assistantText(db, {kind: 'item', id: String(turn.work_item_id)})), turn.side_by_side ? SIDE_BY_SIDE : '', stepsForAgent(await itemSteps(db, turn.work_item_id, turn), String(turn.participant_id)), String(turn.carry)].filter(Boolean).join('\n\n').slice(0, 8000),
@@ -1785,10 +1798,10 @@ export class WorkStore {
   private async auto(c: PoolClient, item: Row, type: string, text: string) {
     await this.event(c, item, type);
     await this.delegated(c, item, type === 'lead_settled' ? 'planLead' : 'milestones', {description: text, readOnly: true});
-    await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item "${item.title}": ${text}.`, {destination: {kind: 'item', id: String(item.id)}});
+    await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item ${await this.named(c, item)}: ${text}.`, {destination: {kind: 'item', id: String(item.id)}});
   }
   private async postNote(c: PoolClient, item: Row, note: string) {
-    const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item "${item.title}":\n\n${note}`, {about: {kind: 'item', id: String(item.id)}});
+    const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item ${await this.named(c, item)}:\n\n${note}`, {about: {kind: 'item', id: String(item.id)}});
     await this.event(c, item, 'note', {note, messageId: message.id}, stamp());
   }
   async locked<T>(id: string, fn: (c: PoolClient, room: Row, item: Row) => Promise<T>) {
@@ -1847,7 +1860,7 @@ export class WorkStore {
       if (next < current + 60000) throw new DomainError('work_allowance_used_up', 409);
       await c.query("UPDATE runs SET deadline_at=$2,deadline_reason='run_timeout' WHERE id=$1", [run.id, new Date(next)]);
       await this.event(c, item, 'turn_extended', {runId: run.id, from: new Date(current).toISOString(), to: new Date(next).toISOString()});
-      await this.store.append(c, String(item.room_id), 'system', 'Work item', `The owner gave @${String(run.handle)}'s turn on "${String(item.title)}" ${Math.round((next - current) / 60000)} more minutes.`, {destination: {kind: 'item', id: String(item.id)}});
+      await this.store.append(c, String(item.room_id), 'system', 'Work item', `The owner gave @${String(run.handle)}'s turn on ${await this.named(c, item)} ${Math.round((next - current) / 60000)} more minutes.`, {destination: {kind: 'item', id: String(item.id)}});
     });
   }
   /**
@@ -1866,7 +1879,7 @@ export class WorkStore {
       if (Number((await c.query<{n: number}>('SELECT count(*)::int AS n FROM run_guidance WHERE run_id=$1', [run.id])).rows[0]!.n) >= GUIDANCE_LIMIT) throw new DomainError('guidance_limit_reached', 409);
       const row = (await c.query<Row>('INSERT INTO run_guidance(owner_id,run_id,work_item_id,text,assistant) VALUES ($1,$2,$3,$4,$5) RETURNING *', [this.store.ownerId, run.id, item.id, text, stamp()])).rows[0]!;
       // The room keeps it as the owner's message, so it is in the item's history and later turns' context.
-      const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Guidance for @${String(run.handle)}'s running turn on work item "${String(item.title)}":\n\n${text}`, {about: {kind: 'item', id: String(item.id)}});
+      const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Guidance for @${String(run.handle)}'s running turn on work item ${await this.named(c, item)}:\n\n${text}`, {about: {kind: 'item', id: String(item.id)}});
       await this.event(c, item, 'guidance', {runId: run.id, guidanceId: row.id, messageId: message.id}, stamp());
       made = GuidanceView.parse({...actorOf(row), id: row.id, text: row.text, state: 'pending', createdAt: iso(row.created_at), deliveredAt: null});
     });

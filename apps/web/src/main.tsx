@@ -2,14 +2,15 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { Advisor } from './advisor.js';
 import {connectorNotice} from './agent-directory-state.js';
-import { RoomPatch, type GrantSettings } from '@synauta/contracts';
+import { parseCode, RoomPatch, type CodeTarget, type GrantSettings } from '@synauta/contracts';
 import { GrantField, DelegationField } from './delegation.js';
 import { NumberInput } from './number-input.js';
-import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { billingLabel } from './billing.js';
 import type { FormEvent, ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Markdown } from './markdown.js';
+import { Code, codeHash, RoomCodes } from './work-code.js';
 import { failureReportText } from './failure-report.js';
 import { ContitextBanner, ContitextRoomSettings, ContitextSettings } from './contitext.js';
 import { AccountMenu } from './account-menu.js';
@@ -157,6 +158,21 @@ function App() {
     window.addEventListener('hashchange', open);
     return () => window.removeEventListener('hashchange', open);
   }, []);
+  // The set changes only with the codes, so messages are not rendered again with every refresh of the rooms.
+  const codeList = rooms.map(room => room.code).join(' ');
+  const roomCodes = useMemo(() => new Set(codeList.split(' ').filter(Boolean)), [codeList]);
+  // A code in a link or in the search opens what it stands for, in its room.
+  useEffect(() => {
+    if (!session || route?.kind !== 'code') return;
+    let alive = true;
+    void api<CodeTarget>('/v1/codes/' + route.id).then(found => {
+      if (!alive) return;
+      const to = found.itemId ? `&item=${found.itemId}` : found.planId ? `&plan=${found.planId}` : '';
+      window.history.replaceState(null, '', `#room=${found.roomId}${to}`);
+      window.dispatchEvent(new Event('hashchange'));
+    }, e => { if (alive) setError(e instanceof ApiError && e.status === 404 ? `Nothing has the code ${route.id}.` : errorText(e)); });
+    return () => { alive = false; };
+  }, [session, route]);
   async function refresh() {
     const [newRooms, newModels, newConnections] = await Promise.all([api<Room[]>('/v1/rooms'), api<Model[]>('/v1/models'), api<RunnerInfo[]>('/v1/runners')]);
     setRooms(newRooms); setModels(newModels); setConnections(newConnections);
@@ -320,7 +336,8 @@ function App() {
   const seats = state?.participants.filter(p => !p.retired) ?? [];
   const offlineMentions = seats.filter(p => p.enabled && !p.available && (new RegExp(`(^|\\s)@(${p.handle}|all)(?![A-Za-z0-9_-])`).test(text)));
   const suggestions = fragment ? ['all', ...seats.filter(p => p.enabled).map(p => p.handle)].filter(handle => handle.startsWith(fragment[1] ?? '')) : [];
-  const filtered = rooms.filter(item => (showArchived || item.status === 'active') && item.title.toLowerCase().includes(search.toLowerCase()));
+  const filtered = rooms.filter(item => (showArchived || item.status === 'active') && `${item.code} ${item.title}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const searched = parseCode(search);
   const openRoomFromPage = (id:string) => navigate('#room='+id);
   const governance = governanceTab
     ? <GovernancePanel key={governanceTab} rooms={rooms} digestId={digestId} initialTab={governanceTab} close={leavePanel} openRoom={openRoomFromPage}/>
@@ -328,15 +345,16 @@ function App() {
       ? <InboxPanel data={inbox} approvalId={approvalId} decisionId={decisionId} close={leavePanel} openRoom={openRoomFromPage}
           openWork={id => navigate('#work='+id)} openPlan={(roomId,planId) => navigate('#room='+roomId+'&plan='+planId)}/>
       : page === 'work' ? <WorkPage key={workPageKey(workVisit)} rooms={rooms} initialId={workVisit.id} close={leavePanel} openRoom={openRoomFromPage}/> : null;
-  return <OwnerName.Provider value={me || 'you'}><div className="workspace">
+  return <OwnerName.Provider value={me || 'you'}><RoomCodes.Provider value={roomCodes}><div className="workspace">
     <VersionNotices info={versions} hasDraft={Boolean(text || pending || uploading || busy || panel || Object.values(draftFiles).some(files=>files.length))}/>
     {mobileRooms && <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setMobileRooms(false)}/>}
     <aside className={`sidebar ${mobileRooms ? 'mobile-open' : ''}`}>
       <div className="brand"><Mark/><span>Synauta</span><button className="mobile-only icon-button" aria-label="Close rooms" onClick={() => setMobileRooms(false)}>×</button></div>
       <div className="sidebar-heading"><span>Rooms</span><span className="sidebar-actions"><button className="icon-button" aria-label="Refresh rooms" title="Refresh rooms" onClick={() => void action(refresh)}>↻</button><button className="icon-button new-room" aria-label="New room" title="New room" onClick={() => { setMobileRooms(false); setPanel('room'); }}>+</button></span></div>
-      <label className="search"><span className="sr-only">Find a room</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Find a room"/></label>
+      <label className="search"><span className="sr-only">Find a room</span><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Find a room or a code"/></label>
+      {searched?.ref && <button className="sidebar-tool" onClick={() => navigate(codeHash(search.trim()))}>Open {search.trim().toUpperCase()}</button>}
       <nav aria-label="Rooms">{filtered.map(item => { const state = item.status === 'archived' ? 'Archived' : item.paused ? 'Paused' : item.mode === 'collaborative' ? 'Collaborative' : 'Human-led'; return <div key={item.id} className={`room-row ${item.id === selected ? 'selected' : ''} ${item.status === 'archived' || item.paused ? 'inactive' : ''}`}>
-        <button className="room-link" title={`${item.title} · ${state}`} aria-current={item.id === selected ? 'page' : undefined} onClick={() => { openRoomFromPage(item.id); }}><span className="room-symbol">#</span><span className="room-title">{item.title}</span><span className="sr-only">, {state}</span>{item.paused && item.status === 'active' ? <span className="room-state" aria-hidden="true">Ⅱ</span> : <ModeIcon mode={item.mode}/>}</button>
+        <button className="room-link" title={`${item.title} · ${state}`} aria-current={item.id === selected ? 'page' : undefined} onClick={() => { openRoomFromPage(item.id); }}><span className="room-code">{item.code}</span><span className="room-title">{item.title}</span><span className="sr-only">, {state}</span>{item.paused && item.status === 'active' ? <span className="room-state" aria-hidden="true">Ⅱ</span> : <ModeIcon mode={item.mode}/>}</button>
         <button className={`room-pin ${item.pinned ? 'pinned' : ''}`} aria-label={item.pinned ? `Unpin ${item.title}` : `Pin ${item.title}`} title={item.pinned ? 'Unpin' : 'Pin to top'} aria-pressed={item.pinned} onClick={() => void action(async () => { await api(`/v1/rooms/${item.id}`, 'PATCH', {pinned: !item.pinned}); await refresh(); })}><PinIcon/></button>
       </div>; })}{!filtered.length && <p className="sidebar-empty">Your next conversation starts here.</p>}</nav>
       <div className="sidebar-bottom"><label className="check"><input type="checkbox" checked={showArchived} onChange={event => setShowArchived(event.target.checked)}/> Show archived</label>
@@ -354,7 +372,7 @@ function App() {
       </div>
     </aside>
     {governance ? <main className="room-main governance-shell">{governance}</main> : <main className="room-main">
-      <header className="room-header"><button className="mobile-only icon-button" aria-label="Open rooms" onClick={() => setMobileRooms(true)}>☰</button><div><div className="eyebrow">SHARED CONVERSATION</div><h1>{room?.title ?? (selected ? 'Opening room…' : 'A place to think together')}</h1></div><div className="header-actions">{room && <><span className={`connection ${connection}`} role="status">{connection === 'live' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Reconnecting'}</span><button onClick={() => void action(exportRoom)} disabled={busy}>Export</button><button onClick={() => openWork()}>Room work</button><button onClick={() => navigate('#room='+selected+'&settings')}>Room settings</button><button className="seats-toggle" onClick={() => navigate('#room='+selected+'&participants')}>Participants</button></>}</div></header>
+      <header className="room-header"><button className="mobile-only icon-button" aria-label="Open rooms" onClick={() => setMobileRooms(true)}>☰</button><div><div className="eyebrow">SHARED CONVERSATION</div><h1><Code code={room?.code}/>{room?.title ?? (selected ? 'Opening room…' : 'A place to think together')}</h1></div><div className="header-actions">{room && <><span className={`connection ${connection}`} role="status">{connection === 'live' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Reconnecting'}</span><button onClick={() => void action(exportRoom)} disabled={busy}>Export</button><button onClick={() => openWork()}>Room work</button><button onClick={() => navigate('#room='+selected+'&settings')}>Room settings</button><button className="seats-toggle" onClick={() => navigate('#room='+selected+'&participants')}>Participants</button></>}</div></header>
       {error && <div className="notice error-notice" role="alert"><span>{error}</span><button className="text-button" onClick={() => setError('')}>Dismiss</button></div>}
       {!selected ? <section className="welcome"><div className="welcome-glyph"><Mark/></div><div className="eyebrow">MAKE ROOM FOR ANOTHER PERSPECTIVE</div><h2>Start with a question.<br/>Build on each answer.</h2><p>Create a room, connect your agents, and let the conversation stay in one place.</p><button className="primary" onClick={() => setPanel('room')}>Create your first room</button></section> : <>
         {room && <div className="room-toolbar"><span className={`mode-chip ${room.mode}`}>{room.mode === 'collaborative' ? 'Collaborative' : 'Human-led'}</span><span className="muted">{seats.filter(p => p.enabled).length} participants</span><div className="spacer"/>{room.status === 'archived' ? <span>Archived room</span> : <button className="small-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${room.id}`, 'PATCH', {paused: !room.paused}); })}>{room.paused ? 'Resume room' : 'Pause room'}</button>}{active.length > 0 && <button className="danger-outline" disabled={busy} onClick={() => void action(async () => { for (const chain of new Set(active.map(run => run.chainId))) await api(`/v1/rooms/${selected}/chains/${chain}/stop`, 'POST'); })}>Stop replies</button>}</div>}
@@ -406,7 +424,7 @@ function App() {
     {panel === 'device' && deviceId && <Modal title="Connect a computer" close={closeDevice}><DeviceApproval id={deviceId} done={async () => {await refresh();closeDevice();setPanel('models');}}/></Modal>}
     {panel === 'pairing' && <Modal title={pairingReplaces ? 'Reconnect '+pairingReplaces.name : 'Add agents'} close={() => setPanel(null)}><ConnectComputer replaces={pairingReplaces}/></Modal>}
     {runDetails && <Modal title="Run details" close={() => setRunDetails(null)}><RunHolds key={runDetails.id} runId={runDetails.id} changed={refresh}/><dl className="run-details"><div><dt>Status</dt><dd>{label(runDetails.status)}</dd></div><div><dt>Started</dt><dd>{runDetails.startedAt ? new Date(runDetails.startedAt).toLocaleString() : 'Waiting'}</dd></div><div><dt>Waiting time</dt><dd>{runDetails.waitingSeconds != null ? `${runDetails.waitingSeconds.toFixed(1)}s` : '—'}</dd></div><div><dt>Execution time</dt><dd>{runDetails.executionSeconds != null ? `${runDetails.executionSeconds.toFixed(1)}s` : '—'}</dd></div>{runDetails.status==='running' && <div><dt>Execution time remaining</dt><dd>{runDetails.executionRemainingSeconds != null ? `${runDetails.executionRemainingSeconds.toFixed(1)}s` : '—'}</dd></div>}<div><dt>Input / output tokens</dt><dd>{runDetails.usage?.inputTokens ?? 'unknown'} / {runDetails.usage?.outputTokens ?? 'unknown'}</dd></div><div><dt>Reported cost</dt><dd>{runDetails.usage?.costUsd != null ? `$${runDetails.usage.costUsd.toFixed(6)}` : 'Unmetered'}</dd></div><div><dt>Reserved estimate</dt><dd>{runDetails.reservedCostUsd != null ? `$${runDetails.reservedCostUsd}` : 'Not configured'}</dd></div><div><dt>Context through message</dt><dd>{runDetails.contextUptoSeq ?? 'Not dispatched'}</dd></div><div><dt>Run ID</dt><dd className="mono">{runDetails.id}</dd></div>{runDetails.errorCode && <div><dt>Result</dt><dd>{label(runDetails.errorCode)}</dd></div>}{failureReportText(runDetails) && <div><dt>Connector report</dt><dd className="failure-report">{failureReportText(runDetails)}</dd></div>}</dl>{runDetails.activity && <div className="run-activity"><TurnSteps activity={runDetails.activity} open/></div>}{['failed','cancelled','interrupted'].includes(runDetails.status) && <div className="modal-actions"><p className="small-note">Retry requests another reply from the connected agent. Its own runtime and billing policies apply.</p><button className="primary" disabled={busy} onClick={() => void action(async () => { await api(`/v1/runs/${runDetails.id}/retry`, 'POST', undefined, crypto.randomUUID()); setRunDetails(null); })}>Retry this participant</button></div>}</Modal>}
-  </div></OwnerName.Provider>;
+  </div></RoomCodes.Provider></OwnerName.Provider>;
 }
 
 
@@ -419,7 +437,8 @@ function DecideAfterField({value, onChange}: {value: number | null; onChange: (m
     {choices.map(([m, label]) => <option key={label} value={m === null ? 'wait' : String(m)}>{label}</option>)}</select>
     <small className="small-note">Unless you choose to always wait: while one item of a plan that asks at milestones waits for you, the items that do not depend on it go on, one at a time. After the time you choose, Synauta takes the default of a decision that can be undone: it runs a failed turn again once, approves a maker's plan, and continues after a milestone. Accepting work, extending limits, answering questions and approving actions always wait for you.</small></label>;
 }
-function RoomForm({room, save}: {room?: Room; save: (value: {standingGrants?: GrantSettings[]; checksNotRequired: string[]; delegation: Room['delegation']; title: string; mode: Room['mode']; limits: Limits; rules: string; rulesTemplate: RoomTemplateId | null; briefingLanguage: string; decideAfterMinutes: number | null; parallelItems: number; status?: Room['status']}) => Promise<void>}) {
+function RoomForm({room, save}: {room?: Room; save: (value: {code?: string; standingGrants?: GrantSettings[]; checksNotRequired: string[]; delegation: Room['delegation']; title: string; mode: Room['mode']; limits: Limits; rules: string; rulesTemplate: RoomTemplateId | null; briefingLanguage: string; decideAfterMinutes: number | null; parallelItems: number; status?: Room['status']}) => Promise<void>}) {
+  const [code, setCode] = useState(room?.code ?? '');
   const [parallelItems, setParallelItems] = useState(room?.parallelItems ?? 3);
   const [briefingLanguage, setBriefingLanguage] = useState(room?.briefingLanguage ?? 'en');
   const [checks, setChecks] = useState((room?.checksNotRequired ?? []).join('\n'));
@@ -446,11 +465,11 @@ function RoomForm({room, save}: {room?: Room; save: (value: {standingGrants?: Gr
     setBusy(true);
     setError('');
     try {
-      await save({...(grantsEdited ? {standingGrants} : {}), checksNotRequired: checkNames(checks), delegation, title, mode, limits, rules,
+      await save({...(code && code !== room?.code ? {code} : {}), ...(grantsEdited ? {standingGrants} : {}), checksNotRequired: checkNames(checks), delegation, title, mode, limits, rules,
         rulesTemplate: rules.trim() ? base : null, briefingLanguage, decideAfterMinutes: decideAfter, parallelItems, ...(status ? {status} : {})});
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    } catch (e) { setError(e instanceof ApiError && e.code === 'room_code_taken' ? `Another of your rooms has or had the code ${code}. Choose another one.` : errorText(e)); } finally { setBusy(false); }
   }
-  return <form onSubmit={event => { event.preventDefault(); void submit(); }} className="settings-form"><label>Room name<input value={title} onChange={event => setTitle(event.target.value)} required maxLength={200} autoFocus placeholder="A question worth exploring"/></label><label>Conversation mode<select value={mode} onChange={event => setMode(event.target.value as Room['mode'])}><option value="human_only">Human-led — you choose who replies</option><option value="collaborative">Collaborative — bounded agent replies</option></select></label><p className="small-note">Each agent keeps its own tools, credentials and permissions. Repository access is not required to join the conversation.</p><RoomRulesField rules={rules} setRules={setRules} base={base} setBase={setBase} existing={Boolean(room)}/><BriefingLanguageField value={briefingLanguage} onChange={setBriefingLanguage}/><DelegationField value={delegation} change={setDelegation}/>
+  return <form onSubmit={event => { event.preventDefault(); void submit(); }} className="settings-form"><label>Room name<input value={title} onChange={event => setTitle(event.target.value)} required maxLength={200} autoFocus placeholder="A question worth exploring"/></label><label>Room code<small>2 to 5 letters and digits. Work in this room is named by it, for example {code || 'WEB'}-23. {room ? 'After a change the old code still opens the same work.' : 'Leave it empty for a suggestion from the name.'}</small><input value={code} onChange={event => setCode(event.target.value.toUpperCase())} required={Boolean(room)} minLength={2} maxLength={5} pattern="[A-Z][A-Z0-9]{1,4}" title="2 to 5 letters and digits, starting with a letter"/></label><label>Conversation mode<select value={mode} onChange={event => setMode(event.target.value as Room['mode'])}><option value="human_only">Human-led — you choose who replies</option><option value="collaborative">Collaborative — bounded agent replies</option></select></label><p className="small-note">Each agent keeps its own tools, credentials and permissions. Repository access is not required to join the conversation.</p><RoomRulesField rules={rules} setRules={setRules} base={base} setBase={setBase} existing={Boolean(room)}/><BriefingLanguageField value={briefingLanguage} onChange={setBriefingLanguage}/><DelegationField value={delegation} change={setDelegation}/>
     <GrantField value={standingGrants} change={grants => { setGrantsEdited(true); setGrants(grants); }} enabled={!!delegation?.enabled} integrate={!!delegation?.integrate}/>
     <label>External checks not required for this room
       <small>One name per line, up to 40. Applies to new and existing work, including work awaiting acceptance. Plans and items can add their own exemptions.</small>
