@@ -727,9 +727,9 @@ export function outputText(o: Output) {
     : o.kind === 'file' ? `${o.label ? `${o.label}: ` : ''}${o.path}` : o.kind === 'attachment' ? 'Attached file' : o.label ?? o.url;
 }
 /** Outputs, each with its external checks when any were reported (Q2): `checks[i]` belongs to `outputs[i]`. */
-export function Outputs({outputs, checks = []}: {outputs: Output[]; checks?: CheckRow[][]}) {
+export function Outputs({outputs, checks = [], blockingListed = false}: {outputs: Output[]; checks?: CheckRow[][]; blockingListed?: boolean}) {
   if (!outputs.length) return null;
-  return <ul className="outputs">{outputs.map((o, i) => <li key={i}><OutputLink output={o}/>{checks[i]?.length ? <ExternalChecks checks={checks[i]}/> : null}</li>)}</ul>;
+  return <ul className="outputs">{outputs.map((o, i) => <li key={i}><OutputLink output={o}/>{checks[i]?.length ? <ExternalChecks checks={checks[i]} blockingListed={blockingListed}/> : null}</li>)}</ul>;
 }
 function OutputLink({output: o}: {output: Output}) {
   return o.kind === 'attachment' ? <a href={`/v1/attachments/${o.attachmentId}`} className="button" download>Download attached file</a>
@@ -810,9 +810,35 @@ export function SettledChecks({events}: {events: WorkEvent[]}) {
   return shown.length ? <div className="work-notes"><strong>Checks settled after the merge</strong>
     {shown.flatMap(e => (e.detail.checks as SettledCheck[]).map(c => <p key={`${e.id} ${c.name}`}>{c.name} ({c.system}) does not run on the merged commit <code>{c.integratedRevision.slice(0, 12)}</code>. It passed on the reviewed commit <code>{c.reviewedRevision.slice(0, 12)}</code>, read {new Date(c.observedAt).toLocaleString()} by the {c.reportedBy} and stored at acceptance. <Applicability of={c}/> <small className="muted">{ago(e.createdAt)}</small></p>))}</div> : null;
 }
-/** External checks of one output: status, name, link, commit, when it was read, and what failed (Q2). */
-export function ExternalChecks({checks}: {checks: CheckRow[]}) {
-  return <div className="external-checks"><small className="muted">Checks: {checksRollup(checks)}</small><ul>
+/** An older result that no longer counts: a newer one replaced it, or it is of an earlier version. */
+const earlierResult = (c: CheckRow) => !c.blocking && (Boolean(c.supersededBy) || (c.current === false && !c.commitUnknown));
+/** A check the owner may have to do something about. Passing, waived and exempt checks are not. */
+const needsAttention = (c: CheckRow) => Boolean(c.blocking) || (!earlierResult(c) && !c.waived && c.required !== false && !c.settled
+  && (Boolean(c.commitUnknown) || (c.status !== 'passing' && c.status !== 'not_applicable')));
+/** The checks of one output in a sentence, without results that no longer count. */
+export function checksSummary(checks: CheckRow[]): string {
+  const counted = checks.filter(c => !earlierResult(c)), n = counted.length;
+  if (!n) return 'No check result for this version';
+  if (counted.every(c => c.status === 'passing' && c.current !== false && !c.commitUnknown)) return n === 1 ? 'The check passed' : `All ${n} checks passed`;
+  return `Checks: ${checksRollup(counted)}`;
+}
+/**
+ * External checks of one output (Q2): a sentence, the checks that need attention, and the others folded.
+ * `blockingListed`: the card already names the blocking checks above, so they are folded here too.
+ */
+export function ExternalChecks({checks, blockingListed = false}: {checks: CheckRow[]; blockingListed?: boolean}) {
+  const shown = checks.filter(c => needsAttention(c) && !(blockingListed && c.blocking)), earlier = checks.filter(earlierResult);
+  const others = checks.filter(c => !shown.includes(c) && !earlier.includes(c));
+  const count = (n: number, one: string) => n ? `${n} ${one}${n === 1 ? '' : 's'}` : '';
+  return <div className="external-checks"><small className="muted">{checksSummary(checks)}</small>
+    {shown.length > 0 && <CheckRows checks={shown}/>}
+    {others.length + earlier.length > 0 && <details><summary>Show {[count(others.length, shown.length ? 'other check' : 'check'), count(earlier.length, 'earlier result')].filter(Boolean).join(' and ')}</summary>
+      {others.length > 0 && <CheckRows checks={others}/>}
+      {earlier.length > 0 && <><small className="muted">Earlier results, which no longer count:</small><CheckRows checks={earlier}/></>}</details>}</div>;
+}
+/** Each check with its status, name, link, commit, when it was read, and what failed. */
+function CheckRows({checks}: {checks: CheckRow[]}) {
+  return <ul>
     {checks.map((c, i) => { const url = safeCheckUrl(c.url); return <li key={i} className={c.current === false ? 'stale' : undefined}>
       <span className={`check-status ${c.status}`}>{CHECK_STATUS[c.status]}</span> {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="button">Open check · {c.name}</a> : c.name}
       {c.system && <small className="muted"> · {c.system}</small>}{c.revision ? <> <code>{c.revision.slice(0, 12)}</code></> : c.commitUnknown ? <small className="muted"> · commit unknown</small> : null}
@@ -824,12 +850,12 @@ export function ExternalChecks({checks}: {checks: CheckRow[]}) {
       {c.applicability && <div className="muted"><Applicability of={c.applicability}/></div>}
       {c.settled && <div className="muted">Settled without asking you: it passed on the reviewed commit <code>{c.settled.reviewedRevision.slice(0, 12)}</code>, as stored when the work was accepted.</div>}
       {c.waived && <div className="muted">Waived by you {new Date(c.waived.at).toLocaleString()} while {c.waived.status}: {c.waived.note}</div>}
-      {c.supersedes && <div className="muted">{supersedesText(c.supersedes)}</div>}
+      {c.supersedes && c.supersedes.status !== c.status && <div className="muted">{supersedesText(c.supersedes)}</div>}
       {c.supersededBy && <div className="muted">{`Replaced by the ${CHECK_STATUS[c.supersededBy.status].toLowerCase()} report read ${new Date(c.supersededBy.observedAt).toLocaleString()} by the ${c.supersededBy.reportedBy} in round ${c.supersededBy.round}; it no longer blocks.`}</div>}
       {c.commitUnknown && !c.staleReason ? <div className="muted">The commit is named by a shortened id, so this check cannot be matched to a commit.</div>
-        : c.current === false && c.staleReason && <div className="muted">{c.staleReason}</div>}
+        : c.current === false && c.staleReason && !c.supersededBy && <div className="muted">{c.staleReason}</div>}
     </li>; })}
-  </ul></div>;
+  </ul>;
 }
 
 export function WorkItemDetail({id, participants, back, openRoom, backLabel = '← Work', gateOnly = false, initial, initialPlan}: {initialPlan?: WorkPlan; id: string; participants: RoomParticipant[]; back: () => void; openRoom?: () => void; backLabel?: string; gateOnly?: boolean; initial?: WorkItem | undefined}) {
@@ -953,14 +979,15 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   const canStart = card.options.some(o => o.action === 'start_selected');
   const chooseItems = (ids: Set<string>) => setChosen([...ids].join(','));
   // The owner's decision for this item: shown on the item page and, alone, in the Inbox.
+  const resultGate = !permission && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal'].includes(pending?.kind ?? '');
   const itemGate = gate && <div className="work-gate">
       {item.decision?.notice && <p className="decision-notice" role="status"><strong>{item.decision.notice}</strong></p>}
       {!sharedDecision && <strong>{pending ? PENDING[pending.kind] : 'Awaiting acceptance'}</strong>}
       {!permission && item.briefing && <BriefingCard briefing={item.briefing} name={pid => name(pid) || 'the agent'}/>}
-      {pending && !permission && pending.kind !== 'approval_pending' && !repeatsQuestion && (item.briefing ? <TechnicalDetail open><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
+      {pending && !permission && pending.kind !== 'approval_pending' && !repeatsQuestion && (item.briefing ? <TechnicalDetail open={pending.kind !== 'checks_blocking' || !blocking.length}><p className="pre">{pending.detail}</p></TechnicalDetail> : <p className="pre">{pending.detail}</p>)}
       {(pending?.kind === 'approve_split' || (pending?.kind === 'review_proposal' && !proposal)) && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
-      {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && !permission && <BlockingChecks checks={blocking}/>}
-      {pending?.kind !== 'approval_pending' && pending?.kind !== 'approve_plan' && pending?.kind !== 'approve_split' && pending?.kind !== 'review_proposal' && !permission && unmetCriteria(item).length > 0 && <div className="work-unmet">
+      {resultGate && <BlockingChecks checks={blocking}/>}
+      {resultGate && unmetCriteria(item).length > 0 && <div className="work-unmet">
         <strong>If you accept now, you mark these criteria as met yourself:</strong>
         <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>}
       {pending?.kind === 'approval_pending' ? (item.approvalId
@@ -969,7 +996,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
         <div className="form-actions">{reassignButtons}<button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop work item</button></div></> : <>
         <DecisionFrame kind="item" id={id} roomId={item.roomId} decisionId={decisionId} busy={busy} step={pending ? PENDING[pending.kind]! : 'Awaiting acceptance'} evidence={<>
           {gateOnly && item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
-          {gateOnly && item.outputs.length > 0 && <Outputs outputs={item.outputs} checks={checks.byOutput}/>}
+          {gateOnly && item.outputs.length > 0 && <Outputs outputs={item.outputs} checks={checks.byOutput} blockingListed={resultGate && blocking.length > 0}/>}
         </>}>
         {proposal && selection && <>
           {canStart && <PlanSelectionBar selection={selection} busy={busy} selectAll={() => chooseItems(checkAll(selected, selection))} unselectAll={() => chooseItems(uncheckAll(selected, selection))}/>}
