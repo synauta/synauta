@@ -106,8 +106,16 @@
 .council-budget { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem 1rem; }
 .council-budget dd { margin: 0; font-weight: 600; }
 
-.contitext-banner { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
-.contitext-banner p { margin: 4px 0 0; }
+.contitext-question{display:grid;gap:.5rem;padding:.8rem 2rem;background:#fff7e7;border-bottom:1px solid #f2e6cb;font-size:.875rem;flex-shrink:0;max-height:45vh;overflow:auto}.contitext-question p{margin:0}.contitext-question summary{cursor:pointer}.contitext-question details[open]>*+*{margin-top:.5rem}
+.settings-form .contitext-question{border:1px solid #f2e6cb;border-radius:10px;padding:1rem;max-height:none}
+.contitext-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.contitext-warning{margin:0;padding:.6rem .8rem;border-radius:8px;background:#fff7e7;border:1px solid #f2e6cb;color:#7a5a24;font-size:.8125rem;line-height:1.55;overflow-wrap:anywhere}
+.settings-form label.contitext-record{color:var(--ink);display:flex;flex-direction:row;align-items:center;gap:.6rem}
+.modal :is(input,select,textarea){scroll-margin-top:7rem}
+.room-project{display:grid;gap:.4rem;padding:.75rem 0 1rem;margin-bottom:1rem;border-bottom:1px solid var(--line);font-size:.8125rem;overflow-wrap:anywhere;min-width:0}.room-project p{margin:0;line-height:1.5}.room-project small{color:var(--muted)}.room-project summary{cursor:pointer}.room-project details p{margin-top:.4rem}
+.room-project-name{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem}.room-project-name strong{font-size:.875rem;min-width:0}.room-project-entry{display:grid;gap:.2rem}.room-project-reason{color:#7a5a24}
+.message-meta .save-project,.task-result .save-project{border:0;background:none;padding:.2rem .25rem;color:var(--muted);font-size:.75rem}.save-project:hover{text-decoration:underline}.message-meta .run-link+.save-project{margin-left:0}.save-project-form{flex-basis:100%;display:grid;gap:.5rem;padding:.7rem .8rem;border:1px solid var(--line);border-radius:8px;background:#f9fbfc;font-size:.8125rem}.save-project-form p{margin:0}.save-project-error{flex-basis:100%;margin:0}.save-project-result{color:var(--teal)}
+@media(max-width:650px){.contitext-question{padding:.75rem 1rem}.contitext-actions button,.save-project,.room-project-name button{min-height:44px}}
 .directory-intro{display:grid;gap:.75rem}.directory-intro p{margin:0}.rename-field{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;min-width:0}.rename-field strong{overflow-wrap:anywhere}.rename-field .text-button{font-size:.8125rem;padding:0}.rename-field input{min-width:0;flex:1 1 12rem}.connection-actions{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center}.connection-actions p{flex-basis:100%}.connection-manage>summary{cursor:pointer;font-size:.875rem;color:var(--muted)}.connection-manage[open]{display:grid;gap:.75rem}.connection-agent-list li.retired{opacity:.6}
 
 /* Agent steps waiting for the owner's approval */
