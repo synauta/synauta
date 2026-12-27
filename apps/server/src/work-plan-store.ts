@@ -589,6 +589,7 @@ export class WorkPlanStore {
         checkDecision(planning, decisionId);
       }
       this.open(plan);
+      this.store.refreshProject(room, true);
       const additions:string[] = [];
       for (const itemId of itemIds) {
         const item = await this.item(c, plan, itemId);
