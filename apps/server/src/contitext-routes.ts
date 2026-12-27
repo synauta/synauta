@@ -24,6 +24,7 @@ const base = '/v1/integrations/contitext';
 /** Workspace routes for the optional Contitext link. */
 export function registerContitext(app: OpenAPIHono, store: RoomStore, contitext: ContitextIntegration) {
   const owner = store.ownerId;
+  store.prefetchHandoff = (project, fresh) => contitext.prefetch(owner, project, fresh);
   store.resolveLegacyProjects = () => contitext.resolveLegacy(owner);
   void store.resolveLegacyProjects();
   app.openapi(createRoute({method: 'get', path: base, security, responses: {...errors, 200: json(Status)}}), async c => c.json(await contitext.status(owner), 200));

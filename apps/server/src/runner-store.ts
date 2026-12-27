@@ -389,6 +389,11 @@ export class RunnerStore {
   }
   async event(id: string, input: z.infer<typeof EventPost>) {
     const accepted = await this.transaction(async (client) => {
+      // Suggestions append a room message. Lock the room before the run, as completion does.
+      if (input.event.type === 'turn_result' && input.event.result.suggestion) {
+        await client.query(`SELECT r.id FROM rooms r JOIN runs q ON q.room_id=r.id
+          WHERE q.id=$1 AND q.runner_id=$2 AND r.owner_id=$3 FOR UPDATE OF r`, [input.runId, id, this.store.ownerId]);
+      }
       const row = await this.held(client, id, input.runId, input.fencingToken);
       if (Number(row.runner_event_seq) >= input.sequence) return null;
       if (input.sequence !== Number(row.runner_event_seq) + 1)

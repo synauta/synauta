@@ -8,7 +8,7 @@ export interface ContextSummary {
   excerpts: {id: string; seq: number; author: string; excerpt: string}[];
 }
 export interface PreparedContext {
-  contitext?: {project: string; handoff: string | null};
+  contitext?: {project: string; handoff: string | null; recording?: boolean};
   /** The room owner's rules, for connectors with the room-rules feature. */
   rules?: string;
   participants?: string[]; fromSeq: number; uptoSeq: number; triggerMessageId: string; roomTitle: string;
