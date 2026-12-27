@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import { fileSize } from './format.js';
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useEffect, useRef, useState } from 'react';
 import type { Attachment } from '@synauta/contracts';
 import { errorText } from './api.js';
 import { attachmentBlob } from './attachment-download.js';
+
+/** Files of the room's messages that the page has read, by id: a card can then name a file and show a picture. */
+export const KnownFiles = createContext<ReadonlyMap<string, Attachment>>(new Map());
 
 export function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob); const link = document.createElement('a');

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### One panel in the room
+
+- The panel beside the conversation shows the project and repository, what needs you,
+  the current plan and the members. The separate **Work** pages are gone, and links to
+  them open the item in its room. On a phone the panel is one status line that you
+  open, and closing it returns to the same place in the conversation. See
+  [The room's panel](docs/working-in-rooms.md#the-rooms-panel).
+- Decisions and approvals use the same card: what was done, the problems, what you
+  decide, and each option once with what it leads to. The longest wait is first and
+  open, and the next one opens after you answer.
+- The list of rooms shows **Needs you**, **Running** or **Quiet** for each room.
+- A work item's history shows what was recorded for every step that asked for
+  permission: allowed, refused, not answered or stopped. An agent's claim that you
+  refused a step that nobody answered stays, marked as its own words.
+
 ### A room keeps its Contitext project up to date
 
 - **Room settings → Contitext project → Record milestones** lets Synauta write a

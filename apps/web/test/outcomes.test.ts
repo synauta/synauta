@@ -40,7 +40,7 @@ it('links outputs of any kind', () => {
     {kind: 'pull_request', url: 'https://example.com/pr/1'}, {kind: 'commit', repository: 'example/fair', commit: 'abcdef1234567'}]}));
   expect(html).toContain('<code>/workspace/report.md</code>');
   expect(html).toContain('<a href="https://example.com/flyer" target="_blank" rel="noopener noreferrer" class="button">Open Flyer</a>');
-  expect(html).toContain('href="/v1/attachments/00000000-0000-4000-8000-000000000001"');
+  expect(html).toContain('href="/v1/attachments/00000000-0000-4000-8000-000000000001?preview=1"');
   expect(html).toContain('Pull request https://example.com/pr/1');
   expect(html).toContain('example/fair @ abcdef123456');
 });

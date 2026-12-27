@@ -5,8 +5,8 @@ import { api } from './api.js';
 import { ApprovalInbox } from './approval-inbox.js';
 import { DecisionInbox } from './governance.js';
 import { StepApprovalList, usePendingSteps } from './step-approvals.js';
-import type { Approval, GovernanceDecision, StepApproval, WorkItem, WorkPlan } from '@synauta/contracts';
-import { pendingWork } from './room-work.js';
+import type { Approval, GovernanceDecision, WorkItem, WorkPlan } from '@synauta/contracts';
+import { ownerWaits, type InboxData } from './waits.js';
 import { WorkInbox } from './work.js';
 
 /** Everything waiting for the owner, in one place. */
@@ -22,14 +22,7 @@ export function InboxPanel({data, decisionId, approvalId, close, openRoom, openW
   </section>;
 }
 
-export interface InboxData {
-  items: WorkItem[]; plans: WorkPlan[]; actions: Approval[]; decisions: GovernanceDecision[]; steps: StepApproval[];
-}
-
-export function inboxCount(data: InboxData) {
-  const {waitingItems, waitingPlans} = pendingWork(data.items, data.plans);
-  return waitingItems.length + waitingPlans.length + data.steps.length + data.actions.length + data.decisions.length;
-}
+export const inboxCount = (data: InboxData) => ownerWaits(data).length;
 
 // Only pending requests are paged through, never the whole history.
 export async function pendingPages<T extends {id: string}>(url: string, read = api) {
@@ -47,7 +40,7 @@ export function useInbox(enabled: boolean) {
   const revision = useDecisionRevision();
   const [steps, reloadSteps] = usePendingSteps(enabled);
   const [data, setData] = useState<Omit<InboxData,'steps'>>({items:[], plans:[], actions:[], decisions:[]});
-  const [error, setError] = useState(false);
+  const [error, setError] = useState(false), [loaded, setLoaded] = useState(false);
   useEffect(() => {
     if (!enabled) return;
     let alive = true, busy = false;
@@ -61,6 +54,7 @@ export function useInbox(enabled: boolean) {
       ]);
       busy = false;
       if (!alive) return;
+      setLoaded(true);
       setError([items, plans, actions, decisions].some(r => r.status === 'rejected'));
       setData(old => ({
         items:items.status === 'fulfilled' ? items.value : old.items,
@@ -72,5 +66,5 @@ export function useInbox(enabled: boolean) {
     void read(); const timer = setInterval(() => void read(), 15000);
     return () => { alive = false; clearInterval(timer); };
   }, [enabled, revision]);
-  return {...data, steps, reloadSteps, error};
+  return {...data, steps, reloadSteps, error, loaded};
 }

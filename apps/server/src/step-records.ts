@@ -2,7 +2,7 @@
 // What became of the steps an agent asked permission for: answered, refused, or answered by nobody. The records decide
 // it, never the agent's own words: many programs report a request that nobody answered as a refusal.
 import type { PoolClient } from 'pg';
-import type { MissedStep } from '@synauta/contracts';
+import { StepRecordView, type MissedStep, type StepRecord as StepRecordShown } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
 import { finishStepWait } from './step-clock.js';
 import { closeAdvice } from './advisor-history.js';
@@ -82,6 +82,22 @@ export async function itemSteps(db: Db, itemId: unknown, turn?: Row): Promise<It
   const {missed, refused} = stepOutcomes(rows.map(row => ({id: String(row.id), turnId: String(row.turn_id), title: String(row.title), detail: String(row.detail), status: String(row.status), allowed: allows(row), refusedLater: row.refused_at !== null, row})), String(last.id));
   return {missed: missed.map(({row}) => ({id: String(row.id), title: String(row.title), detail: String(row.detail), agentName: String(row.display_name), endedAt: (row.decided_at as Date).toISOString(), participantId: String(row.participant_id)})),
     refused: refused.map(({row}) => ({title: String(row.title), detail: String(row.detail), participantId: String(row.participant_id)}))};
+}
+
+/** What was recorded about every step of an item's turns, by turn, for its history. */
+export async function turnSteps(db: Db, itemId: unknown): Promise<Map<string, StepRecordShown[]>> {
+  const rows = (await db.query<Row>(`SELECT s.*,w.id AS turn_id,p.display_name FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN runs q ON q.chain_id=a.chain_id
+    JOIN step_approvals s ON s.run_id=q.id AND s.participant_id=w.participant_id JOIN room_participants p ON p.id=s.participant_id
+    WHERE w.work_item_id=$1 ORDER BY s.created_at,s.id`, [itemId])).rows;
+  const turns = new Map<string, StepRecordShown[]>();
+  for (const row of rows) {
+    const outcome = row.status === 'pending' ? 'open' : row.status === 'cancelled' ? 'stopped' : isUnanswered(row.status) ? row.refused_at ? 'refused_later' : 'unanswered' : allows(row) ? 'allowed' : 'refused';
+    const turn = String(row.turn_id), shown = turns.get(turn) ?? [];
+    shown.push(StepRecordView.parse({id: row.id, title: row.title, detail: row.detail, agentName: row.display_name, outcome,
+      askedAt: (row.created_at as Date).toISOString(), endedAt: row.decided_at ? (row.decided_at as Date).toISOString() : null}));
+    turns.set(turn, shown);
+  }
+  return turns;
 }
 
 const line = (title: string, detail = '') => `- ${JSON.stringify(title)}${detail ? ` (${detail.length > 300 ? detail.slice(0, 300) + '…' : detail})` : ''}`;

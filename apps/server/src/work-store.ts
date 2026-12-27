@@ -22,7 +22,7 @@ import { upgradesFor } from './runner-policy.js';
 import { storedFailureReport } from './failure-reports.js';
 import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, reviewedChecks, unevaluated, type AcceptedWork, type GateOptions, type ReportedTurn, type ReviewedCheck } from './external-checks.js';
 import type { RoomStore } from './store.js';
-import { closeSteps, itemSteps, stepsForAgent } from './step-records.js';
+import { closeSteps, itemSteps, stepsForAgent, turnSteps } from './step-records.js';
 import { parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { checkDecision, identifyDecision, mergedNotice, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
@@ -2035,8 +2035,9 @@ export class WorkStore {
     const c = this.store.pool;
     const row = (await c.query<Row>('SELECT * FROM work_items WHERE id=$1 AND owner_id=$2', [id, this.store.ownerId])).rows[0];
     if (!row) throw new DomainError('work_item_not_found', 404);
+    const asked = await turnSteps(c, id);
     const turns = (await c.query<Row>(`SELECT w.*,report.* FROM work_turns w LEFT JOIN LATERAL (${turnReportSql}) report
-      ON w.state='failed' WHERE w.work_item_id=$1 ORDER BY w.created_at`, [id])).rows.map(t => WorkTurnView.parse({failureReport: storedFailureReport(t) ?? undefined, id: t.id, round: t.round, stage: t.stage, role: t.role, participantId: t.participant_id, taskId: t.task_id, state: t.state, result: historyResult(t.result as TurnResultInput | null), reason: t.reason ?? null, createdAt: iso(t.created_at), finishedAt: t.finished_at ? iso(t.finished_at) : null}));
+      ON w.state='failed' WHERE w.work_item_id=$1 ORDER BY w.created_at`, [id])).rows.map(t => WorkTurnView.parse({failureReport: storedFailureReport(t) ?? undefined, id: t.id, round: t.round, stage: t.stage, role: t.role, participantId: t.participant_id, taskId: t.task_id, state: t.state, result: historyResult(t.result as TurnResultInput | null), reason: t.reason ?? null, createdAt: iso(t.created_at), finishedAt: t.finished_at ? iso(t.finished_at) : null, stepRequests: asked.get(String(t.id)) ?? []}));
     const events = (await c.query<Row>(`SELECT * FROM (
       (SELECT * FROM work_events WHERE work_item_id=$1 AND type NOT IN ('delegated','delegation_undone') ORDER BY created_at,id LIMIT 500)
       UNION ALL SELECT * FROM work_events WHERE work_item_id=$1 AND type IN ('delegated','delegation_undone')

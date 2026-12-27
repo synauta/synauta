@@ -56,7 +56,7 @@ it('answers the planning item in the Inbox, including selecting fewer items with
   expect(html).toContain('Start all 2 items');
   expect(html).toContain('Ask for a revision');
   expect(html).toContain('Open plan');
-  expect(html).toMatch(/Select an item first.*Start selected.*More actions.*Accept the proposal.*Write a note first.*Stop work item/);
+  expect(html).toMatch(/Select an item first.*Start selected.*Accept the proposal.*Write a note first.*Stop work item/);
   expect(html.indexOf('Step 1')).toBeGreaterThan(0);
 });
 
@@ -76,5 +76,5 @@ it('lets the owner consult an advisor and enter a revision before a milestone ch
       {action: 'stop', label: 'Stop plan', leadsTo: 'No further items'},
     ]}} as WorkPlan;
   const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: milestone}));
-  expect(html).toMatch(/Ask advisor.*Changes for the planner.*Continue the plan.*Ask for changes.*More actions.*Stop plan/);
+  expect(html).toMatch(/Changes for the planner.*Continue the plan.*Ask for changes.*Stop plan.*Ask advisor/);
 });

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Code } from './work-code.js';
 import { DecisionFrame } from './decision-card.js';
+import { CardOptions, CardPart, type CardOption } from './owner-card.js';
 import { liveStep, PermissionStep } from './permission-card.js';
 import { useDecisionRevision, submitDecision } from './decision-state.js';
 import { useEffect, useState } from 'react';
@@ -25,36 +26,40 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
   const program = item.programExpiresAt;
   async function choose(optionId: string) {
     setBusy(true); setError('');
-    try { await submitDecision(item.id, () => api(`/v1/step-approvals/${item.id}/decide`, 'POST', {optionId})); await done(); }
+    try { await submitDecision(item.id, () => api(`/v1/step-approvals/${item.id}/decide`, 'POST', {optionId}), item.id); await done(); }
     catch (e) {
       // The run ended, the time ran out or the agent moved on: nothing left to answer.
       if (e instanceof ApiError && e.code === 'step_approval_closed') { window.alert(closedText(e)); await done(); }
       else setError(errorText(e));
     } finally { setBusy(false); }
   }
-  // Keep one-off choices visible ahead of standing permissions.
+  // One-off choices come before standing permissions.
   const options = [...item.options].sort((a, b) => Number(a.kind.endsWith('_always')) - Number(b.kind.endsWith('_always')))
-    .map((option, i) => <button key={option.optionId} className={option.kind.startsWith('allow') ? 'primary' : ''}
-      disabled={busy} onClick={() => void choose(option.optionId)}>
-        {item.options.some(o => o.optionId !== option.optionId && o.name === option.name) ? `${i + 1}. ${option.name}` : option.name}
-      </button>);
-  return <section className="step-approval" aria-label={`Approval for ${item.agentName}`}>
-    <strong>{item.agentName} asks for approval</strong>
-    {item.itemTitle && <p className="small-note">For <Code code={item.itemCode}/>“{item.itemTitle}”</p>}
+    .map((option): CardOption => ({key: option.optionId, label: option.name, leadsTo: CHOICE[option.kind], ...option.kind === 'allow_once' ? {tone: 'primary' as const} : {}, choose: () => void choose(option.optionId)}));
+  return <section className="step-approval owner-card" aria-label={`Approval for ${item.agentName}`}>
     {showRoom && <p className="small-note">Room: {item.roomTitle}{openRoom && <> <button className="small-button" onClick={() => openRoom(item.roomId)}>Open room</button></>}</p>}
-    <PermissionStep title={item.title} detail={item.detail}/>
     <DecisionFrame kind="step" id={item.id} roomId={item.roomId} step="Choose whether to allow this step" busy={busy}>
-    <div className="step-approval-actions">{options.slice(0, 2)}
-      {options.length > 2 && <details><summary>More actions</summary>{options.slice(2)}</details>}</div>
-    <p className="small-note">Turn paused. {program
-      ? <>The program stops waiting at <time dateTime={program}>{new Date(program).toLocaleString()}</time>. </>
-      : 'The program may stop waiting at any time. '}
-      {(!program || Date.parse(program) > Date.parse(item.expiresAt)) && <>Synauta can wait until <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString()}</time> at most. </>}
-      Without an answer, the step is not done. That is not a refusal: the agent can ask again.</p>
-    {error && <p role="alert" className="error">{error}</p>}
+      <CardPart heading="What happened"><p>{item.agentName} asks for approval before this step{item.itemTitle && <>. For <Code code={item.itemCode}/>“{item.itemTitle}”</>}. The turn is paused and nothing of the step is done yet.</p></CardPart>
+      <CardPart heading="The exact step"><PermissionStep title={item.title} detail={item.detail}/></CardPart>
+      <CardPart heading="Time to answer"><p>{program
+        ? <>The program stops waiting at <time dateTime={program}>{new Date(program).toLocaleString()}</time>. </>
+        : 'It is not known how long the program waits: it may stop waiting at any time. '}
+        {(!program || Date.parse(program) > Date.parse(item.expiresAt)) && <>Synauta can wait until <time dateTime={item.expiresAt}>{new Date(item.expiresAt).toLocaleString()}</time> at most. </>}
+        Without an answer, the step is not done. That is not a refusal: the agent can ask again.</p>
+        <small className="muted">Asked <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time></small></CardPart>
+      <p className="decision-question"><strong>Allow this step?</strong></p>
+      <CardOptions options={options} busy={busy}/>
+      {error && <p role="alert" className="error">{error}</p>}
     </DecisionFrame>
   </section>;
 }
+/** What each kind of answer does. The names are the program's own; the program enforces the choice. */
+const CHOICE: Record<StepApproval['options'][number]['kind'], string> = {
+  allow_once: 'This one step is done, and the turn goes on.',
+  allow_always: 'This step is done, and the agent\'s program may do steps like it later without asking you.',
+  reject_once: 'This step is not done. The agent is told that you refused it.',
+  reject_always: 'This step is not done, and the agent\'s program refuses steps like it later without asking you.',
+};
 
 /** Every pending agent step, across rooms, refreshed every few seconds. */
 export function usePendingSteps(enabled: boolean, interval = 5000) {
@@ -83,26 +88,4 @@ export function StepApprovalList({items, reload, openRoom}: {items: StepApproval
     <p>Steps your agents asked you to approve while they work. Your choice is passed to the agent; it keeps its own tools and permissions.</p>
     {items.length ? items.map(item => <StepApprovalCard key={item.id} item={item} showRoom openRoom={openRoom} done={reload}/>) : <p className="small-note">No agent steps are waiting.</p>}
   </section>;
-}
-
-/** Link from the participant panel to the same live decision above the conversation. */
-export function openStep(id: string) {
-  const card = document.getElementById('step-' + id);
-  if (card instanceof HTMLDetailsElement) {
-    card.open = true;
-    card.querySelector('summary')?.focus();
-    card.scrollIntoView({block: 'nearest'});
-  }
-}
-
-export function StepApprovalBanner({items, reload, roomId, openRoom}: {items: StepApproval[]; reload: () => void; roomId: string; openRoom: (id: string) => void}) {
-  const other = items.find(item => item.roomId !== roomId);
-  if (!items.length) return null;
-  return <div className="notice step-approval-banner room-decisions">
-    {items.filter(item => item.roomId === roomId).map(item => <details id={'step-' + item.id} key={item.id}>
-      <summary>{item.agentName} needs approval · <Code code={item.itemCode}/>{item.title}</summary>
-      <StepApprovalCard item={item} done={reload}/>
-    </details>)}
-    {other && <button className="small-button" onClick={() => openRoom(other.roomId)}>Review steps in {other.roomTitle}</button>}
-  </div>;
 }
