@@ -1,5 +1,5 @@
 {
-  "id": "88aa4f53-5c77-46f1-83a3-0172d902e544",
+  "id": "cd9fd143-3e95-4e44-a33e-e25fc1696131",
   "prevId": "c3e8000e-dd0f-4159-b363-5ff946eda5a3",
   "version": "7",
   "dialect": "postgresql",
@@ -4951,6 +4951,142 @@
       },
       "isRLSEnabled": false
     },
+    "public.room_template_versions": {
+      "name": "room_template_versions",
+      "schema": "",
+      "columns": {
+        "template_id": {
+          "name": "template_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rules": {
+          "name": "rules",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "room_template_versions_template_id_room_templates_id_fk": {
+          "name": "room_template_versions_template_id_room_templates_id_fk",
+          "tableFrom": "room_template_versions",
+          "tableTo": "room_templates",
+          "columnsFrom": [
+            "template_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "room_template_versions_template_id_version_pk": {
+          "name": "room_template_versions_template_id_version_pk",
+          "columns": [
+            "template_id",
+            "version"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.room_templates": {
+      "name": "room_templates",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "archived": {
+          "name": "archived",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "room_templates_owner_id_owners_id_fk": {
+          "name": "room_templates_owner_id_owners_id_fk",
+          "tableFrom": "room_templates",
+          "tableTo": "owners",
+          "columnsFrom": [
+            "owner_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "room_template_scope": {
+          "name": "room_template_scope",
+          "value": "(\"room_templates\".\"scope\" = 'site' AND \"room_templates\".\"owner_id\" IS NULL) OR (\"room_templates\".\"scope\" = 'mine' AND \"room_templates\".\"owner_id\" IS NOT NULL)"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.rooms": {
       "name": "rooms",
       "schema": "",
@@ -5097,6 +5233,12 @@
         "rules_template": {
           "name": "rules_template",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rules_template_version": {
+          "name": "rules_template_version",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false
         },
@@ -7330,12 +7472,6 @@
           "notNull": true,
           "default": "gen_random_uuid()"
         },
-        "waiting_since": {
-          "name": "waiting_since",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "id": {
           "name": "id",
           "type": "uuid",
@@ -7969,13 +8105,6 @@
       "name": "work_plans",
       "schema": "",
       "columns": {
-        "final_approval": {
-          "name": "final_approval",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
         "ref": {
           "name": "ref",
           "type": "text",
@@ -7989,12 +8118,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "gen_random_uuid()"
-        },
-        "waiting_since": {
-          "name": "waiting_since",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
         },
         "id": {
           "name": "id",

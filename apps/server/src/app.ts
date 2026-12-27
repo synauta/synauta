@@ -14,6 +14,7 @@ import { createRoute, OpenAPIHono } from '@hono/zod-openapi';
 import { API_VERSION, ROOMS_VERSION, StatusResponse, HealthResponse, ErrorResponse } from '@synauta/contracts';
 import { bodyLimit } from 'hono/body-limit';
 import type { RoomStore } from './store.js';
+import { registerTemplates } from './template-routes.js';
 import { registerRooms } from './routes.js';
 import { registerTasks } from './task-routes.js';
 import { registerWork } from './work-routes.js';
@@ -33,8 +34,8 @@ import { HTTPException } from 'hono/http-exception';
 import type { IdentityResolver } from './oidc.js';
 import { assistantRequest } from './assistant-policy.js';
 
-export interface AppDependencies { contitext?: ContitextIntegration; notificationFactory?:NotificationFactory; ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; browserAuth?: BrowserAuth; resolveIdentity?: IdentityResolver; registerLogin?: boolean }
-export function createApp({contitext, notificationFactory, ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments, browserAuth, resolveIdentity, registerLogin = true}: AppDependencies) {
+export interface AppDependencies { bootstrapOwner?: string; contitext?: ContitextIntegration; notificationFactory?:NotificationFactory; ownerToken: string; ready: () => Promise<void>; store?: RoomStore; publicOrigin?: string; streams?: RunStreams; webRoot?: string; loginConfig?: LoginConfig; authFetch?: typeof fetch; attachments?: AttachmentService; browserAuth?: BrowserAuth; resolveIdentity?: IdentityResolver; registerLogin?: boolean }
+export function createApp({bootstrapOwner, contitext, notificationFactory, ownerToken, ready, store, publicOrigin = 'http://localhost', streams, webRoot, loginConfig, authFetch, attachments, browserAuth, resolveIdentity, registerLogin = true}: AppDependencies) {
   const versions = versionServices(publicOrigin);
   const app = new OpenAPIHono({defaultHook: (result, c) => !result.success ? c.json({error: 'invalid_request'}, 400) : undefined});
   const runners = store ? new RunnerStore(store, streams, attachments) : undefined;
@@ -94,6 +95,15 @@ export function createApp({contitext, notificationFactory, ownerToken, ready, st
   if (runners) registerPairings(app, new PairingStore(runners));
   if (store && contitext) registerContitext(app, store, contitext);
   if (!store && contitext) registerContitextCallback(app, contitext);
+  // Only the configured bootstrap owner's browser may manage installation-wide rules.
+  if (store) registerTemplates(app, store, async request => {
+    if (store.ownerId !== bootstrapOwner || request.headers.has('authorization') || auth.session(request)?.ownerId !== bootstrapOwner) return false;
+    const oidc = loginConfig?.oidc;
+    if (!oidc) return true;
+    // A restored session must still match this installation's configured operator.
+    return !!(await store.pool.query('SELECT 1 FROM login_identities WHERE owner_id=$1 AND issuer=$2 AND subject=$3',
+      [bootstrapOwner,oidc.issuer,oidc.bootstrapSubject])).rowCount;
+  });
   if (store) { registerGovernance(app, new GovernanceStore(store),notificationFactory); registerRooms(app, store); registerTasks(app, store); registerWork(app, store); registerAccess(app, store); }
   app.doc31('/v1/openapi.json', {openapi: '3.1.0', info: {title: 'Synauta API', version: ROOMS_VERSION}});
   if (webRoot) {
