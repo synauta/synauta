@@ -519,6 +519,13 @@
       "when": 1798369632415,
       "tag": "0073_work_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1798380536834,
+      "tag": "0074_room_templates",
+      "breakpoints": true
     }
   ]
 }
