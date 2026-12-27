@@ -128,6 +128,14 @@ export class RoomTools {
         if(value.type==='submit_turn_result') {
           const turn=active.work.task?.work;
           if(!active.work.features?.includes('dispatch')||!turn)throw new Error();
+          if (value.result.suggestion) {
+            if (!active.work.features.includes('contitext-recording')) delete value.result.suggestion;
+            else if (active.submitted || !active.work.context.contitext?.recording) {
+              const error = active.submitted ? 'Only one suggestion per turn. The result is already recorded.' : 'Recording is off. Submit without a suggestion.';
+              res.writeHead(409, {'content-type':'application/json'}).end(JSON.stringify({error}));
+              return;
+            }
+          }
           // Tell the agent why, within the same turn, so it can correct the result.
           const briefings=active.work.features?.includes('owner-briefing')&&Boolean(turn.briefingLanguage);
           // A result that can stop for the owner needs a briefing (P6). Without the feature the server cannot take one.
@@ -250,7 +258,14 @@ export class RoomTools {
           if(!prior){if(active.handoffs.length>=4)throw new Error();active.handoffs.push(handoff);}
         }
         res.writeHead(200, {'content-type': 'application/json'}).end('{"queued":true}');
-      } catch { if (!res.headersSent) res.writeHead(400); res.end(); }
+      } catch (error) {
+        if (error instanceof z.ZodError && error.message.includes('suggestion')) {
+          res.writeHead(400, {'content-type':'application/json'}).end(JSON.stringify({error:'Use at most one suggestion per turn, with kind decision or question and text of 1 to 1000 characters.'}));
+          return;
+        }
+        if (!res.headersSent) res.writeHead(400);
+        res.end();
+      }
     });
     server.requestTimeout = 5000; server.headersTimeout = 5000;
     await new Promise<void>((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept); });

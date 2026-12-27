@@ -63,6 +63,11 @@ export class RoomStore {
   private readonly lockedRooms = new WeakMap<PoolClient, Set<string>>();
   /** False when this deployment has no Contitext integration: new rooms then get no default project. */
   contitextDefaults = true;
+  prefetchHandoff?: (project: string, fresh: boolean) => void;
+  refreshProject(room: Row, fresh = false) {
+    if (typeof room.contitext_project === 'string' && room.contitext_project.includes('/'))
+      this.prefetchHandoff?.(room.contitext_project, fresh);
+  }
   resolveLegacyProjects?: () => Promise<void>;
   constructor(readonly pool: Pool, readonly ownerId: string) {}
   async transaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -569,6 +574,7 @@ export class RoomStore {
       if(!candidate)return null;
       visited.add(candidate.id);
       const room=await this.room(client,candidate.roomId,true);
+      this.refreshProject(room);
       // Concurrent message/task mutations use the room lock. Re-read the selected
       // head after acquiring it instead of dispatching a stale round snapshot.
       const current=(await this.fairAdmission.candidates(client,candidate.roomId)).find(v=>!v.blocked&&same(v,candidate));
@@ -658,7 +664,9 @@ export class RoomStore {
         const fixed: FixedContext = {participants: (await client.query<{handle: string}>('SELECT handle FROM room_participants WHERE room_id=$1 AND enabled ORDER BY position,handle', [room.id])).rows.map(seat => seat.handle)};
         if (room.contitext_project && String(room.contitext_project).includes('/') && (runner.features as string[]).includes('contitext-project')) {
           const handoff = cachedHandoff(this.ownerId, String(room.contitext_project));
-          fixed.contitext = {project: String(room.contitext_project), handoff: handoff ? [handoff.summary, handoff.nextAction ? `Next: ${handoff.nextAction}` : null].filter(Boolean).join('\n').slice(0, 4000) || null : null};
+          fixed.contitext = {
+            ...((runner.features as string[]).includes('contitext-recording') ? {recording: room.record_milestones === true} : {}),
+            project: String(room.contitext_project), handoff: handoff ? [handoff.summary, handoff.nextAction ? `Next: ${handoff.nextAction}` : null].filter(Boolean).join('\n').slice(0, 4000) || null : null};
         }
         // Older connectors reject unknown context fields, so rules go only to those that announced room-rules.
         if (room.rules && (runner.features as string[]).includes('room-rules')) fixed.rules = String(room.rules);
