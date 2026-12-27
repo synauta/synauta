@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useEffect, useState } from 'react';
-import type { Room } from '@synauta/contracts';
+import { useEffect, useId, useState } from 'react';
+import type { Message, Room } from '@synauta/contracts';
 import { api, ApiError, errorText } from './api.js';
 
 /** Optional Contitext integration. Everything here stays hidden when the server does not offer it. */
 type Status = {linked: boolean; relinkRequired?: boolean; account?: string; defaultProject?: string | null; apiUrl: string};
 type Project = {ref: string; fullName: string; displayName: string; role: string};
-type Handoff = {project: string; displayName: string; summary: string | null; nextAction: string | null; author: string | null; at: string | null};
+export type Readers = {mine: boolean; role: string | null; others: {user: string; name: string | null}[]};
 
 function useStatus(): [Status | null, () => Promise<void>] {
   const [status, setStatus] = useState<Status | null>(null);
@@ -24,7 +24,16 @@ function useProjects(linked: boolean): [Project[], string] {
   }, [linked]);
   return [projects, error];
 }
-const message = (error: unknown) => error instanceof ApiError && error.message === 'contitext_relink_required' ? 'Contitext no longer accepts this link. Connect again.' : error instanceof ApiError && error.message === 'contitext_unavailable' ? 'Contitext is unavailable right now.' : errorText(error);
+const MESSAGES: Record<string, string> = {
+  contitext_relink_required: 'Contitext no longer accepts this link. Connect your account again.',
+  contitext_unavailable: 'Contitext is unavailable right now.',
+  contitext_project_unavailable: 'Your Contitext account cannot open this project.',
+  contitext_not_linked: 'No Contitext account is linked. Connect your account.',
+  contitext_choice_required: 'Choose the exact project in Room settings first.',
+  recording_disabled: 'Record milestones is off for this room, so nothing was saved.',
+};
+export const contitextError = (error: unknown) => error instanceof ApiError && MESSAGES[error.code] || errorText(error);
+const message = contitextError;
 
 /** Account settings: link, choose a default project for new rooms, unlink. */
 export function ContitextAccount() {
@@ -39,7 +48,7 @@ export function ContitextAccount() {
   if (!status) return null;
   const run = async (fn: () => Promise<void>) => { setBusy(true); setError(''); try { await fn(); await reload(); } catch (e) { setError(message(e)); } finally { setBusy(false); } };
   return <section className="settings-form"><h3>Your Contitext account</h3>
-    <p className="small-note">Synauta reads the latest handoff and writes milestones when recording is on. People with access to the project can read those entries. Agents keep their own connections.</p>
+    <p className="small-note">Synauta uses this account to list your projects, read a room's latest handoff and, in rooms where <strong>Record milestones</strong> is on, write results and decisions to the room's project. It also writes a message when you choose <strong>Save to project</strong> on it. Everybody who can read the project can read those entries. Agents never get this sign-in; they keep their own connections.</p>
     {notice === 'linked' && status.linked && <p role="status">Contitext is linked.</p>}
     {notice === 'failed' && <p role="alert">Linking Contitext did not finish. Try again.</p>}
     {status.relinkRequired && <p role="alert">The link to {status.account} can no longer be read because this server's owner key changed. Connect Contitext again; rooms keep their projects.</p>}
@@ -55,38 +64,126 @@ export function ContitextAccount() {
   </section>;
 }
 
-/** Room settings: choose this room's project, or none. Hidden until the account is linked. */
-export function ContitextRoomSettings({room, changed}: {room: Room; changed: () => Promise<void>}) {
-  const [status] = useStatus();
-  const [projects, projectError] = useProjects(Boolean(status?.linked));
-  const [error, setError] = useState('');
-  if (!status?.linked) return null;
-  const current = room.contitextProject ?? '';
-  const known = projects.some(p => p.ref === current);
-  return <section className="settings-form"><h3>Contitext project (optional integration)</h3>
-    <p>Agents in this room are told which project to use with their own Contitext connections. The room shows its latest handoff.</p>
-    <label>Project<select value={current} onChange={e => { setError(''); void api(`/v1/rooms/${room.id}`, 'PATCH', {contitextProject: e.target.value || null}).then(changed).catch(x => setError(message(x))); }}>
-      <option value="">None</option>{current && !known && <option value={current}>{current}</option>}
-      {projects.map(p => <option key={p.ref} value={p.ref}>{p.displayName} ({p.ref})</option>)}
-    </select></label>
-    {(error || projectError) && <p role="alert">{error || projectError}</p>}
+/** What Synauta sends without being asked each time. Save to project is the person's own choice, so it is named apart. */
+export function SentText() {
+  return <p className="small-note"><strong>What is sent:</strong> results and decisions. That is a handoff when a plan or separate work ends, your decisions, answers and notes on work, a short summary of a day on which a plan moved on, and a decision or question that an agent suggests in its result. Each entry says who decided and links back here. Synauta never sends messages or files by itself. A message goes to the project only when you choose <strong>Save to project</strong> on it.</p>;
+}
+const names = (others: Readers['others']) => {
+  const shown = others.slice(0, 5).map(o => o.name && o.name !== o.user ? `${o.name} (${o.user})` : o.user);
+  return shown.join(', ') + (others.length > shown.length ? ` and ${others.length - shown.length} more` : '');
+};
+/** Who can read the project. `readers` is null when Contitext did not say. */
+export function ReadersText({project, readers}: {project: string; readers: Readers | null}) {
+  const owner = project.split('/')[0]!;
+  if (!readers) return <p className="contitext-warning"><strong>Who can read it:</strong> Synauta could not check. Everybody with access to {project} in Contitext can read what is sent, also people added later.</p>;
+  const {mine, others, role} = readers;
+  return <>
+    {mine && !others.length ? <p className="small-note"><strong>Who can read it:</strong> only you. People you add to the project in Contitext later can read earlier entries too.</p>
+      : <p className="contitext-warning"><strong>{mine ? 'This project is shared.' : `This project belongs to ${owner}, not to you.`}</strong> What is sent leaves this room. It can be read by {names(others) || owner}, and by anybody added to the project later.</p>}
+    {role === 'reader' && <p className="contitext-warning">Your Contitext account can only read this project, so Synauta cannot write to it. Ask {owner} for permission to write.</p>}
+  </>;
+}
+/** Everything somebody should know before entries go to `project`. */
+export function ProjectDisclosure({project}: {project: string}) {
+  const [found, setFound] = useState<{project: string; readers: Readers | null} | null>(null);
+  useEffect(() => {
+    let live = true;
+    void api<Readers>(`/v1/integrations/contitext/readers?project=${encodeURIComponent(project)}`).catch(() => null)
+      .then(readers => { if (live) setFound({project, readers}); });
+    return () => { live = false; };
+  }, [project]);
+  return <><SentText/>{found?.project === project ? <ReadersText project={project} readers={found.readers}/> : <p className="small-note" role="status">Checking who can read this project…</p>}</>;
+}
+
+const exact = (project: string | null | undefined): project is string => Boolean(project?.includes('/'));
+/** The one question for a room that had a project before recording existed. Either answer is kept on the server. */
+export function RecordQuestion({room, changed}: {room: Pick<Room, 'id' | 'contitextProject' | 'recordMilestones'>; changed: () => Promise<void>}) {
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  if (!exact(room.contitextProject) || typeof room.recordMilestones === 'boolean') return null;
+  const answer = (recordMilestones: boolean) => {
+    setBusy(true); setError('');
+    void api(`/v1/rooms/${room.id}`, 'PATCH', {recordMilestones}).then(changed)
+      // The project is exact here, so the server can only be missing the account that chose it.
+      .catch(e => setError(e instanceof ApiError && e.code === 'contitext_choice_required' ? 'Connect your Contitext account again first, from the menu under your name.' : message(e))).finally(() => setBusy(false));
+  };
+  return <section className="contitext-question" aria-label="Record milestones">
+    <strong>Record this room's milestones in {room.contitextProject}?</strong>
+    <p className="small-note">Nothing has been sent, and nothing is sent until you answer. You can change the answer in Room settings.</p>
+    <details><summary>What is sent and who can read it</summary><ProjectDisclosure project={room.contitextProject}/></details>
+    <div className="contitext-actions"><button className="primary" disabled={busy} onClick={() => answer(true)}>Record milestones</button><button disabled={busy} onClick={() => answer(false)}>Do not record</button></div>
+    {error && <p role="alert" className="error">{error}</p>}
   </section>;
 }
 
-/** A compact strip under the room header with the project's latest handoff. */
-export function ContitextBanner({room}: {room: Room}) {
-  const [handoff, setHandoff] = useState<Handoff | null>(null), [error, setError] = useState(''), [open, setOpen] = useState(false);
-  const load = (fresh = false) => api<Handoff | null>(`/v1/rooms/${room.id}/contitext${fresh ? '?fresh=1' : ''}`).then(value => { setHandoff(value); setError(''); }).catch(e => setError(message(e)));
-  useEffect(() => { setHandoff(null); setError(''); if (room.contitextProject) void load(); }, [room.id, room.contitextProject]);
-  if (!room.contitextProject) return null;
-  return <div className="notice contitext-banner">
-    <div><strong>Contitext · {handoff?.displayName ?? room.contitextProject}</strong>
-      {error ? <span> {error}</span> : handoff?.summary ? <span> {open ? handoff.summary : handoff.summary.split('\n')[0]!.slice(0, 160)}</span> : handoff && <span> No handoff yet.</span>}
-      {open && handoff?.nextAction && <p><strong>Next:</strong> {handoff.nextAction}</p>}
-      {open && handoff?.at && <p className="small-note">{handoff.author ?? 'Unknown'} · {new Date(handoff.at).toLocaleString()}</p>}
-    </div>
-    <div>{handoff?.summary && <button className="text-button" onClick={() => setOpen(!open)}>{open ? 'Less' : 'More'}</button>}<button className="text-button" onClick={() => void load(true)}>Refresh</button></div>
-  </div>;
+/** Room settings: choose this room's project, or none, and whether Synauta records there. */
+export function ContitextRoomSettings({room, changed}: {room: Room; changed: () => Promise<void>}) {
+  const [status] = useStatus();
+  const [projects, projectError] = useProjects(Boolean(status?.linked));
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const current = room.contitextProject ?? '';
+  if (!status || !status.linked && !current) return null;
+  const known = projects.some(p => p.ref === current);
+  const save = (patch: {contitextProject?: string | null; recordMilestones?: boolean}) => {
+    setBusy(true); setError('');
+    void api(`/v1/rooms/${room.id}`, 'PATCH', patch).then(changed).catch(x => setError(message(x))).finally(() => setBusy(false));
+  };
+  return <section className="settings-form"><h3>Contitext project (optional integration)</h3>
+    <p>Agents in this room are told which project to use with their own Contitext connections, and get its latest handoff from Synauta.</p>
+    {!status.linked && <p role="alert">No Contitext account is connected, so nothing is read or sent. Connect it again from the menu under your name, or choose None.</p>}
+    <label>Project<select disabled={busy} value={current} onChange={e => save({contitextProject: e.target.value || null})}>
+      <option value="">None</option>{current && !known && <option value={current}>{current}</option>}
+      {projects.map(p => <option key={p.ref} value={p.ref}>{p.displayName} ({p.ref})</option>)}
+    </select></label>
+    {current && !exact(current) && <p role="alert">{current} can mean more than one project. Choose the exact one. Nothing is sent until then.</p>}
+    {exact(current) && (typeof room.recordMilestones === 'boolean' ? <>
+      <label className="check contitext-record"><input type="checkbox" disabled={busy} checked={room.recordMilestones} onChange={e => save({recordMilestones: e.target.checked})}/><span>Record milestones</span></label>
+      <ProjectDisclosure key={current} project={current}/>
+      {!room.recordMilestones && <p className="small-note">Off: Synauta sends nothing from this room, and Save to project is not offered.</p>}
+    </> : <RecordQuestion room={room} changed={changed}/>)}
+    {(error || projectError) && <p role="alert" className="error">{error || projectError}</p>}
+  </section>;
+}
+
+/**
+ * Creating a room with an account linked asks for a project; None is an answer. `undefined` means the question was
+ * not asked, so the server's default applies.
+ */
+export function ContitextRoomChoice({value, onChange}: {value: string | null | undefined; onChange: (project: string | null | undefined) => void}) {
+  const [status] = useStatus();
+  const [projects, projectError] = useProjects(Boolean(status?.linked));
+  const preset = status?.linked && projects.some(p => p.ref === status.defaultProject) ? status.defaultProject! : undefined;
+  useEffect(() => { if (preset && value === undefined) onChange(preset); }, [preset]);
+  if (!status?.linked) return null;
+  return <><label>Contitext project<select required value={value === null ? 'none' : value ?? ''} onChange={e => onChange(e.target.value === 'none' ? null : e.target.value)}>
+    <option value="" disabled>Choose a project or None</option><option value="none">None: keep this room out of Contitext</option>
+    {projects.map(p => <option key={p.ref} value={p.ref}>{p.displayName} ({p.ref})</option>)}
+  </select></label>
+    {value && <><p className="small-note">Synauta records this room's milestones in the project. You can turn that off in Room settings.</p><ProjectDisclosure project={value}/></>}
+    {projectError && <p role="alert">{projectError}</p>}</>;
+}
+
+export const canSave = (room: Pick<Room, 'contitextProject' | 'recordMilestones'> | undefined, item: Pick<Message, 'authorKind'>) =>
+  Boolean(room && exact(room.contitextProject) && room.recordMilestones && item.authorKind !== 'system');
+/** The choices open below the message, which may be at the edge of the conversation. */
+const showForm = (element: HTMLElement | null) => element?.scrollIntoView({block: 'nearest', behavior: 'instant'});
+/** Sends one chosen message. The server keeps one entry per message, so pressing again writes nothing. */
+export function SaveToProject({room, item, saved}: {room: Room | undefined; item: Message; saved: () => void}) {
+  const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [result, setResult] = useState(''), [error, setError] = useState('');
+  const id = useId();
+  if (!room || !canSave(room, item)) return null;
+  const save = (kind: 'decision' | 'question') => {
+    setBusy(true); setError('');
+    void api<{queued: boolean}>(`/v1/rooms/${room.id}/contitext/save`, 'POST', {messageId: item.id, kind}).then(({queued}) => {
+      setResult(queued ? `Saved as a ${kind} for ${room.contitextProject}.` : 'This message was already saved to a project. Nothing was sent again.'); setOpen(false); saved();
+    }).catch(e => setError(message(e))).finally(() => setBusy(false));
+  };
+  return <>
+    {!result && <button className="small-button save-project" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>Save to project</button>}
+    {open && <div className="save-project-form" id={id} ref={showForm}><p>Sends the text of this message, with its author, to {room.contitextProject}. Files are not sent. Everybody who can read the project can read it.</p>
+      <div className="contitext-actions"><button disabled={busy} onClick={() => save('decision')}>Save as decision</button><button disabled={busy} onClick={() => save('question')}>Save as question</button><button className="text-button" disabled={busy} onClick={() => setOpen(false)}>Cancel</button></div>
+      {error && <p role="alert" className="error">{error}</p>}</div>}
+    {result && <small className="save-project-result" role="status">{result}</small>}
+  </>;
 }
 
 /** What Contitext is, how agents use it, and the link to this workspace. */
@@ -107,7 +204,7 @@ export function ContitextSettings() {
         <code>contitext: search release plan</code>
         <code>contitext: handoff Finished the review; next, fix the two findings</code>
       </div>
-      <p className="small-note">A room linked to a project tells its agents which project to use, and shows the project's latest handoff at the top.</p>
+      <p className="small-note">A room linked to a project tells its agents which project to use and gives them its latest handoff. With <strong>Record milestones</strong> on, Synauta writes the room's results and decisions there, and the room's right panel shows the last entry.</p>
     </section>
     <ContitextAccount/>
   </>;
