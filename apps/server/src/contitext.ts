@@ -21,6 +21,7 @@ const AuthorizationServer = z.object({issuer: z.string().url(), authorization_en
 const Me = z.object({user: z.string().min(1).max(200), name: z.string().nullable().optional()});
 const ExactProject = ContitextProjectRef.refine(value=>value.includes('/'));
 const Project = z.object({project: z.string(), full_name: ExactProject, display_name: z.string().nullable().optional(), role: z.string(), state: z.string()});
+const Members = z.array(z.object({user: z.string(), name: z.string().nullable().optional(), role: z.string()}));
 const Status = z.object({full_name: z.string(), display_name: z.string().nullable().optional(), latest_handoff: z.object({payload: z.record(z.string(), z.unknown()), author: z.string().nullable().optional(), created_at: z.string()}).nullable()});
 
 export type ContitextProject = {ref: string; fullName: string; displayName: string; role: string};
@@ -137,6 +138,15 @@ export class ContitextIntegration {
       UPDATE rooms r SET contitext_project=m.full_name FROM matches m
       WHERE r.contitext_connection=$1 AND r.contitext_project=m.short`, [link.connectionId,names,active.map(p=>p.full_name)]);
     return active.map(p => ({ref: p.full_name, fullName: p.full_name, displayName: p.display_name ?? p.project, role: p.role}));
+  }
+
+  /** Who can read what a room sends to this project: the linked account's role and everybody else on it. */
+  async readers(ownerId: string, project: string) {
+    const link = (await this.link(ownerId))!;
+    const [owner, name] = project.split('/') as [string, string];
+    const members = Members.parse(await this.api(link.token, `/v1/projects/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/members`));
+    return {mine: owner === link.account, role: members.find(m => m.user === link.account)?.role ?? null,
+      others: members.filter(m => m.user !== link.account).map(m => ({user: m.user, name: m.name ?? null}))};
   }
 
   async setDefault(ownerId: string, project: string | null) {

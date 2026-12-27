@@ -8,28 +8,59 @@ optional; nothing about Contitext appears until you link an account.
 
 Open the menu under your name at the foot of the sidebar, then **Contitext → Connect Contitext**. Your browser goes to
 Contitext: sign in and select **Allow**. Synauta receives a token with the
-`context` scope only, stores it encrypted, and uses it to list projects, read handoffs and record milestones in rooms where recording is on. **Disconnect Contitext** removes the link from
+`context` scope only and stores it encrypted. It uses the token to:
+
+- list your projects, and see who can read the project of a room;
+- read the latest handoff of a room's project;
+- write results and decisions to the project, in rooms where **Record
+  milestones** is on, and a message when you choose **Save to project** on it.
+
+**Disconnect Contitext** removes the link from
 Synauta; revoke the "Synauta" token in your Contitext account to end its access
 there as well.
 
-You can choose a **default project for new rooms**. A new room then starts with
-that project; you can change it or choose none.
+You can choose a **default project for new rooms**. It is selected when you
+create a room; you can change it or choose none.
 
 ## Choose a project for a room
 
-Open **Room settings → Contitext project**. The room shows the project's latest
-handoff under its header. When an agent replies, its instructions name the
-project and include the latest handoff Synauta has seen, so an agent with its own
-Contitext connection can read and record context in the right project.
+With an account linked, creating a room asks for its Contitext project. **None**
+keeps the room out of Contitext. Change the project later in **Room settings →
+Contitext project**.
+
+When an agent replies, its instructions name the project and include the latest
+handoff Synauta has seen, so an agent with its own Contitext connection can read
+and search the right project. An agent without a connection works as usual.
 
 Synauta never passes your Contitext token to agents. Agents keep their own Contitext connections and permissions.
 The project reference reaches agents through connectors that advertise `contitext-project`.
 
+## See the project in the room
+
+The top of the room's right panel shows the project, the last entry Synauta wrote
+from this room and its time. On a small screen, open it with **Participants**.
+When there is no entry, or a new one cannot be written, it says why: for example
+that you need to sign in again, that the project is not available, or that your
+account has no permission to write. The project's latest handoff can be opened
+there too. The same place shows the room's repository, when it has one. A room
+with neither shows nothing there.
+
 ## What the room records
 
-When recording is on, Synauta sends entries to the exact linked project.
-Anyone who can read that project can read the entries. Existing rooms awaiting
-a choice send nothing. Choosing a new project enables recording by default.
+**Record milestones** in **Room settings → Contitext project** decides whether
+Synauta writes to the project.
+
+- It is on when you choose a project for a room, also while creating it.
+- A room that had a project before this setting existed asks you once. Nothing is
+  sent until you answer. Both answers are kept, and you can change them later.
+- When it is off, Synauta sends nothing from the room.
+
+Beside the setting you see what is sent and who can read the project. What is sent
+leaves the room: Synauta says so when the project belongs to somebody else or is
+shared. If Contitext does not tell who can read it, Synauta says that too. People
+who are added to the project later can also read earlier entries.
+
+These entries are sent by themselves while recording is on:
 
 - An ended plan gets one handoff. Its items get no separate handoffs. Standalone
   work gets a handoff when accepted or stopped. A stop can include a reason.
@@ -38,10 +69,21 @@ a choice send nothing. Choosing a new project enables recording by default.
 - Days end at **00:00 UTC**. A room gets one checkpoint for the day if a plan
   still open then had an item accepted or began waiting for the owner that day.
   A continuing wait alone does not generate another checkpoint.
+- A decision or question that an agent suggests in its result, at most one a turn,
+  goes with the next of these entries or at the end of the day.
 
-Synauta uses saved results and briefings. It never copies a conversation or
-attachments automatically. Saving a message explicitly sends only its selected
-text, with attribution and a link back. Delivery retries in the background.
+The text comes from saved results and briefings, up to 4000 characters. Sign-in
+codes, access tokens and local paths are removed. Synauta never sends messages or
+files by itself. Delivery retries in the background and never delays work.
+
+## Save a message to the project
+
+While recording is on, **Save to project** on a message of a person or an agent
+sends that one message, as a **decision** or a **question**. Use it for a
+conversation that has no plan or work. The entry holds the message's text, its
+author, who saved it and a link back, with the same limits and removals as above.
+Attached files are not sent. A message is saved once: pressing again, or choosing
+the other kind, writes nothing.
 
 ## Operators
 

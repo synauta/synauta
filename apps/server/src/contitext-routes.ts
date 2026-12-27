@@ -19,6 +19,8 @@ const json = (schema: z.ZodType) => ({description: 'Success', content: {'applica
 const Status = z.object({linked: z.boolean(), relinkRequired: z.boolean().optional(), account: z.string().optional(), defaultProject: z.string().nullable().optional(), apiUrl: z.string()}).openapi('ContitextStatus');
 const Project = z.object({ref: z.string(), fullName: z.string(), displayName: z.string(), role: z.string()}).openapi('ContitextProject');
 const Handoff = z.object({project: z.string(), displayName: z.string(), summary: z.string().nullable(), nextAction: z.string().nullable(), author: z.string().nullable(), at: z.string().nullable()}).openapi('ContitextHandoff');
+const ExactRef = ContitextProjectRef.refine(value => value.includes('/'));
+const Readers = z.object({mine: z.boolean(), role: z.string().nullable(), others: z.array(z.object({user: z.string(), name: z.string().nullable()}))}).openapi('ContitextReaders');
 const base = '/v1/integrations/contitext';
 
 /** Workspace routes for the optional Contitext link. */
@@ -34,6 +36,8 @@ export function registerContitext(app: OpenAPIHono, store: RoomStore, contitext:
   });
   app.openapi(createRoute({method: 'delete', path: base, security, responses: {...errors, 200: json(z.object({ok: z.literal(true)}))}}), async c => { await contitext.unlink(owner); return c.json({ok: true as const}, 200); });
   app.openapi(createRoute({method: 'get', path: `${base}/projects`, security, responses: {...errors, 200: json(z.array(Project))}}), async c => c.json(await contitext.projects(owner), 200));
+  app.openapi(createRoute({method: 'get', path: `${base}/readers`, security, request: {query: z.object({project: ExactRef})}, responses: {...errors, 200: json(Readers)}}),
+    async c => c.json(await contitext.readers(owner, c.req.valid('query').project), 200));
   app.openapi(createRoute({method: 'put', path: `${base}/default`, security, request: {body: {required: true, content: {'application/json': {schema: z.strictObject({project: ContitextProjectRef.nullable()})}}}}, responses: {...errors, 200: json(Status)}}), async c => {
     await contitext.setDefault(owner, c.req.valid('json').project); return c.json(await contitext.status(owner), 200);
   });
