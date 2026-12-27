@@ -72,7 +72,7 @@ export function RoomPanel({room, participants, items, plans, loaded, inbox, targ
     const at = back?.planItem ? root.current?.querySelector<HTMLElement>(`[data-plan-item="${back.planItem}"]`) : null;
     (at ?? root.current)?.focus({preventScroll: true});
     if (key === 'overview') left.current = null;
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key]);
   const go = (to: WorkTarget) => { leave(); navigate(`#room=${room.id}&${to.kind}=${to.id}`); };
   const overview = () => { setCreating(null); setPlanItem(null); setParent(null); navigate(`#room=${room.id}&work`); };
   const openPlan = (id: string) => { setPlanItem(null); setParent(null); go({kind: 'plan', id}); };

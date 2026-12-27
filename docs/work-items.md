@@ -47,11 +47,11 @@ result is integrated; see [Integrating accepted work](#integrating-accepted-work
 
 ## Starting and steering
 
-In a room, select **Work**, then **New work item**. The item's page shows its
-turns, results and findings, and lets you pause, add a note, extend limits,
-reassign a role or stop. Items waiting for you come first in the room's **Work**
-and appear in the **Inbox**, on the workspace **Work** page and in the bar above
-the room's conversation. Items of a plan are listed under their plan.
+In the [room's panel](working-in-rooms.md#the-rooms-panel), select **New work item**. The item's page opens in the
+panel. It shows its turns, results and findings, and lets you pause, add a note,
+extend limits, reassign a role or stop. What waits for you comes first under
+**Needs you** and also appears in the **Inbox**. Items of a plan are listed under
+their plan.
 
 To run several items from one goal, use a [work plan](work-plans.md): a planner
 agent can propose the items, and a maker of a plan item can propose to split it

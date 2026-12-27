@@ -66,7 +66,7 @@ export function NeedsYou({waits, plans, rooms, reloadSteps, links}: {
     // A live step that ended without an answer from here: say so until its item asks again.
     const lost = gone.find(w => w.kind === 'step' && !isSettled(w.waitId));
     if (lost) { setEnded({key: lost.key, title: waitLabel(lost).title}); refreshDecisions(); }
-  }, [keys]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [keys]);
   useEffect(() => {
     if (!ended) return;
     const timer = window.setTimeout(() => setEnded(null), 60_000);

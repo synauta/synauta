@@ -80,7 +80,7 @@ const panel = (extra: Partial<Parameters<typeof RoomPanel>[0]> = {}) => renderTo
 
 it('puts the project first beside the conversation and the waits first on a narrow screen, with the plan and members after', () => {
   const waiting = item('waiting', {roomId: 'r1', state: 'waiting_for_you', updatedAt: '2026-01-01T10:00:00Z', lastParticipantId: 'maker', pending: {kind: 'question', detail: 'Choose a venue'}, reviewerIds: [], acceptance: [], criteria: [], outputs: [], limits: {seconds: 900, turns: 2}, used: {seconds: 0, turns: 1}});
-  const given = {items: [...items, waiting].map(i => ({used: {seconds: 0, turns: 1}, ...i}) as WorkItem), plans: [plan(), plan({id: 'p2', title: 'Second', items: []})], inbox: {items: [waiting], plans: [], actions: [], decisions: [], steps: [], reloadSteps: () => {}, loaded: true, error: false}};
+  const given = {items: [...items, waiting].map(i => Object.assign({used: {seconds: 0, turns: 1}}, i) as WorkItem), plans: [plan(), plan({id: 'p2', title: 'Second', items: []})], inbox: {items: [waiting], plans: [], actions: [], decisions: [], steps: [], reloadSteps: () => {}, loaded: true, error: false}};
   expect(panel(given)).toMatch(/PROJECT.*Needs you.*Choose a venue.*Clean-up day.*Now.*Step 2.*Mona.*Next.*Step 3.*1 of 3 accepted.*Show all 4 items.*Second.*Other work.*solo.*New plan.*New work item.*One-off tasks and schedules.*MEMBERS/s);
   expect(panel({...given, narrow: true})).toMatch(/Needs you.*Choose a venue.*PROJECT.*Clean-up day.*MEMBERS/s);
   expect(activityFor([waiting], 'maker')).toEqual([waiting]);
