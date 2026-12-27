@@ -74,7 +74,7 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
   app.openapi(createRoute({method: 'delete', path: '/v1/plans/{id}/items/{itemId}', security, request: {params: ItemParam}, responses: {...errors, 200: plan()}}),
     async c => { const p = c.req.valid('param'); return c.json(await plans.removeItem(p.id, p.itemId), 200); });
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/start', security, request: {params: IdParam, body: body(WorkPlanStart)}, responses: {...errors, 200: plan()}}),
-    async c => { const input = WorkPlanStart.parse(await c.req.json()); return c.json(await plans.start(c.req.valid('param').id, input.itemIds, input.decisionId), 200); });
+    async c => { const input = WorkPlanStart.parse(await c.req.json()); return c.json(await plans.start(c.req.valid('param').id, input.itemIds, input.decisionId, input.finalApproval), 200); });
   app.openapi(createRoute({method: 'post', path: '/v1/plans/{id}/revise', security, request: {params: IdParam, body: body(WorkPlanRevise)}, responses: {...errors, 200: plan()}}),
     async c => { const input = WorkPlanRevise.parse(await c.req.json()); return c.json(await plans.revise(c.req.valid('param').id, input.note, input.decisionId), 200); });
   app.openapi(createRoute({method: 'patch', path: '/v1/plans/{id}', security, request: {params: IdParam, body: body(WorkPlanUpdate)}, responses: {...errors, 200: plan()}}),

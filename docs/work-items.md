@@ -83,6 +83,20 @@ left, **+30 min** and **+1 h** to extend it, the agent's steps, and **Add
 guidance** to steer it without stopping it. See
 [long work in a room](working-in-rooms.md).
 
+The room and Inbox use the same `decisionId` and `waitingSince`. An edit to
+the item does not restart its wait. For a long question, `decision.summary`
+gives a short preview and `decision.question` retains the full text. Use the
+briefing for what was done, problems and the decision, and `outputs` for
+attachments, files and pull requests. A later question keeps those outputs.
+Each action carries its consequence in `leadsTo`. Suggested text choices
+are separate from the question and do not grant a permission.
+
+For a live operation, the owner sees the program's title, detail and choices.
+`programExpiresAt` is null if the program's deadline is unknown. The effective
+cutoff `expiresAt` includes Synauta's remaining permission wait limit. Neither
+value comes from the turn's execution deadline. An expired request cannot
+be answered from a stale page. Assistants cannot see step details or approve.
+
 ## Steps nobody answered
 
 An agent's program may stop waiting for your permission before you see the request.
@@ -222,7 +236,9 @@ blocking ones. The others are one sentence, for example "All 10 checks passed". 
 
 A report is marked **stale** when:
 
-- the maker handed in the output again and did not report the check;
+- the maker handed in the output again without reporting the check or
+  confirming the same full revision. A repeated PR alongside a merge of its
+  exact reviewed head preserves its latest readings by observation time;
 - a later result handed in another commit on the same branch (for a check of a
   branch: a commit the check did not run on). A commit handed in there by a
   shortened id counts as another commit;
@@ -270,8 +286,7 @@ block:
   never contacts it, so an unavailable provider blocks like a pending check
   until an agent reads it again or the owner waives it;
 - a stale report, even a passing one (see the rules above): a pass on an
-  earlier commit, or one the maker did not report again after handing the
-  output in again;
+  different commit, or an unconfirmed revision after resubmission;
 - a report whose commit is unknown (a shortened id).
 
 Checks of outputs the latest results no longer list do not block.
@@ -342,10 +357,18 @@ the owner saw: a later report of the same check, for example a failure after
 the finish, blocks again and needs a new decision. Sending the work back starts another round, as
 before: the maker reruns or fixes the checks and reports them again.
 
-**Finish.** When the finish reports a required check that blocks, for example
-a remote check failing after the result was integrated, the item is not
-completed: it waits for the owner, who sends it back to carry out the finish
-again, waives the checks and accepts, or stops it.
+**Finish.** One decision lists the remaining blockers together. Passing,
+settled and optional checks need no action. The owner can request a retry,
+waive all listed readings together with a note, or stop. If the work is
+already merged, the notice comes first. A retry checks the existing merge.
+
+**Manual jobs on pull requests.** A connector can verify a GitHub Actions job
+that runs only on manual dispatch. Report `not_applicable` on the GitHub PR
+output with the full head revision and supply the clone as `checkout`. The
+connector reads that revision's workflow YAML and checks the trigger or a
+manual-only job condition. A skipped or absent result alone proves nothing.
+This exclusion applies only to the PR. It cannot stand in for a passing check
+at acceptance or excuse a missing integration check.
 
 Plans that accept on approved reviews follow the same rules: an item is
 accepted on the review only when every criterion is met and no required check
@@ -438,16 +461,23 @@ for the target's repository and lie where the agent may share files from.
 The report is refused, and the check then goes on blocking, unless:
 
 - the check belongs to GitHub Actions, the only system understood so far;
-- exactly one job in those files can have the check's name;
+- exactly one job matches the check or explicitly posts its status as below;
 - its workflow runs only for `pull_request` or `pull_request_target`, or the
   job's `if` limits it to them by comparing `github.event_name`.
 
 Anything else is left open on purpose: a workflow that cannot be read, a job that
 calls another workflow, a condition with brackets or functions, a push limited to
-other branches, and a status that a script posts under a name of its own. The
-owner can mark such a check as not required. A report that links to a run is
-refused too, and so is one from another stage than a finish with a target, or
-about another commit.
+other branches, or a status posted by an opaque external script. A report
+that links to a run or names another commit cannot prove non-applicability.
+
+For a separate status the connector recognizes a single literal
+`actions/github-script` call to `github.rest.repos.createCommitStatus`
+naming the repository, PR head SHA, exact status context and literal state in
+that order. It records the context separately from the job. It does not
+execute scripts, follow external files, inspect a different branch's policy,
+or query live provider results. If the workflow only invokes a program, report
+`unavailable`. Obtain a real reading, provide verifiable workflow evidence,
+or leave the decision to the owner. A prior success alone never suffices.
 
 | Status | Means | After the merge |
 |---|---|---|

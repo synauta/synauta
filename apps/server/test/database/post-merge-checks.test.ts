@@ -280,3 +280,53 @@ describe('already merged', () => {
     expect(await item(id)).toMatchObject({alreadyIntegrated: {integratedRevision: C}, decision: {notice: expect.stringContaining('already merged')}});
   });
 });
+
+it('asks once for all unresolved checks when finish repeats the reviewed PR beside the merge', async () => {
+  const {id,finish} = await finishing();
+  const result = merged([test(10),notRun(10),check('build','failing',10,C),check('audit','unavailable',10,C)]);
+  await turn(finish,{...result,outputs:[...result.outputs,PR]});
+  const view = await item(id);
+  expect(view.blockingChecks.map(v=>v.name)).toEqual(['build','audit']);
+  expect(view.decision?.notice).toContain('already');
+  expect(view.decision?.question).toContain('build');
+  expect(view.decision?.question).toContain('audit');
+  expect(view.decision?.question).not.toContain(PREVIEW);
+  expect(await events(id,'checks_settled')).toHaveLength(1);
+  expect(await events(id,'finish_checks_blocking')).toHaveLength(1);
+  await store.work.decide(id,'accept','Both reviewed.',view.blockingChecks.map(waiverOf));
+  expect((await item(id)).state).toBe('accepted');
+});
+
+it.each(['passing','unavailable','never','merged failure','opaque'])('keeps separate evidence for a script status: %s', async mode => {
+  const name = 'Contributor status';
+  const before = [check('CI / test','passing',2),check(PREVIEW,'passing',2)];
+  if (mode !== 'never') before.push(check(name,mode === 'unavailable' ? mode : 'passing',2));
+  const {id,finish} = await finishing(before);
+  const status = mode === 'opaque' ? check(name,'unavailable',10,C) : mode === 'merged failure' ? check(name,'failing',10,C)
+    : check(name,'not_applicable',10,C,{applicability:{...SHOWN,job:'policy',statusContext:name}});
+  await turn(finish,merged([test(10),notRun(10),status]));
+  const view = await item(id);
+  expect(view.integration?.integratedRevision).toBe(C);
+  expect(view.acceptedRevision).toBe(A);
+  expect(view.blockingChecks.map(v=>v.name)).toEqual(mode === 'passing' ? [] : [name]);
+  expect(view.state).toBe(mode === 'passing' ? 'accepted' : 'waiting_for_you');
+  expect(await events(id,'checks_settled')).toHaveLength(1);
+  if (mode !== 'passing') expect(view.decision?.notice).toContain('already');
+});
+
+it('excludes manual dispatch only for the PR, never as proof of a passing integration check', async () => {
+  const s = await setup();
+  const plan = await store.work.plans.create(s.room.id,{title:'Fair',autonomy:'milestones',items:[s.input]});
+  const running = await store.work.plans.start(plan.id,[plan.items[0]!.id]);
+  const id = running.items[0]!.workItemId!;
+  const manual = check('release','not_applicable',1,A,{applicability:{...SHOWN,job:'release',runsFor:['workflow_dispatch'],excludedEvent:'pull_request'}});
+  await turn(await claim(s.a.executionTarget),ready([manual,check('build','passing',1)]));
+  await turn(await claim(s.b.executionTarget),approve([check('build','passing',2)]));
+  expect((await item(id)).blockingChecks).toEqual([]);
+  const finish = await claim(s.a.executionTarget);
+  const build = check('build','passing',3,C);
+  await expect(submit(finish,merged([build,{...manual,revision:C}]))).rejects.toMatchObject({code:'external_checks_invalid'});
+  await expect(submit(finish,merged([build]))).rejects.toMatchObject({code:'finish_result_invalid'});
+  await turn(finish,merged([build,check('release','unavailable',3,C)]));
+  expect((await item(id)).blockingChecks).toMatchObject([{name:'release',revision:C,status:'unavailable'}]);
+});

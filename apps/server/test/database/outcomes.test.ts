@@ -43,7 +43,7 @@ const outcomeOf = async (id: string) => (await store.work.get(id)).item;
 it('a non-software plan: criteria in the verdict, outcomes in the item, the plan and the Inbox, and completion only on the owner\'s acceptance', async () => {
   const {room, a, b, maker, reviewer} = await setup();
   const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Neighbourhood fair', goal: 'A fair in May.', items: [flyers(maker.id, reviewer.id), hall(maker.id, reviewer.id)]});
-  await store.work.plans.start(plan.id, plan.items.map(i => i.id));
+  await store.work.plans.start(plan.id, plan.items.map(i => i.id), undefined, true);
   let view = await store.work.plans.get(plan.id);
   const flyerId = view.items[0]!.workItemId!;
   // Before any verdict, the criteria are not checked; the item is working, so it has no outcome yet.
@@ -167,7 +167,7 @@ it('reopens a done or completed plan when an item is selected, and needs a fresh
     await turn(await claim(b.executionTarget), verdict('approve', title === 'hall' ? [{criterion: 1, status: 'met', reason: 'Booked.'}] : [{criterion: 1, status: 'met', reason: 'Yes.'}, {criterion: 2, status: 'met', reason: 'Yes.'}]));
   };
   // Only the hall is selected; it completes and the owner accepts the plan.
-  await store.work.plans.start(plan.id, [plan.items[0]!.id]);
+  await store.work.plans.start(plan.id, [plan.items[0]!.id], undefined, true);
   await done('hall');
   await store.work.decide((await store.work.plans.get(plan.id)).items[0]!.workItemId!, 'accept', '');
   let view = await store.work.plans.control(plan.id, 'accept');
