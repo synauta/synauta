@@ -41,6 +41,19 @@ async function end(s: Setup, w: RemoteWork, result: TurnResultInput = blocked) {
 }
 const UNANSWERED = `Maker asked: ${PUSH}. Nobody answered in time, so the step was not done.`;
 
+it('keeps the plan open for one permission decision without calling silence a refusal', async () => {
+  const s = await setup(true), w = await s.claim();
+  await ask(s,w);
+  await end(s,w);
+  const view = await s.view();
+  expect(view.pending?.kind).toBe('permission');
+  expect(view.pending?.detail).not.toContain('declined');
+  expect(view.decision?.waitingSince).toBeTruthy();
+  expect(await store.work.plans.get(s.plan!.id)).toMatchObject({state:'running',decision:null});
+  await expect(store.work.plans.control(s.plan!.id,'accept')).rejects.toMatchObject({code:'work_plan_not_complete'});
+  expect(await steps.pending(s.room.id)).toEqual([]);
+});
+
 it('closes a reported request once, refuses a stale Allow with the reason, and records no approval', async () => {
   const s = await setup(), w = await s.claim(), {id} = await ask(s, w);
   expect((await steps.pending(s.room.id))[0]).toMatchObject({id, itemId: s.item.id, itemTitle: 'Publish the notes'});
@@ -190,17 +203,4 @@ it('keeps a refusal when another step with the same title is allowed, also after
   await store.work.decide(s.item.id, 'answer', 'Go on.');
   const {carry} = (await s.claim()).task!.work!;
   expect(carry).toContain(refused); expect(carry).not.toContain(B);
-});
-
-it('keeps the plan open for one permission decision without calling silence a refusal', async () => {
-  const s = await setup(true), w = await s.claim();
-  await ask(s,w);
-  await end(s,w);
-  const view = await s.view();
-  expect(view.pending?.kind).toBe('permission');
-  expect(view.pending?.detail).not.toContain('declined');
-  expect(view.decision?.waitingSince).toBeTruthy();
-  expect(await store.work.plans.get(s.plan!.id)).toMatchObject({state:'running',decision:null});
-  await expect(store.work.plans.control(s.plan!.id,'accept')).rejects.toMatchObject({code:'work_plan_not_complete'});
-  expect(await steps.pending(s.room.id)).toEqual([]);
 });
