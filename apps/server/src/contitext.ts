@@ -39,6 +39,11 @@ export class ContitextIntegration {
   private readonly key: Buffer;
   private readonly flows = new Map<string, Flow>();
   private readonly handoffs = handoffCache;
+  private readonly linkVersions = new Map<string, number>();
+  private invalidate(ownerId: string) {
+    this.linkVersions.set(ownerId, (this.linkVersions.get(ownerId) ?? 0) + 1);
+    for (const key of this.handoffs.keys()) if (key.startsWith(ownerId + ':')) this.handoffs.delete(key);
+  }
   private metadata: {value: Metadata; at: number} | undefined;
 
   constructor(private readonly pool: Pool, private readonly origin: string, secret: string, apiUrl = CONTITEXT_DEFAULT_API, private readonly fetcher: typeof fetch = fetch) {
@@ -95,14 +100,14 @@ export class ContitextIntegration {
       connection_id=EXCLUDED.connection_id,
       default_project=CASE WHEN (contitext_links.account,contitext_links.api_url)=(EXCLUDED.account,EXCLUDED.api_url)
         THEN contitext_links.default_project END,api_url=EXCLUDED.api_url,account=EXCLUDED.account,token=EXCLUDED.token`, [flow.ownerId, this.apiUrl, me.user, this.seal(token)]);
-    for (const key of this.handoffs.keys()) if (key.startsWith(flow.ownerId + ':')) this.handoffs.delete(key);
+    this.invalidate(flow.ownerId);
     void this.resolveLegacy(flow.ownerId);
     return flow.ownerId;
   }
 
   async unlink(ownerId: string) {
     await this.pool.query('DELETE FROM contitext_links WHERE owner_id=$1', [ownerId]);
-    for (const key of this.handoffs.keys()) if (key.startsWith(ownerId + ':')) this.handoffs.delete(key);
+    this.invalidate(ownerId);
   }
 
   /** Start on workspace activation, outside room transactions. A failed lookup
@@ -144,8 +149,30 @@ export class ContitextIntegration {
     return (await this.pool.query<{default_project: string | null}>('SELECT default_project FROM contitext_links WHERE owner_id=$1', [ownerId])).rows[0]?.default_project ?? null;
   }
 
+  // All claims share one deadline measured from the start of the read.
+  // A late response can still refresh the cache for subsequent turns.
+  private readonly refreshing = new Map<string, Promise<void>>();
+  prefetch(ownerId: string, project: string, fresh = false) {
+    const key = ownerId + ':' + project;
+    const pending = this.refreshing.get(key);
+    if (pending) return pending;
+    const cached = this.handoffs.get(key);
+    if (!fresh && cached && Date.now() - cached.at < HANDOFF_MS) return;
+    const ready = new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 1000);
+      void this.handoff(ownerId, project, fresh).catch(() => null).finally(() => {
+        clearTimeout(timer);
+        this.refreshing.delete(key);
+        resolve();
+      });
+    });
+    this.refreshing.set(key, ready);
+    return ready;
+  }
+
   /** The project's latest handoff, cached briefly. Null when the workspace is not linked. */
   async handoff(ownerId: string, project: string, fresh = false): Promise<ContitextHandoff | null> {
+    const version = this.linkVersions.get(ownerId);
     const cacheKey = `${ownerId}:${project}`, cached = this.handoffs.get(cacheKey);
     if (!fresh && cached && Date.now() - cached.at < HANDOFF_MS) return cached.value;
     const link = await this.link(ownerId, false);
@@ -158,6 +185,8 @@ export class ContitextIntegration {
     const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim().slice(0, 2000) : null;
     const value: ContitextHandoff = {project, displayName: status.display_name ?? project, summary: text(payload.summary), nextAction: text(payload.next_action),
       author: status.latest_handoff?.author ?? null, at: status.latest_handoff?.created_at ?? null};
+    // A slow background read must not repopulate the cache after disconnect.
+    if (this.linkVersions.get(ownerId) !== version) return null;
     this.handoffs.set(cacheKey, {value, at: Date.now()});
     return value;
   }

@@ -115,7 +115,7 @@ export const Claim = z.strictObject({
 export const TranscriptContext = z.strictObject({
   participants: z.array(z.string()).optional(),
   /** The room's Contitext project, sent only to connectors with the contitext-project feature. */
-  contitext: z.strictObject({project: z.string().max(200), handoff: z.string().max(4000).nullable()}).optional(),
+  contitext: z.strictObject({project: z.string().max(200), handoff: z.string().max(4000).nullable(), recording: z.boolean().optional()}).optional(),
   /** The room owner's rules, sent only to connectors with the room-rules feature and only when not empty. */
   rules: z.string().min(1).max(ROOM_RULES_MAX_LENGTH).optional(),
   fromSeq: z.number().int().nonnegative(),

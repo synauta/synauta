@@ -723,8 +723,12 @@ export function endedSignIn(r: SignInRequestInput): SignInRequestInput {
   if (!rest.url) return rest;
   try { const url = new URL(rest.url); return {...rest, url: `${url.origin}${url.pathname}`}; } catch { const {url: _u, ...other} = rest; void _u; return other; }
 }
+// A single object keeps a result to one entry, regardless of stage.
+const suggestion = z.strictObject({
+  kind: z.enum(['decision', 'question']), text: text(1000),
+}, {error: 'Use at most one suggestion per turn, a decision or question object.'}).optional();
 export const TurnResult = z.discriminatedUnion('type', [
-  z.strictObject({type: z.literal('plan'), plan: text(20000), briefing}),
+  z.strictObject({type: z.literal('plan'), plan: text(20000), briefing, suggestion}),
   z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]),
     /**
      * The outputs' external checks, from connectors with `external-checks` (Q2). At most EXTERNAL_CHECKS_MAX, except in a
@@ -732,23 +736,23 @@ export const TurnResult = z.discriminatedUnion('type', [
      */
     externalChecks: z.array(ExternalCheck).max(FINISH_EXTERNAL_CHECKS_MAX).optional(),
     /** In a finish with a target: what was integrated where, from connectors with `finish-integration` (Q2). */
-    integration: FinishIntegration.optional(), briefing}),
+    integration: FinishIntegration.optional(), briefing, suggestion}),
   z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]),
     /** A status and reason for every acceptance criterion, from connectors with `criteria-status` (P2). */
     criteria: z.array(CriterionCheck).max(20).optional(),
     /** The outputs' external checks, from connectors with `external-checks` (Q2). */
-    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(), briefing})
+    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(), briefing, suggestion})
     .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
   z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000),
     /** In a finish with a target: what stopped the integration, from connectors with `finish-recovery`. */
-    finishProblem: FinishProblem.optional(), briefing}),
-  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing}),
+    finishProblem: FinishProblem.optional(), briefing, suggestion}),
+  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing, suggestion}),
   /** A sign-in an agent's own tool needs from the owner (tool-sign-in): the item waits; the owner's confirmation resumes the same work. */
-  z.strictObject({type: z.literal('sign_in'), signIn: SignInRequest, briefing}),
+  z.strictObject({type: z.literal('sign_in'), signIn: SignInRequest, briefing, suggestion}),
   /** A planner's proposed items for a work plan, in order, with a briefing for the owner (P1). */
-  z.strictObject({type: z.literal('proposal'), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing}),
+  z.strictObject({type: z.literal('proposal'), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing, suggestion}),
   /** A maker's proposal to replace its plan item with smaller items, for the owner to approve (P1). */
-  z.strictObject({type: z.literal('split'), reason: text(4000), items: z.array(ProposedItem).min(2).max(SPLIT_MAX_ITEMS), briefing}),
+  z.strictObject({type: z.literal('split'), reason: text(4000), items: z.array(ProposedItem).min(2).max(SPLIT_MAX_ITEMS), briefing, suggestion}),
   /**
    * A plan lead's turn (P10): what it integrated and found, new items for the plan, guidance that settles
    * an item out of rounds, and a question only the owner can answer.
@@ -760,7 +764,7 @@ export const TurnResult = z.discriminatedUnion('type', [
     guidance: z.string().trim().max(4000).nullable().default(null),
     /** A decision only the owner can make: the plan pauses with it. */
     ask: z.strictObject({question: text(2000), options: z.array(text(300)).min(2).max(3), recommendation: text(1000)}).nullable().default(null),
-    briefing}),
+    briefing, suggestion}),
 ]);
 /**
  * Result types that only connectors with the `work-planning` feature know. They always need a briefing:
