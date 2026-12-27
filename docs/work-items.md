@@ -216,6 +216,10 @@ with its commit as **unknown** and does not count as current. It is kept apart
 from readings with a full id, so it never replaces one. Agents are asked to give full commit ids. The page groups
 checks under outputs by the keys the server sends with them.
 
+The page shows only the checks that need attention: failed, missing, pending, cancelled or
+blocking ones. The others are one sentence, for example "All 10 checks passed". Select
+**Show … checks** for the full list and for earlier results that no longer count.
+
 A report is marked **stale** when:
 
 - the maker handed in the output again and did not report the check;
