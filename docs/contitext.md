@@ -82,7 +82,8 @@ While recording is on, **Save to project** on a message of a person or an agent
 sends that one message, as a **decision** or a **question**. Use it for a
 conversation that has no plan or work. The entry holds the message's text, its
 author, who saved it and a link back, with the same limits and removals as above.
-Attached files are not sent. A message is saved once: pressing again, or choosing
+Attached files are not sent. If the room's project was changed meanwhile, nothing
+is saved, and you can check the new project first. A message is saved once: pressing again, or choosing
 the other kind, writes nothing.
 
 ## Operators

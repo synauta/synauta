@@ -369,8 +369,8 @@ it('saves only one chosen message, with a working room link, author and recorder
   const other=await store.createRoom({title:'Other'});
   const adjacent=await store.postMessage(other.id,'Unrelated',randomUUID());
   await store.postMessage(f.room.id,'Adjacent conversation',randomUUID());
-  const save=(messageId:string,kind:string,auth=true)=>f.app.request('/v1/rooms/'+f.room.id+'/contitext/save',{
-    method:'POST',headers:{'content-type':'application/json',...auth && {authorization:'Bearer '+f.key}},body:JSON.stringify({messageId,kind})});
+  const save=(messageId:string,kind:string,auth=true,project='team/demo')=>f.app.request('/v1/rooms/'+f.room.id+'/contitext/save',{
+    method:'POST',headers:{'content-type':'application/json',...auth && {authorization:'Bearer '+f.key}},body:JSON.stringify({messageId,kind,project})});
   expect((await save(adjacent.message.id,'decision')).status).toBe(404);
   expect((await save(randomUUID(),'question')).status).toBe(404);
   expect((await save(randomUUID(),'other')).status).toBe(400);
@@ -409,11 +409,30 @@ it('tells the owner who can read a project and writes one entry for simultaneous
   expect((await read('demo')).status).toBe(400);
   const {message}=await store.postMessage(f.room.id,'Keep the north entrance.',randomUUID());
   const save=async(kind:string)=>(await f.app.request('/v1/rooms/'+f.room.id+'/contitext/save',{method:'POST',
-    headers:{'content-type':'application/json',authorization:'Bearer '+f.key},body:JSON.stringify({messageId:message.id,kind})})).json();
+    headers:{'content-type':'application/json',authorization:'Bearer '+f.key},body:JSON.stringify({messageId:message.id,kind,project:'team/demo'})})).json();
   const answers=await Promise.all([save('decision'),save('decision'),save('question')]) as {queued:boolean}[];
   expect(answers.filter(a=>a.queued)).toHaveLength(1);
   await f.send(); await f.send();
   expect(f.calls).toHaveLength(1);
+});
+
+it('refuses to save to another project than the one the person was shown',async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  const {message}=await store.postMessage(f.room.id,'Keep the north entrance.',randomUUID());
+  const save=(project?:string)=>f.app.request('/v1/rooms/'+f.room.id+'/contitext/save',{method:'POST',
+    headers:{'content-type':'application/json',authorization:'Bearer '+f.key},body:JSON.stringify({messageId:message.id,kind:'decision',project})});
+  // The room changes after the person pressed the button and before the request is handled.
+  await store.updateRoom(f.room.id,{contitextProject:'sample/demo'});
+  const refused=await save('team/demo');
+  expect(refused.status).toBe(409); expect(await refused.json()).toMatchObject({error:'contitext_project_changed'});
+  expect((await save()).status).toBe(400); expect((await save('demo')).status).toBe(400);
+  expect((await pool.query('SELECT 1 FROM contitext_outbox WHERE room_id=$1',[f.room.id])).rowCount).toBe(0);
+  await f.send(); expect(f.calls).toHaveLength(0);
+  // A refused attempt does not use up the message. Confirming the new project saves it once.
+  expect(await (await save('sample/demo')).json()).toEqual({queued:true});
+  expect(await (await save('sample/demo')).json()).toEqual({queued:false});
+  await f.send(); await f.send();
+  expect(f.calls.map(c=>c.path)).toEqual(['/v1/projects/sample/demo/events']);
 });
 
 async function planFixture(f: Awaited<ReturnType<typeof fixture>>, waiting = false) {

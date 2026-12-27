@@ -8,11 +8,16 @@ type Status = {linked: boolean; relinkRequired?: boolean; account?: string; defa
 type Project = {ref: string; fullName: string; displayName: string; role: string};
 export type Readers = {mine: boolean; role: string | null; others: {user: string; name: string | null}[]};
 
-function useStatus(): [Status | null, () => Promise<void>] {
-  const [status, setStatus] = useState<Status | null>(null);
-  const load = async () => { try { setStatus(await api<Status>('/v1/integrations/contitext')); } catch { setStatus(null); } };
+/** `off`: this server does not offer Contitext. `failed`: nobody knows whether an account is linked. */
+export type Lookup = 'loading' | 'ready' | 'off' | 'failed';
+function useStatus(): [Status | null, () => Promise<void>, Lookup] {
+  const [status, setStatus] = useState<Status | null>(null), [lookup, setLookup] = useState<Lookup>('loading');
+  const load = async () => {
+    try { setStatus(await api<Status>('/v1/integrations/contitext')); setLookup('ready'); }
+    catch (e) { setStatus(null); setLookup(e instanceof ApiError && e.status === 404 ? 'off' : 'failed'); }
+  };
   useEffect(() => { void load(); }, []);
-  return [status, load];
+  return [status, load, lookup];
 }
 function useProjects(linked: boolean): [Project[], string] {
   const [projects, setProjects] = useState<Project[]>([]), [error, setError] = useState('');
@@ -30,6 +35,7 @@ const MESSAGES: Record<string, string> = {
   contitext_project_unavailable: 'Your Contitext account cannot open this project.',
   contitext_not_linked: 'No Contitext account is linked. Connect your account.',
   contitext_choice_required: 'Choose the exact project in Room settings first.',
+  contitext_project_changed: "This room's project was changed. Nothing was saved. Select Save to project again to see the new project.",
   recording_disabled: 'Record milestones is off for this room, so nothing was saved.',
 };
 export const contitextError = (error: unknown) => error instanceof ApiError && MESSAGES[error.code] || errorText(error);
@@ -145,19 +151,26 @@ export function ContitextRoomSettings({room, changed}: {room: Room; changed: () 
 }
 
 /**
- * Creating a room with an account linked asks for a project; None is an answer. `undefined` means the question was
- * not asked, so the server's default applies.
+ * Creating a room with an account linked asks for a project; None is an answer. The form cannot be sent before an
+ * answer, also while Synauta does not know yet, or could not find out, whether an account is linked. `undefined`
+ * means that nothing was answered.
  */
 export function ContitextRoomChoice({value, onChange}: {value: string | null | undefined; onChange: (project: string | null | undefined) => void}) {
-  const [status] = useStatus();
+  const [status, retry, lookup] = useStatus();
   const [projects, projectError] = useProjects(Boolean(status?.linked));
   const preset = status?.linked && projects.some(p => p.ref === status.defaultProject) ? status.defaultProject! : undefined;
   useEffect(() => { if (preset && value === undefined) onChange(preset); }, [preset]);
-  if (!status?.linked) return null;
+  return <RoomChoiceView lookup={lookup} linked={Boolean(status?.linked)} projects={projects} projectError={projectError} value={value} onChange={onChange} retry={() => void retry()}/>;
+}
+export function RoomChoiceView({lookup, linked, projects, projectError, value, onChange, retry}: {
+  lookup: Lookup; linked: boolean; projects: Project[]; projectError: string; value: string | null | undefined; onChange: (project: string | null) => void; retry: () => void;
+}) {
+  if (lookup === 'off' || lookup === 'ready' && !linked) return null;
   return <><label>Contitext project<select required value={value === null ? 'none' : value ?? ''} onChange={e => onChange(e.target.value === 'none' ? null : e.target.value)}>
-    <option value="" disabled>Choose a project or None</option><option value="none">None: keep this room out of Contitext</option>
+    <option value="" disabled>{lookup === 'loading' ? 'Checking your Contitext account…' : linked ? 'Choose a project or None' : 'Choose None or try again'}</option><option value="none">None: keep this room out of Contitext</option>
     {projects.map(p => <option key={p.ref} value={p.ref}>{p.displayName} ({p.ref})</option>)}
   </select></label>
+    {lookup === 'failed' && <p role="alert">Synauta could not check your Contitext account, so projects cannot be shown. Choose None to create the room without one, or <button type="button" className="text-button" onClick={retry}>try again</button>.</p>}
     {value && <><p className="small-note">Synauta records this room's milestones in the project. You can turn that off in Room settings.</p><ProjectDisclosure project={value}/></>}
     {projectError && <p role="alert">{projectError}</p>}</>;
 }
@@ -167,21 +180,26 @@ export const canSave = (room: Pick<Room, 'contitextProject' | 'recordMilestones'
 /** The choices open below the message, which may be at the edge of the conversation. */
 const showForm = (element: HTMLElement | null) => element?.scrollIntoView({block: 'nearest', behavior: 'instant'});
 /** Sends one chosen message. The server keeps one entry per message, so pressing again writes nothing. */
-export function SaveToProject({room, item, saved}: {room: Room | undefined; item: Message; saved: () => void}) {
-  const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [result, setResult] = useState(''), [error, setError] = useState('');
+export function SaveToProject({room, item, saved, refresh}: {room: Room | undefined; item: Message; saved: () => void; refresh: () => Promise<void>}) {
+  // The project shown when the choices opened. The server saves only if it is still the room's project.
+  const [project, setProject] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false), [result, setResult] = useState(''), [error, setError] = useState('');
   const id = useId();
   if (!room || !canSave(room, item)) return null;
   const save = (kind: 'decision' | 'question') => {
     setBusy(true); setError('');
-    void api<{queued: boolean}>(`/v1/rooms/${room.id}/contitext/save`, 'POST', {messageId: item.id, kind}).then(({queued}) => {
-      setResult(queued ? `Saved as a ${kind} for ${room.contitextProject}.` : 'This message was already saved to a project. Nothing was sent again.'); setOpen(false); saved();
-    }).catch(e => setError(message(e))).finally(() => setBusy(false));
+    void api<{queued: boolean}>(`/v1/rooms/${room.id}/contitext/save`, 'POST', {messageId: item.id, kind, project}).then(({queued}) => {
+      setResult(queued ? `Saved as a ${kind} for ${project}.` : 'This message was already saved to a project. Nothing was sent again.'); setProject(null); saved();
+    }).catch(e => {
+      setError(message(e));
+      if (e instanceof ApiError && e.code === 'contitext_project_changed') { setProject(null); void refresh().catch(() => undefined); }
+    }).finally(() => setBusy(false));
   };
   return <>
-    {!result && <button className="small-button save-project" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>Save to project</button>}
-    {open && <div className="save-project-form" id={id} ref={showForm}><p>Sends the text of this message, with its author, to {room.contitextProject}. Files are not sent. Everybody who can read the project can read it.</p>
-      <div className="contitext-actions"><button disabled={busy} onClick={() => save('decision')}>Save as decision</button><button disabled={busy} onClick={() => save('question')}>Save as question</button><button className="text-button" disabled={busy} onClick={() => setOpen(false)}>Cancel</button></div>
-      {error && <p role="alert" className="error">{error}</p>}</div>}
+    {!result && <button className="small-button save-project" aria-expanded={project !== null} aria-controls={id} onClick={() => { setError(''); setProject(project === null ? room.contitextProject ?? null : null); }}>Save to project</button>}
+    {project !== null && <div className="save-project-form" id={id} ref={showForm}><p>Sends the text of this message, with its author, to {project}. Files are not sent. Everybody who can read the project can read it.</p>
+      <div className="contitext-actions"><button disabled={busy} onClick={() => save('decision')}>Save as decision</button><button disabled={busy} onClick={() => save('question')}>Save as question</button><button className="text-button" disabled={busy} onClick={() => setProject(null)}>Cancel</button></div></div>}
+    {error && <p role="alert" className="error save-project-error">{error}</p>}
     {result && <small className="save-project-result" role="status">{result}</small>}
   </>;
 }

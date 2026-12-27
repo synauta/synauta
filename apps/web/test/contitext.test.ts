@@ -3,7 +3,7 @@ import { createElement as h } from 'react';
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import type { Message, Room } from '@synauta/contracts';
-import { canSave, ReadersText, RecordQuestion, SentText } from '../src/contitext.js';
+import { canSave, ReadersText, RecordQuestion, RoomChoiceView, type Lookup, SentText } from '../src/contitext.js';
 import { recordingReason, RoomProjectView, type Recording } from '../src/room-project.js';
 
 const text = (html: string) => html.replace(/<[^>]+>/g, '').replace(/&#x27;/g, "'");
@@ -60,4 +60,17 @@ it('offers Save to project only where recording is on, and not on system message
   expect(canSave(room, {authorKind: 'system'} as Message)).toBe(false);
   for (const other of [{...room, recordMilestones: false}, {...room, recordMilestones: null}, {...room, contitextProject: null}, {...room, contitextProject: 'demo'}]) expect(canSave(other, person)).toBe(false);
   expect(canSave(undefined, person)).toBe(false);
+});
+
+it('asks a new room for its project unless it is certain that no account is linked', () => {
+  const show = (lookup: Lookup, linked: boolean, value?: string | null) => render(h(RoomChoiceView, {lookup, linked, value, projectError: '',
+    projects: linked ? [{ref: 'team/demo', fullName: 'team/demo', displayName: 'Demo', role: 'writer'}] : [], onChange: () => {}, retry: () => {}}));
+  expect(show('off', false)).toBe(''); expect(show('ready', false)).toBe('');
+  for (const [lookup, linked] of [['loading', false], ['failed', false], ['ready', true]] as const) {
+    const html = show(lookup, linked);
+    // An unanswered required choice keeps the browser from sending the form; None is always possible.
+    expect(html).toMatch(/<select required=""><option value="" disabled="" selected="">/); expect(html).toContain('value="none"');
+    expect(show(lookup, linked, null)).toContain('value="none" selected=""');
+  }
+  expect(show('ready', true)).toContain('team/demo'); expect(show('failed', false)).toContain('try again');
 });
