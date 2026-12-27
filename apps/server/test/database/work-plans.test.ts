@@ -78,8 +78,8 @@ it('runs selected items one at a time, starting the next when the owner accepts 
   expect(next.items.map(i => i.status)).toEqual(['accepted', 'proposed', 'queued']);
   expect((await claim(a.executionTarget))?.task?.title).toContain('Book travel');
   const messages = (await pool.query<{body: string}>('SELECT body FROM messages WHERE room_id=$1 ORDER BY seq', [room.id])).rows.map(m => m.body).join('\n');
-  expect(messages).toContain('item 1 of 2 started: "Choose a venue"');
-  expect(messages).toContain('item 2 of 2 started: "Book travel"');
+  expect(messages).toContain('item 1 of 2 started: PR-1 "Choose a venue"');
+  expect(messages).toContain('item 2 of 2 started: PR-3 "Book travel"');
   expect(next.items[1]!.id).toBe(second!.id);
 });
 
@@ -124,7 +124,7 @@ it('pauses for the owner when an item is stopped, and resumes with the next item
   expect(paused).toMatchObject({state: 'paused'});
   expect(paused.pending).toContain('ended as stopped');
   // The next item waits for the stopped one (the one-at-a-time order).
-  expect(paused.items[1]).toMatchObject({status: 'blocked', blockedBy: '"Choose a venue" ended as stopped'});
+  expect(paused.items[1]).toMatchObject({status: 'blocked', blockedBy: 'PR-1 "Choose a venue" ended as stopped'});
   const resumed = await store.work.plans.control(plan.id, 'resume');
   expect(resumed).toMatchObject({state: 'running', pending: null});
   expect(resumed.items[1]!.status).toBe('queued');
@@ -224,7 +224,7 @@ it('records three accepted items as one plan handoff, with distinct decisions an
   const daily = queued.find(r=>r.kind==='checkpoint');
   expect(daily.due).toBe(false);
   expect(daily.due_at.toISOString()).toMatch(/T00:00:00.000Z$/);
-  expect(daily.payload.text).toContain('Venue, Travel, Short agenda');
+  expect(daily.payload.text).toContain('PR-1 Venue, PR-2 Travel, PR-3 Short agenda');
   // Move the plan's closing event across UTC midnight before the worker has run.
   const update = outbox.checkpoint;
   const midnight = vi.spyOn(outbox,'checkpoint').mockImplementation((c,roomId,planId,change)=>update(c,roomId,planId,change,daily.due_at));
@@ -256,7 +256,7 @@ it('includes queued and unstarted selected items when a plan stops',async ({onTe
   await store.work.decide(running.items[0]!.workItemId!,'accept','');
   await plans.control(plan.id,'stop',false,undefined,'Trip cancelled.');
   expect(await entries(room.id)).toMatchObject([{kind:'handoff',payload:{
-    text:expect.stringMatching(/Trip cancelled[\s\S]*Venue — Draft ready[\s\S]*Open: Travel \(queued\)[\s\S]*Agenda \(not started\)/)}}]);
+    text:expect.stringMatching(/Trip cancelled[\s\S]*Venue — Draft ready[\s\S]*Open: PR-2 Travel \(queued\)[\s\S]*PR-3 Agenda \(not started\)/)}}]);
 });
 
 it('records one reason for accepting despite a review objection',async ({onTestFinished})=>{

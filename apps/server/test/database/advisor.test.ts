@@ -121,6 +121,7 @@ it('delivers only decision context through the connector, rejects actions and ke
   const job=AdvisorJob.parse(await (await post('runners/advisor/claim',{})).json());
   expect(job.instanceId).toBe(planner.instance);
   for (const v of ['Compare these options','Venue chosen','Fits budget','Conference','briefing','venue.md','abcd1234','/pull/1','/venue']) expect(job.context).toContain(v);
+  expect(JSON.parse(job.context)).toMatchObject({naming: expect.stringContaining('fixed codes'), item: {code: expect.stringMatching(/^[A-Z0-9]+-1( Q1)?$/)}});
   expect(job.context).not.toMatch(/UNRELATED_CHAT|PRIVATE_RULE|private-grant|standingGrants|signIn|fencingToken|credential/);
   for (const route of [path,'work/'+target.id+'/decision','work/'+target.id+'/stop','governance/approvals/'+job.id+'/actions']) {
     expect((await post(route,{decision:'accept'})).status).toBe(401);

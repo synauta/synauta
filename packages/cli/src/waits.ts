@@ -15,7 +15,7 @@ const missed = (item: WorkItem) => item.missedSteps?.length ? {missedSteps: item
 export interface Wait {
   /** Names this very wait: it changes when the same thing waits again. For --seen and --wait. */
   id: string;
-  kind: 'item' | 'plan' | 'step' | 'action' | 'decision'; title: string; room?: string; where?: string; needs: string; question: string;
+  kind: 'item' | 'plan' | 'step' | 'action' | 'decision'; /** What to call it: "WEB-23 Q2" is this question of the item. */ code?: string; title: string; room?: string; where?: string; needs: string; question: string;
   choices?: string[]; /** Shows all of a step, action or Council decision. */ read?: string; recommendation?: string; byDefault?: string; briefing?: object; exits: Exit[]; link: string; since: string;
 }
 
@@ -66,8 +66,10 @@ export const startNeeds = (plan: Pick<WorkPlan, 'autonomy' | 'leadId' | 'proposa
   !plan || plan.autonomy === 'milestones' || plan.leadId || plan.proposalReady ? ['start_plans', 'accept_work'] : ['start_plans'];
 
 const shortBriefing = (b: WorkItem['briefing']) => b ? {done: short(b.done, 600), problems: short(b.problems, 600), decision: short(b.decision, 600), next: short(b.next, 400)} : undefined;
-/** Where an item is: "#3 · make 1". */
-export const step = (i: Pick<WorkItem, 'planPosition' | 'stage' | 'round'>) => [i.planPosition ? `#${i.planPosition}` : '', i.stage ? `${i.stage} ${i.round}` : ''].filter(Boolean).join(' · ');
+/** The code of a plan's item. An older server has none: then its number in the plan. */
+export const itemCode = (i: WorkPlan['items'][number]) => i.code ?? `#${i.position}`;
+/** The step an item is at: "make 1". */
+export const step = (i: Pick<WorkItem, 'code' | 'planPosition' | 'stage' | 'round'>) => [!i.code && i.planPosition ? `#${i.planPosition}` : '', i.stage ? `${i.stage} ${i.round}` : ''].filter(Boolean).join(' · ');
 /** Gates where accepting does not accept the work itself, so blocking checks do not matter. */
 const NOT_THE_WORK = ['approve_plan', 'approve_split', 'review_proposal'];
 
@@ -92,7 +94,7 @@ export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
     }
   });
   const room = look.rooms?.get(item.roomId), where = [item.planTitle ?? plan?.title, step(item)].filter(Boolean).join(' · ');
-  return {id, kind: 'item', title: item.title, ...room ? {room} : {}, ...where ? {where} : {}, needs: kind, question: [item.decision?.notice, item.decision?.question || item.pending?.detail || item.title].filter(Boolean).join(' '),
+  return {id, kind: 'item', ...item.code ? {code: item.questionCode ?? item.code} : {}, title: item.title, ...room ? {room} : {}, ...where ? {where} : {}, needs: kind, question: [item.decision?.notice, item.decision?.question || item.pending?.detail || item.title].filter(Boolean).join(' '),
     ...item.pending?.options?.length ? {choices: item.pending.options} : {}, ...item.decision?.recommendation ? {recommendation: item.decision.recommendation} : {},
     ...item.decision?.byDefault ? {byDefault: `${item.decision.byDefault.label} at ${item.decision.byDefault.at}`} : {},
     ...blocking ? {blockingChecks: blockingNames(item, 10)} : {}, ...missed(item),
@@ -114,19 +116,19 @@ export function planWait(plan: WorkPlan, look: Look): Wait {
     }
   });
   // One way out for all of them, so that a plan with many ended items stays short.
-  const numbers = (list: WorkPlan['items']) => list.map(i => `#${i.position}`).join(', '), ended = endedItems(plan), held = plan.items.filter(i => i.status === 'blocked');
-  if (ended.length) exits.push(to({do: `Run ${numbers(ended)} again`, leadsTo: 'One item at a time. It starts afresh; --maker or --reviewer change its agents.'}, run('plan', 'rerun', '--plan', plan.id, '--item', ended[0]!.position), startNeeds(plan)));
-  if (held.length) exits.push(to({do: `Let ${numbers(held)} go on without waiting`, leadsTo: 'One item at a time.'}, run('plan', 'edit', '--plan', plan.id, '--item', held[0]!.position, '--after', 'none'), startNeeds(plan)));
+  const numbers = (list: WorkPlan['items']) => list.map(itemCode).join(', '), ended = endedItems(plan), held = plan.items.filter(i => i.status === 'blocked');
+  if (ended.length) exits.push(to({do: `Run ${numbers(ended)} again`, leadsTo: 'One item at a time. It starts afresh; --maker or --reviewer change its agents.'}, run('plan', 'rerun', '--plan', plan.id, '--item', ended[0]!.code ?? ended[0]!.position), startNeeds(plan)));
+  if (held.length) exits.push(to({do: `Let ${numbers(held)} go on without waiting`, leadsTo: 'One item at a time.'}, run('plan', 'edit', '--plan', plan.id, '--item', held[0]!.code ?? held[0]!.position, '--after', 'none'), startNeeds(plan)));
   if (!plan.decision && !['stopped', 'completed'].includes(plan.state)) exits.push(to({do: 'Stop plan', leadsTo: 'No further items start.'}, run('plan', 'stop', '--plan', plan.id)));
   const blocked = plan.items.find(i => i.blockedBy)?.blockedBy, room = look.rooms?.get(plan.roomId);
-  return {id, kind: 'plan', title: plan.title, ...room ? {room} : {}, needs: plan.waitingFor ?? plan.state, question: plan.decision?.question ?? plan.pending ?? (blocked ? `Items wait: ${blocked}` : 'The plan needs a decision.'),
+  return {id, kind: 'plan', ...plan.code ? {code: plan.code} : {}, title: plan.title, ...room ? {room} : {}, needs: plan.waitingFor ?? plan.state, question: plan.decision?.question ?? plan.pending ?? (blocked ? `Items wait: ${blocked}` : 'The plan needs a decision.'),
     ...plan.decision?.recommendation ? {recommendation: plan.decision.recommendation} : {}, ...plan.decision?.byDefault ? {byDefault: `${plan.decision.byDefault.label} at ${plan.decision.byDefault.at}`} : {},
     ...plan.briefing ? {briefing: shortBriefing(plan.briefing)!} : {}, exits, link, since: plan.updatedAt};
 }
 /** A plan nobody has started: only the person who follows it can go on. Not in the Inbox. */
 export function draftWait(plan: WorkPlan, look: Look): Wait {
   const link = look.page.plan(plan.roomId, plan.id);
-  return {id: key('draft', plan.id, plan.items.map(i => i.id)), kind: 'plan', title: plan.title, needs: 'start', question: plan.items.length ? 'The plan has not been started.' : 'The plan has no items and no planner is working on it.',
+  return {id: key('draft', plan.id, plan.items.map(i => i.id)), kind: 'plan', ...plan.code ? {code: plan.code} : {}, title: plan.title, needs: 'start', question: plan.items.length ? 'The plan has not been started.' : 'The plan has no items and no planner is working on it.',
     exits: plan.items.length ? [exit(look, link, {do: 'Start the plan'}, look.run('plan', 'start', '--plan', plan.id), startNeeds(plan))] : [{do: 'Add an item', command: look.run('plan', 'add', '--plan', plan.id, '--title', 'TITLE', '--brief', 'FILE', '--maker', 'HANDLE', '--reviewer', 'HANDLE')}], link, since: plan.updatedAt};
 }
 
@@ -134,7 +136,7 @@ const decide = (look: Look, link: string, id: string, choose: string, label: str
   exit(look, link, {do: label}, look.run('inbox', 'decide', '--id', id, '--choose', choose, ...text ? ['--text', text] : []), [], true);
 export function stepWait(s: StepApproval, look: Look): Wait {
   const link = look.page.room(s.roomId);
-  return {id: key('step', s.id), kind: 'step', title: s.title, room: s.roomTitle, where: s.agentName, needs: 'approval of a step', ...look.access ? {} : {read: look.run('inbox', 'show', '--id', s.id)}, question: s.detail ? short(s.detail, 600) : 'The agent waits until the owner allows or refuses this step.',
+  return {id: key('step', s.id), kind: 'step', ...s.itemCode ? {code: s.itemCode} : {}, title: s.title, room: s.roomTitle, where: s.agentName, needs: 'approval of a step', ...look.access ? {} : {read: look.run('inbox', 'show', '--id', s.id)}, question: s.detail ? short(s.detail, 600) : 'The agent waits until the owner allows or refuses this step.',
     // An assistant does not see the agent's options.
     exits: s.options.length ? s.options.map((o, i) => decide(look, link, s.id, String(i + 1), o.name)) : [{do: 'Allow or refuse the step', needs: 'the owner', link}],
     byDefault: `Answer by ${s.expiresAt} at the latest. ${s.programExpiresAt ? 'Program deadline: ' + s.programExpiresAt : 'The program may stop waiting earlier.'}`, link, since: s.createdAt};

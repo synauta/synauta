@@ -52,7 +52,7 @@ it('carries agent briefings in the briefing language through plan, review and fi
   expect(view).toMatchObject({state: 'waiting_for_you', pending: {kind: 'approve_plan'}, briefing: {source: 'agent', participantId: maker.id, language: 'zh-CN', done: '定好了日期和招募方式。'}});
   const posted = (await messages(room.id)).at(-1)!;
   expect(posted.author).toBe('Work item');
-  expect(posted.body.startsWith('工作项 "Neighbourhood clean-up day" 需要你处理。\n\n**做了什么**：定好了日期和招募方式。')).toBe(true);
+  expect(posted.body.startsWith('工作项 NEI-1 "Neighbourhood clean-up day" 需要你处理。\n\n**做了什么**：定好了日期和招募方式。')).toBe(true);
   expect(posted.body).not.toContain('school newsletter');
 
   await store.work.decide(item.id, 'accept', '');
@@ -78,7 +78,7 @@ it('carries agent briefings in the briefing language through plan, review and fi
   await expect(submit(finish, {type: 'ready_for_review', summary: 'Posted the summary.', checks: '', outputs: []})).rejects.toMatchObject({code: 'briefing_required'});
   await turn(finish, {type: 'ready_for_review', summary: 'Posted the summary.', checks: '', outputs: [], briefing: zh('已在房间里发布总结。')});
   expect((await store.work.get(item.id)).item).toMatchObject({state: 'accepted', briefing: {source: 'agent', done: '已在房间里发布总结。'}});
-  expect((await messages(room.id)).at(-1)!.body.startsWith('工作项 "Neighbourhood clean-up day" 已完成。')).toBe(true);
+  expect((await messages(room.id)).at(-1)!.body.startsWith('工作项 NEI-1 "Neighbourhood clean-up day" 已完成。')).toBe(true);
 });
 
 it('keeps older connectors working: their results are accepted and Synauta builds the briefing', async () => {
@@ -158,7 +158,7 @@ it('briefs the owner when a plan pauses, and shows a waiting item\'s briefing in
   let view = await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   // Nothing waits for the owner: the plan briefs where it stands (P1).
   expect(view).toMatchObject({state: 'running', briefing: {source: 'system', reason: 'plan_status'}});
-  expect(view.briefing!.next).toContain('Running: "Book the park"');
+  expect(view.briefing!.next).toContain('Running: NEI-1 "Book the park"');
   // Item 1 waits for the owner: the plan shows the item's own briefing.
   await turn((await claim(a.executionTarget))!, {type: 'ready_for_review', summary: 'Park booked.', checks: '', outputs: []});
   await turn((await claim(b.executionTarget))!, {type: 'verdict', verdict: 'approve', summary: 'Booked.', findings: [], outputs: [], briefing: {done: 'The park is booked.', problems: 'None.', decision: 'Accept.', next: 'Volunteers are recruited next.'}});
@@ -179,13 +179,13 @@ it('briefs the owner when a plan pauses, and shows a waiting item\'s briefing in
   expect(view).toMatchObject({state: 'paused', briefing: {source: 'system', reason: 'plan_blocked'}});
   expect(view.briefing!.problems).toContain('"Recruit volunteers"');
   expect(view.briefing!.done).toContain('"Book the park" ended as stopped');
-  expect((await messages(room.id)).at(-1)!.body.startsWith('Plan "Clean-up day" is paused for you. (built by Synauta from what is known)')).toBe(true);
+  expect((await messages(room.id)).at(-1)!.body.startsWith('Plan NEI-P1 "Clean-up day" is paused for you. (built by Synauta from what is known)')).toBe(true);
   expect((await store.history(room.id)).messages.at(-1)?.destination).toEqual({kind:'plan', id:plan.id});
   // Item 2 cannot start: its reviewer was disabled.
   await store.updateParticipant(room.id, reviewer.id, {enabled: false});
   view = await store.work.plans.control(plan.id, 'resume');
   expect(view).toMatchObject({state: 'paused', briefing: {source: 'system', reason: 'plan_item_cannot_start'}});
-  expect(view.briefing!.done).toContain('Item 2, "Recruit volunteers", could not start');
+  expect(view.briefing!.done).toContain('NEI-2 "Recruit volunteers" could not start');
   await store.work.plans.control(plan.id, 'stop');
   expect((await store.work.plans.get(plan.id)).briefing).toBeNull();
   expect(await store.work.plans.waiting()).toEqual([]);
@@ -254,5 +254,5 @@ it('marks a combined review from two older connectors in a French room as Englis
   await turn((await claim(c.executionTarget))!, {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: []});
   const view = (await store.work.get(item.id)).item;
   expect(view.briefing).toMatchObject({reason: 'reviews', source: 'system', language: 'fr', fallback: true});
-  expect((await messages(room.id)).at(-1)!.body.split('\n\n')[0]).toBe('Work item "Vérifier la fête" needs you. (built by Synauta from what is known; Synauta has no built-in text in fr, so it is in English)');
+  expect((await messages(room.id)).at(-1)!.body.split('\n\n')[0]).toBe('Work item NEI-1 "Vérifier la fête" needs you. (built by Synauta from what is known; Synauta has no built-in text in fr, so it is in English)');
 });

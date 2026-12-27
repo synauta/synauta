@@ -25,6 +25,11 @@ work with the tools of the room.
 - **Item**: one piece of work, with a brief and criteria. One agent makes it, another reviews it.
 - **Outcome**: how an item or plan ended, for example completed or stopped. Only
   \`completed\` means that the work is done.
+- **Code**: the fixed name everybody uses: room \`WEB\`, item \`WEB-23\`, plan \`WEB-P2\`,
+  \`WEB-23 Q2\` its second question.
+
+Write the code before the title of every item and plan you mention, in any language. Take it
+from \`code\` in the answers; never say "item 3". It works in commands: \`--item WEB-23\`.
 
 ## When to use a room
 

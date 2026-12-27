@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Code } from './work-code.js';
 import { DecisionFrame } from './decision-card.js';
 import { liveStep, PermissionStep } from './permission-card.js';
 import { useDecisionRevision, submitDecision } from './decision-state.js';
@@ -39,7 +40,7 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
       </button>);
   return <section className="step-approval" aria-label={`Approval for ${item.agentName}`}>
     <strong>{item.agentName} asks for approval</strong>
-    {item.itemTitle && <p className="small-note">For “{item.itemTitle}”</p>}
+    {item.itemTitle && <p className="small-note">For <Code code={item.itemCode}/>“{item.itemTitle}”</p>}
     {showRoom && <p className="small-note">Room: {item.roomTitle}{openRoom && <> <button className="small-button" onClick={() => openRoom(item.roomId)}>Open room</button></>}</p>}
     <PermissionStep title={item.title} detail={item.detail}/>
     <DecisionFrame kind="step" id={item.id} roomId={item.roomId} step="Choose whether to allow this step" busy={busy}>
@@ -99,7 +100,7 @@ export function StepApprovalBanner({items, reload, roomId, openRoom}: {items: St
   if (!items.length) return null;
   return <div className="notice step-approval-banner room-decisions">
     {items.filter(item => item.roomId === roomId).map(item => <details id={'step-' + item.id} key={item.id}>
-      <summary>{item.agentName} needs approval · {item.title}</summary>
+      <summary>{item.agentName} needs approval · <Code code={item.itemCode}/>{item.title}</summary>
       <StepApprovalCard item={item} done={reload}/>
     </details>)}
     {other && <button className="small-button" onClick={() => openRoom(other.roomId)}>Review steps in {other.roomTitle}</button>}

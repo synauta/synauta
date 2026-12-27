@@ -13,18 +13,22 @@ export function decidedBy():Entry['actor'] {
 }
 const automatic = {kind:'agent',name:'Synauta automation'} as const;
 
+/** A plan or item with its code, as the project's readers and the room both name it. */
+async function label(c:PoolClient, row:Row) {
+  return `${row.code ??= (await c.query<{code:string}>('SELECT work_code($1,$2) AS code',[row.room_id,row.ref])).rows[0]!.code} ${row.title}`;
+}
 export async function recordDecision(c:PoolClient, row:Row, kind:'plan'|'item', key:string, action:string, reason:string) {
   if (!reason.trim()) return;
   await enqueueContitext(c,String(row.room_id),{kind:'decision',eventKey:`decision:${kind}:${row.id}:${key}`,
-    actor:decidedBy(),target:{kind,id:String(row.id)},text:`${row.title} — ${action}\n${reason}`});
+    actor:decidedBy(),target:{kind,id:String(row.id)},text:`${await label(c,row)} — ${action}\n${reason}`});
 }
 
 type Outcome = {title:string; state:string; summary:string|null; brief:Brief|null};
 async function outcomes(c:PoolClient, target:Entry['target']) {
   // A selected plan item may not have started yet. Keep it in the unfinished list.
   const source = target.kind==='plan'
-    ? "SELECT work_item_id AS id,spec->>'title' AS title,position FROM work_plan_items WHERE plan_id=$1 AND selected"
-    : "SELECT id,title,0 AS position FROM work_items WHERE id=$1";
+    ? "SELECT i.work_item_id AS id,work_code(p.room_id,i.ref)||' '||(i.spec->>'title') AS title,i.position FROM work_plan_items i JOIN work_plans p ON p.id=i.plan_id WHERE i.plan_id=$1 AND i.selected"
+    : "SELECT id,work_code(room_id,ref)||' '||title AS title,0 AS position FROM work_items WHERE id=$1";
   return (await c.query<Outcome>(`
     WITH selected AS (${source})
     SELECT s.title,coalesce(w.state,'not started') AS state,t.summary,t.brief
@@ -53,7 +57,7 @@ async function handoff(c:PoolClient,row:Row,kind:'plan'|'item',state:string,reas
   const open = rows.flatMap(r=>r.state!=='accepted' ? [r.title+' ('+r.state+')'] : r.brief?.problems ? [r.title+' — '+r.brief.problems] : []);
   const nextAction = success ? rows.findLast(r=>r.brief?.next)?.brief?.next || brief?.next || 'No further action reported.'
     : 'Review the unfinished work before restarting.';
-  const text = [`${row.title} — ${state}`,reason && 'Reason: '+reason.slice(0,800),
+  const text = [`${await label(c,row)} — ${state}`,reason && 'Reason: '+reason.slice(0,800),
     'Done: '+lines(done,2200,brief?.done || 'No completed work reported.'),
     'Open: '+lines(open,600,brief?.problems || 'None reported.')].filter(Boolean).join('\n');
   await enqueueContitext(c,String(row.room_id),{kind:'handoff',target,actor,text,nextAction,eventKey:`handoff:${kind}:${row.id}:${row.decision_id}`});
@@ -66,7 +70,7 @@ export async function planTransition(c:PoolClient,plan:Row,state:string,ownerWai
     const reason = state==='completed' ? '' : stopReason || (state==='failed' ? String(plan.pending || 'Plan failed permanently.')
       : 'Stopped by '+actor.name+(plan.pending ? '. At stop: '+plan.pending : '. No further reason supplied.'));
     await handoff(c,plan,'plan',state,reason,actor);
-  } else if (ownerWait) await checkpoint(c,room,id,{title:String(plan.title),actor:automatic});
+  } else if (ownerWait) await checkpoint(c,room,id,{title:await label(c,plan),actor:automatic});
 }
 
 // A finish can run long after the accepting request has left the server.
@@ -90,7 +94,7 @@ export async function itemTransition(c:PoolClient,item:Row,state:string,note='',
   if (end && support) return;
   const room = String(item.room_id);
   const plan = (await c.query<{id:string|null;title:string;state:string}>(`
-    SELECT p.id,p.title,p.state FROM rooms r LEFT JOIN work_plans p ON p.room_id=r.id
+    SELECT p.id,work_code(p.room_id,p.ref)||' '||p.title AS title,p.state FROM rooms r LEFT JOIN work_plans p ON p.room_id=r.id
       AND (p.id=coalesce($2::uuid,(SELECT plan_id FROM work_plan_items WHERE work_item_id=$3)) OR p.planning_item_id=$3)
     WHERE r.id=$1 AND r.record_milestones AND r.contitext_connection IS NOT NULL
       AND position('/' in r.contitext_project)>0`,[room,item.plan_id ?? (item.references as {lead?:{planId:string}}|undefined)?.lead?.planId ?? null,item.id])).rows[0];
@@ -98,7 +102,7 @@ export async function itemTransition(c:PoolClient,item:Row,state:string,note='',
   const actor = auto ? await acceptanceActor(c,item) : state==='failed' ? automatic : decidedBy();
   if (plan.id) {
     if (!['stopped','completed'].includes(plan.state) && (!end || state==='accepted')) {
-      await checkpoint(c,room,plan.id,{title:plan.title,actor:end ? actor : automatic,...end && {accepted:{id:String(item.id),title:String(item.title)}}});
+      await checkpoint(c,room,plan.id,{title:plan.title,actor:end ? actor : automatic,...end && {accepted:{id:String(item.id),title:await label(c,item)}}});
     }
   } else if (end && !item.plan_id) {
     const pending = item.pending as {kind:string;detail:string}|null;
