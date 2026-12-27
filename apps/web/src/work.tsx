@@ -9,7 +9,7 @@ import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type Fin
 import { api, errorText } from './api.js';
 import { DelegationField, delegationLabel, decisionDetail } from './delegation.js';
 import { NumberInput } from './number-input.js';
-import { BriefingCard, TechnicalDetail } from './briefing.js';
+import { asksInstead, BriefingCard, TechnicalDetail } from './briefing.js';
 import { ActedBy, type Actor } from './acted-by.js';
 import { useDecision, useDecisionDraft, useDecisionRevision } from './decision-state.js';
 import { DecisionCardView, DecisionFrame, legacyItemCard } from './decision-card.js';
@@ -369,8 +369,8 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
   const derived = planningWait || plan.items.some(i => ['waiting_for_you', 'ready_for_you'].includes(i.status)) || plan.waitingFor === 'lead' || plan.waitingFor === 'split';
   const planGate = (plan.decision || ended.length > 0 || (!derived && (plan.pending || plan.briefing))) && <div className="work-gate">
       {plan.decision ? <DecisionFrame kind="plan" id={plan.id} roomId={plan.roomId} decisionId={decisionId} busy={busy} step={planNeeds(plan)}
-        evidence={plan.briefing && <BriefingCard deciding briefing={plan.briefing} name={name}/>}>
-      {!extend && <DecisionCardView roomId={plan.roomId} card={plan.decision} busy={busy} input={<>
+        evidence={plan.briefing && <BriefingCard question={plan.decision.question} briefing={plan.briefing} name={name}/>}>
+      {!extend && <DecisionCardView roomId={plan.roomId} asked={asksInstead(plan.briefing)} card={plan.decision} busy={busy} input={<>
           {revisionNeeded && <textarea aria-label="Changes for the planner" value={revision} onChange={e => setRevision(e.target.value)} rows={2} maxLength={6000} placeholder="Write a note to ask for changes"/>}
           {plan.decision.options.some(o => o.action === 'answer') && <textarea aria-label="Your answer" className="decision-note" value={answer} onChange={e => setAnswer(e.target.value)} rows={2} maxLength={6000} placeholder="Answer in your own words, then choose the option it is closest to"/>}</>}
         secondaryActions={plan.decision.options.some(o => o.action === 'answer') &&
@@ -877,6 +877,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {(!gate || sharedDecision) && reassignButtons}
       {!(pending || item.state === 'ready_for_you') && <button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop work item</button>}
     </div>;
+  const planEntry = plan?.items.find(i => i.workItemId === item.id);
   const proposal = pending?.kind === 'review_proposal' && plan?.planningItemId === item.id ? plan : null;
   const selected = new Set(chosen.split(',').filter(Boolean));
   const selection = proposal && planSelection(proposal, selected);
@@ -914,7 +915,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
           ownerOnly={item.signIn && !item.signIn.deferred ? <SignInPanel key={item.signIn.requestId} signIn={item.signIn} now={now}/> : null}
           evidence={<>
           {item.briefing && <>{missed.length > 0 && item.briefing.source === 'agent' && <AgentAccount name={speaker} missed={missed.length}/>}
-            <BriefingCard deciding briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></>}
+            <BriefingCard question={item.decision?.question ?? ''} briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></>}
           {gateOnly && item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
           {gateOnly && item.outputs.length > 0 && <Outputs outputs={item.outputs} checks={checks.byOutput} blockingListed={resultGate && blocking.length > 0}/>}
           {(pending?.kind === 'approve_split' || (pending?.kind === 'review_proposal' && !proposal)) && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
@@ -929,7 +930,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
           {proposal.state === 'paused' && <small>Select work in the paused plan. It starts when you resume the plan.</small>}
         </>}
         {pending?.kind === 'review_proposal' && !proposal ? <p role="status">Loading proposal…</p> : extend ? <>{noteField}{extendForm}</> :
-          <DecisionCardView roomId={item.roomId} body={<><MissedSteps steps={missed} refused={refused} asked={!permission}/>{unmet}</>} input={noteField} secondaryActions={itemActions} selected={selection?.checked.length ?? 0} card={visibleCard} busy={busy} note={note} requireAnswer={question} requireWaiver={waives('accept')} choose={action => {
+          <DecisionCardView roomId={item.roomId} asked={Boolean(item.decision) && asksInstead(item.briefing)} body={<><MissedSteps steps={missed} refused={refused} asked={!permission}/>{unmet}</>} input={noteField} secondaryActions={itemActions} selected={selection?.checked.length ?? 0} card={visibleCard} busy={busy} note={note} requireAnswer={question} requireWaiver={waives('accept')} choose={action => {
           if (action === 'start_all' || action === 'start_selected') {
             if (!proposal || !selection) return;
             const itemIds = (action === 'start_all' ? selection.selectable : selection.checked).map(i => i.id);
@@ -953,7 +954,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     {steps.filter(step => step.itemId === item.id).map(step => <StepApprovalCard key={step.id} item={step} done={reloadSteps}/>)}
     {item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
     <p className="muted"><OutcomeBadge outcome={item.outcome}/> {item.stage ? `Turn · ${item.stage} · round ${item.round} · ` : ''}{itemState(item)}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId || item.lastParticipantId ? ` · ${name(item.currentParticipantId ?? item.lastParticipantId!)}` : ''}</p>
-    <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : item.playbook === 'lead' ? `Lead ${name(item.makerId)}` : `${item.playbook === 'review' ? '' : 'Maker '+name(item.makerId)+' · '}Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>
+    <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : item.playbook === 'lead' ? `Lead ${name(item.makerId)}` : `${item.playbook === 'review' ? '' : 'Maker '+name(item.makerId)+' · '}Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`}{plan && planEntry ? dependencies(plan, planEntry) : ''} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>
     {item.turn && <p className="muted">Turn {item.turn.pausedUntil && Date.parse(item.turn.pausedUntil) > Date.now() ? 'paused for approval' : 'running'} · {timeLeft(Date.parse(item.turn.deadlineAt) - Math.max(Date.now(), Date.parse(item.turn.pausedUntil ?? '') || 0))} (up to {minutes(item.limits.turnSeconds)} per turn){item.turn.controls && <button onClick={() => navigate(`#room=${item.roomId}&turn=${item.turn!.runId}`)}>Open running turn</button>}</p>}
     {error && <p className="error" role="alert">{error}</p>}
     {item.preparingSignIn && open && <p role="status">Waiting for the agent to start sign-in for {item.preparingSignIn}…</p>}

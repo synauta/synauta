@@ -76,7 +76,7 @@ it('waits for permission when an older connector ends the turn with a request op
   await end(s, w);
   const waiting = await s.view();
   expect(waiting).toMatchObject({state: 'waiting_for_you', outcome: 'needs_you', stage: 'make', pending: {kind: 'permission'}, missedSteps: [{id, title: PUSH, agentName: 'Maker'}]});
-  expect(waiting.decision).toMatchObject({question: '"Publish the notes" needs your permission for a step. Nobody answered in time, so it was not done.'});
+  expect(waiting.decision).toMatchObject({question: '"Publish the notes" needs your permission for a step. Nobody answered in time, so it was not done. How should it go on?'});
   expect(waiting.decision?.options.map(o => o.action)).toEqual(['ask_again', 'refuse_step', 'stop']);
   expect(waiting.briefing?.problems).toContain('You did not refuse it');
   await expect(steps.decide(id, 'yes')).rejects.toMatchObject({code: 'step_approval_closed'});
