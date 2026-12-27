@@ -194,3 +194,37 @@ Differences that come from the integration, not the agent:
   restart where the adapter supports it, which both tested adapters do.
 
 Not run: Codex through a room on a server, a production server, and Hermes.
+
+## The room's panel
+
+The panel beside the conversation shows, in this order:
+
+1. the room's Contitext project and repository, when it has them;
+2. **Needs you**: everything in this room that waits for you;
+3. the current plan, with who works on what, what comes next and every item;
+4. the room's members.
+
+On a phone or a narrow window the panel is one line under the room's name, for
+example "Needs you 2 · Plan running 3/6". Select it to open the panel, with
+**Needs you** first. Select it again to return to the same place in the
+conversation.
+
+The list of rooms shows how each room stands: **Needs you** with a number,
+**Running** or **Quiet**. The **Inbox** has everything that waits for you, from
+all rooms.
+
+### Decisions and approvals
+
+The longest wait comes first and is open. The others are one line each. A card
+says what was done, what the problems are and what you decide, with links to the
+results. Each option is a button with what happens after you choose it. When your
+answer is saved, the card leaves the room and the Inbox, and the next one opens.
+When it cannot be saved, the card stays.
+
+A step that an agent wants to do shows the exact step and how long you have. Some
+programs do not say how long they wait; the card says so. When nobody answers in
+time, the step is not done and **Allow** disappears. You can then have the agent
+ask again, refuse the step or stop the work. The item's history shows what
+Synauta recorded for each step before the agent's own account of it.
+
+Links to the former **Work** page open the item in its room.

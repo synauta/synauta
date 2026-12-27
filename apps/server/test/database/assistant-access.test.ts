@@ -253,6 +253,8 @@ it('lets an assistant have the agent ask again for a missed step, but not see, a
   const seen = await call(helper, 'GET', `/v1/work/${item.id}`), path = `/v1/work/${item.id}/decision`;
   expect(seen.json).toMatchObject({item: {pending: {kind: 'permission'}, missedSteps: [{title: 'An agent asks the owner for permission.', detail: ''}]}});
   expect(JSON.stringify((seen.json.item as {missedSteps: unknown}).missedSteps)).not.toContain('secret-');
+  expect((seen.json.turns as {stepRequests: unknown}[])[0]).toMatchObject({stepRequests: [{title: 'An agent asks the owner for permission.', detail: '', outcome: 'unanswered'}]});
+  expect(JSON.stringify((seen.json.turns as {stepRequests: unknown}[]).map(t => t.stepRequests))).not.toContain('secret-');
   expect((await call(browser, 'GET', `/v1/work/${item.id}`)).text).toContain('secret-detail');
   expect((await call(helper, 'POST', path, {decision: 'refuse_step'})).json.error).toBe('assistant_not_allowed');
   expect((await call(helper, 'POST', path, {decision: 'answer', note: 'The owner allows it'})).json.error).toBe('work_decision_not_allowed');

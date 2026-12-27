@@ -38,7 +38,7 @@ The project reference reaches agents through connectors that advertise `contitex
 ## See the project in the room
 
 The top of the room's right panel shows the project, the last entry Synauta wrote
-from this room and its time. On a small screen, open it with **Participants**.
+from this room and its time. On a small screen, select the status line under the room's name.
 When there is no entry, or a new one cannot be written, it says why: for example
 that you need to sign in again, that the project is not available, or that your
 account has no permission to write. The project's latest handoff can be opened
