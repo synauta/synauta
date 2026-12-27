@@ -11,10 +11,14 @@ export type Permission = {key: string; itemId: string | null} & (
   | {state: 'open'; step: StepApproval}
   | {state: 'missed'; item: WorkItem; steps: MissedStep[]});
 
+export function liveStep(step: StepApproval, now = Date.now()) {
+  return step.status === 'pending' && Date.parse(step.expiresAt) > now;
+}
+
 /** Every permission that waits, once each: open requests first, then the items whose steps nobody answered. */
 export function permissions(items: readonly WorkItem[], open: readonly StepApproval[]): Permission[] {
   const key = (itemId: string | null, id: string) => itemId ? `item/${itemId}` : `step/${id}`;
-  const live = open.map((step): Permission => ({key: key(step.itemId, step.id), itemId: step.itemId, state: 'open', step}));
+  const live = open.filter(step => liveStep(step)).map((step): Permission => ({key: key(step.itemId, step.id), itemId: step.itemId, state: 'open', step}));
   const missed = items.filter(i => i.pending?.kind === 'permission' && !live.some(p => p.itemId === i.id))
     .map((item): Permission => ({key: key(item.id, item.id), itemId: item.id, state: 'missed', item, steps: item.missedSteps}));
   return [...live, ...missed];

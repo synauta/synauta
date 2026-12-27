@@ -4,6 +4,7 @@
 import type { PoolClient } from 'pg';
 import type { MissedStep } from '@synauta/contracts';
 import type { RoomStore } from './store.js';
+import { finishStepWait } from './step-clock.js';
 import { closeAdvice } from './advisor-history.js';
 
 type Row = Record<string, unknown>;
@@ -12,9 +13,10 @@ type Option = {optionId: string; name: string; kind: string};
 
 const TIMED_OUT = "coalesce(q.error_code,'') IN ('run_timeout','chain_duration_limit','task_family_duration_limit','work_time_limit')";
 /** A pending request that can no longer be answered. */
-export const STEP_OVER = `s.status='pending' AND (q.status<>'running' OR q.cancel_requested OR s.expires_at<=clock_timestamp() OR q.fencing_token<>s.fencing_token)`;
+export const STEP_OVER = `s.status='pending' AND (q.status<>'running' OR q.cancel_requested OR q.lease_expires_at<=clock_timestamp() OR s.expires_at<=clock_timestamp() OR q.fencing_token<>s.fencing_token)`;
 /** Stopped, out of time, or ended by itself: only the first is `cancelled`, and none of them is a refusal. */
 const END = `CASE WHEN (q.cancel_requested OR q.status='cancelled') AND NOT ${TIMED_OUT} THEN 'cancelled'
+  WHEN s.program_expires_at<=s.expires_at AND s.expires_at<=clock_timestamp() THEN 'lapsed'
   WHEN ${TIMED_OUT} OR (q.status='running' AND s.expires_at<=clock_timestamp()) THEN 'expired' ELSE 'lapsed' END`;
 
 export const allows = (row: Row) => row.status === 'selected' && Boolean((row.options as Option[]).find(o => o.optionId === row.option_id)?.kind.startsWith('allow'));
@@ -36,6 +38,7 @@ export async function lapseSteps(store: RoomStore, c: PoolClient, where: string,
  * step with the same title gets its own message.
  */
 async function recordEnd(store: RoomStore, c: PoolClient, row: Row) {
+  await finishStepWait(c, row.id);
   await closeAdvice(c, row.id, String(row.status), '', false);
   if (!isUnanswered(row.status)) return;
   const name = (await c.query<{display_name: string}>('SELECT display_name FROM room_participants WHERE id=$1', [row.participant_id])).rows[0]?.display_name;

@@ -211,13 +211,27 @@ the room can say so even when the connector exits or loses its lease before it c
 ## Permission requests that nobody answers
 
 With approvals in Synauta, the connector passes on each `session/request_permission`
-and waits for the owner. A request ends in one of these states:
+and waits for the owner. The connector sends the time it received the program's
+request when both ends support `step-clock`. The server uses the wait measured at
+registration for that run. It checks the deadline again when saving the answer.
+For an unknown wait, the card says the program may stop earlier. Only the owner
+can choose an option on the active request. Neither text nor a notification
+authorizes the operation.
+
+Each turn can pause for up to two hours total across its requests. The program
+can stop waiting earlier. The connector follows the server's updated deadline on
+each step response and continues its normal heartbeats. Older connectors with
+`long-turns` only receive updates on the next heartbeat or event. Upgrade both
+ends to avoid losing a request near the original turn deadline. A program can
+still stop before an answer reaches it.
+
+A request ends in one of these states:
 
 | State | Meaning |
 | --- | --- |
 | `selected` | The owner chose one of the program's options: an Allow or a Deny. |
 | `lapsed` | Nobody answered. The program stopped waiting, or the turn ended by itself. |
-| `expired` | Nobody answered before the turn's time ran out. |
+| `expired` | Nobody answered before the waiting limit or turn timeout. |
 | `cancelled` | The turn was stopped. |
 
 Only `selected` is an answer. The connector reports `lapsed` as soon as the program

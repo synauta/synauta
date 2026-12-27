@@ -36,6 +36,19 @@ export class NotificationStore {
    const prefs=(await c.query<Row>('SELECT * FROM notification_preferences WHERE owner_id=$1',[this.store.ownerId])).rows[0];if(!prefs?.email_since&&!prefs?.webhook_since)return;
    const channels=this.factory(this.store.ownerId).filter(a=>prefs[`${a.channel}_target`]===a.targetKey).map(a=>a.channel);if(!channels.length)return;
    const earliest=new Date(Math.min(...[prefs.email_since,prefs.webhook_since].filter(Boolean).map(v=>+new Date(iso(v)))));
+   // Project only public names and the room destination. Each step shares the
+   // approval channel preferences, retry policy and unique delivery key.
+   const steps=(await c.query<Row>(`SELECT s.id,s.created_at,s.room_id,r.title AS room,p.display_name AS agent
+     FROM step_approvals s JOIN rooms r ON r.id=s.room_id JOIN room_participants p ON p.id=s.participant_id
+     JOIN runs q ON q.id=s.run_id WHERE s.owner_id=$1 AND s.status='pending' AND s.expires_at>clock_timestamp()
+       AND q.status='running' AND NOT q.cancel_requested AND q.lease_expires_at>clock_timestamp() AND s.created_at>=$2
+       AND EXISTS(SELECT 1 FROM notification_preferences pref CROSS JOIN LATERAL (VALUES ('email',pref.email_since),('webhook',pref.webhook_since)) ch(name,since)
+         WHERE pref.owner_id=s.owner_id AND ch.name=ANY($3::text[]) AND s.created_at>=ch.since
+         AND NOT EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.owner_id=s.owner_id AND d.channel=ch.name AND d.event_key='step_requested:'||s.id::text))
+     ORDER BY s.created_at,s.id LIMIT 100`,[this.store.ownerId,earliest,channels])).rows;
+   for(const step of steps)await this.enqueue(c,`step_requested:${step.id}`,'approval_requested',new Date(iso(step.created_at)),{
+     subject:'Synauta: approval request',summary:`${step.agent} needs your approval in ${step.room}.`,path:`#room=${step.room_id}`,
+   });
    const rows=(await c.query<Row>(`SELECT a.* FROM approval_requests a WHERE owner_id=$1 AND ((status='pending' AND expires_at>clock_timestamp() AND created_at>=$2) OR (status<>'pending' AND decided_at>=$2))
      AND EXISTS(SELECT 1 FROM notification_preferences p CROSS JOIN LATERAL (VALUES ('email',p.email_since),('webhook',p.webhook_since)) channels(name,since)
        WHERE p.owner_id=a.owner_id AND channels.name=ANY($3::text[]) AND channels.since IS NOT NULL AND coalesce(a.decided_at,a.created_at)>=channels.since

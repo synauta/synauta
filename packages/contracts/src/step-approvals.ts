@@ -15,18 +15,21 @@ export const StepApprovalOption = z.strictObject({
 export const StepApprovalRequest = z.strictObject({
   fencingToken: z.number().int().positive(),
   requestKey: EntityId,
+  requestedAt: z.iso.datetime().optional(),
   title: z.string().trim().min(1).max(300),
   detail: z.string().max(4000),
   options: z.array(StepApprovalOption).min(1).max(8),
 });
 /**
  * How a request stands. Nobody answered: `lapsed` (the agent's program stopped waiting, or the turn ended by itself) or
- * `expired` (the turn's time ran out). `selected`: the owner allowed or refused. `cancelled`: the turn was stopped.
+ * `expired` (the waiting limit or turn time ran out). `selected`: the owner allowed or refused. `cancelled`: the turn was stopped.
  */
 export const StepApprovalStatus = z.enum(['pending', 'selected', 'lapsed', 'expired', 'cancelled']);
 /** What the connector polls for while the agent waits. */
 export const StepApprovalState = z.strictObject({
   id: EntityId,
+  deadlineAt: z.iso.datetime().optional(),
+  expiresAt: z.iso.datetime().optional(),
   status: StepApprovalStatus,
   optionId: z.string().max(200).nullable(),
 });
@@ -45,6 +48,8 @@ export const StepApprovalView = z.strictObject({
   status: StepApprovalStatus,
   optionId: z.string().nullable(),
   createdAt: z.iso.datetime(),
+  /** Program cutoff when measured. expiresAt is the last usable instant including the room cap. */
+  programExpiresAt: z.iso.datetime().nullable().optional(),
   expiresAt: z.iso.datetime(),
   decidedAt: z.iso.datetime().nullable(),
   /** The work item whose turn asks, so a card can name it and appear with it. */

@@ -1840,7 +1840,9 @@ export class WorkStore {
       // The plan's other running turns keep the time they were given.
       const plan = await this.plans.allowanceFor(c, item.id);
       const planLeft = plan ? plan.secondsLeft - await this.plans.committedSeconds(c, plan.plan, run.id) : Infinity;
-      const ceiling = Math.min(now + Math.min(limits.seconds - used.seconds, planLeft) * 1000, (run.started_at as Date).getTime() + TURN_SECONDS_MAXIMUM * 1000);
+      const resume = Math.max(now, (run.step_pause_until as Date | null)?.getTime() ?? now);
+      const wait = Number(run.step_wait_ms) + (run.step_paused_at ? (run.step_pause_until as Date).getTime() - (run.step_paused_at as Date).getTime() : 0);
+      const ceiling = Math.min(resume + Math.min(limits.seconds - used.seconds, planLeft) * 1000, (run.started_at as Date).getTime() + wait + TURN_SECONDS_MAXIMUM * 1000);
       const next = Math.min(current + minutes * 60000, ceiling);
       if (next < current + 60000) throw new DomainError('work_allowance_used_up', 409);
       await c.query("UPDATE runs SET deadline_at=$2,deadline_reason='run_timeout' WHERE id=$1", [run.id, new Date(next)]);

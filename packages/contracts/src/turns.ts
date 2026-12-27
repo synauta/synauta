@@ -57,7 +57,7 @@ export const TurnExtend = z.strictObject({minutes: z.number().int().min(5).max(2
 export const TURN_SECONDS_MAXIMUM = 86400;
 /** A work item's running turn, as the owner sees it. */
 export const RunningTurnView = z.strictObject({
-  runId: EntityId, participantId: EntityId, startedAt: z.iso.datetime(), deadlineAt: z.iso.datetime(),
+  runId: EntityId, participantId: EntityId, startedAt: z.iso.datetime(), pausedUntil: z.iso.datetime().optional(), deadlineAt: z.iso.datetime(),
   /** False when the agent's connector cannot take a new deadline, guidance or report steps (it predates `long-turns`). */
   controls: z.boolean(),
 }).openapi('RunningTurn');

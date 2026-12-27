@@ -101,3 +101,41 @@ it('sends an agent\'s browser tool only with browser-tools, and drops both for a
     expect(calls.filter(c=>!c.features?.includes('browser-tools')).every(c=>!('browser' in (c.instances[0]?.capabilities??{})))).toBe(true);
   }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+it('re-arms before a heartbeat, relays one Allow after ten minutes and resumes the same turn with its time left', async () => {
+  const directory=await mkdtemp(join(tmpdir(),'synauta-step-clock-')),credentialFile=join(directory,'credential');
+  await writeFile(credentialFile,'a'.repeat(64),{mode:0o600});
+  vi.useFakeTimers();
+  try {
+    const work=remote(['long-turns','step-approvals','step-clock'],10000);
+    const start=Date.now(), id=randomUUID(), cutoff=new Date(start+900000).toISOString();
+    const paused=new Date(start+910000).toISOString(), resumed=new Date(start+610000).toISOString();
+    let polls=0, ran=0, remaining=0;
+    const executor:Executor={capabilities:()=>capabilities,execute:async(w,signal,_emit,_d,_r,_c,ask,_s,turn)=>{
+      const answer=await ask!({requestKey:randomUUID(),requestedAt:new Date(start).toISOString(),title:'Write sample',detail:'',
+        options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]},signal);
+      if(!signal.aborted && answer.optionId==='yes' && w.lease.runId===work.lease.runId)ran++;
+      remaining=turn!.deadline()-Date.now();
+      return {text:'Done',files:[],nativeSession:null,resumed:false,usage:null,replyRequests:[]};
+    }};
+    const fetcher:typeof fetch=async(url,init)=>{
+      const path=String(url);
+      if(path.endsWith('/claim'))return Response.json({work,cancellations:[]});
+      if(path.endsWith('/heartbeat'))return Response.json({cancellations:[],leases:[{...work.lease,expiresAt:new Date(Date.now()+45000).toISOString()}]});
+      if(path.includes('/step-approvals')){
+        if(!polls)expect(JSON.parse(String(init?.body)).requestedAt).toBe(new Date(start).toISOString());
+        polls++;
+        const selected=Date.now()-start>=600000;
+        return Response.json({id,expiresAt:cutoff,deadlineAt:selected?resumed:paused,status:selected?'selected':'pending',optionId:selected?'yes':null});
+      }
+      return Response.json({});
+    };
+    const run=new RunnerClient({server:'http://127.0.0.1:1',credentialFile,stateDirectory:directory,instances:[]},executor,fetcher).once();
+    await vi.waitFor(()=>expect(polls).toBeGreaterThan(0));
+    await vi.advanceTimersByTimeAsync(601000);
+    await run;
+    expect(ran).toBe(1);
+    expect(remaining).toBeGreaterThan(9000);
+    expect(remaining).toBeLessThanOrEqual(10000);
+  } finally {vi.useRealTimers();await rm(directory,{recursive:true,force:true});}
+});
