@@ -44,7 +44,9 @@ async function adviceBlock(store:RoomStore, c:PoolClient, runner:Runner, templat
       + (SELECT count(*) FROM advice_sessions WHERE runner_id=$1 AND ended_at IS NULL AND expires_at>now())::int AS connector,
       (SELECT count(*) FROM advice_sessions WHERE runner_id=$1 AND template_id=$2 AND ended_at IS NULL AND expires_at>now())::int AS advising,
       EXISTS (SELECT 1 FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id
-        WHERE q.status='queued' AND t.execution_target='runner:'||$1::text) AS waiting`,
+        WHERE q.status='queued' AND t.execution_target='runner:'||$1::text)
+      -- Work that advice yielded to may wait outside the run queue: its place stays held until it starts.
+      OR EXISTS (SELECT 1 FROM advice_holds WHERE runner_id=$1 AND until>now()) AS waiting`,
   [runner.id,template])).rows[0]!;
   if (counts.advising > 0) return BUSY.advising;
   if (!parallel) return await store.admission.capacityBlock(c,runner as never,template) ? BUSY.working : null;

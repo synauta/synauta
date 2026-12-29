@@ -309,7 +309,9 @@ Every live advice session counts toward the connector's limit, in either order:
 - Advice starts only while the connector's work and advice sessions are below its
   limit, and never takes the last place while work waits for that connector.
 - When work needs a place that advice beside work holds, work goes first: the advice
-  session is told to stop and its question waits again with the same text.
+  session is told to stop and its question waits again with the same text. The freed
+  place is kept for that work until it starts on the connector, or for 60 seconds, so
+  the stopped question cannot take it back first.
 - At most one advice session per agent runs at a time.
 
 A session counts from its claim until the connector reports that it ended, or for

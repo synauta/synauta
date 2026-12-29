@@ -1,3 +1,8 @@
+CREATE TABLE "advice_holds" (
+	"runner_id" uuid PRIMARY KEY NOT NULL,
+	"until" timestamp with time zone NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "advice_sessions" (
 	"job_id" uuid PRIMARY KEY NOT NULL,
 	"runner_id" uuid NOT NULL,

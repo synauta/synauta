@@ -250,6 +250,9 @@ it('keeps the connector limit in both orders and lets work go first by stopping 
   expect(view.conversations[0]).toMatchObject({pending:true,started:false});
   expect(view.conversations[0]!.events.at(-1)!.text).toMatch(/Paused so that work could start/);
   expect(await advice.reply(planner.runner,{id:job.id,failure:'timeout'})).toBe(false);
+  // The place stays with the waiting work: the stopped question cannot take it back first, however often it tries.
+  for (let i = 0; i < 3; i++) expect(await advice.claim(planner.runner)).toBeNull();
+  expect((await read()).candidates.find(a=>a.participantId===planner.id)?.busy).toMatch(/needed for work/);
   const work = (await runners.claim(planner.runner,randomUUID())).work!;
   expect(work).toBeTruthy();
   expect(await live()).toEqual({work:1,advice:0});
@@ -258,7 +261,18 @@ it('keeps the connector limit in both orders and lets work go first by stopping 
   expect(await live()).toEqual({work:1,advice:0});
   await runners.complete(planner.runner,CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'succeeded',text:'done'}));
   const again = (await advice.claim(planner.runner))!;
-  expect(JSON.parse(again.context).conversation.at(-1).text).toBe('First?');
+  const conversation = JSON.parse(again.context).conversation as {type:string; text:string}[];
+  expect(conversation.filter(e=>e.type==='owner').map(e=>e.text)).toEqual(['First?']);
+});
+
+it('releases the kept place when the work it was kept for does not come', async () => {
+  const f = await setup({parallel:['planner'], connector:1});
+  const {room,maker,planner,target,advice,read} = f;
+  await turn(maker.runner,question);
+  await pool.query("INSERT INTO advice_holds(runner_id,until) VALUES ($1,now()-interval '1 second')",[planner.runner]);
+  const view = await read();
+  await advice.request(room.id,{op:'ask',target,decisionId:view.decisionId!,participantId:planner.id,question:'Later?'});
+  expect(await advice.claim(planner.runner)).toBeTruthy();
 });
 
 it('counts a withdrawn or moved session until its connector reports the end, so one agent never runs two', async () => {
