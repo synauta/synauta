@@ -95,6 +95,13 @@ reviewer's approval accepts an item, and you decide questions, problems and the
 finished plan. With `every-step` you accept every item. Change it later with
 `synauta plan edit --plan PLAN --asks every-step`.
 
+Use `work accept` only when the current decision lists it. The room, Inbox and
+command line offer work acceptance after a maker submits this item for review,
+even if a later turn is blocked. For review-only work the submission is a
+reviewer's verdict. A note, attachment or another item's result cannot qualify.
+The server checks again when you act. Approving an item plan, proposal or split
+is a separate decision. A missed permission still needs its own response.
+
 | Command | What it does |
 | --- | --- |
 | `plan item` | shows one item with its brief and criteria; `--full` never shortens it |

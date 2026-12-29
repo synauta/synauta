@@ -9,7 +9,9 @@ import { PlanInboxItem, WorkInboxItem } from '../src/work.js';
 const now = new Date().toISOString();
 const agent: BriefingValue = {done: '志愿者已招满。', problems: '雨天方案未确认。', decision: '批准，或附上意见退回。', next: '批准后发提醒。', source: 'agent', participantId: 'p1', language: 'zh-CN', fallback: false, reason: null, createdAt: now};
 const system: BriefingValue = {done: 'You paused the plan.', problems: 'None.', decision: 'Resume or stop.', next: 'The next item starts.', source: 'system', participantId: null, language: 'de', fallback: true, reason: 'plan_paused', createdAt: now};
-const item = {id: 'w1', roomId: 'r1', title: 'Clean-up day', state: 'ready_for_you', pending: {kind: 'ready', detail: 'The reviewer approved. Accept, send back with a note, or stop.'}, briefing: agent, updatedAt: now,
+const item = {id: 'w1', roomId: 'r1', title: 'Clean-up day', state: 'ready_for_you',
+  decision: {question: 'Review the work', options: [{action: 'accept', label: 'Accept work item', leadsTo: 'Finish'}, {action: 'stop', label: 'Stop work item', leadsTo: 'Stop'}]},
+  pending: {kind: 'ready', detail: 'The reviewer approved. Accept, send back with a note, or stop.'}, briefing: agent, updatedAt: now,
   outputs: [], criteria: [], acceptance: [], reviewerIds: [], limits: {rounds: 4, turns: 12, seconds: 10800, turnSeconds: 7200}, used: {turns: 1, seconds: 60}} as unknown as WorkItem;
 
 it('shows the four parts in order, with headings in the briefing language and who wrote it', () => {

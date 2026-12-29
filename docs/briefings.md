@@ -74,8 +74,9 @@ A result that stops the item for you is not accepted without a briefing:
   the same turn. The agent can add the briefing and submit again.
 - If the turn still ends without an accepted result, the turn has failed. The
   item waits for you with a briefing from Synauta that says so, and you can run
-  the turn again, give the role to another agent, accept the work as it is, or
-  stop it.
+  the turn again, give the role to another agent, or stop it. You can also
+  accept work that an earlier turn of this item submitted for review when
+  the decision offers that choice.
 
 ## Ready answers
 
