@@ -55,7 +55,7 @@ const definitions = [
   tool('files', 'List files by room or get one by attachment id as an embedded resource up to 256 KiB. The owner opens larger files in Synauta.', {
     action: z.enum(['list','get']), room: room.optional(), before: number, id: EntityId.optional()
   }),
-  tool('save_to_project', 'Save one message by sequence or id as a decision or question. The owner enables project recording.', {
+  tool('save_to_project', 'Save one message by sequence or id as a decision or question. Confirm sharing with the owner first. The owner enables project recording.', {
     room, message: z.union([text,z.int().positive()]), kind: z.enum(['decision','question'])
   })
 ];

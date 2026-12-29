@@ -9,6 +9,7 @@ import { DomainError } from './errors.js';
 export const choices = LoginApprove.omit({code:true});
 export const hash = (s:string) => createHash('sha256').update(s).digest('hex');
 export const secret = () => randomBytes(32).toString('base64url');
+const MAX_CLIENTS = 5000;
 export const invalid = () => new DomainError('invalid_grant');
 
 async function transaction<T>(pool: Pool, run:(db:PoolClient)=>Promise<T>) {
@@ -31,10 +32,15 @@ export async function registerClient(pool:Pool, name:string, redirects:string[],
     await db.query(`DELETE FROM mcp_clients c WHERE touched<now()-interval '30 days'
       AND NOT EXISTS (SELECT FROM mcp_requests WHERE client_id=c.id)
       AND NOT EXISTS (SELECT FROM mcp_grants WHERE client_id=c.id)`);
+    // Registration needs no account. At the limit the client unused for longest gives up its place, so that nobody can
+    // keep others out by registering. A client with a pending sign-in or a connection keeps its place.
+    await db.query(`DELETE FROM mcp_clients WHERE (SELECT count(*) FROM mcp_clients)>=$1 AND id=(SELECT id FROM mcp_clients c
+      WHERE NOT EXISTS (SELECT FROM mcp_requests WHERE client_id=c.id)
+      AND NOT EXISTS (SELECT FROM mcp_grants WHERE client_id=c.id) ORDER BY touched LIMIT 1)`,[MAX_CLIENTS]);
     const key = method === 'none' ? undefined : secret();
     const row = (await db.query<{id:string}>(`INSERT INTO mcp_clients(name,redirects,method,secret_hash,resource)
-      SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM mcp_clients)<5000 RETURNING id`,
-      [name,redirects,method,key && hash(key),resource])).rows[0];
+      SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM mcp_clients)<$6 RETURNING id`,
+      [name,redirects,method,key && hash(key),resource,MAX_CLIENTS])).rows[0];
     if (!row) throw new DomainError('rate_limited',429);
     return {client_id:row.id,...key ? {client_secret:key,client_secret_expires_at:0} : {}};
   });

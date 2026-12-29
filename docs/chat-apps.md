@@ -1,6 +1,7 @@
 # Connect a chat app to Synauta
 
-The remote MCP server is on by default. To turn it off, set `SYNAUTA_MCP_ENABLED` to `false` in the environment or compose.yaml. These instructions apply to an
+The remote MCP server is off by default. Keep `SYNAUTA_MCP_ENABLED` off
+until the B4 security review is accepted. These instructions apply to an
 installation where the operator has made the service available over HTTPS.
 The chat provider can receive information from every room you select, including
 messages and files. Check its data handling before connecting it.
