@@ -55,8 +55,8 @@ const definitions = [
   tool('files', 'List files by room or get one by attachment id as an embedded resource up to 256 KiB. The owner opens larger files in Synauta.', {
     action: z.enum(['list','get']), room: room.optional(), before: number, id: EntityId.optional()
   }),
-  tool('save_to_project', 'Save one message by sequence or id as a decision or question. Requires explicit confirmation. The owner enables project recording.', {
-    room, message: z.union([text,z.int().positive()]), kind: z.enum(['decision','question']), confirmed: z.literal(true).describe('Explicit confirmation that the owner has approved sharing this message.')
+  tool('save_to_project', 'Save one message by sequence or id as a decision or question. Requires confirmed: true. The owner enables project recording.', {
+    room, message: z.union([text,z.int().positive()]), kind: z.enum(['decision','question']), confirmed: z.boolean().describe('Must be true to allow saving. Defaults to false.')
   })
 ];
 export const tools = definitions.map(({name, description, schema}) => ({
@@ -83,7 +83,10 @@ class Chat extends Rooms {
       case 'propose_plan': return this.main('work','plan');
       case 'plans': return action === 'show' ? this.main('work','show')
         : action === 'revise' ? this.main('work','plan') : this.main('plan',action);
-      case 'save_to_project': return this.main('contitext','save');
+      case 'save_to_project': {
+        if (this.has('confirmed') && !this.values.confirmed) throw usage('Set confirmed to true to allow saving.');
+        return this.main('contitext','save');
+      }
       case 'files': return this.main('file',action);
       case 'messages': {
         const id = await this.room(), path = '/v1/rooms/' + id + '/messages';
