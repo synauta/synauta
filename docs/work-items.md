@@ -59,7 +59,9 @@ when it is too large (**Approve split**).
 
 Pause holds the next turn; a turn an agent is already working on may finish.
 Reassigning a role hands it the next turn, including one the previous holder has
-not started yet.
+not started yet. If you stop a running turn and run it again, or pause and
+resume its continuation, the current assignee gets that turn. The original
+turn stays in the history under the agent who ran it.
 
 Whenever an item stops for you, it shows a [briefing](briefings.md) first, in
 the room's briefing language: what was done and what it means, problems and what
@@ -197,6 +199,13 @@ result and each reviewer's latest verdict under **Outputs**, as links where they
 can be. An item that ended without any shows "No output
 linked". Files and branches as outputs need 0.4.1 connectors; older connectors
 can report links, commits, pull requests and attached files.
+
+With an updated connector, queue the file before submitting the result.
+Use its upload request ID as the attachment reference, or give the file name
+as a file output. Synauta links a unique match from that turn to the delivered
+attachment. Use the request ID when two files have the same name. An unknown
+attachment ID is returned for correction in the same turn. A local path alone
+does not upload a file.
 
 ## External checks
 

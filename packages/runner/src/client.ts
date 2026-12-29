@@ -46,6 +46,7 @@ export function connectionProblem(error: unknown, config: Pick<Config,'server'|'
   if (error instanceof Error && (error.name === 'TypeError' || error.name === 'TimeoutError' || error.name === 'AbortError')) return `Cannot reach ${config.server} (${error.message}). Retrying.`;
   return `Connection failed: ${error instanceof Error ? error.message : String(error)}. Retrying.`;
 }
+export type SubmitResult = (result: TurnResultInput, files?: readonly Required<AdapterResult['files'][number]>[]) => Promise<string|null>;
 export type AdapterResult = {
   text: string;
   nativeSession: { id: string } | null;
@@ -94,7 +95,7 @@ export interface Executor {
     /** `signal` aborts when the agent's program no longer waits: the request then closes as unanswered. */
     askOwner?: (request:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,
     /** Sends a work turn's structured result; resolves to null when accepted, or the server's reason. */
-    submitResult?: (result:TurnResultInput)=>Promise<string|null>,
+    submitResult?: SubmitResult,
     /** Present only when the server negotiated `long-turns`. */
     turn?: TurnChannel,
     useGrant?: (grant: GrantUseInput) => Promise<boolean>,
@@ -531,6 +532,36 @@ export class RunnerClient {
     try {
       if (controller.signal.aborted) throw new Error('Cancelled');
       entered=true;
+      // Stage queued artifacts before the result event. Completion attaches the same bytes
+      // to the message, including files queued after submission.
+      const staged = new Map<string,string>();
+      const uploadFiles = async (files: readonly AdapterResult['files'][number][]) => {
+        if(files.length>8||files.reduce((n,f)=>n+f.bytes.length,0)>20*1024*1024)throw new Error('Artifact limit exceeded');
+        const ids: string[] = [];
+        for (const file of files) {
+          const key = file.uploadKey ?? randomUUID();
+          const prior = staged.get(key);
+          if (prior) { ids.push(prior); continue; }
+          const hash=createHash('sha256').update(file.bytes).digest('hex');
+          const uploaded = AttachmentView.parse(await this.retry(
+            '/v1/runs/' + work.lease.runId + '/files',
+            file.bytes,
+            controller.signal,
+            {
+              'content-type': 'application/octet-stream',
+              'x-synauta-fence': String(work.lease.fencingToken),
+              'x-synauta-file-key': key,
+              'x-synauta-filename': encodeURIComponent(file.filename),
+              'x-synauta-file-size': String(file.bytes.length),
+              'x-synauta-file-sha256':hash,
+            },
+          ));
+          if(uploaded.sha256!==hash||uploaded.size!==file.bytes.length||uploaded.roomId!==work.roomId||uploaded.direction!=='out'||uploaded.filename!==file.filename)throw new Error('Artifact upload differs');
+          staged.set(key,uploaded.id);
+          ids.push(uploaded.id);
+        }
+        return ids;
+      };
       const result = await this.executor.execute(
         work,
         controller.signal,
@@ -590,8 +621,9 @@ export class RunnerClient {
             await lapse();return lapsed;
           }
         },
-        async result=>{
+        async (result, files=[])=>{
           if(!work.features?.includes('dispatch')||!work.task?.work||controller.signal.aborted)return 'work_turn_unavailable';
+          if ('outputs' in result && result.outputs.some(o=>o.kind==='attachment')) await uploadFiles(files);
           let outcome:string|null=null;
           // A rejected result consumes no event sequence, so the agent can correct it within the turn.
           const next=eventQueue.then(async()=>{
@@ -617,27 +649,7 @@ export class RunnerClient {
       if (trailing) { clearTimeout(trailing); trailing = undefined; }
       await eventQueue;
       if (controller.signal.aborted) throw new Error('Cancelled');
-      const attachmentIds: string[] = [];
-      if(result.files.length>8||result.files.reduce((n,f)=>n+f.bytes.length,0)>20*1024*1024)throw new Error('Artifact limit exceeded');
-      for (const file of result.files) {
-        const key = file.uploadKey ?? randomUUID();
-        const hash=createHash('sha256').update(file.bytes).digest('hex');
-        const uploaded = AttachmentView.parse(await this.retry(
-          '/v1/runs/' + work.lease.runId + '/files',
-          file.bytes,
-          controller.signal,
-          {
-            'content-type': 'application/octet-stream',
-            'x-synauta-fence': String(work.lease.fencingToken),
-            'x-synauta-file-key': key,
-            'x-synauta-filename': encodeURIComponent(file.filename),
-            'x-synauta-file-size': String(file.bytes.length),
-            'x-synauta-file-sha256':hash,
-          },
-        ));
-        if(uploaded.sha256!==hash||uploaded.size!==file.bytes.length||uploaded.roomId!==work.roomId||uploaded.direction!=='out'||uploaded.filename!==file.filename)throw new Error('Artifact upload differs');
-        attachmentIds.push(uploaded.id);
-      }
+      const attachmentIds = await uploadFiles(result.files);
       completion = CompletePost.parse({
         ...fences,
         status: 'succeeded',

@@ -92,7 +92,7 @@ it('a non-software plan: criteria in the verdict, outcomes in the item, the plan
   expect((await store.work.list()).find(i => i.id === hallId)?.outcome).toBe('blocked');
   await store.work.decide(hallId, 'answer', 'Call the caretaker at the number on the notice board.');
   expect((await outcomeOf(hallId)).outcome).toBeNull();
-  await turn(await claim(a.executionTarget), ready([{kind: 'attachment', attachmentId: randomUUID()}]));
+  await turn(await claim(a.executionTarget), ready([{kind: 'file', path: 'booking.md'}]));
   // A criterion the reviewer could not check is allowed in an approval.
   await turn(await claim(b.executionTarget), verdict('approve', [{criterion: 1, status: 'not_checked', reason: 'The booking confirmation was not shared.'}]));
   expect(await outcomeOf(hallId)).toMatchObject({outcome: 'needs_you', criteria: [{status: 'not_checked', by: 'reviewer'}]});

@@ -70,7 +70,13 @@ These entries are sent by themselves while recording is on:
   still open then had an item accepted or began waiting for the owner that day.
   A continuing wait alone does not generate another checkpoint.
 - A decision or question that an agent suggests in its result, at most one a turn,
-  goes with the next of these entries or at the end of the day.
+  goes with the next of these entries or at the end of the day. When an owner
+  decision was recorded for this item since its previous turn ended, the next
+  turn's suggested decision stays in the result only. The owner entry takes
+  precedence even if the agent paraphrases it. Questions are unaffected.
+  This rule can also skip a different decision suggested in that turn. It
+  cannot catch a repeat in a later turn or another item. Use **Save to project**
+  for a separate decision that needs its own entry.
 
 The text comes from saved results and briefings, up to 4000 characters. Sign-in
 codes, access tokens and local paths are removed. Synauta never sends messages or

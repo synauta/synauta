@@ -2,6 +2,67 @@
 
 ## Unreleased
 
+### Agents and assistants
+
+- `synauta connect` recognises Grok Build, checks its sign-in and tests a
+  reply. Grok Build can make and review work in a room and use the assistant
+  skill. The older Cursor agent stays under **Custom**.
+- Chat apps such as Grok Bot can use Synauta's MCP server. Sign in through
+  the browser, choose rooms and permissions, and revoke access under
+  **Account → Access**. Starting plans and accepting work are off by default.
+  Only the owner can allow a program step.
+- **Create rooms** is a separate permission, off by default. Choose the
+  agents and Contitext projects the assistant can use. It can set the
+  template, agents, repository and project when creating a room through the
+  command line or MCP. Later edits require the owner. See
+  [Rooms from the command line](docs/command-line.md).
+- **Templates** stores site and personal templates with version history.
+  Copy, edit, archive, import or export one, or save a room's rules as a
+  template. Operators can change site templates without a release. Existing
+  rooms keep their rules until you review and apply an update.
+
+### Permission to do a step
+
+- Setup and `acp check` show known permission timeouts and offer changes
+  for your approval. Each request sends a notification without the step
+  details. The card shows the program's deadline when known. Waiting pauses
+  the turn clock for up to two hours.
+- An unanswered request lapses when the program stops waiting. A late answer
+  is refused. For a blocked turn choose **Ask me again**, **Do not allow** or
+  **Stop**. If the agent also asked a question, it comes first.
+- The next turn tells the agent whether the step went unanswered or was
+  refused. Agents try permitted steps through their program even without a
+  standing approval. Written consent cannot bypass a program prompt.
+  Council approval tools are reserved for Council tasks.
+- **Accept as it is** requires work submitted for review. The same rule
+  applies on the server, in the room, in the Inbox and on the command line.
+
+### Help, sign-in and checks
+
+- **Ask this agent** gets an explanation while the item keeps waiting.
+  **Ask an advisor** gets a separate opinion. Setup checks whether read-only
+  advice can run alongside work. Otherwise the card shows who is busy and
+  who is free. Move or withdraw a waiting question, or retry a failed one
+  without retyping. Timeouts say whether the agent started.
+- For tools that give a personal sign-in link, only the owner can open it.
+  The card shows the host and account, with buttons to confirm, renew or
+  decline. The link is removed on answer or expiry, within an hour at most.
+- After a merge, the server checks stored evidence before counting a
+  pull-request-only check as **not applicable**. It must have passed on the
+  reviewed commit. A result on the merged commit takes precedence. History
+  explains the decision and a remaining blocker says the merge is done.
+
+### Fixes from testing
+
+- The Inbox and room share one refresh every five seconds while visible.
+  Background tabs stop polling. A decision card says **Needs you** once.
+- Reassigning a running role leaves its current turn alone. A retry or
+  resumed continuation goes to the new assignee.
+- Work results open the file delivered with the reply. A connector can
+  correct an unknown attachment reference before the turn ends.
+- After an owner decision, the first turn back on that item cannot add a
+  second decision through a suggestion. See [what this covers](docs/contitext.md#what-the-room-records).
+
 ### One panel in the room
 
 - The panel beside the conversation shows the project and repository, what needs you,
@@ -35,13 +96,17 @@
   whole text each answer sends. One click sends it; you can edit it or write something
   else. What you have to do first stands above **Done** and **I cannot do this**.
 - An answer is text for the agent. It never allows a step of its program.
-- The command line shows the same numbered answers: `--choose 2`. *(0.4.5 CLI)*
+- MCP and the command line offer the same numbered answers. On the command line use `--choose 2`. *(0.4.5 CLI)*
 - Agents on older connectors need no answers. If one recommends something, the card
   offers **Continue as you recommend**. *(0.4.5 connectors)* See
   [Ready answers](docs/briefings.md#ready-answers).
 
 ### A room keeps its Contitext project up to date
 
+- Synauta records owner decisions, one handoff when a plan or standalone
+  item ends, and at most one daily checkpoint per room. Delivery retries
+  in the background. Agents receive the latest handoff even without their
+  own connection. Rooms use the full project name, including its owner.
 - **Room settings → Contitext project → Record milestones** lets Synauta write a
   room's results and decisions to its project. The setting says what is sent and
   who can read it, and warns when the project is shared or belongs to somebody

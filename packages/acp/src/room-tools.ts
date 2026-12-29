@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import type { SubmitResult } from '@synauta/runner';
 import { signInFallbackProblem } from '@synauta/contracts';
 import { EventEmitter, once } from 'node:events';
 import { createServer, type Server } from 'node:http';
@@ -21,7 +22,7 @@ export class RoomTools {
     if (!this.initialized) await once(this.startup, 'initialized', {signal});
   }
   private server: Server | undefined;
-  private active: {useGrant:(grant: GrantUseInput)=>Promise<boolean>;guidance?:(take:boolean)=>string[];submitted:boolean;approval?:Completion['approval'];submit:(result:TurnResultInput)=>Promise<string|null>;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
+  private active: {useGrant:(grant: GrantUseInput)=>Promise<boolean>;guidance?:(take:boolean)=>string[];submitted:boolean;approval?:Completion['approval'];submit:SubmitResult;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
   /** Where attach_file may read from for the current agent (P4); unset means it is unavailable. */
   attach: AttachScope | undefined;
@@ -60,7 +61,7 @@ export class RoomTools {
     return null;
   }
   url = '';
-  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false,submit:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable',
+  begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false,submit:SubmitResult=async()=>'work_turn_unavailable',
     /** Owner guidance not yet given to the agent; it rides on the next room tool response (P6). `take` marks it delivered. */
     guidance?:(take:boolean)=>string[], useGrant:(grant: GrantUseInput)=>Promise<boolean>=async()=>false) { this.heldReply=''; this.active = {useGrant,...guidance?{guidance}:{},submitted:false,work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
   /** Whether the current work turn's result was recorded (P6). */
@@ -207,7 +208,12 @@ export class RoomTools {
             :finish?(result.type==='blocked'?`finish_problem_invalid: ${finish}. Correct "finishProblem", then submit again`:`finish_result_invalid: ${finish}. Correct "integration" or "externalChecks", then submit again`)
             // Guidance the agent has not seen yet comes first, with this response, so the result can take it into account.
             :active.guidance?.(false).length?'guidance_pending: the owner added guidance while you worked; it follows below. Take it into account, then submit the result again'
-            :await active.submit(result);
+            :await active.submit(result, active.files.slice());
+          if (error === 'output_attachment_unavailable') {
+            res.writeHead(409,{'content-type':'application/json'}).end(JSON.stringify({error:
+              'Unknown attachment. Use the requestId of a file queued this turn or the ID of an attached room file, then submit again.'}));
+            return;
+          }
           if(!error)active.submitted=true;
           if(!error&&result.type==='sign_in'&&result.signIn.code)this.signInCodes.add(result.signIn.code);
           res.writeHead(error?409:200,{'content-type':'application/json'}).end(JSON.stringify(error?{error}:{recorded:true}));return;
