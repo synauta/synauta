@@ -279,13 +279,36 @@ it('refuses another owner and reports a failed renewal without the old material'
   expect(JSON.stringify(failed)).not.toMatch(/WXYZ-1234|github.com\/login\/device/);
 });
 
+it('refuses links in other results during issuance and accepts a correction in the same turn', async () => {
+  const {a, item} = await setup([...FEATURES, 'sign-in-on-open']);
+  await turn((await claim(a.executionTarget))!, {type: 'sign_in', signIn: {flow: 'link', tool: 'Example', instructions: '', deferred: true}});
+  const requestId = (await store.work.get(item.id)).item.signIn!.requestId;
+  await store.work.decide(item.id, 'answer', '', [], {requestId, outcome: 'renew'});
+  const w = (await claim(a.executionTarget))!;
+  const url = 'https://login.example.com/synthetic-marker';
+  const leaks: TurnResultInput[] = [
+    {type: 'blocked', reason: 'Failed at ' + url, needed: 'Retry.'},
+    {type: 'question', question: 'Open ' + url + '?', options: []},
+    {type: 'ready_for_review', summary: url, checks: '', outputs: []},
+    {type: 'blocked', reason: 'Failed.', needed: 'Retry.', briefing: {done: 'Started.', problems: url, decision: 'Retry?', next: 'Wait.'}},
+    {type: 'ready_for_review', summary: 'Finished.', checks: '', outputs: [{kind: 'link', url, label: 'Page'}]},
+  ];
+  for (const result of leaks) {
+    await expect(submit(w, result)).rejects.toMatchObject({code: 'sign_in_invalid'});
+    const messages = await pool.query('SELECT body FROM messages WHERE room_id=$1', [item.roomId]);
+    for (const surface of [await store.work.get(item.id), messages.rows, await store.exportSnapshot(item.roomId)])
+      expect(JSON.stringify(surface).includes('synthetic-marker')).toBe(false);
+  }
+  await turn(w, {type: 'blocked', reason: 'Sign-in failed.', needed: 'Retry.'});
+});
+
 it.each(['renew', 'completed', 'declined', 'expiry'] as const)('keeps a personal link off public surfaces and erases it on %s', async outcome => {
   const {a, item} = await setup([...FEATURES, 'sign-in-on-open']);
   const base = {flow: 'link', tool: 'Example', instructions: ''} as const;
   const read = async () => (await store.work.get(item.id)).item.signIn!;
   await turn((await claim(a.executionTarget))!, {type: 'sign_in', signIn: {...base, deferred: true}});
   await store.work.decide(item.id, 'answer', '', [], {requestId: (await read()).requestId, outcome: 'renew'});
-  const url = 'https://login.example.com/synthetic-marker?state=' + 'a'.repeat(4096);
+  const url = 'https://login.example.com/synthetic-marker?code=true&token_usage=remote&id_token_add_organizations=true&state=' + 'a'.repeat(4096);
   const issue = (url: string): TurnResultInput => ({type: 'sign_in', signIn: {...base, url, expiresAt: inMinutes(15), account: 'Team', remaining: 1, choice: 'Select Work.'}});
   const w = (await claim(a.executionTarget))!;
   const logs = [vi.spyOn(console, 'log'), vi.spyOn(console, 'info'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];

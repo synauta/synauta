@@ -87,6 +87,10 @@ it('allows long authorization state only in the dedicated link field, with guida
   const url = 'https://login.example.com/authorize?state=' + 's'.repeat(4096);
   const link = SignInRequest.parse({tool: 'Example', flow: 'link', url, account: 'Work', choice: 'Choose Team.', remaining: 0, expiresAt: at(60)});
   expect(signInProblem(link, now)).toBeNull();
+  for (const option of ['code=true', 'token_usage=remote', 'id_token_add_organizations=true', 'session=x', 'auth_type=x', 'authuser=0', 'oauth_client=x'])
+    expect(signInProblem({...link, url: url + '&' + option}, now)).toBeNull();
+  for (const name of ['code', 'id_token', 'refresh_token', 'token', 'client_secret', 'api_key', 'accessToken', 'password'])
+    expect(Boolean(signInProblem({...link, url: url + '&' + name + '=sample'}, now))).toBe(true);
   expect(endedSignIn(link)).toEqual({tool: 'Example', flow: 'link', instructions: ''});
   for (const over of [{expiresAt: at(61)}, {expiresAt: at(0)}, {remaining: undefined}, {choice: undefined}, {account: undefined},
     {code: 'ABCD'}, {command: 'test'}, {tool: url}, {instructions: url}, {choice: url}, {account: url}])

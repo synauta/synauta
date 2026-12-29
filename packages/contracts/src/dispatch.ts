@@ -656,6 +656,9 @@ function signInUrlProblem(raw: string): string | null {
   for (const [k, v] of url.searchParams) if (!(/^(?:user_?code)$/i.test(k) ? SIGN_IN_CODE : /^[A-Za-z0-9_-]{1,32}$/).test(v) || tokenText(v)) return `"url" carries a value in "${k}" that is not a short code: give the public sign-in page with the user code only`;
   return null;
 }
+// Sign-in requests use options such as token_usage and authuser. Match whole
+// names here, leaving the stricter public-output policy in credentialInUrl.
+const LINK_CREDENTIAL = /^(?:(?:access|refresh|id|auth|bearer)?[-_]?token|password|passwd|pwd|passphrase|(?:client[-_]?)?secret|(?:api|access)[-_]?key|key|authorization|credential|signature|sig|jwt)$/i;
 // A personal authorization URL can include a long state, challenge or ticket.
 // Do not echo any part of the input in validation errors.
 export function personalLinkProblem(raw: string): string | null {
@@ -664,8 +667,14 @@ export function personalLinkProblem(raw: string): string | null {
   let url: URL;
   try { url = new URL(raw); } catch { return invalid; }
   const host = url.hostname.replace(/\.$/, '');
-  if (credentialInUrl(raw) || !host.includes('.') || host.includes(':') ||
+  if (url.username || url.password || !host.includes('.') || host.includes(':') ||
     /(?:^|\.)(?:localhost|local|internal|lan|home|home\.arpa|localdomain|intranet|onion|nip\.io|sslip\.io|lvh\.me|localtest\.me|\d+)$/i.test(host)) return invalid;
+  for (const params of [url.searchParams, new URLSearchParams(url.hash.slice(1))]) {
+    for (const [name, value] of params) {
+      // Some tools request a code with a boolean flag. Never accept the returned code.
+      if (LINK_CREDENTIAL.test(name) || (/^code$/i.test(name) && !/^(true|false)$/i.test(value))) return invalid;
+    }
+  }
   let value = raw;
   for (let depth = 0; depth < 5; depth++) {
     if (/(?:^|[^\w])(?:password|passwd|pwd|passphrase|(?:access|refresh|id|auth|bearer)?[_-]?token|api[_-]?key|client[_-]?secret|authorization)\s*[\s=:/]|Bearer[+\s]+|(?:^|[^\w])(?:sk-|gh[pousr]_|github_pat_|npm_)[\w-]{8,}|\beyJ[\w-]{8,}\.[\w-]{8,}|\/\/[^/?#\s]*@/i.test(value)) return invalid;
@@ -749,6 +758,12 @@ export function signInResultProblem(result: {suggestion?: {text: string} | undef
     if (asksForSecret(value)) return `"briefing.${part}" must not ask the owner to put a password, code or other secret in the room`;
   }
   return null;
+}
+// Check the entire result before negotiating fields away or recording anything.
+export function signInFallbackProblem(result: TurnResultInput): string | null {
+  return result.type !== 'sign_in' && /https?:|www\.|%2f/i.test(JSON.stringify(result))
+    ? 'Remove all web links and submit again. Only signIn.url may carry the sign-in link.'
+    : null;
 }
 // Only the turn scheduled by the owner may return short-lived material.
 export function signInStageProblem(r: SignInRequestInput, issue: string | undefined, onOpen: boolean) {

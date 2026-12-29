@@ -687,7 +687,11 @@ owner-triggered turn it sends the personal HTTPS URL only in `signIn.url`,
 with `account`, `remaining` (a nonnegative integer), `choice` and `expiresAt`
 (the earlier of provider expiry and one hour from creation). Use plain text
 for directions. Never include the link in a briefing, suggestion or answer.
-The server rejects credentials, IP literals and local names. On a tap it
+On that turn, the connector and server reject web links anywhere in other
+results, including the briefing. If sign-in fails, describe the failure without
+links and resubmit in the same turn. Sign-in options such as `token_usage`
+and `code=true` are allowed. The server rejects authorization codes, credentials,
+IP literals and local names. On a tap it
 also checks that all addresses returned by its resolver are public.
 
 The room and Inbox use the same card and request ID. Only a signed-in owner's
