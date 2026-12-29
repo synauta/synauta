@@ -4,7 +4,8 @@ import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { WorkItem, WorkPlan } from '@synauta/contracts';
-import { Criteria, OUTCOME, Outputs, PlanInboxItem, WorkInboxItem, outputText, planNeeds, unmetCriteria } from '../src/work.js';
+import { Criteria, OUTCOME, Outputs, outputText, planNeeds, unmetCriteria } from '../src/work.js';
+import { itemCard, planCard } from './inbox-card.js';
 
 const now = new Date().toISOString();
 const criteria = [{criterion: 'Hall booked', status: 'met', reason: 'Confirmation seen.', by: 'reviewer'}, {criterion: 'Flyers printed', status: 'not_checked', reason: 'Not shared.', by: 'reviewer'}] as WorkItem['criteria'];
@@ -15,11 +16,11 @@ const item = {id: 'w1', roomId: 'r1', title: 'Book the hall', brief: 'Book it.',
 
 it('names the four outcomes and shows them in the Inbox', () => {
   expect(OUTCOME).toEqual({completed: 'Completed', blocked: 'Blocked', needs_you: 'Needs you', ended_unmet: 'Ended unmet'});
-  expect(renderToStaticMarkup(createElement(WorkInboxItem, {item, openWork: () => {}}))).toContain('<span class="work-outcome blocked">Blocked</span>');
+  expect(renderToStaticMarkup(itemCard(item))).toContain('<span class="work-outcome blocked">Blocked</span>');
   const plan = {id: 'p1', roomId: 'r1', title: 'Fair', goal: '', state: 'done', pending: null, briefing: null, items: [], plannerId: null, planningItemId: null, waitingFor: 'acceptance', outcome: 'needs_you',
     totals: {turns: 0, seconds: 0, costUsd: 0}, createdAt: now, updatedAt: now} as unknown as WorkPlan;
   expect(planNeeds(plan)).toBe('Ready to accept');
-  const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan}));
+  const html = renderToStaticMarkup(planCard(plan));
   expect(html).toContain('Needs you');
   expect(html).toContain('Ready to accept');
 });
@@ -47,7 +48,7 @@ it('links outputs of any kind', () => {
 
 it('leaves a deferred sign-in unopened in the Inbox', () => {
   const signIn = {requestId:'r', tool:'cloud-cli', flow:'device' as const, deferred:true, url:null, code:null, expiresAt:null, computer:null, command:null, instructions:'', expired:false};
-  const html = renderToStaticMarkup(createElement(WorkInboxItem, {item:{...item, pending:{kind:'sign_in', detail:'Sign in'}, signIn}, openWork:()=>{}}));
+  const html = renderToStaticMarkup(itemCard({...item, pending:{kind:'sign_in', detail:'Sign in'}, signIn}));
   expect(html).toContain('Ask an advisor');
   expect(html).toContain('Open sign-in for cloud-cli');
   expect(html).not.toMatch(/Expires in|signed in|Copy the code/);

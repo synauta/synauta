@@ -17,6 +17,17 @@
   permission: allowed, refused, not answered or stopped. An agent's claim that you
   refused a step that nobody answered stays, marked as its own words.
 
+### One Inbox
+
+- The **Inbox** lists every kind of waiting decision from all rooms once, with the
+  same cards as each room. Its separate sections are gone. A decision made in one
+  place leaves the other within about five seconds, without a reload.
+- Notification and command-line links open the decision itself, and say when it is
+  already decided or has ended.
+- A conversation that reached a limit of its room waits as a card in both places,
+  in place of the notice above the message box. See
+  [The Inbox](docs/working-in-rooms.md#the-inbox).
+
 ### Answer with one click
 
 - An agent's question or blocker comes with one to three ready answers. The card asks

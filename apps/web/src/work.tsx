@@ -20,8 +20,7 @@ import { SignInPanel, useCountdown } from './sign-in.js';
 import { costText } from './billing.js';
 import { ConnectorUpgrade, timeLeft } from './work-status.js';
 import { WorkApproval } from './approval-inbox.js';
-import { itemWaits as waits, itemStep, planProgress, pendingWork } from './room-work.js';
-import { waitingSince } from './waits.js';
+import { itemWaits as waits, planProgress } from './room-work.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; actor?: Actor; createdAt: string};
 type Detail = {item: WorkItem; turns: WorkTurn[]; events: WorkEvent[]};
@@ -130,39 +129,6 @@ export function useParticipants(roomId: string | undefined) {
   useEffect(() => { if (roomId) void api<RoomParticipant[]>(`/v1/rooms/${roomId}/participants`).then(setParticipants, () => setParticipants([])); }, [roomId]);
   return participants;
 }
-/**
- * One work item waiting for the owner in the Inbox: where it is, then its briefing and the decision itself, so the
- * owner answers here without opening the item.
- */
-export function WorkInboxItem({item, room, openWork, openPlan, initialPlan}: {openPlan?: ((roomId: string, planId: string) => void) | undefined; initialPlan?: WorkPlan | undefined; item: WorkItem; room?: string; openWork: (id: string) => void; changed?: () => void}) {
-  const status = item.pending ? PENDING[item.pending.kind] : STATE[item.state];
-  const participants = useParticipants(item.roomId);
-  // Where the item is, so the owner knows which room and plan item asks: "Synauta 0.4.2 · #10 · make 2".
-  const where = [room, item.planTitle, itemStep(item), participants.find(p => p.id === (item.currentParticipantId ?? item.lastParticipantId))?.displayName ?? item.turnAgent].filter(Boolean).join(' · ');
-  return <div className="inbox-item inbox-act"><div className="inbox-act-head">{where && <div className="work-room">{where}</div>}<strong><Code code={item.questionCode ?? item.code}/>{item.title}</strong> <OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{status}</span>
-    <small className="muted"> · waiting since {ago(waitingSince(item))}</small> <button className="small-button" onClick={() => openWork(item.id)}>{item.playbook === 'plan' ? 'Open planning turn' : item.playbook === 'lead' ? 'Open lead turn' : 'Open work item'}</button>
-      {item.planId && openPlan && <button className="small-button" onClick={() => openPlan(item.roomId, item.planId!)}>Open plan</button>}</div>
-    <WorkItemDetail id={item.id} initial={item} {...initialPlan ? {initialPlan} : {}} participants={participants} back={() => openWork(item.id)} gateOnly/></div>;
-}
-/** Work items and work plans waiting for the owner, for the Inbox. */
-export function WorkInbox({items, plans, openWork, openRoom, openPlan}: {items: WorkItem[]; plans: WorkPlan[]; openWork: (id: string) => void; openRoom?: (id: string) => void; openPlan?: (roomId: string, planId: string) => void}) {
-  const [rooms, setRooms] = useState<Map<string, string>>(new Map());
-  useEffect(() => { void api<Room[]>('/v1/rooms').then(list => setRooms(new Map(list.map(room => [room.id, room.title]))), () => {}); }, []);
-  const {waitingItems: waiting, waitingPlans: visiblePlans} = pendingWork(items, plans);
-  if (!waiting.length && !visiblePlans.length) return null;
-  return <>
-    {waiting.length > 0 && <section className="inbox-section"><h2>Work items</h2>{waiting.map(item => <WorkInboxItem key={item.id} item={item} openPlan={openPlan} initialPlan={plans.find(p => p.id === item.planId)} {...rooms.has(item.roomId) ? {room: rooms.get(item.roomId)!} : {}} openWork={openWork}/>)}</section>}
-    {visiblePlans.length > 0 && <section className="inbox-section"><h2>Plans</h2>{visiblePlans.map(plan => <PlanInboxItem key={plan.id} plan={plan} {...rooms.has(plan.roomId) ? {room: rooms.get(plan.roomId)!} : {}} {...openRoom ? {openRoom} : {}} {...openPlan ? {openPlan} : {}}/>)}</section>}
-  </>;
-}
-export function PlanInboxItem({plan, room, openRoom, openPlan}: {plan: WorkPlan; room?: string; openRoom?: (id: string) => void; openPlan?: (roomId: string, planId: string) => void}) {
-  const open = () => openPlan ? openPlan(plan.roomId, plan.id) : openRoom?.(plan.roomId);
-  const participants = useParticipants(plan.roomId);
-  return <div className="inbox-item inbox-act"><div className="inbox-act-head">{room && <div className="work-room">{room}</div>}<strong><Code code={plan.code}/>{plan.title}</strong> <OutcomeBadge outcome={plan.outcome}/> <span className="work-state paused">{planNeeds(plan)}</span>
-    <small className="muted"> · {plan.state === 'paused' ? 'paused' : 'updated'} {ago(plan.updatedAt)}</small> {(openPlan || openRoom) && <button className="small-button" onClick={open}>Open plan</button>}</div>
-    <PlanDetail id={plan.id} initial={plan} participants={participants} back={open} openItem={open} gateOnly/></div>;
-}
-
 export function NewWork({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
   return <ItemForm participants={participants} cancel={cancel} submitLabel="Start work" busyLabel="Starting…" submit={async body => created((await api<WorkItem>(`/v1/rooms/${room.id}/work`, 'POST', body)).id)}/>;
 }
@@ -414,7 +380,7 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
     {planGate}{planExtend}{itemGates}
     <strong>Room delegation · applies to all plans in this room</strong>
     <DelegationField value={plan.delegation} disabled={busy} change={delegation => void act(() => api(`/v1/rooms/${plan.roomId}`, 'PATCH', {delegation}))}/>
-    {editable && <label><input type="checkbox" checked={Boolean(plan.finalApproval)} disabled={busy}
+    {editable && <label className="check"><input type="checkbox" checked={Boolean(plan.finalApproval)} disabled={busy}
       onChange={e => { const finalApproval = e.target.checked; void act(() => api(`/v1/plans/${id}`, 'PATCH', {finalApproval})); }}/> Ask me for final approval after every selected item is completed</label>}
     {editable && !plan.delegation?.enabled && <AutonomyField value={plan.autonomy} disabled={busy} change={autonomy => void act(() => api(`/v1/plans/${id}`, 'PATCH', {autonomy}))}/>}
     {Boolean(plan.roomChecksNotRequired?.length) && <p className="muted">Room checks not required: {plan.roomChecksNotRequired?.join(', ')}.</p>}

@@ -19,7 +19,7 @@ import { InboxPanel, useInbox, inboxCount } from './inbox.js';
 import { ActivityLink, activityFor, AnnouncementAction } from './room-present.js';
 import { checkNames, useRoomWork } from './work.js';
 import { roomLine, RoomPanel } from './room-panel.js';
-import { ownerWaits, roomStatus } from './waits.js';
+import { ownerWaits, roomStatus, type WaitLink } from './waits.js';
 import { refreshDecisions } from './decision-state.js';
 import type { WorkTarget } from './room-work.js';
 import { destination, navigate } from './work-navigation.js';
@@ -83,10 +83,11 @@ function App() {
   const [route, setRoute] = useState(() => destination(location.hash));
   const kind = route?.kind;
   const target = (name: string) => kind === name ? route?.id ?? null : null;
-  const digestId = target('digest'), approvalId = target('approval'), decisionId = target('decision');
+  const digestId = target('digest'), approvalId = target('approval'), decisionId = target('decision'), stepId = target('step');
+  const waitLink: WaitLink | null = approvalId ? {kind: 'approval', id: approvalId} : decisionId ? {kind: 'decision', id: decisionId} : stepId ? {kind: 'step', id: stepId} : null;
   const taskId = target('task'), scheduleId = target('schedule'), turnRun = target('turn');
   const governanceTab = kind === 'digest' || kind === 'rules' || kind === 'goals' ? kind : null;
-  const page = governanceTab ? 'governance' : kind === 'inbox' || approvalId || decisionId ? 'inbox' : null;
+  const page = governanceTab ? 'governance' : kind === 'inbox' || waitLink ? 'inbox' : null;
   const workTarget: WorkTarget | null = (kind === 'plan' || kind === 'item') && route?.id ? {kind, id:route.id} : null;
 
   const [session, setSession] = useState<Session | null>(null);
@@ -374,7 +375,6 @@ function App() {
   // A reply that has arrived replaces its live draft even before the next room state.
   const replied = new Set(messages.map(message => message.runId).filter(Boolean));
   const active = state?.runs.filter(run => (run.status === 'running' || run.status === 'queued') && !replied.has(run.id)) ?? [];
-  const pausedChains = state?.chains.filter(chain => chain.status === 'paused') ?? [];
   const fragment = /(?:^|\s)@([a-z0-9_-]*)$/.exec(text.slice(0, caret));
   // Tell the sender before sending that a mentioned agent is offline.
   // A retired integration keeps its name in history but is no longer a member anyone can use.
@@ -387,8 +387,8 @@ function App() {
   const governance = governanceTab
     ? <GovernancePanel key={governanceTab} rooms={rooms} digestId={digestId} initialTab={governanceTab} close={leavePanel} openRoom={openRoomFromPage}/>
     : page === 'inbox'
-      ? <InboxPanel data={inbox} approvalId={approvalId} decisionId={decisionId} close={leavePanel} openRoom={openRoomFromPage}
-          openWork={id => { const item = inbox.items.find(i => i.id === id); navigate(item ? '#room='+item.roomId+'&item='+id : '#work='+id); }} openPlan={(roomId,planId) => navigate('#room='+roomId+'&plan='+planId)}/> : null;
+      ? <InboxPanel data={inbox} rooms={new Map(rooms.map(r => [r.id, r.title]))} link={waitLink} close={leavePanel}
+          links={{openRoom: openRoomFromPage, openItem: (roomId, id) => navigate(`#room=${roomId}&item=${id}`), openPlan: (roomId, id) => navigate(`#room=${roomId}&plan=${id}`)}}/> : null;
   const mine = selected ? ownerWaits(inbox, selected).length : 0;
   const roomButtons = room && <><button onClick={() => void action(exportRoom)} disabled={busy}>Export</button><button onClick={() => navigate('#room='+selected+'&settings')}>Room settings</button></>;
   const toolbar = room && <div className="room-toolbar"><span className={`mode-chip ${room.mode}`}>{room.mode === 'collaborative' ? 'Collaborative' : 'Human-led'}</span><span className="muted">{seats.filter(p => p.enabled).length} participants</span><div className="spacer"/>{room.status === 'archived' ? <span>Archived room</span> : <button className="small-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${room.id}`, 'PATCH', {paused: !room.paused}); })}>{room.paused ? 'Resume room' : 'Pause room'}</button>}{active.length > 0 && <button className="danger-outline" disabled={busy} onClick={() => void action(async () => { for (const chain of new Set(active.map(run => run.chainId))) await api(`/v1/rooms/${selected}/chains/${chain}/stop`, 'POST'); })}>Stop replies</button>}</div>;
@@ -444,7 +444,6 @@ function App() {
         {expanded && panelView}
         {room && <RecordQuestion key={'record-'+room.id} room={room} changed={refresh}/>}
         {room?.paused && <div className="notice pause-notice">Room paused. The current reply can finish; queued replies will wait.</div>}
-        {pausedChains.map(chain => <div className="notice pause-notice" key={chain.id}><div><strong>Conversation limit reached</strong><span>{label(chain.reason ?? 'limit reached')} · {chain.invocations} calls · {chain.followups} follow-ups</span></div><button disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/chains/${chain.id}/continue`, 'POST', undefined, crypto.randomUUID()); })}>Continue with new allowance</button><button className="small-button" disabled={busy} onClick={() => void action(async () => { await api(`/v1/rooms/${selected}/chains/${chain.id}/stop`, 'POST'); })}>Stop chain</button></div>)}
         <NetworkStatus/><div className="transcript" ref={attachTranscript} onLoadCapture={toLatest} onScroll={() => { const element = transcript.current; if (element && !opened.current) { notePlace(); stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120; earlierOnScroll(element); } }} aria-label="Conversation transcript">
           <div className="transcript-inner">{hasEarlier ? <p className="earlier-note" role="status">Scroll up for earlier messages</p> : <div className="room-intro"><span className="intro-hash">#</span><h2>{room?.title ?? 'Your conversation'}</h2><p>Everyone here shares the same conversation. Start a reply with a mention.</p></div>}
           {roomEntries(messages).map(entry => entry.kind==='task' ? <TaskDiscussion key={`task-${entry.taskId}`} entry={entry} task={state?.tasks?.find(t=>t.id===entry.taskId)} openTask={()=>{navigate('#room='+selected+'&task='+entry.taskId);}} actions={message => <SaveToProject room={room} item={message} saved={projectSaved} refresh={refresh}/>}/> : ((message: Message) => <article key={message.id} className={`message ${message.authorKind}`} id={`message-${message.seq}`}><div className={`avatar ${message.actor ? 'model-avatar' : message.authorKind === 'human' ? 'owner-avatar' : message.authorKind === 'system' ? 'system-avatar' : 'model-avatar'}`}>{message.actor ? message.actor.name.slice(0, 2).toUpperCase() : message.authorKind === 'human' ? 'Y' : message.authorKind === 'system' ? '·' : message.author.slice(0, 2).toUpperCase()}</div><div className="message-content"><div className="message-meta"><strong>{message.actor ? <ActedBy actor={message.actor} lead=""/> : message.authorKind === 'human' ? 'You' : state?.participants.find(p => p.handle === message.author)?.displayName ?? message.author}</strong>{message.actor && <span className="kind-label">ASSISTANT</span>}{message.authorKind === 'participant' && <span className="kind-label">{models.find(m=>m.id===state?.participants.find(p=>p.handle===message.author)?.modelId)?.kind === 'agent' ? 'AGENT' : 'MODEL'}</span>}<time dateTime={message.createdAt}>{time(message.createdAt)}</time><a href={`#message-${message.seq}`} className="message-number" title={message.id}>#{message.seq}</a>{message.late && <span className="late-badge">Late reply</span>}{message.runId && <button className="small-button run-link" onClick={() => void action(async () => setRunDetails(await api<RunDetail>(`/v1/runs/${message.runId}`)))}>Run details</button>}<SaveToProject room={room} item={message} saved={projectSaved} refresh={refresh}/></div><div className="markdown"><Markdown text={message.body}/></div><AnnouncementAction message={message} items={roomItems} plans={roomPlans}/>{message.authorKind==='system' && message.author==='Task' && <div className="task-transcript-card"><strong>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.state ?? 'task')}</strong><span>{label(state?.tasks?.find(t=>t.triggerMessageId===message.id)?.reason ?? '')}</span><button className="small-button" onClick={()=>{const task=state?.tasks?.find(t=>t.triggerMessageId===message.id);navigate('#room='+selected+'&'+(task?'task='+task.id:'tasks'));}}>Open task</button></div>}<AttachmentList files={message.attachments ?? []}/></div></article>)(entry.message))}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 const key='synauta.approval-return';
-const allowed=/^#(?:(?:room|approval|digest|decision|work)=[a-f0-9-]{36}|room=[a-f0-9-]{36}&(?:item|plan)=[a-f0-9-]{36})$/;
+const allowed=/^#(?:(?:room|approval|digest|decision|step|work)=[a-f0-9-]{36}|room=[a-f0-9-]{36}&(?:item|plan)=[a-f0-9-]{36})$/;
 /** Keep only an internal read-only destination across the OAuth round trip. */
 export function rememberApprovalReturn(storage:Pick<Storage,'setItem'>,hash:string,now=Date.now()) {
   if(!allowed.test(hash))return;

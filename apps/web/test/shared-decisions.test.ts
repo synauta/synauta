@@ -8,7 +8,8 @@ import { DecisionCard } from '../src/governance.js';
 import { NeedsYou } from '../src/needs-you.js';
 import { ownerWaits } from '../src/waits.js';
 import { pendingWork } from '../src/room-work.js';
-import { PlanDetail, WorkInboxItem, WorkItemDetail } from '../src/work.js';
+import { PlanDetail, WorkItemDetail } from '../src/work.js';
+import { itemCard } from './inbox-card.js';
 import { submitDecision } from '../src/decision-state.js';
 
 const noop = () => {};
@@ -31,14 +32,14 @@ const plan = {
 } as unknown as WorkPlan;
 
 it('renders one localized split once in the room panel, plan, item and Inbox, with each option as its button only', () => {
-  const data = {items: [split], plans: [plan], actions: [], steps: [], decisions: []};
+  const data = {items: [split], plans: [plan], actions: [], steps: [], decisions: [], limits: []};
   const waits = ownerWaits(data, 'room'), detail = {participants: [], back: noop};
   expect(waits.map(w => w.kind)).toEqual(['item']);
   const views = [
     h(NeedsYou, {waits, plans: [plan], reloadSteps: noop, links: {openItem: noop, openPlan: noop, openRoom: noop}}),
     h(PlanDetail, {...detail, initial: plan, id: plan.id, items: [split], openItem: noop}),
     h(WorkItemDetail, {...detail, initial: split, id: split.id}),
-    h(WorkInboxItem, {item: split, openWork: noop}),
+    itemCard(split),
   ];
   for (const view of views) {
     const html = render(view);
@@ -78,7 +79,7 @@ it('begins the card of a finish that something else blocks with the fact that th
   const notice = 'The work is already merged into next (cccccccccccc). Nothing has to be merged again.';
   const item = {...split, stage: 'finish' as const, pending: {kind: 'checks_blocking' as const, detail: 'CI / test failed'},
     decision: {...split.decision!, question: 'Required checks block it.', notice}};
-  for (const view of [h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: []}), h(WorkInboxItem, {item, openWork: noop})]) {
+  for (const view of [h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: []}), itemCard(item)]) {
     const html = render(view), card = html.slice(html.indexOf('class="work-gate"'));
     expect(card.match(/already merged/g)).toHaveLength(1);
     expect(card).toMatch(/^class="work-gate"><p class="decision-notice" role="status"><strong>The work is already merged/);
@@ -129,8 +130,8 @@ it('uses unique live requests across pages and keeps the same title in two rooms
   expect(actions.map(a => a.id)).toEqual(['a','b','c']);
   const items = [split, {...split,id:'two',roomId:'second',planId:null},
     {...split,id:'approval',approvalId:'a',pending:{kind:'approval_pending' as const,detail:''}}];
-  expect(inboxCount({items,plans:[plan],actions,steps:[],decisions:[]})).toBe(5);
-  expect(inboxCount({items,plans:[{...plan,state:'paused'}],actions,steps:[],decisions:[]})).toBe(6);
+  expect(inboxCount({items,plans:[plan],actions,steps:[],decisions:[],limits:[]})).toBe(5);
+  expect(inboxCount({items,plans:[{...plan,state:'paused'}],actions,steps:[],decisions:[],limits:[]})).toBe(6);
 });
 
 it('keeps required room settings, the plan and running turn controls reachable from the work item', () => {
@@ -150,7 +151,7 @@ it('asks about a missed step in the card without listing the options that its bu
       {action: 'ask_again' as const, label: 'Ask me again', leadsTo: 'You see a new request.'},
       {action: 'refuse_step' as const, label: 'Do not allow', leadsTo: 'The agent is told that you refused.'},
       {action: 'stop' as const, label: 'Stop work item', leadsTo: 'The work ends here.'}]}} as unknown as WorkItem;
-  for (const view of [h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: []}), h(WorkInboxItem, {item, openWork: noop})]) {
+  for (const view of [h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: []}), itemCard(item)]) {
     const html = render(view);
     expect(html).not.toContain('Choose one');
     expect(html.match(/How should it go on\?/g)).toHaveLength(1);
@@ -186,9 +187,9 @@ it('keeps the personal sign-in on the same room and Inbox card with no generic o
       options: [{action: 'signed_in', label: 'I have signed in', leadsTo: 'Check sign-in.'},
         {action: 'renew_sign_in', label: 'Get a new link', leadsTo: 'Start again.'},
         {action: 'decline_sign_in', label: 'I cannot do this', leadsTo: 'Continue without it.'}]}} as WorkItem;
-  const waits = ownerWaits({items: [item], plans: [], steps: [], actions: [], decisions: []}, item.roomId);
+  const waits = ownerWaits({items: [item], plans: [], steps: [], actions: [], decisions: [], limits: []}, item.roomId);
   for (const view of [h(NeedsYou, {waits, plans: [], reloadSteps: noop, links: {openItem: noop, openRoom: noop, openPlan: noop}}),
-    h(WorkInboxItem, {item, openWork: noop})]) {
+    itemCard(item)]) {
     const html = render(view);
     expect(html).toMatch(/Use Work.*Select Team.*accounts\.signin\.example\.com.*Open sign-in page.*I have signed in.*Get a new link.*I cannot do this/);
     expect(html).not.toMatch(/>Done<|Write something else|<textarea|Copy the code|href="https:/);
@@ -200,13 +201,13 @@ it('never invents work acceptance or a waiver in the room, plan, item or Inbox',
     const item = {...split, pending: {kind, detail: 'Waiting'}, decision: null,
       criteria: [{criterion: 'Venue', status: 'not_checked', reason: 'Waiting', by: 'synauta'}],
       outputs: [{kind: 'file', path: '/workspace/draft.md'}]} as WorkItem;
-    const waits = ownerWaits({items: [item], plans: [plan], actions: [], steps: [], decisions: []}, 'room');
+    const waits = ownerWaits({items: [item], plans: [plan], actions: [], steps: [], decisions: [], limits: []}, 'room');
     const detail = {participants: [], back: noop};
     for (const view of [
       h(NeedsYou, {waits, plans: [plan], reloadSteps: noop, links: {openItem: noop, openPlan: noop, openRoom: noop}}),
       h(PlanDetail, {...detail, initial: plan, id: plan.id, items: [item], openItem: noop}),
       h(WorkItemDetail, {...detail, initial: item, id: item.id}),
-      h(WorkInboxItem, {item, openWork: noop}),
+      itemCard(item),
     ]) {
       const html = render(view);
       expect(html).not.toMatch(/Accept work item|If you accept now|and accept/);
