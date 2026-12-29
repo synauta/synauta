@@ -13,8 +13,8 @@ export const usage = (message: string) => new CliError(message, EXIT.usage, 'usa
 /** No answer is longer than this many characters, its last line break included. `--full` on a show command gives everything. */
 export const ANSWER_MAX = 24000;
 const CAPS = [2000, 800, 400, 200, 100, 60];
-/** Never shortened: a cut command, link or id would be wrong rather than short. */
-const WHOLE = new Set(['id', 'command', 'read', 'link', 'next', 'seen', 'permission', 'error', 'result', 'url', 'commit']);
+/** Never shortened: a cut command, link or id would be wrong rather than short, and what an answer sends is read before it is chosen. */
+const WHOLE = new Set(['id', 'command', 'read', 'link', 'next', 'seen', 'permission', 'error', 'result', 'url', 'commit', 'sends']);
 const EXTRAS = new Set(['leadsTo', 'briefing', 'choices', 'recommendation', 'byDefault', 'blockedBy', 'origin']);
 export const short = (text: string, max: number) => text.length <= max ? text : `${text.slice(0, max).trimEnd()}…${max > 60 ? ` [${text.length - max} more characters]` : ''}`;
 function capped(value: unknown, max: number): unknown {
@@ -43,6 +43,18 @@ export function printed(answer: unknown): string {
 export function fitting<T>(list: readonly T[], max: number): T[] {
   let used = 0;
   return list.filter((entry, i) => (used += JSON.stringify(entry).length) <= max || i === 0);
+}
+
+/** How much of the texts that answers send goes on one page: they are never shortened. */
+const SENDS_MAX = 8000;
+/** Pages of at most so many waits each, fewer when their answers are long. A wait is never split. */
+export function waitPages<T extends {exits: readonly {sends?: string}[]}>(waits: readonly T[], size: number): T[][] {
+  const pages: T[][] = []; let used = 0;
+  for (const wait of waits) {
+    const sends = wait.exits.reduce((sum, e) => sum + (e.sends ? JSON.stringify(e.sends).length : 0), 0), page = pages.at(-1);
+    if (page && page.length < size && used + sends <= SENDS_MAX) { page.push(wait); used += sends; } else { pages.push([wait]); used = sends; }
+  }
+  return pages;
 }
 
 /** One shell word. Placeholders such as TEXT stay as they are. */

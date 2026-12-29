@@ -186,3 +186,16 @@ it('keeps a sign-in on its own card: no numbered answers, and no number, text or
   for (const who of [token, key]) for (const body of [{decision: 'answer', decisionId: item.decision!.decisionId, answer: 1}, {decision: 'answer', decisionId: item.decision!.decisionId, note: 'I have signed in.'}]) expect((await decide(id, body, who)).status).toBeGreaterThanOrEqual(400);
   expect((await see(id)).pending!.kind).toBe('sign_in');
 });
+
+it.each(['question', 'blocked'] as const)('keeps a personal link in the path of an answer from the assistant and the next turn of a %s', async type => {
+  const s = await setup(), token = await assistant([s.room.id]), {id} = await s.item(), w = await s.claim(), secret = '3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f';
+  await expect(s.send(w, asking(type, {answers: [{label: 'Sign in', text: `Open https://login.example.com/magic/${secret} and sign in.`}]}))).rejects.toMatchObject({code: 'answers_invalid'});
+  const review = {label: 'Merge it', text: 'Merge https://github.com/example/auth/pull/156 into next.'};
+  await s.end(w, asking(type, {answers: [review]}));
+  const seen = await see(id, token);
+  expect(readyQuestion(seen)!.answers[0]!.text).toBe(review.text);
+  expect(JSON.stringify(seen)).not.toContain(secret);
+  expect((await decide(id, answerByNumber(readyQuestion(seen), 1)!, token)).status).toBe(200);
+  const next = JSON.stringify(await s.claim());
+  expect(next).toContain('auth/pull/156'); expect(next).not.toContain(secret);
+});

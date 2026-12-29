@@ -2,7 +2,7 @@
 // v0.4.4: `synauta inbox`, `plan`, `watch`, `work` and `file`: the whole loop of a plan from the command line.
 import { readFile, writeFile } from 'node:fs/promises';
 import { answerByNumber, CODE_RULE, readyQuestion, EntityId, named, parseCode, type CodeTarget, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
-import { CliError, commands, EXIT, fitting, pages, short, usage, type ExitCode } from './answer.js';
+import { CliError, commands, EXIT, fitting, pages, short, usage, waitPages, type ExitCode } from './answer.js';
 import { planRequest, planSummary, seatId } from './plan.js';
 import { turnSeconds, withTimeLeft } from './turns.js';
 import { blockingNames, itemKey, nextFor, planKey, step, type Look, type Wait } from './waits.js';
@@ -87,11 +87,11 @@ export class Loop {
     return [...nextFor(waits[0]), ...more, ...watching.length ? [this.run('watch', ...watching, ...waits.length ? ['--seen', waits.map(w => w.id).join(',')] : [])] : []];
   }
   private async planAnswer(plan: WorkPlan) {
-    const [look, seats] = await Promise.all([this.look(), this.seats(plan.roomId)]), reading = await readPlan(this.get, look, plan);
+    const [look, seats] = await Promise.all([this.look(), this.seats(plan.roomId)]), reading = await readPlan(this.get, look, plan), waiting = waitPages(reading.waits, WITH_ITEMS)[0] ?? [];
     const unstarted = plan.items.find(i => !i.workItemId);
     return {...plan.code ? {naming: CODE_RULE} : {}, ...planSummary(plan, seats), asks: plan.autonomy === 'milestones' ? 'milestones: a reviewer\'s approval accepts an item' : 'every-step: you accept every item',
-      waiting: reading.waits.slice(0, WITH_ITEMS), ...reading.waits.length > WITH_ITEMS ? {moreWaiting: reading.waits.length - WITH_ITEMS} : {}, link: this.link,
-      next: this.next(reading.waits, reading.ended ? [] : ['--plan', plan.id], [...reading.waits.length > WITH_ITEMS ? [this.run('inbox', '--room', plan.roomId)] : [], ...unstarted ? [this.run('plan', 'item', '--plan', plan.id, '--item', unstarted.position)] : [], ...plan.state === 'running' ? [this.run('plan', 'pause', '--plan', plan.id)] : []])};
+      waiting, ...reading.waits.length > waiting.length ? {moreWaiting: reading.waits.length - waiting.length} : {}, link: this.link,
+      next: this.next(reading.waits, reading.ended ? [] : ['--plan', plan.id], [...reading.waits.length > waiting.length ? [this.run('inbox', '--room', plan.roomId)] : [], ...unstarted ? [this.run('plan', 'item', '--plan', plan.id, '--item', unstarted.position)] : [], ...plan.state === 'running' ? [this.run('plan', 'pause', '--plan', plan.id)] : []])};
   }
   private async itemAnswer(item: WorkItem) {
     this.link = this.page.item(item.id, item.roomId);
@@ -148,7 +148,7 @@ export class Loop {
   private async inbox() {
     this.allowed('inbox', 'room', 'page');
     const room = this.has('room') ? await this.room() : undefined, {waits} = await readInbox(this.get, await this.look(true), room);
-    const {rows, total, page, pages: count} = this.paged(waits, PER_PAGE), at = room ? ['--room', room] : [];
+    const {rows: [rows = []], page, pages: count} = this.paged(waitPages(waits, PER_PAGE), 1), total = waits.length, at = room ? ['--room', room] : [];
     this.link = this.page.inbox;
     return {summary: total ? `${total} thing${total === 1 ? ' needs' : 's need'} the owner.` : 'Nothing needs the owner.', ...total ? {naming: CODE_RULE} : {}, total, page, pages: count, waiting: rows, link: this.link,
       next: [...page < count ? [this.run('inbox', ...at, '--page', page + 1)] : [], ...nextFor(rows[0]).slice(0, 4)]};
@@ -193,11 +193,11 @@ export class Loop {
       this.link = reading.link; return reading;
     };
     const {result, reading, fresh, connectionLost} = await watch(once, {minutes, seen, ...this.interval ? {interval: this.interval} : {}});
-    const known = reading.waits.map(w => w.id), what = named(reading.code, reading.title);
+    const shown = waitPages(fresh, PER_PAGE)[0] ?? [], known = reading.waits.map(w => w.id), what = named(reading.code, reading.title);
     const summary = result === 'needs_person' ? `${what} needs a person: ${fresh[0]!.question}${fresh.length > 1 ? ` And ${fresh.length - 1} more.` : ''}`
       : result === 'ended' ? target.kind === 'room' ? `${what}: ${reading.ended}.` : `${what} ended: ${reading.ended!.replaceAll('_', ' ')}.` : `${what} did not need anything new within ${minutes} minute${minutes === 1 ? '' : 's'}.`;
     const again = [`--${target.kind}`, target.id, ...known.length ? ['--seen', known.join(',')] : []];
-    return {exit: result === 'time_limit' ? EXIT.timeLimit : EXIT.ok, answer: {result, summary: short(summary, 600), ...reading.code ? {code: reading.code} : {}, [target.kind]: target.id, progress: reading.progress, waiting: fresh.slice(0, PER_PAGE), ...fresh.length > PER_PAGE ? {more: fresh.length - PER_PAGE} : {},
+    return {exit: result === 'time_limit' ? EXIT.timeLimit : EXIT.ok, answer: {result, summary: short(summary, 600), ...reading.code ? {code: reading.code} : {}, [target.kind]: target.id, progress: reading.progress, waiting: shown, ...fresh.length > shown.length ? {more: fresh.length - shown.length} : {},
       ...known.length > fresh.length ? {stillWaiting: known.length - fresh.length} : {}, ...connectionLost ? {connectionLost} : {}, link: reading.link,
       next: result === 'ended' ? target.kind === 'room' ? [this.run('work', 'list', '--room', target.id)] : [this.run('work', 'show', `--${target.kind}`, target.id)]
         : [...nextFor(fresh[0]), this.run('watch', ...again), ...result === 'time_limit' && target.kind !== 'room' ? [this.run('work', 'show', `--${target.kind}`, target.id)] : []]}};
