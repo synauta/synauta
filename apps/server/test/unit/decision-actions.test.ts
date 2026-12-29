@@ -69,3 +69,24 @@ it('does not title a merged finish as one that could not be integrated', () => {
     expect(card.options.map(o => o.action)).toEqual(['answer', 'send_back', 'stop']);
   }
 });
+
+it('offers only reasons supported by the listed checks and open review', () => {
+  const cancelled = {status: 'cancelled' as const, current: true, revision: null, supersedes: null};
+  const failing = {...cancelled, status: 'failing' as const};
+  const choices = (readings: NonNullable<ItemFacts['readings']>, extra: Partial<ItemFacts> = {}, language = 'en') =>
+    itemCard({...facts('ready'), blocking: readings.length, readings, ...extra}, language)!.options;
+  const texts = (option: ReturnType<typeof choices>[number]) => option.reasons?.map(r => r.text);
+  const fallback = 'I accept without these checks';
+  expect(texts(choices([cancelled, cancelled])[0]!)).toEqual([expect.stringContaining('cancelled'), fallback]);
+  expect(texts(choices([cancelled, failing])[0]!)).toEqual([fallback]);
+  expect(texts(choices([failing])[0]!)).toEqual([fallback]);
+  expect(texts(choices([cancelled], {}, 'zh-CN')[1]!)).toEqual(['重新运行已取消的检查']);
+  const finding = '<b>Example</b>\n' + 'x'.repeat(150);
+  const all = choices([cancelled, failing], {notMet: true, finding})[1]!;
+  expect(texts(all)).toEqual(['Run the cancelled checks again', 'Fix the failing checks', 'Meet the criteria that are not met']);
+  expect(all.finding).toBeUndefined();
+  const review = choices([{...failing, current: false}], {finding})[1]!;
+  expect(texts(review)).toEqual(['Address the reviewer’s findings']);
+  expect(review.finding).toHaveLength(120);
+  expect(review.finding).not.toContain('\n');
+});

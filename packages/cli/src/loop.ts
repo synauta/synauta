@@ -413,15 +413,19 @@ export class Loop {
         return {answer: await this.itemAnswer(await this.decide(item, action.replace('-', '_'), typeof this.values.text === 'string' ? this.values.text : ''))};
       }
       case 'accept': case 'send-back': case 'answer': {
-        this.allowed(name, 'item', 'text', 'wait', ...action === 'accept' ? ['waive-checks'] : action === 'answer' ? ['choose'] : []);
-        const number = action === 'answer' ? this.chosenAnswer() : null;
-        if (action === 'send-back' || this.values['waive-checks']) this.text('text');
+        this.allowed(name, 'item', 'text', 'wait', 'choose', ...action === 'accept' ? ['waive-checks'] : []);
+        const number = this.chosenAnswer();
+        if (number && action === 'accept' && !this.values['waive-checks']) throw usage('Choosing a waiver reason needs --waive-checks');
+        if (!number && (action === 'send-back' || this.values['waive-checks'])) this.text('text');
         // Checks are waived only as the owner saw them.
         if (this.values['waive-checks']) this.text('wait');
         const {item} = await this.item(); this.same(itemKey(item));
-        if (number) return {answer: await this.itemAnswer(await this.answer(item, number))};
+        if (number && action === 'answer') return {answer: await this.itemAnswer(await this.answer(item, number))};
+        const decision = action.replace('-', '_');
+        const reason = number && item.decision?.options.find(o => o.action === decision)?.reasons?.find(r => r.number === number);
+        if (number && !reason) throw usage('Choose a reason listed for this action');
         const waive = this.values['waive-checks'] ? {waiveChecks: item.blockingChecks.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {};
-        return {answer: await this.itemAnswer(await this.decide(item, action.replace('-', '_'), typeof this.values.text === 'string' ? this.values.text : '', waive))};
+        return {answer: await this.itemAnswer(await this.decide(item, decision, reason ? reason.text : typeof this.values.text === 'string' ? this.values.text : '', waive))};
       }
       default: throw usage('Unknown work command. See --help.');
     }

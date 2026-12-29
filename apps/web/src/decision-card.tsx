@@ -25,11 +25,11 @@ export function DecisionCardView({roomId, card, busy, note, choose, requireAnswe
   roomId?: string; selected?: number; secondaryActions?: ReactNode; requireAnswer?: boolean; requireWaiver?: boolean;
   card: DecisionCard; busy: boolean; note: string; choose: (action: Action, label: string) => void;
 }) {
-  const options = card.options.filter(o => !answers || o.action !== 'answer').map((o, i): CardOption => {
+  const options = card.options.filter(o => (!answers || o.action !== 'answer') && (!o.reasons?.length || note.trim())).map((o, i): CardOption => {
     const missing = o.action === 'start_selected' && !selected ? 'Select an item first' : !note.trim() && (NEEDS_NOTE.includes(o.action) ? 'Write a note first'
       : o.action === 'answer' && requireAnswer ? 'Write or choose an answer first'
       : o.action === 'accept' && requireWaiver ? 'Explain why you waive the checks first' : '');
-    return {key: String(i), label: o.label, leadsTo: o.leadsTo, ...missing ? {missing} : {}, ...i === 0 && !answers ? {tone: 'primary' as const} : o.action === 'stop' ? {tone: 'danger' as const} : {},
+    return {key: String(i), label: o.label, leadsTo: o.leadsTo, ...missing ? {missing} : {}, ...i === 0 && !answers && o.action !== 'stop' ? {tone: 'primary' as const} : o.action === 'stop' ? {tone: 'danger' as const} : {},
       choose: () => choose(o.action, o.label)};
   });
   return <div className="decision-card">

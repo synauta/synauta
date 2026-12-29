@@ -87,6 +87,19 @@ it('begins the card of a finish that something else blocks with the fact that th
   }
 });
 
+it('keeps a reviewer excerpt out of the editable note in the room and Inbox', () => {
+  const reason = {number: 1, label: 'Send back · 1', text: 'Address the reviewer’s findings', recommended: false};
+  const item = {...split, pending: {kind: 'ready' as const, detail: 'Review'}, decision: {...split.decision!,
+    options: [{action: 'send_back' as const, label: 'Send back', leadsTo: 'Another round', reasons: [reason], finding: '<b>Example</b>'}]}};
+  for (const view of [h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: []}), itemCard(item)]) {
+    const html = render(view);
+    expect(html).toContain('<blockquote>&lt;b&gt;Example&lt;/b&gt;</blockquote>');
+    expect(html).toContain(reason.text);
+    expect(html).toContain('Edit: Send back · 1');
+    expect(html).not.toContain('Write a note first');
+  }
+});
+
 it('locks a submission across surfaces and unlocks a failed attempt', async () => {
   let fail!: (error: Error) => void;
   const pending = new Promise<void>((_, reject) => { fail = reject; });
