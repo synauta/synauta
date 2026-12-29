@@ -33,7 +33,7 @@ export function ownerWaits(data: InboxData, roomId?: string | null): Wait[] {
     ...data.actions.map((action): Wait => ({kind: 'action', action, key: `action/${action.id}`, waitId: action.id, roomId: action.roomId, since: action.createdAt})),
     ...data.decisions.map((decision): Wait => ({kind: 'council', decision, key: `council/${decision.id}`, waitId: decision.id, roomId: decision.roomId, since: decision.createdAt})),
     // A conversation can reach its limit again: each time is a wait of its own.
-    ...data.limits.map((limit): Wait => ({kind: 'limit', limit, key: `limit/${limit.id}`, waitId: `${limit.id}/${limit.pausedAt}`, roomId: limit.roomId, since: limit.pausedAt})),
+    ...data.limits.map((limit): Wait => ({kind: 'limit', limit, key: `limit/${limit.id}`, waitId: limit.pauseId, roomId: limit.roomId, since: limit.pausedAt})),
   ];
   return all.filter(w => (roomId == null || w.roomId === roomId) && !isSettled(w.waitId))
     .sort((a, b) => Date.parse(a.since) - Date.parse(b.since) || a.key.localeCompare(b.key));

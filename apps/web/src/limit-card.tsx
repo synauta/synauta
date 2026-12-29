@@ -10,7 +10,7 @@ export function LimitCard({limit, waitId}: {limit: PausedChain; waitId: string})
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   async function choose(action: 'continue' | 'stop') {
     setBusy(true); setError('');
-    try { await submitDecision(waitId, () => api(`/v1/rooms/${limit.roomId}/chains/${limit.id}/${action}`, 'POST', undefined, crypto.randomUUID()), waitId); }
+    try { await submitDecision(waitId, () => api(`/v1/rooms/${limit.roomId}/chains/${limit.id}/${action}?pause=${limit.pauseId}`, 'POST', undefined, crypto.randomUUID()), waitId); }
     catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }

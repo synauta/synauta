@@ -12,7 +12,7 @@ import { noWaits } from './inbox-card.js';
 const id = (n: number) => `${n}`.repeat(8) + '-1111-4111-8111-111111111111';
 const step = {id: id(1), roomId: 'r1', itemId: id(2), itemTitle: 'Send the notes', itemCode: 'WEB-1', agentName: 'Maker', title: 'git push origin work/notes', detail: '', status: 'pending', createdAt: '2026-01-01T09:30:00Z',
   expiresAt: '2099-01-01T09:35:00Z', programExpiresAt: '2099-01-01T09:35:00Z', options: [{optionId: 'yes', name: 'Allow once', kind: 'allow_once'}, {optionId: 'no', name: 'Deny', kind: 'reject_once'}]} as unknown as StepApproval;
-const limit: PausedChain = {id: id(3), roomId: 'r2', reason: 'followup_limit', explanation: 'The agents asked each other for 4 replies, the limit of this room.', followups: 4, invocations: 5, pausedAt: '2026-01-01T09:00:00Z'};
+const limit: PausedChain = {id: id(3), pauseId: id(8), roomId: 'r2', reason: 'followup_limit', explanation: 'The agents asked each other for 4 replies, the limit of this room.', followups: 4, invocations: 5, pausedAt: '2026-01-01T09:00:00Z'};
 const missed = {id: id(4), roomId: 'r1', title: 'Print the flyer', code: 'WEB-2', playbook: 'make_and_review', state: 'waiting_for_you', pending: {kind: 'blocked', detail: 'A step was not answered'}, planId: null, missedSteps: [{id: id(5), title: 'lp flyer.pdf'}],
   decision: {decisionId: id(6), question: 'Do you want to be asked again?', recommendation: null, byDefault: null, options: [{action: 'answer', label: 'Ask me again', leadsTo: 'The agent asks again'}]},
   updatedAt: '2026-01-01T10:00:00Z', reviewerIds: [], acceptance: [], criteria: [], outputs: [], limits: {turns: 4, seconds: 300}, used: {turns: 1, seconds: 30}} as unknown as WorkItem;

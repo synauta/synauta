@@ -40,7 +40,7 @@ function WaitBody({wait, plans, reloadSteps, links}: {wait: Wait; plans: readonl
     case 'step': return <StepApprovalCard item={wait.step} done={reloadSteps}/>;
     case 'action': return <WorkApproval id={wait.action.id} initial={wait.action}/>;
     case 'council': return <CouncilDecision decision={wait.decision}/>;
-    case 'limit': return <LimitCard limit={wait.limit} waitId={wait.waitId}/>;
+    case 'limit': return <LimitCard key={wait.waitId} limit={wait.limit} waitId={wait.waitId}/>;
     case 'item': {
       const plan = plans.find(p => p.id === wait.item.planId);
       return <WorkItemDetail id={wait.item.id} initial={wait.item} {...plan ? {initialPlan: plan} : {}} participants={participants} back={() => links.openItem(wait.roomId, wait.item.id)} gateOnly/>;

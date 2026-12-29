@@ -409,7 +409,7 @@ export class RoomStore {
       ORDER BY paused_at,r.id LIMIT 200`, [this.ownerId])).rows;
     return roots.map(root => {
       const state = ChainState.parse(root.chain_state), reason = state.reason ?? 'limit';
-      return {id: String(root.chain_id), roomId: String(root.room_id), reason, explanation: PAUSE_HINT[reason]?.(state.limits) ?? `The conversation stopped at a limit: ${reason.replaceAll('_', ' ')}.`,
+      return {id: String(root.chain_id), pauseId: state.pauseId ?? String(root.chain_id), roomId: String(root.room_id), reason, explanation: PAUSE_HINT[reason]?.(state.limits) ?? `The conversation stopped at a limit: ${reason.replaceAll('_', ' ')}.`,
         followups: state.followups, invocations: state.invocations, pausedAt: root.paused_at ? iso(root.paused_at) : state.startedAt};
     });
   }
@@ -418,6 +418,7 @@ export class RoomStore {
     if (root.state.status !== 'paused') {
       await this.append(client, roomId, 'system', 'System', `Chain paused: ${reason}.${PAUSE_HINT[reason] ? ' ' + PAUSE_HINT[reason]!(root.state.limits) : ''} Continue explicitly grants another allowance.`, {runId: root.id});
       await this.event(client, root.id, 'chain_paused', {reason});
+      root.state.pauseId = randomUUID();
     }
     root.state.status = 'paused'; root.state.reason = reason;
     await this.saveChain(client, root.id, root.state);
@@ -451,8 +452,17 @@ export class RoomStore {
     await this.event(client, root.id, 'chain_stopped', {reason});
     await this.append(client, String(room.id), 'system', 'System', `Chain stopped: ${reason}${reason === 'owner_stopped' && assistant() ? `, by ${who()}` : ''}. The external agent receives a cancellation request; stopping its own work is its responsibility.`, {runId: root.id});
   }
-  async stopChain(roomId: string, id: string) {
-    await this.transaction(async client => { const room = await this.room(client, roomId, true); await this.stopLocked(client, id, room, 'owner_stopped'); });
+  /** `pause` names the pause that a card showed. Without it the owner stops the conversation whatever it does now. */
+  async stopChain(roomId: string, id: string, pause?: string) {
+    await this.transaction(async client => {
+      const room = await this.room(client, roomId, true);
+      if (pause) this.samePause((await this.chain(client, id, room)).state, id, pause);
+      await this.stopLocked(client, id, room, 'owner_stopped');
+    });
+  }
+  /** Refuses an answer to a pause that is over, also when the conversation has paused again. Pauses from before they had ids use the chain's. */
+  private samePause(state: ChainStateData, id: string, pause: string) {
+    if (state.status !== 'paused' || state.reason === 'approval_pending' || (state.pauseId ?? id) !== pause) throw new DomainError('decision_closed_or_changed', 409);
   }
   async stopRun(id: string) { const run = await this.getRun(id); await this.stopChain(run.roomId, run.chainId); return this.getRun(id); }
   async cancellationRequested(claim: ClaimedRun): Promise<boolean> {
@@ -490,18 +500,19 @@ export class RoomStore {
     }
     await this.saveChain(client, root.id, root.state);
   }
-  async continueChain(roomId: string, id: string, key: string) {
+  async continueChain(roomId: string, id: string, key: string, pause?: string) {
     await this.transaction(async client => {
       const room = await this.room(client, roomId, true);
       const root = await this.chain(client, id, room);
       const prior = await client.query('SELECT id FROM run_events WHERE run_id=$1 AND type=$2 AND payload->>\'requestKey\'=$3', [root.id, 'chain_continued', key]);
       if (prior.rowCount) return;
+      if (pause) this.samePause(root.state, id, pause);
       if (room.status !== 'active' || root.state.status !== 'paused') throw new DomainError('chain_not_paused', 409);
       if(root.state.reason==='approval_pending')throw new DomainError('use_approval_inbox',409);
       const costs = await this.costs(client, id);
       // Metered replies held for the cost limit wait no longer: the chain has a new allowance.
       await client.query("UPDATE runs SET error_code=NULL WHERE chain_id=$1 AND status='queued' AND error_code=$2", [id, METERED_COST_HOLD]);
-      root.state = {...root.state, status: 'active', reason: null, followups: 0, invocations: 0, costBase: costs.spent + costs.reserved, executionBase: await chainExecutionSeconds(client, id), limits: RoomLimits.parse(room.limits), startedAt: new Date().toISOString()};
+      root.state = {...root.state, status: 'active', reason: null, pauseId: undefined, followups: 0, invocations: 0, costBase: costs.spent + costs.reserved, executionBase: await chainExecutionSeconds(client, id), limits: RoomLimits.parse(room.limits), startedAt: new Date().toISOString()};
       await this.admitPending(client, room, id, root);
       const queued = await client.query("SELECT id FROM runs WHERE chain_id=$1 AND status IN ('queued','running') LIMIT 1", [id]);
       if (!queued.rowCount && !root.state.pending.length) { root.state.status = 'completed'; await this.saveChain(client, root.id, root.state); }
