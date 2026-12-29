@@ -17,7 +17,7 @@ import { RoomProject } from './room-project.js';
 import { AccountMenu } from './account-menu.js';
 import { InboxPanel, useInbox, inboxCount } from './inbox.js';
 import { ActivityLink, activityFor, AnnouncementAction } from './room-present.js';
-import { checkNames, useRoomWork } from './work.js';
+import { checkNames } from './work.js';
 import { roomLine, RoomPanel } from './room-panel.js';
 import { ownerWaits, roomStatus, type WaitLink } from './waits.js';
 import { refreshDecisions } from './decision-state.js';
@@ -92,7 +92,8 @@ function App() {
 
   const [session, setSession] = useState<Session | null>(null);
   const [me,setMe]=useState('');
-  const inbox = useInbox(Boolean(session));
+  const [selected, setSelected] = useState<string | null>(null);
+  const inbox = useInbox(Boolean(session),selected);
   const waiting = inboxCount(inbox);
   useEffect(()=>{if(session)void api<{name:string}>('/v1/me').then(value=>setMe(value.name),()=>{});},[session]);
   const [authLoading, setAuthLoading] = useState(true);
@@ -100,8 +101,7 @@ function App() {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [models, setModels] = useState<Model[]>([]);
   const [connections, setConnections] = useState<RunnerInfo[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
-  const {plans: roomPlans, items: roomItems, loaded: roomLoaded} = useRoomWork(selected);
+  const {roomPlans, roomItems, roomLoaded} = inbox;
   const [state, setState] = useState<RoomState | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const feed = useRef<ReturnType<typeof roomFeed> | null>(null);

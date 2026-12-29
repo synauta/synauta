@@ -66,6 +66,13 @@ export async function deliverContitext(pool: Pool, integration: ContitextIntegra
 // The agent-result handler supplies only the chosen text and the server's turn identity.
 export async function enqueueSuggestion(c:PoolClient,roomId:string,turnId:string,
   entry:{kind:'decision'|'question'; text:string; agent:string; target:{kind:'item'|'plan';id:string}}) {
+  // The first turn after an owner decision often restates it. Keep the owner's wording,
+  // scoped to this item and project binding, even if the agent uses different words.
+  if (entry.kind === 'decision' && (await c.query(`SELECT 1 FROM contitext_outbox o JOIN rooms r ON r.id=o.room_id
+    WHERE r.id=$1 AND o.binding=r.contitext_binding AND o.kind='decision' AND NOT (o.payload ? 'suggested')
+      AND o.payload->'target'=$2::jsonb AND o.created_at >= (
+        SELECT max(finished_at) FROM work_turns WHERE work_item_id=$3 AND id<>$4)
+    LIMIT 1`,[roomId,JSON.stringify(entry.target),entry.target.id,turnId])).rowCount) return;
   const dueAt = (await c.query<{due:Date}>(`SELECT (date_trunc('day',now() AT TIME ZONE 'UTC')
     + interval '1 day') AT TIME ZONE 'UTC' AS due`)).rows[0]!.due;
   const id = await enqueueContitext(c,roomId,{kind:entry.kind,text:entry.text,actor:{kind:'agent',name:entry.agent},

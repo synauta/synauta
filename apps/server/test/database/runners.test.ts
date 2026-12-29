@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { AttachmentService } from '../../src/attachments.js';
 import { RunnerClient } from '../../../../packages/runner/src/client.js';
 import { LocalAttachmentStorage } from '../../src/attachment-storage.js';
-import { CompletePost, TaskRequest, ScheduleDefinition } from '@synauta/contracts';
+import { WorkItemCreate, CompletePost, TaskRequest, ScheduleDefinition } from '@synauta/contracts';
 import { RoomStore } from '../../src/store.js';
 import { RunnerStore } from '../../src/runner-store.js';
 import { applyMigrations } from '../../src/database.js';
@@ -800,6 +800,34 @@ it('connects two ACP harnesses through room routing with a real scoped invitatio
     const publicData=JSON.stringify([bodies,executor.reports(),await store.listModels(),await store.exportSnapshot(room.id)]);
     for(const value of [marker,folder,'CODEX_HOME','LOCAL_MARKER'])expect(publicData.includes(value)).toBe(false);
   } finally {client.stop();await executor.close();await rm(root,{recursive:true,force:true});}
+});
+
+it.each(['by-name','by-key'])('delivers a corrected ACP output %s through the room, Inbox and work item',async mode=>{
+ const root=await mkdtemp(join(tmpdir(),'synauta-v02-flow-'));const registration=await runners.create('Synthetic full flow');const credentialFile=join(root,'credential');await writeFile(credentialFile,registration.credential,{mode:0o600});
+ const models=[];for(const name of ['Author','Reviewer'])models.push(await store.createModel({name,kind:'agent',adapter:'external-agent',providerRef:'external',model:'fixture',executionTarget:'runner:'+registration.runner.id}));
+ const connection={server:'http://localhost',credentialFile,stateDirectory:join(root,'state'),instances:models.map(m=>({id:m.id}))};
+ const executor=new AcpExecutor({connection,agents:models.map(m=>({instanceId:m.id,command:process.execPath,args:[fileURLToPath(new URL('../../../../packages/acp/test/fixture.mjs',import.meta.url))],cwd:root}))},async()=>({outcome:{outcome:'cancelled'}}));
+ const files=new AttachmentService(pool,store.ownerId,new LocalAttachmentStorage(join(root,'files'))),app=createApp({ownerToken:'f'.repeat(64),store,attachments:files,ready:async()=>{}});
+ let lostFile=false;const fetcher:typeof fetch=async(input,init)=>{const response=await app.request(String(input),init);if(String(input).endsWith('/files')&&!lostFile){lostFile=true;throw new Error('Lost upload response');}return response;};const client=new RunnerClient(connection,executor,fetcher);
+ try {
+  await executor.start();await client.register();const room=await store.createRoom({title:'Complete connector fixture',mode:'collaborative'});
+  const author=await store.addParticipant(room.id,{modelId:models[0]!.id,handle:'author',displayName:'Author',position:0});const peer=await store.addParticipant(room.id,{modelId:models[1]!.id,handle:'peer',displayName:'Reviewer',position:1});
+  const item=await store.work.create(room.id,WorkItemCreate.parse({title:'Report',brief:'fixture:work-output '+mode,acceptance:['Report delivered'],makerId:author.id,reviewerIds:[peer.id]}));
+  expect(await client.once()).toBe(true);
+  const reply=(await store.history(room.id)).messages.find(m=>m.authorKind==='participant')!;
+  expect(reply.body).toContain('Corrected the reference.');
+  const id=reply.attachments[0]!.id;
+  const headers={authorization:'Bearer '+'f'.repeat(64)};
+  for(const path of ['/v1/rooms/'+room.id+'/work','/v1/inbox','/v1/work/'+item.id]){
+    const response=await app.request(path,{headers});
+    const value=await response.json();
+    const rows=Array.isArray(value)?value:value.items??[value.item];
+    expect(rows[0].outputs).toEqual([{kind:'attachment',attachmentId:id}]);
+  }
+  const file=await app.request('/v1/attachments/'+id+'?preview=1',{headers});
+  expect(file.status).toBe(200);
+  expect(await file.text()).toBe('A synthetic report.');
+ }finally{client.stop();await executor.close();await rm(root,{recursive:true,force:true});}
 });
 
 it('runs a scheduled ACP task through progress, artifact publication, handoff and owner acceptance',async()=>{

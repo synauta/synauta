@@ -199,6 +199,13 @@ async function handle(message) {
       const conflict=await session.client.callTool({name:'propose_decision',arguments:{...args,decision:{...args.decision,statement:'Changed'}}});
       await record({type:'decision',isError:result.isError??false,replayError:replay.isError??false,conflictError:conflict.isError??false});
       text(params.sessionId,'A decision is ready for review.');
+     } else if(requested.includes('fixture:work-output')) {
+      const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1],requestId=randomUUID();
+      await session.client.callTool({name:'publish_artifact',arguments:{turnId,requestId,filename:'report.md',encoding:'utf8',content:'A synthetic report.'}});
+      const submit=output=>session.client.callTool({name:'submit_turn_result',arguments:{turnId,result:{type:'ready_for_review',summary:'Report ready',outputs:[output]}}});
+      const invalid=await submit({kind:'attachment',attachmentId:randomUUID()});
+      const valid=await submit(requested.includes('by-name')?{kind:'file',path:'report.md'}:{kind:'attachment',attachmentId:requestId});
+      text(params.sessionId,invalid.isError&&!valid.isError?'Corrected the reference.':'Unexpected result.');
      } else if(requested.includes('fixture:artifacts')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
       await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Writing the synthetic proposal'}});
