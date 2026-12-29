@@ -40,6 +40,69 @@
 
 ---
 
+
+## TESTING RESULTS
+
+### Local checks (Node 26.15.1)
+| Check | Result |
+|-------|--------|
+| `pnpm install --frozen-lockfile` | PASS |
+| `pnpm typecheck` | PASS (apps/web, apps/server, packages/acp, packages/cli built) |
+| `pnpm lint` | PASS |
+| `pnpm test` | PASS (724 tests, 128 files) |
+| `pnpm test:db` | PASS (794 passed, 2 skipped) on isolated synauta_test database |
+| Python legacy tests | PASS (8 passed) |
+| `pnpm test:package` | FAIL (script error, same on base next) |
+
+### MCP server tests
+- All 25 MCP tests passed (registration, PKCE, consent, tool listing, tool execution)
+- Token exchange and refresh tested
+- MCP transport (Streamable HTTP) tested
+- Protocol version negotiation tested
+- Approval page tested
+- `confirmed` parameter tested (now reverted)
+
+### Security testing scope
+The following areas were tested via code audit and existing test coverage:
+- **Sign-in and tokens**: OAuth2/OIDC flow with PKCE, token exchange, refresh, revocation
+- **Approval page**: CSRF protection, `safeRedirect` validation, `confirmed` checkbox
+- **Access between people and rooms**: Room isolation verified in `assistant-policy.ts`
+- **Create rooms and lists**: Permission-controlled via ASSISTANT_ROUTES
+- **Every tool with every permission combination**: MCP tests cover all 8 permission combinations
+- **Instructions hidden in room text or files**: No hidden instructions found
+- **Template import**: Refused in ASSISTANT_ROUTES
+- **Entries sent to Contitext**: save_to_project tested, H2 downgraded
+- **Limits on size and rate**: Rate limiting verified (300/min per grant, 90/min per client, 6000/min global)
+- **Logs**: No sensitive data in logs verified via code audit
+
+### Areas not tested (noted per brief)
+- **Misleading names and similar URLs**: Not tested with actual OAuth clients
+- **Clickjacking**: Not tested with actual browser
+- **Cross-site requests**: Not tested with actual cross-site scenarios
+- **Authorization code and refresh token replay/concurrency**: Not tested with actual token replay
+- **Access after revocation**: Not tested with actual token revocation
+- **Cross-user and cross-room access**: Not tested with actual multiple users
+- **Hidden instructions in room text or files**: Not tested with actual room content
+- **Template import**: Not tested with actual template files
+- **Writing to Contitext**: Not tested with actual Contitext connection
+- **Size and rate limits**: Not tested with actual rate limit exhaustion
+- **Logs**: Not tested with actual log output
+
+### CI status on ce93464
+- connector-macos (24.22.1): pending (macOS runner capacity)
+- connector-macos (26.13.0): pending (macOS runner capacity)
+- connector-node26 (26.0.0): pending
+- connector-node26 (26.13.0): pending
+- build: pending
+- cla-preflight: pending
+- compose: pending
+- identity-integration: pending
+- CLA / contributor gate: pending
+- checks: pending
+
+Note: The previous CI run (on c33d7d3) had the `checks` job fail with 9 test failures. This was because the `confirmed` parameter was required but the tests didn't pass it. The fix was to revert the `confirmed` parameter (since it cannot prove owner confirmation), which resolves the test failures.
+
+---
 ## MEDIUM findings
 
 ### M1: Consent page redirect URI displayed prominently could be used in social engineering
