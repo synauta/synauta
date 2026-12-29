@@ -719,12 +719,25 @@ export function signInResultProblem(result: {signIn: SignInRequestInput; briefin
   }
   return null;
 }
-/** Whether an address in an answer could be a personal link: it carries sign-in data, parameters, or a long token in its path. */
+/** Addresses in a text, with or without "https://". Chinese text and punctuation can follow one without a space. */
+const ADDRESS = /(?:https?:\/\/|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?\/)[^\s<>"'`\u3000-\u303f\u3400-\u9fff\uff00-\uffef]*/gi;
+const SIGN_IN_WORD = /^(?:log-?in|sign-?in|sso|oauth2?|auth|authorize|authenticate|magic(?:-?link)?|verify|activate|invite)$/i;
+/** Where work is reviewed: a repository or branch there may be named "auth". */
+const REVIEW_WORD = /^(?:pull|merge_requests|commit|compare|tree|blob|issues|actions|releases)$/;
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+/** A part of a path that names one thing nobody could guess: a UUID, or letters and digits mixed without a break. */
+const opaque = (part: string) => !COMMIT_ID.test(part) && (/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.test(part) || /(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{16,}/i.test(part) || tokenText(part));
+/**
+ * Whether an address in an answer could be a personal link: it carries sign-in data, parameters or an opaque id, or it
+ * leads further into a sign-in than its public first page.
+ */
 function personalLink(raw: string): boolean {
-  let url: URL;
-  try { url = new URL(raw); } catch { return false; }
-  // A full commit id is no token.
-  return Boolean(url.username || url.password || url.search || url.hash) || url.pathname.split('/').some(part => !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(part) && tokenText(part));
+  let url: URL, path: string;
+  try { url = new URL(/^https?:/i.test(raw) ? raw : 'https://' + raw); path = decodeURIComponent(url.pathname); } catch { return true; }
+  if (url.username || url.password || url.search || url.hash) return true;
+  const parts = path.split('/').map(p => p.replace(/[.,;:!)\]]+$/, '')).filter(Boolean);
+  if (parts.some(opaque)) return true;
+  return parts.length > 0 && url.hostname.split('.').some(label => SIGN_IN_WORD.test(label)) || !parts.some(p => REVIEW_WORD.test(p)) && parts.slice(0, -1).some(p => SIGN_IN_WORD.test(p));
 }
 /**
  * Why a question or blocker cannot be shown with its ready answers, or null. Shared by the connector, which tells the
@@ -737,7 +750,7 @@ export function readyAnswersProblem(r: ReadyAnswerFields, language: string): str
   const parts: [string, string][] = [['ask', r.ask ?? ''], ...(r.steps ?? []).map((s, i): [string, string] => [`steps[${i}]`, s]),
     ...(r.answers ?? []).flatMap((a, i): [string, string][] => [[`answers[${i}].label`, a.label], [`answers[${i}].text`, a.text]])];
   for (const [field, value] of parts) {
-    if ((value.match(/https?:\/\/[^\s<>"'`]+/gi) ?? []).some(personalLink)) return `"${field}" has an address with parameters or a personal link: give a public address without them, and use "sign_in" for a tool's sign-in`;
+    if ((value.match(ADDRESS) ?? []).some(personalLink)) return `"${field}" has an address with parameters or a personal link: give a public address without them, and use "sign_in" for a tool's sign-in`;
     if (secretText(value)) return `"${field}" looks like it carries a credential`;
     if (asksForSecret(value)) return `"${field}" must not ask the owner to put a password, code or other secret in the room`;
   }

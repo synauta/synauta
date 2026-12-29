@@ -377,3 +377,24 @@ it('shows the numbered answers of a question and sends the one chosen for that q
   expect((await run([...at, '--wait', waitId!, '--choose', '1'])).code).toBe(7);
   expect((await ok('inbox')).waiting[0]).toMatchObject({question: 'May I pay the deposit?'});
 });
+
+it('never hides the end of an answer it offers to send, however many long ones wait', {timeout: 90000}, async () => {
+  const r = await room(), text = (n: number, i: number) => `Item ${n}, answer ${i}. `.padEnd(1286, 'Go on. ') + 'Do not publish.', all: string[] = [];
+  for (const a of Object.values(r.agents)) await pool.query("UPDATE runners SET features=features || '[\"ready-answers\"]'::jsonb WHERE id=$1", [a.runner]);
+  for (let n = 1; n <= 6; n++) {
+    await store.work.create(r.id, r.spec(`Item ${n}`));
+    const answers = [1, 2, 3].map(i => ({label: `Answer ${i}`, text: text(n, i)})); all.push(...answers.map(a => a.text));
+    await r.turn('maker', {type: 'question', question: 'Which one?', ask: 'Which one shall I take?', answers, briefing} as never);
+  }
+  const first = await ok('inbox'), found: Json[] = [...first.waiting];
+  expect(first).toMatchObject({total: 6, page: 1}); expect(first.pages).toBeGreaterThan(1);
+  for (let page = 2; page <= first.pages; page++) found.push(...(await ok('inbox', '--page', String(page))).waiting);
+  expect(found).toHaveLength(6);
+  const offers = found.flatMap(w => (w.exits as Json[]).filter(e => e.number));
+  expect(offers.map(e => e.sends).sort()).toEqual([...all].sort());
+  const watched = await ok('watch', '--room', r.id, '--minutes', '1');
+  expect(watched.waiting.length + watched.more).toBe(6);
+  for (const e of (watched.waiting as Json[]).flatMap(w => w.exits as Json[]).filter(e => e.number)) expect(all).toContain(e.sends);
+  await offered(offers[0]!.command);
+  expect((await r.claim('maker')).task?.work?.carry).toContain(offers[0]!.sends);
+});

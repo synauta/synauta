@@ -64,3 +64,16 @@ it('sends an older server results without answers, and other results need none',
   });
   await session(FEATURES, async send => { expect((await send({type: 'ready_for_review', summary: 'Ready.'})).status).toBe(200); });
 });
+
+it.each(['question', 'blocked'] as const)('returns a %s with a personal link in its path, without repeating the link, and takes the corrected one in the same turn', async type => {
+  await session(FEATURES, async (send, submitted) => {
+    const link = 'https://login.example.com/magic/3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f';
+    for (const over of [{answers: [{...agree, text: `打开 ${link} 登录。`}, later]}, {ask: `可以打开 ${link} 吗？`}]) {
+      const r = await send(asking(type, over));
+      expect(r.status).toBe(409); expect(r.error).toMatch(/^answers_invalid: .*personal link/s); expect(r.error).not.toContain('3f2b8c1e');
+    }
+    expect(submitted).toHaveLength(0);
+    expect((await send(asking(type))).status).toBe(200);
+    expect(submitted).toHaveLength(1);
+  });
+});

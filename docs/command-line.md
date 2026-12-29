@@ -57,7 +57,8 @@ number in the plan's order.
 `synauta inbox` lists what the **Inbox** page lists, for the rooms the sign-in may
 use: work items, plans, steps agents ask permission for, actions to approve and
 Council decisions. Each entry has the question, a short briefing and `exits`: every
-way out with the `command` for it. There are six on a page (`--page 2`), and
+way out with the `command` for it. There are up to six on a page (`--page 2`), fewer when
+their ready answers are long,, and
 `--room ROOM` shows one room.
 
 Steps, actions and Council decisions are yours alone, so `next` never offers to
@@ -115,7 +116,8 @@ its `--seen` names what was already reported.
 ## Answers
 
 `inbox`, `plan`, `watch`, `work` and `file` print one JSON answer of at most 24,000
-characters. Long texts are shortened and say by how much. Addresses are never cut:
+characters. Long texts are shortened and say by how much. The text that a ready answer
+sends (`sends`) is never shortened. Addresses are never cut:
 outputs that do not fit are left out whole, `moreOutputs` counts them and `next` has
 the command that lists all. `link` is the page in
 Synauta, and `next` lists the commands that make sense now. In them, replace

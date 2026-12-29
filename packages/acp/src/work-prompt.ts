@@ -169,7 +169,7 @@ export function answersPrompt(work: WorkTurnContextInput) {
     '- "ask": the question, in one sentence. Ask one thing: the first that blocks you. The explanation belongs in "briefing", without listing the answers again.',
     `- "answers": one to ${READY_ANSWERS_MAX}, each with "label" (the button, a few words), "text" (the full answer you need, written as the owner's words, so that you can act on it without asking again; name the exact branch, file or amount) and "recommended": true on at most one. Leave "options" out. Do not offer to stop the work or to write something else: the card has both.`,
     `- "steps": only when the owner has to do something first, such as sign in on a website: what to do, as one to six short lines. Then the answers are exactly two, in this order: ${labels ? `"${labels[0]}" and "${labels[1]}"` : `the ${name} words for "Done" and "I cannot do this"`}.`,
-    'An answer is text. It never allows a step of your program: for a step that needs permission, do the step and your program asks the owner. Put no personal link, password or code in any of these.',
+    'An answer is text. It never allows a step of your program: for a step that needs permission, do the step and your program asks the owner. Put no personal link, sign-in link, password or code in any of these.',
     'For example: {"ask": "May I push the branch and open the pull request?", "answers": [{"label": "Agree", "text": "Agreed. Push work/example and open one pull request into next. Do not merge.", "recommended": true}, {"label": "Do not push yet", "text": "Do not push. Keep the branch on your computer and hand in the commit for review."}]}',
   ].join('\n');
 }

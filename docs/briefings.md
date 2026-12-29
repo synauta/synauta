@@ -118,7 +118,9 @@ With the `ready-answers` connector feature, a `question` or `blocked` result nee
 | `steps` | optional: one to six short lines the owner does first. Then there are exactly two answers, labelled "Done" and "I cannot do this" in the briefing language |
 
 All of it is in the briefing language. It may not contain an address with
-parameters, credentials or a long token, and may not ask for a secret in the room.
+parameters, credentials, a UUID or another opaque id, or a page inside a sign-in
+(`https://login.example.com/magic/...`), and may not ask for a secret in the room.
+The public first page of a site, a pull request, a branch and a commit are fine.
 
 A result without usable answers goes back to the agent **in the same turn** with
 `answers_invalid` and what to correct, as for a missing briefing. The server checks

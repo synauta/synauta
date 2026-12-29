@@ -36,10 +36,14 @@ it('has exactly the two prerequisite answers when the owner acts first, in the b
 });
 
 it('keeps personal links and secrets out of every part of a question', () => {
-  const personal = ['https://login.example.com/start?state=synthetic', 'https://user:synthetic@example.com/', `https://login.example.com/${'synthetic'.repeat(6)}`, 'https://example.com/#synthetic'];
+  const personal = ['https://login.example.com/start?state=synthetic', 'https://user:synthetic@example.com/', `https://login.example.com/${'synthetic'.repeat(6)}`, 'https://example.com/#synthetic',
+    'https://login.example.com/magic/3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f', 'https://example.com/app/3f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f', 'https://example.com/%33f2b8c1e-5d4a-4c6b-9e7f-0a1b2c3d4e5f', 'https://example.com/s/a1b2c3d4e5f6a7b8c9',
+    'https://example.com/magic/abc', 'https://login.example.com/abc', 'login.example.com/magic/abc', 'https://example.com/magic/abc，然后继续', 'https://github.com/login/device'];
   for (const url of personal) for (const over of [{ask: `May I open ${url}`}, {answers: [{label: 'Agree', text: `Open ${url} now.`}]}, {steps: [`Open ${url}`], answers: [{label: 'Done', text: 'Done it.'}, {label: 'I cannot do this', text: 'I cannot.'}]}])
     expect(readyAnswersProblem(TurnResult.parse(result('question', over)) as never, 'en')).toContain('personal link');
   expect(readyAnswersProblem(TurnResult.parse(result('question', {answers: [{label: 'Agree', text: 'Paste the code in the room.'}]})) as never, 'en')).toContain('must not ask');
+  for (const url of ['https://github.com/example/auth/pull/156', 'https://github.com/example/app/tree/work/login/form', 'https://github.com/example/app/compare/next...work/b7-answers', 'https://github.com/example/app/actions/runs/52440243585/job/162228038182', 'https://example.com', 'https://example.com/login', 'https://login.example.com', 'https://example.com/settings。', 'src/auth/login.ts', 'docs/v0.4.5/sign-in.md'])
+    expect(readyAnswersProblem(TurnResult.parse(result('question', {answers: [{label: 'Agree', text: `See ${url}`}]})) as never, 'en'), url).toBeNull();
   // A pull request, a branch and a full commit are ordinary.
   expect(readyAnswersProblem(TurnResult.parse(result('question', {answers: [{label: 'Merge', text: `Merge https://github.com/example/app/commit/${'a1'.repeat(20)} from work/example.`}]})) as never, 'en')).toBeNull();
 });
