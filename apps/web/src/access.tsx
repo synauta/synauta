@@ -92,6 +92,18 @@ export function AssistantFields({rooms, value, disabled, change}: {rooms: RoomCh
   </>;
 }
 
+/** What decides who gets the access is the site the browser returns to. The name is only the client's own claim, so it comes last. */
+export function McpClient({name, redirect}: {name: string; redirect: string}) {
+  return <>
+    <p>Allow or decline to return to this site:</p>
+    <p className="mcp-host"><strong><bdi dir="ltr">{URL.canParse(redirect) ? new URL(redirect).host : 'unknown'}</bdi></strong></p>
+    <p className="small-note">Check the whole site name, above all how it ends.</p>
+    <p>Full return address:</p>
+    <p className="mcp-address mono" tabIndex={0} role="group" aria-label="Full return address"><bdi dir="ltr">{redirect}</bdi></p>
+    <p>Client name: <strong><bdi>{name}</bdi></strong> <span className="unverified-badge">unverified</span> Any client can use any name. Synauta has not checked this one.</p>
+  </>;
+}
+
 type LoginApprovalProps = {id: string; done: () => void; openAccess: () => void};
 /** Each request gets a form of its own: another link opened in the same tab never takes over what was chosen or confirmed. */
 export function LoginApproval(props: LoginApprovalProps) { return <LoginApprovalForm key={props.id} {...props}/>; }
@@ -124,14 +136,13 @@ function LoginApprovalForm({id, done, openAccess}: LoginApprovalProps) {
     } finally { setBusy(false); }
   };
   if (!request) return <div className="settings-form">{error ? <p className="error" role="alert">This sign-in request was not found or has expired. {mcp ? 'Reconnect from your MCP client.' : 'Run synauta login again.'}</p> : <p role="status">Loading…</p>}</div>;
-  const missing = assistant && !access.rooms.length && !access.createRooms ? 'Choose a room or turn on Create rooms.' : !confirmed ? mcp ? 'Check the return address and confirm it.' : 'Compare the code and confirm it.' : '';
+  const missing = assistant && !access.rooms.length && !access.createRooms ? 'Choose a room or turn on Create rooms.' : !confirmed ? mcp ? 'Check the site it returns to and confirm it.' : 'Compare the code and confirm it.' : '';
   return <div className="settings-form">
     {request.status === 'waiting' ? <>
       {assistant ? <>
         <p>An assistant asks to use Synauta for you, with less access than you have.</p>
         {mcp ? <div className="mcp-destination">
-          <p>Allow or decline to return to<br/><strong><bdi dir="ltr">{request.redirect}</bdi></strong></p>
-          <p>Client name: <strong><bdi>{request.name}</bdi></strong> <span className="unverified-badge">[unverified]</span>. Synauta has not verified this name.</p>
+          <McpClient name={request.name} redirect={request.redirect ?? ''}/>
           <p>This connection renews automatically. It expires after 30 days without renewal.</p>
         </div> : <p>Assistant: <strong>{request.name}</strong><br/>Computer: <strong>{request.computer ?? 'not given'}</strong></p>}
         <AssistantLimits/>
@@ -140,7 +151,7 @@ function LoginApprovalForm({id, done, openAccess}: LoginApprovalProps) {
         <p>A command line asks to sign in to your Synauta as you:</p>
         <p>Computer: <strong>{request.name}</strong></p>
       </>}
-      {mcp ? <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>I started this sign-in and recognize the return address.</label> : <>
+      {mcp ? <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>I started this sign-in and recognize the site it returns to.</label> : <>
       <p>Compare this code with the one in that terminal:</p><p className="pairing-fingerprint mono">{request.code}</p>
       <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>{assistant ? 'I expected this request, and the code matches the one the assistant or its terminal shows.' : 'I ran synauta login myself, and the code matches the terminal.'}</label></>}
       <p className="small-note">{assistant ? 'You can change this or revoke it at any time under Account → Access.' : 'The command line will be able to read and manage your rooms, work items and agents until you revoke it under Account → Access.'} Never allow a link someone else sent you.</p>

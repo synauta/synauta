@@ -12,7 +12,8 @@ Create rooms and agent and project lists. All start off. The approval page
 shows the unverified client name and full return address. The owner chooses
 at least one room or Create rooms. A client cannot turn a scope into a grant.
 
-The operator switch SYNAUTA_MCP_ENABLED defaults to true. To turn it off, set `SYNAUTA_MCP_ENABLED=false` in the environment or compose.yaml. Only an HTTPS public origin
+The operator switch SYNAUTA_MCP_ENABLED defaults to false. Keep it off until
+the separate B4 security review is accepted. Only an HTTPS public origin
 can enable discovery, registration, consent, token exchange and /mcp.
 Proxy operators must preserve Host and exclude authorization headers, bodies,
 query strings, redirects and cookies from logs. The server never forwards
