@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, RunnerControl, RunnerWork, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { ASSISTANT_ROUTES } from '../../src/assistant-policy.js';
@@ -25,6 +25,9 @@ if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new
 const pool = new pg.Pool({connectionString: url, max: 12});
 const origin = 'https://rooms.example.invalid';
 /** What a 0.4.3 connector announces, without what later connectors added. */
+const resolveHost = vi.hoisted(() => vi.fn<() => Promise<{address: string; family: number}[]>>());
+vi.mock('node:dns/promises', async importOriginal => ({...await importOriginal<object>(), lookup: resolveHost}));
+
 const FEATURES_043 = ['task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'long-turns'] as const;
 type Headers = Record<string, string>;
 type Json = Record<string, unknown>;
@@ -719,4 +722,52 @@ it('allows creation alone and leaves the owner in control from the command line'
   const update={rulesTemplate:'blank',repositoryBindingId:null,contitextProject:null};
   expect((await call(cli,'PATCH',path,update)).status).toBe(200);
   expect((await call(cli,'GET',path)).json).toMatchObject(update);
+});
+
+it('resolves a personal link only on the active owner card, never for an assistant or a cached item', async () => {
+  const a = await room('Example', [...FEATURES_043, 'tool-sign-in', 'sign-in-on-open']);
+  const helper = (await assistant([a.id], {startPlans: true, acceptWork: true})).headers;
+  const item = await store.work.create(a.id, a.spec('Sign in'));
+  const base = {tool: 'Example', flow: 'link' as const, instructions: ''};
+  await a.turn((await a.claim())!, {type: 'sign_in', signIn: {...base, deferred: true}, briefing});
+  const path = '/v1/work/' + item.id;
+  const decide = (headers: Headers, requestId: string, outcome: string) =>
+    call(headers, 'POST', path + '/decision', {decision: 'answer', signIn: {requestId, outcome}});
+  expect((await decide(browser, (await store.work.get(item.id)).item.signIn!.requestId, 'renew')).status).toBe(200);
+  const url = 'https://login.example.com/synthetic-marker?state=' + 'a'.repeat(3000);
+  await a.turn((await a.claim())!, {type: 'sign_in', signIn: {...base, url, expiresAt: new Date(Date.now() + 600000).toISOString(),
+    account: 'Example account', choice: 'Choose Team', remaining: 2}, briefing});
+  const active = (await store.work.get(item.id)).item;
+  const {requestId} = active.signIn!;
+  expect(active.signIn).toMatchObject({url: null, host: 'login.example.com', remaining: 2});
+  expect(active.decision?.options.map(o => o.label)).toEqual(['I have signed in', 'Get a new link', 'I cannot do this']);
+  const open = (headers: Headers) => call(headers, 'POST', path + '/sign-in-link', {requestId});
+  const decisionId = active.decision!.decisionId;
+  for (const extra of [{answer: 1}, {note: '1'}, {note: 'I have signed in'}]) {
+    const reply = await call(browser, 'POST', path + '/decision', {decision: 'answer', decisionId, ...extra});
+    expect([400, 409]).toContain(reply.status);
+  }
+  resolveHost.mockResolvedValueOnce([{address: '::1', family: 6}]);
+  expect((await open(browser)).status).toBe(409);
+  resolveHost.mockResolvedValueOnce([{address: '2001:4860:4860::8888', family: 6}]);
+  expect((await open(browser)).json.url === url).toBe(true);
+  expect(resolveHost).toHaveBeenCalledWith('login.example.com', {all: true});
+  expect((await open(helper)).status).toBe(403);
+  expect((await open({})).status).toBe(401);
+  const waiting = await call(helper, 'GET', path);
+  expect(waiting.json).toMatchObject({item: {pending: {kind: 'sign_in'}, signIn: null, decision: null}});
+  expect(/synthetic-marker|login\.example|Choose Team|Example account|renew_sign_in|signed_in/.test(waiting.text)).toBe(false);
+  for (const outcome of ['completed', 'declined', 'renew']) expect((await decide(helper, requestId, outcome)).status).toBe(403);
+  // The owner answers in another tab while the first one is checking the host.
+  let finishLookup!: () => void;
+  resolveHost.mockImplementationOnce(() => new Promise(resolve => {
+    finishLookup = () => resolve([{address: '2001:4860:4860::8888', family: 6}]);
+  }));
+  const late = open(browser);
+  await vi.waitFor(() => expect(finishLookup).toBeDefined());
+  expect((await decide(browser, requestId, 'completed')).status).toBe(200);
+  finishLookup();
+  expect((await late).status).toBe(409);
+  expect((await open(browser)).status).toBe(409);
+  expect((await store.work.get(item.id)).item.signIn).toBeNull();
 });

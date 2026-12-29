@@ -2,6 +2,7 @@
 // tool-sign-in: what the owner needs to sign an agent's own tool in, on a computer or a phone. The page and code are
 // the tool's own; the credential the tool receives stays on the agent's computer. Nothing here is typed into the room.
 import { useEffect, useState } from 'react';
+import { api } from './api.js';
 import type { WorkItem } from '@synauta/contracts';
 
 type SignIn = NonNullable<WorkItem['signIn']>;
@@ -33,6 +34,33 @@ function Copy({value, label}: {value: string; label: string}) {
   return <button type="button" className="sign-in-copy" aria-label={label} onClick={() => { void navigator.clipboard?.writeText(value).then(() => setDone(true), () => setDone(false)); }}>{done ? 'Copied' : 'Copy'}</button>;
 }
 
+// Open a tab during the tap, then check the exact request again. A stale
+// card has no href and cannot navigate to an old personal link.
+function PersonalLink({itemId, signIn}: {itemId: string; signIn: SignIn}) {
+  const [error, setError] = useState('');
+  const open = async () => {
+    const tab = window.open('about:blank', '_blank');
+    if (!tab) return setError('Allow a new tab and try again.');
+    tab.opener = null;
+    try {
+      const {url} = await api<{url: string}>(`/v1/work/${itemId}/sign-in-link`, 'POST', {requestId: signIn.requestId});
+      if (new URL(url).host !== signIn.host || new URL(url).protocol !== 'https:' || Date.parse(signIn.expiresAt!) <= Date.now()) throw new Error();
+      tab.location.replace(url);
+      setError('');
+    } catch {
+      tab.close();
+      setError('Cannot open this sign-in. Check the current card or get a new link.');
+    }
+  };
+  return <>
+    <p>Use {signIn.account}. {signIn.choice}</p>
+    <p>Sign-ins after this one: {signIn.remaining}</p>
+    <strong className="sign-in-host" dir="ltr">{signIn.host}</strong>
+    <button type="button" className="sign-in-open primary" onClick={() => void open()}>Open sign-in page</button>
+    {error && <p role="alert">{error}</p>}
+  </>;
+}
+
 export function SignInPanel({signIn, now}: {signIn: SignIn; now: number}) {
   const left = signIn.expiresAt ? timeLeftText(signIn.expiresAt, now) : null;
   const expired = signIn.expired || Boolean(signIn.expiresAt && !left);
@@ -42,7 +70,8 @@ export function SignInPanel({signIn, now}: {signIn: SignIn; now: number}) {
       <p>Run this on {signIn.computer ? <strong>{signIn.computer}</strong> : 'the agent\'s computer'}, in a terminal there:</p>
       {signIn.command && <div className="sign-in-value"><code>{signIn.command}</code><Copy value={signIn.command} label="Copy the command"/></div>}
     </> : <>
-      {signIn.url && !expired && <a className="sign-in-open button primary" href={signIn.url} target="_blank" rel="noopener noreferrer">Open sign-in page</a>}
+      {signIn.flow === 'link' && signIn.itemId && signIn.host && !expired && <PersonalLink itemId={signIn.itemId} signIn={signIn}/>}
+      {signIn.flow !== 'link' && signIn.url && !expired && <a className="sign-in-open button primary" href={signIn.url} target="_blank" rel="noopener noreferrer">Open sign-in page</a>}
       {signIn.code && !expired && <div className="sign-in-value"><span className="muted">Code</span><code className="sign-in-code">{signIn.code}</code><Copy value={signIn.code} label="Copy the code"/></div>}
       {signIn.expiresAt && (expired ? <p role="status" className="sign-in-expiry expired">Sign-in expired.</p>
         : <p role="timer" aria-label="Sign-in time remaining" className="sign-in-expiry muted">Expires in {left}</p>)}

@@ -94,6 +94,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     POST /v1/rooms/:id/advisor
     GET /v1/rooms/:id/contitext
     GET /v1/rooms/:id/contitext/recording
+    POST /v1/work/:id/sign-in-link
     POST /v1/work/:id/undo-delegation
     PUT /v1/work/:id/checks-not-required
     POST /v1/work/:id/extend
@@ -218,6 +219,10 @@ const ELSEWHERE = new Set(['waiting_for_fair_turn', 'waiting_for_connector', 'wa
 export function forAssistant(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(forAssistant);
   if (!value || typeof value !== 'object') return value;
+  if ('signIn' in value && value.signIn && typeof value.signIn === 'object' && 'flow' in value.signIn && value.signIn.flow === 'link') {
+    if ('pending' in value) return forAssistant({...value, signIn: null, decision: null, briefing: null, pending: {kind: 'sign_in', detail: 'Sign-in pending.'}});
+    return null; // A historical turn may have no public result.
+  }
   return Object.fromEntries(Object.entries(value).flatMap(([key, v]): [string, unknown][] => {
     if (['waitReason', 'reason', 'errorCode'].includes(key) && ELSEWHERE.has(v as string)) return [[key, 'waiting_for_agent']];
     if (key === 'stepApprovals' && Array.isArray(v)) return [[key, v.map(withoutStep)]];
