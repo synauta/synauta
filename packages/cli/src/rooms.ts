@@ -47,10 +47,15 @@ export class Rooms extends Loop {
   private options() { return this.granted<Options>('/v1/room-options'); }
   private projectList() { return this.granted<Project[]>('/v1/integrations/contitext/projects'); }
 
-  /** What --agents, --project and the like name: an id, or a name, also in other capitals. Several matches are listed, never guessed. */
+  /**
+   * What --agents, --project and the like name: an id, or a name, also in other capitals. Several matches are listed, never guessed.
+   * OWNER/NAME is only ever that project: another one may have it as its display name, with other people who read it.
+   */
   private pick<T extends Choice>(kind: Kind, value: string, list: readonly T[]): T {
     const same = (test: (c: T) => boolean) => list.filter(test), lower = value.toLowerCase();
-    const found = [same(c => c.id === value), same(c => c.name === value), same(c => c.name.toLowerCase() === lower), kind === 'project' ? same(c => c.id.split('/')[1] === value) : []].find(l => l.length) ?? [];
+    const found = kind === 'project'
+      ? same(value.includes('/') ? c => c.id === value : c => c.name.toLowerCase() === lower || c.id.split('/')[1]?.toLowerCase() === lower)
+      : [same(c => c.id === value), same(c => c.name === value), same(c => c.name.toLowerCase() === lower)].find(l => l.length) ?? [];
     if (found.length === 1) return found[0]!;
     const choices = (found.length ? found : list).map(({id, name}) => ({id, name}));
     if (found.length) throw new CliError(`Several choices are named "${short(value, 100)}". Use the id of the one you mean.`, EXIT.usage, 'ambiguous_name', {choices});
