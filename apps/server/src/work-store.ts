@@ -929,7 +929,7 @@ export class WorkStore {
     const signIn = result.type === 'sign_in' && features.includes('tool-sign-in');
     if (!STAGE_RESULTS[turn.stage as Stage].includes(result.type) && !split && !signIn) throw new DomainError('result_not_allowed_for_stage', 409, {allowed: STAGE_RESULTS[turn.stage as Stage]});
     const parsed = TurnResult.parse(result);
-    const fallback = turn.issue_sign_in && signInFallbackProblem(parsed);
+    const fallback = turn.issue_sign_in ? signInFallbackProblem(parsed) : null;
     if (fallback) throw new DomainError('sign_in_invalid', 409, {problem: fallback});
     if (parsed.suggestion) {
       if (!features.includes('contitext-recording')) throw new DomainError('feature_not_negotiated', 409);
