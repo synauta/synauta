@@ -365,7 +365,7 @@ it('shows the numbered answers of a question and sends the one chosen for that q
   const asks = (ask: string): TurnResultInput => ({type: 'question', question: 'Both are free.', ask, answers, briefing} as never);
   await r.turn('maker', asks('Which place shall I book?'));
   const wait = (await ok('inbox')).waiting[0];
-  expect(wait).toMatchObject({needs: 'question', question: 'Which place shall I book?', exits: [{do: 'Book the park', number: 1, sends: answers[0]!.text, recommended: true}, {do: 'Book the hall', number: 2, sends: answers[1]!.text}, {do: 'Write something else'}, {}, {}]});
+  expect(wait).toMatchObject({needs: 'question', question: 'Which place shall I book?', exits: [{do: 'Book the park', number: 1, sends: answers[0]!.text, recommended: true}, {do: 'Book the hall', number: 2, sends: answers[1]!.text}, {do: 'Write something else'}, {do: 'Stop work item'}]});
   // An assistant sees the same answers in the same order.
   await assistant([r.id]);
   const seen = (await run(['inbox', '--assistant'], 'assistant')).json.waiting[0];
