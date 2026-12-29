@@ -554,6 +554,13 @@
       "when": 1798528475618,
       "tag": "0078_mcp_access",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1798578424572,
+      "tag": "0079_private_sign_in_steps",
+      "breakpoints": true
     }
   ]
 }

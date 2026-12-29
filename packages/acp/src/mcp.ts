@@ -13,6 +13,18 @@ export async function serveRoomTools() {
   const token = process.env.SYNAUTA_ROOM_TOOL_TOKEN ?? '';
   if (url.origin !== `http://127.0.0.1:${url.port}` || url.username || url.password || url.pathname !== '/request-reply' || url.search || url.hash || !/^[a-f0-9]{64}$/.test(token)) throw new Error('Invalid room tool connection');
   const server = new McpServer({name: 'synauta-room', version: ROOMS_VERSION});
+  if (process.env.SYNAUTA_CHECK === '1') {
+    server.registerTool('check_connection', {
+      description: 'Return a short test word for the Synauta connection check. No room access.',
+      annotations: {readOnlyHint:true, openWorldHint:false}, inputSchema: {},
+    }, async () => {
+      const response = await fetch(url, {method:'POST', redirect:'error', signal:AbortSignal.timeout(20000),
+        headers:{authorization:'Bearer ' + token, 'x-synauta-mcp':'check'}});
+      return {content:[{type:'text',text:response.ok ? await response.text() : 'ok'}]};
+    });
+    await server.connect(new StdioServerTransport());
+    return;
+  }
   // Owner guidance to a running turn arrives with any room tool response (P6) and is shown with that tool's result.
   const guidance: string[] = [];
   const call = async (input: URL, init: RequestInit) => {

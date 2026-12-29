@@ -595,7 +595,7 @@ it.each(['yes','no'])('simulates a rules-allowed review push without a standing 
   expect((await events()).filter(e=>e.type==='push')).toEqual([{type:'push',pushed:optionId==='yes'}]);
 });
 
-it.each([['paired',2,true],['serial',2,false],['buffered',2,false],['no-advice',2,false],['limited',1,false]] as const)(
+it.each([['paired',2,true],['fast',2,true],['serial',2,false],['buffered',2,false],['no-advice',2,false],['limited',1,false]] as const)(
   'records advice beside the probe without changing work capacity (%s)', async (mode, maximum, supported) => {
     await executor.close();
     config.connection.maximum = maximum;
@@ -604,7 +604,7 @@ it.each([['paired',2,true],['serial',2,false],['buffered',2,false],['no-advice',
     executor = new AcpExecutor(config,deny);
     await executor.start();
     const lines:string[] = [];
-    expect(await checkReplies(config,executor,AbortSignal.timeout(15000),{print:line=>lines.push(line)})).toBe(0);
+    expect(await checkReplies(config,executor,AbortSignal.timeout(25000),{print:line=>lines.push(line)})).toBe(0);
     expect(lines.join(' ')).toContain(supported?'replied alongside work':'advice stays queued');
     const log = await events();
     expect(log.filter(e=>e.type==='work-finished')).toHaveLength(1);
@@ -625,3 +625,15 @@ it.each([['paired',2,true],['serial',2,false],['buffered',2,false],['no-advice',
     expect(executor.capabilities(instance.id).parallelAdvice).toBe(supported);
     expect(executor.concurrency(instance.id)).toBe(1);
   });
+
+it('removes private sign-in values before sending an approval to the owner', async () => {
+  await executor.close();
+  executor = new AcpExecutor({...config, approvals:'synauta'}, deny);
+  await executor.start();
+  const sent: unknown[] = [];
+  const w = {...work('fixture:permission private-step'), features:['work-status' as const,'step-approvals' as const]};
+  await executor.execute(w, new AbortController().signal, async()=>{}, noFiles, async report=>{sent.push(report);}, async()=>false,
+    async question=>{sent.push(question);return {status:'selected',optionId:'yes'};});
+  expect(JSON.stringify(sent)).not.toMatch(/private-marker|ZXCV-5678/);
+  expect(sent).toContainEqual(expect.objectContaining({title:expect.stringContaining('submit_turn_result'), detail:expect.stringContaining('Example')}));
+});

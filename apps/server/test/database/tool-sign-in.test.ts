@@ -8,6 +8,7 @@ import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { StepApprovals } from '../../src/step-approvals.js';
 import { RunnerStore } from '../../src/runner-store.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -303,16 +304,27 @@ it('refuses links in other results during issuance and accepts a correction in t
 });
 
 it.each(['renew', 'completed', 'declined', 'expiry'] as const)('keeps a personal link off public surfaces and erases it on %s', async outcome => {
-  const {a, item} = await setup([...FEATURES, 'sign-in-on-open']);
+  const {a, item} = await setup([...FEATURES, 'sign-in-on-open', 'step-approvals']);
   const base = {flow: 'link', tool: 'Example', instructions: ''} as const;
   const read = async () => (await store.work.get(item.id)).item.signIn!;
   await turn((await claim(a.executionTarget))!, {type: 'sign_in', signIn: {...base, deferred: true}});
   await store.work.decide(item.id, 'answer', '', [], {requestId: (await read()).requestId, outcome: 'renew'});
-  const url = 'https://login.example.com/synthetic-marker?code=true&token_usage=remote&id_token_add_organizations=true&state=' + 'a'.repeat(4096);
+  const url = 'https://login.example.com/approval-private-marker?code=true&token_usage=remote&id_token_add_organizations=true&state=' + 'a'.repeat(4096);
   const issue = (url: string): TurnResultInput => ({type: 'sign_in', signIn: {...base, url, expiresAt: inMinutes(15), account: 'Team', remaining: 1, choice: 'Select Work.'}});
   const w = (await claim(a.executionTarget))!;
   const logs = [vi.spyOn(console, 'log'), vi.spyOn(console, 'info'), vi.spyOn(console, 'warn'), vi.spyOn(console, 'error')];
   try {
+    // A legacy connector sends the raw result before submitting it, cut at the wire limit.
+    const approvals = new StepApprovals(runners);
+    const step = await approvals.request(a.executionTarget.slice(7), w.lease.runId, {
+      fencingToken:w.lease.fencingToken, requestKey:randomUUID(), title:('submit_turn_result '+url).slice(0,300),
+      detail:JSON.stringify({arguments:JSON.stringify({result:issue(url)})}).slice(0,4000),
+      options:[{optionId:'once', name:'Allow once', kind:'allow_once'}],
+    });
+    const pending = await approvals.pending(item.roomId);
+    expect(JSON.stringify(pending).includes('approval-private-marker')).toBe(false);
+    expect(pending[0]).toMatchObject({title:expect.stringContaining('submit_turn_result'),detail:expect.stringContaining('Example')});
+    await approvals.decide(step.id,'once');
     await expect(submit(w, issue(url + '&access_token=sample'))).rejects.toMatchObject({code: 'sign_in_invalid'});
     await submit(w, issue(url));
     await runners.complete(w.instance.executionTarget.slice(7), CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'succeeded', text: url}));
@@ -323,7 +335,7 @@ it.each(['renew', 'completed', 'declined', 'expiry'] as const)('keeps a personal
     expect((await open()).url === url).toBe(true);
     const {cardFor, advisorContext} = await import('../../src/advisor-context.js');
     const card = await store.transaction(c => cardFor(store, c, item.roomId, {kind: 'item', id: item.id}));
-    const clean = (v: unknown) => expect(JSON.stringify(v).includes('synthetic-marker')).toBe(false);
+    const clean = (v: unknown) => expect(JSON.stringify(v).includes('approval-private-marker')).toBe(false);
     clean(advisorContext(card!, []));
     clean(advisorContext(card!, [], 'explain'));
     clean(await store.work.get(item.id));
@@ -349,7 +361,7 @@ it.each(['renew', 'completed', 'declined', 'expiry'] as const)('keeps a personal
     const next = (await claim(a.executionTarget))!;
     clean(next);
     if (outcome === 'renew') {
-      await turn(next, issue(url.replace('synthetic-marker', 'replacement')));
+      await turn(next, issue(url.replace('approval-private-marker', 'replacement')));
       await expect(open()).rejects.toMatchObject({code: 'sign_in_ended'});
       await expect(answer()).rejects.toMatchObject({code: 'sign_in_superseded'});
       const current = (await read()).requestId;
@@ -357,6 +369,16 @@ it.each(['renew', 'completed', 'declined', 'expiry'] as const)('keeps a personal
       await store.work.decide(item.id, 'answer', '', [], {requestId: current, outcome: 'declined'});
     }
     clean(await store.exportSnapshot(item.roomId));
+    clean(await store.work.get(item.id));
+    if (outcome === 'completed') {
+      // Look for the marker across all application tables, without printing any row.
+      const tables = await pool.query<{name:string}>("SELECT quote_ident(tablename) AS name FROM pg_tables WHERE schemaname='public'");
+      for (const {name} of tables.rows) {
+        const found = await pool.query(`SELECT 1 FROM public.${name} t WHERE to_jsonb(t)::text LIKE '%approval-private-marker%' LIMIT 1`);
+        expect(found.rowCount, name).toBe(0);
+      }
+    }
+    clean((await pool.query('SELECT * FROM step_approvals WHERE id=$1',[step.id])).rows);
     for (const log of logs) clean(log.mock.calls);
   } finally { for (const log of logs) log.mockRestore(); }
 });

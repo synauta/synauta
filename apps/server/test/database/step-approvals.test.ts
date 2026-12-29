@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { readFile } from 'node:fs/promises';
 import { chainExecutionSeconds, runTiming } from '../../src/execution.js';
 import { NotificationStore } from '../../src/notification-store.js';
 import { notificationLink, NotificationError, type NotificationPayload } from '../../src/notification-adapters.js';
@@ -200,7 +201,10 @@ it('delivers just the agent and room once per enabled approval channel, with sta
   })));
   const targets = {email:'email',webhook:'webhook'};
   const {runnerId,runId,fence,room} = await claimed();
-  const request = () => approvals.request(runnerId,runId,ask(fence,'Private operation'));
+  const request = () => approvals.request(runnerId,runId,{
+    ...ask(fence,'submit_turn_result ABCD-7890'),
+    detail:JSON.stringify({result:{type:'sign_in',signIn:{tool:'Example',code:'ABCD-7890'}}}),
+  });
   await request(); await notices.approvals();
   expect((await notices.list()).items).toHaveLength(0);
   await notices.configure({email:true,webhook:true},targets);
@@ -225,4 +229,22 @@ it('delivers just the agent and room once per enabled approval channel, with sta
   await notices.configure({email:false,webhook:false},targets);
   await notices.deliverOne();
   expect(attempts).toHaveLength(3);
+});
+
+it('cleans old sign-in approvals and their receipts while retaining normal commands', async () => {
+  const {runnerId,runId,fence,room} = await claimed();
+  const command = ask(fence, 'git status');
+  const ordinary = await approvals.request(runnerId,runId,command);
+  await approvals.decide(ordinary.id,'yes');
+  const old = await approvals.request(runnerId,runId,ask(fence));
+  const detail = JSON.stringify({args:JSON.stringify({signIn:{tool:'Example',code:'ZYXW-5678',url:'https://example.com/old-private'}})});
+  await pool.query('UPDATE step_approvals SET title=$2,detail=$3 WHERE id=$1',[old.id,'submit_turn_result ZYXW-5678',detail]);
+  await approvals.decide(old.id,'yes');
+  const migration = await readFile(new URL('../../migrations/0079_private_sign_in_steps.sql',import.meta.url),'utf8');
+  await pool.query(migration);
+  await expect(pool.query('UPDATE messages SET body=body WHERE run_id=$1',[runId])).rejects.toThrow('append_only_record');
+  const rows = (await pool.query('SELECT title,detail FROM step_approvals WHERE run_id=$1',[runId])).rows;
+  expect(rows).toContainEqual({title:command.title,detail:command.detail});
+  expect(JSON.stringify(rows)).toContain('Example');
+  expect(JSON.stringify([rows,await store.history(room.id)])).not.toMatch(/old-private|ZYXW-5678/);
 });
