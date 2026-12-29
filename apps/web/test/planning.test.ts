@@ -52,7 +52,7 @@ it('answers the planning item in the Inbox, including selecting fewer items with
         ({label, action: ['start_all', 'start_selected', 'accept', 'send_back', 'stop'][i], leadsTo: 'Review'}))},
     updatedAt: now, reviewerIds: [], criteria: [], outputs: []} as unknown as WorkItem;
   const html = renderToStaticMarkup(createElement(WorkInboxItem, {item, initialPlan: proposal, openWork: () => {}, openPlan: () => {}}));
-  expect(html).toContain('Ask advisor');
+  expect(html).toContain('Ask an advisor');
   expect(html).toContain('Start all 2 items');
   expect(html).toContain('Ask for a revision');
   expect(html).toContain('Open plan');
@@ -76,5 +76,5 @@ it('lets the owner consult an advisor and enter a revision before a milestone ch
       {action: 'stop', label: 'Stop plan', leadsTo: 'No further items'},
     ]}} as WorkPlan;
   const html = renderToStaticMarkup(createElement(PlanInboxItem, {plan: milestone}));
-  expect(html).toMatch(/Changes for the planner.*Continue the plan.*Ask for changes.*Stop plan.*Ask advisor/);
+  expect(html).toMatch(/Changes for the planner.*Continue the plan.*Ask for changes.*Stop plan.*Ask an advisor/);
 });
