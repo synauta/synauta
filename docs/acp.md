@@ -107,10 +107,10 @@ The JSON report stays on stdout. Comparisons and questions go to stderr.
 Setup and `check --reply` test up to two replies per agent, which can use the
 agent's allowance. A fresh advisor process has no room tools or saved session,
 receives read-only instructions and cannot obtain ACP permission. The connector
-asks the work session to count from 1 to 100 and end with `ok`. It waits for
-the first work output before asking the advisor to reply `ready`. It records
-support only if the advisor finishes before further work output arrives and
-both answers match. A single buffered reply cannot prove overlap. A connector
+asks the work session to call a read-only setup tool. While the call waits,
+the isolated advisor has up to 15 seconds to answer `ready`. Only then does
+the tool return a random word that the work session must repeat. A program
+that cannot call the tool or resume the same prompt stays unverified. A connector
 limit of one, a failed probe or unconfirmed overlap keeps advice queued.
 The test creates no work allocation. Older results based on reply order
 are ignored until a new check verifies overlap.

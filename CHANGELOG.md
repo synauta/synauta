@@ -4,6 +4,12 @@
 
 ### Agents and assistants
 
+- Step approvals hide personal sign-in links and one-time codes, including
+  requests from older connectors. The server also cleans up earlier sign-in
+  approvals when it upgrades.
+- Setup checks whether an agent can give advice while working by waiting for
+  advice during a short test step. Fast replies no longer race the check.
+
 - `synauta connect` recognises Grok Build, checks its sign-in and tests a
   reply. Grok Build can make and review work in a room and use the assistant
   skill. The older Cursor agent stays under **Custom**.

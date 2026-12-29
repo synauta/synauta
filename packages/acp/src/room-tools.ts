@@ -18,6 +18,7 @@ export class RoomTools {
   // The harness can accept a session even if its MCP child failed to start.
   private readonly startup = new EventEmitter();
   initialized = false;
+  check?: () => Promise<string>;
   async waitForInitialization(signal: AbortSignal) {
     if (!this.initialized) await once(this.startup, 'initialized', {signal});
   }
@@ -108,6 +109,9 @@ export class RoomTools {
           this.initialized = true;
           this.startup.emit('initialized');
           res.writeHead(204).end(); return;
+        }
+        if (req.headers['x-synauta-mcp'] === 'check' && this.check) {
+          res.end(await this.check()); return;
         }
         const active = this.active;
         if (!active) {res.writeHead(409).end(); return;}
