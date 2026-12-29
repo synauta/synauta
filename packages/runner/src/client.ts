@@ -379,8 +379,10 @@ export class RunnerClient {
     } finally { clearInterval(pulse); this.inFlight.delete(job.id); }
   }
 
+  /** Advice is claimed by its own loops, never by a work worker, so a question never takes a place that work could use. */
+  async adviseOnce() { return this.advisorOnce(); }
+
   async once(waitSeconds = 0) {
-    if (await this.advisorOnce()) return true;
     const requestId=randomUUID(),path=join(this.config.stateDirectory,`run-${requestId}.json`);
     this.inFlight.add(path);
     try {
@@ -726,7 +728,18 @@ export class RunnerClient {
         }
       }
     };
-    const outcomes=await Promise.allSettled([...Array.from({length:this.capacity},()=>worker()),maintain()]);
+    // One loop per agent, up to the connector's limit. The server admits at most one question per agent at a time,
+    // beside work only where setup confirmed it, and otherwise only while the agent has no work.
+    const adviser=async()=>{
+      while(!this.stopping&&this.advice&&this.executor.advise){
+        let busy=false;
+        try{busy=await this.advisorOnce();}
+        catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}}
+        if(!busy&&!this.stopping)await new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);this.lifecycle.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,3000);this.lifecycle.signal.addEventListener('abort',done,{once:true});});
+      }
+    };
+    const advisers=Math.max(1,Math.min(this.config.instances.length,this.config.maximum??6));
+    const outcomes=await Promise.allSettled([...Array.from({length:this.capacity},()=>worker()),...Array.from({length:advisers},()=>adviser()),maintain()]);
     const failed=outcomes.find(r=>r.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
   }
 }

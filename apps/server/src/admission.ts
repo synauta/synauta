@@ -95,11 +95,12 @@ export class AdmissionStore {
   }
   async capacityBlock(c:PoolClient,runner:Row,instanceId:string) {
     const cap=effectiveCapacity(runner,instanceId);
+    // Advice in its own session beside work (parallel) takes no work place; queued advice holds the agent's place as work does.
     const counts=(await c.query(`SELECT count(*)::int AS connector,count(*) FILTER(WHERE instance_id=$2)::int AS agent FROM (
       SELECT instance_id FROM execution_allocations WHERE runner_id=$1 AND released_at IS NULL
       UNION ALL SELECT p.template_id FROM runs q JOIN room_participants p ON p.id=q.participant_id WHERE q.runner_id=$1 AND q.status='running' AND NOT EXISTS (SELECT 1 FROM execution_allocations a WHERE a.run_id=q.id)
       UNION ALL SELECT p.template_id FROM advisor_threads t JOIN room_participants p ON p.id=t.participant_id
-        WHERE t.runner_id=$1 AND t.job_id IS NOT NULL AND t.claimed AND t.deadline>now()
+        WHERE t.runner_id=$1 AND t.job_id IS NOT NULL AND t.claimed AND NOT t.parallel AND t.deadline>now()
     ) occupied`,[runner.id,instanceId])).rows[0];
     if(counts.agent>=cap.agent)return 'waiting_for_agent';
     if(counts.connector>=cap.connector)return 'waiting_for_connector';
