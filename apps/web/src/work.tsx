@@ -813,8 +813,8 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
   const signIn = detail?.item.id === id ? detail.item.signIn : null;
   const now = useCountdown(signIn?.expiresAt);
   const renewSignIn = () => {
-    if (signIn) void act(() => api(`/v1/work/${id}/decision`, 'POST',
-      {decision: 'answer', decisionId, signIn: {requestId: signIn.requestId, outcome: 'renew'}}));
+    if (signIn) void run(() => api(`/v1/work/${id}/decision`, 'POST',
+      {decision: 'answer', decisionId, signIn: {requestId: signIn.requestId, outcome: 'renew'}}), setError, signIn.flow === 'link' ? decisionId : undefined);
   };
   useEffect(() => {
     if (!gateOnly && signIn?.deferred && opened.current !== signIn.requestId) {
@@ -870,7 +870,8 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
   const repeatsQuestion = pending?.detail === card.question ||
     (pending?.kind === 'question' && pending.options?.length && pending.detail.startsWith(card.question));
   const visibleCard = expired && !item.signIn?.expired
-    ? {...card, options: card.options.map(o => o.action === 'signed_in'
+    ? item.signIn?.flow === 'link' ? {...card, options: card.options.filter(o => o.action !== 'signed_in')}
+    : {...card, options: card.options.map(o => o.action === 'signed_in'
       ? {action: 'renew_sign_in' as const, label: 'Renew sign-in', leadsTo: 'Request a fresh sign-in.'} : o)}
     : card;
   const itemActions = open && !extend && !reassign && <div className="work-actions">

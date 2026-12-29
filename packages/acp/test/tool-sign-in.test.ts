@@ -83,3 +83,52 @@ it('defers the initial remote sign-in and issues material only in the owner-trig
   expect(opened).toContain('Do not defer again');
   expect(opened).toContain(TOOL_SIGN_IN);
 });
+
+it('keeps link issuance private before submission and across split replies and status', async () => {
+  const tools = new RoomTools(), reports: string[] = [];
+  const w = work({...context(), issueSignIn: 'Example'}, [...FEATURES, 'sign-in-on-open']);
+  tools.begin(w, async r => { reports.push(r.summary); });
+  const parts = ['https://login.example.com/', 'synthetic-marker'];
+  const reply = parts.map(p => tools.redactReply(p)).join('') + tools.redactReply('', true);
+  await tools.reportProgress({state: 'working', summary: parts.join('')});
+  expect(/example|synthetic-marker/.test(reply + reports.join(''))).toBe(false);
+  expect(workTurnPrompt(w.task!.work!, w.features!)).toContain('ONLY in signIn.url');
+  tools.end();
+});
+
+it('accepts one long link only in the owner-triggered result and returns no link in the acknowledgement', async () => {
+  const tools = new RoomTools(); await tools.start();
+  const w = work({...context(), issueSignIn: 'gh'}, [...FEATURES, 'sign-in-on-open']);
+  const url = 'https://login.example.com/synthetic-marker?code=true&token_usage=remote&id_token_add_organizations=true&state=' + 'a'.repeat(4096);
+  let delivered = 0;
+  try {
+    tools.begin(w, undefined, undefined, async result => {
+      if (result.type === 'sign_in' && result.signIn.url === url) delivered++;
+      return null;
+    });
+    const page = url.split('?')[0]!;
+    const leaks: TurnResultInput[] = [
+      {type: 'blocked', reason: 'Failed at ' + page, needed: 'Retry.'},
+      {type: 'question', question: 'Open ' + page + '?', options: []},
+      {type: 'ready_for_review', summary: url, checks: '', outputs: []},
+      {type: 'blocked', reason: 'Failed.', needed: 'Retry.', briefing: {done: 'Started.', problems: page, decision: 'Retry?', next: 'Wait.'}},
+      {type: 'ready_for_review', summary: 'Finished.', checks: '', outputs: [{kind: 'link', url: page, label: 'Page'}]},
+    ];
+    for (const result of leaks) {
+      const response = await fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'},
+        body: JSON.stringify({type: 'submit_turn_result', turnId: w.lease.runId, result})});
+      expect(response.status).toBe(409);
+      const error = await response.text();
+      expect(error.includes('synthetic-marker')).toBe(false);
+      expect(error).toContain('Remove all web links');
+    }
+    for (const bad of [true, false]) {
+      const result = signIn({flow: 'link', url: bad ? url + '&access_token=sample' : url, code: undefined, account: 'Work', choice: 'Select Team.', remaining: 0});
+      const response = await fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'},
+        body: JSON.stringify({type: 'submit_turn_result', turnId: w.lease.runId, result})});
+      expect(response.status).toBe(bad ? 409 : 200);
+      expect((await response.text()).includes('synthetic-marker')).toBe(false);
+    }
+    expect(delivered).toBe(1);
+  } finally { tools.end(); await tools.close(); }
+});
