@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: what waits for the owner, with the command for each way out. The same things as on the Inbox page.
 import { createHash } from 'node:crypto';
-import type { StepApproval, WaitingRequestItem, WorkItem, WorkPlan } from '@synauta/contracts';
+import { readyQuestion, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkPlan } from '@synauta/contracts';
 import { short, type Command, type Pages } from './answer.js';
 
 /** What an assistant's sign-in may do; null for the owner's own. */
@@ -9,13 +9,13 @@ export type Access = {startPlans: boolean; acceptWork: boolean} | null;
 export interface Look {run: Command; page: Pages; access: Access; rooms?: Map<string, string>}
 type Permission = 'start_plans' | 'accept_work';
 /** One way out. Without a command, `needs` says which permission is missing or that only the owner can do it. */
-export interface Exit {do: string; leadsTo?: string; command?: string; needs?: string; link?: string}
+export interface Exit {do: string; /** A ready answer: its number for --choose, and the whole text it sends. */ number?: number; sends?: string; recommended?: true; leadsTo?: string; command?: string; needs?: string; link?: string}
 /** The steps of an item that nobody answered, with their details: several can have the same title. They were not done, and nothing here can allow them. */
 const missed = (item: WorkItem) => item.missedSteps?.length ? {missedSteps: item.missedSteps.slice(0, 10).map(s => short(s.detail ? `${s.title}: ${s.detail}` : s.title, 300))} : {};
 export interface Wait {
   /** Names this very wait: it changes when the same thing waits again. For --seen and --wait. */
   id: string;
-  kind: 'item' | 'plan' | 'step' | 'action' | 'decision'; /** What to call it: "WEB-23 Q2" is this question of the item. */ code?: string; title: string; room?: string; where?: string; needs: string; question: string;
+  kind: 'item' | 'plan' | 'step' | 'action' | 'decision'; /** What to call it: "WEB-23 Q2" is this question of the item. */ code?: string; title: string; room?: string; where?: string; needs: string; question: string; /** What the owner does before answering. */ steps?: string[];
   choices?: string[]; /** Shows all of a step, action or Council decision. */ read?: string; recommendation?: string; byDefault?: string; briefing?: object; exits: Exit[]; link: string; since: string;
 }
 
@@ -76,7 +76,10 @@ const NOT_THE_WORK = ['approve_plan', 'approve_split', 'review_proposal'];
 export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
   const {run} = look, link = look.page.item(item.id, item.roomId), id = itemKey(item), at = ['--item', item.id, '--wait', id] as const;
   const kind = item.pending?.kind ?? 'ready', blocking = NOT_THE_WORK.includes(kind) ? 0 : item.blockingChecks.length;
-  const exits = (item.decision?.options ?? []).map((o): Exit => {
+  const asked = readyQuestion(item);
+  // The agent's answers in their order, then every other way out.
+  const ready = (asked?.answers ?? []).map((a): Exit => ({do: a.label, number: a.number, sends: a.text, ...a.recommended ? {recommended: true} : {}, command: run('work', 'answer', ...at, '--choose', a.number)}));
+  const exits = [...ready, ...(item.decision?.options ?? []).map((o): Exit => {
     const text = {do: o.label, leadsTo: o.leadsTo}, to = (command: string, needs?: Permission[], ownerOnly?: boolean) => exit(look, link, text, command, needs, ownerOnly);
     switch (o.action) {
       case 'accept': return blocking ? to(run('work', 'accept', ...at, '--waive-checks', '--text', 'WHY'), [], true) : to(run('work', 'accept', ...at), ['accept_work']);
@@ -92,10 +95,10 @@ export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
       case 'start_selected': return to(run('plan', 'start', '--plan', item.planId ?? 'ID', '--items', '1,2', '--wait', id), ['start_plans', 'accept_work']);
       default: return to(run('work', 'stop', '--item', item.id));
     }
-  });
+  })];
   const room = look.rooms?.get(item.roomId), where = [item.planTitle ?? plan?.title, step(item)].filter(Boolean).join(' · ');
   return {id, kind: 'item', ...item.code ? {code: item.questionCode ?? item.code} : {}, title: item.title, ...room ? {room} : {}, ...where ? {where} : {}, needs: kind, question: [item.decision?.notice, item.decision?.question || item.pending?.detail || item.title].filter(Boolean).join(' '),
-    ...item.pending?.options?.length ? {choices: item.pending.options} : {}, ...item.decision?.recommendation ? {recommendation: item.decision.recommendation} : {},
+    ...asked?.steps.length ? {steps: asked.steps} : {}, ...item.pending?.options?.length ? {choices: item.pending.options} : {}, ...item.decision?.recommendation ? {recommendation: item.decision.recommendation} : {},
     ...item.decision?.byDefault ? {byDefault: `${item.decision.byDefault.label} at ${item.decision.byDefault.at}`} : {},
     ...blocking ? {blockingChecks: blockingNames(item, 10)} : {}, ...missed(item),
     ...item.briefing ? {briefing: shortBriefing(item.briefing)!} : {}, exits, link, since: item.updatedAt};

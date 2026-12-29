@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
 import type { WorkDecision } from '@synauta/contracts';
-import { named, onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { readyAnswersProblem, withoutAnswers, named, onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, GrantUse, type GrantUseInput, StandingGrants, GRANT_LABELS, CHECKS_NOT_REQUIRED_MAX, DELEGATION_LABELS, publicText, RoomDelegation, type DelegationRule, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import { cleanProjectText, enqueueSuggestion } from './contitext-outbox.js';
 import type { PreparedContext } from './context.js';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
@@ -27,6 +27,7 @@ import { parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { checkDecision, identifyDecision, mergedNotice, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
+import { askedOf } from './ready-answers.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
@@ -36,6 +37,7 @@ const integrations = (features: string[], result: TurnResultInput): TurnResultIn
     result = {...result};
     delete result.suggestion;
   }
+  if (!features.includes('ready-answers')) result = withoutAnswers(result);
   const known = features.includes('check-applicability') ? result : withoutApplicability(TurnResult.parse(result));
   const recovered = features.includes('finish-recovery') ? known : withoutFinishRecovery(TurnResult.parse(known));
   return features.includes('finish-integration') ? recovered : withoutIntegration(TurnResult.parse(recovered));
@@ -96,6 +98,8 @@ const iso = (v: unknown) => v instanceof Date ? v.toISOString() : String(v);
 const PENDING_DETAIL_MAXIMUM = 4000;
 /** What an item waits for, with its detail cut to what the view allows: an agent's long reason must not break the work list. */
 const fitPending = (p: Pending): Pending => p.detail && p.detail.length > PENDING_DETAIL_MAXIMUM ? {...p, detail: p.detail.slice(0, PENDING_DETAIL_MAXIMUM - 1) + '…'} : p;
+/** The view has the ready answers on the decision card only. */
+const shownPending = ({ask: _ask, steps: _steps, answers: _answers, ...pending}: Pending) => { void _ask; void _steps; void _answers; return fitPending(pending); };
 const delegation = (room: Row) => RoomDelegation.parse(room.delegation ?? {});
 const delegates = (room: Row, item: Row, rule: DelegationRule) => {
   const settings = delegation(room);
@@ -256,7 +260,7 @@ export class WorkStore {
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, alreadyIntegrated, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? fitPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, lastParticipantId: last?.participant_id, turnAgent: last?.display_name, planTitle: plan?.title, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision: identifyDecision(decision, row.decision_id, row.waiting_since), ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? shownPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, lastParticipantId: last?.participant_id, turnAgent: last?.display_name, planTitle: plan?.title, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision: identifyDecision(decision, row.decision_id, row.waiting_since), ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
       ...open?.task_state === 'awaiting_approval' && open.approval_id ? {approvalId: open.approval_id} : {},
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn, missedSteps: missed.map(({participantId: _p, ...step}) => { void _p; return step; }), ...preparingSignIn && !row.pending ? {preparingSignIn} : {},
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
@@ -1012,6 +1016,14 @@ export class WorkStore {
       throw new DomainError('briefing_required', 409);
     // A connector without the feature never sends one; a briefing it could not have negotiated is not stored.
     if (parsed.briefing && !(run.runner_features as string[] | null)?.includes('owner-briefing')) delete parsed.briefing;
+    // A question or blocker brings the answers the owner can choose from, from a connector that knows them.
+    if (parsed.type === 'question' || parsed.type === 'blocked') {
+      if (!features.includes('ready-answers')) { delete parsed.ask; delete parsed.steps; delete parsed.answers; }
+      else {
+        const problem = readyAnswersProblem(parsed, String(turn.briefing_language ?? 'en'));
+        if (problem) throw new DomainError('answers_invalid', 409, {problem});
+      }
+    }
     // A replay compares content, not key order: jsonb does not keep the order the result was sent in.
     if (turn.result) {
       if (canonical(turn.result) === canonical(parsed)) return;
@@ -1139,8 +1151,8 @@ export class WorkStore {
       return;
     }
     if (result.type === 'question') {
-      const options = [...new Set(result.options)];
-      await this.wait(c, item, {kind: 'question', detail: result.question, ...options.length ? {options} : {}}, again, await this.resultBriefing(c, item, turn, result, 'question'));
+      const options = result.answers ? [] : [...new Set(result.options)];
+      await this.wait(c, item, {kind: 'question', detail: result.question, ...options.length ? {options} : {}, ...askedOf(result, await this.turnLanguage(c, item, turn))}, again, await this.resultBriefing(c, item, turn, result, 'question'));
       return;
     }
     if (result.type === 'blocked' && turn.stage === 'finish' && item.finish_target && result.finishProblem) {
@@ -1160,7 +1172,7 @@ export class WorkStore {
     // Known from the records of the turn's requests, not from how the agent describes its problem.
     const missed = result.type === 'blocked' ? (await itemSteps(c, item.id)).missed.length : 0;
     if (result.type === 'blocked' && missed) { await this.wait(c, item, {kind: 'permission', detail: 'Nobody answered the missed step in time. A note cannot allow it.'}, again, await this.system(c, item, {reason: 'missed_steps', count: missed})); return; }
-    if (result.type === 'blocked') { await this.wait(c, item, {kind: 'blocked', detail: `${result.reason}\nNeeded: ${result.needed}`}, again, await this.resultBriefing(c, item, turn, result, 'blocked')); return; }
+    if (result.type === 'blocked') { await this.wait(c, item, {kind: 'blocked', detail: `${result.reason}\nNeeded: ${result.needed}`, ...askedOf(result, await this.turnLanguage(c, item, turn))}, again, await this.resultBriefing(c, item, turn, result, 'blocked')); return; }
     if (turn.stage === 'finish') {
       // Q2: an integration is checked again as it completes, against the rules as they stand now, such as a check
       // the owner requires again; one that no longer fits is not recorded and the finish runs again.
@@ -1361,14 +1373,17 @@ export class WorkStore {
   }
 
   /** Owner decisions at a gate or while the item waits for them. */
-  async decide(id: string, decision: ItemDecision, note: string, waivers: Waiver[] = [], signIn?: SignInAnswer, decisionId?: string) {
+  async decide(id: string, decision: ItemDecision, note: string, waivers: Waiver[] = [], signIn?: SignInAnswer, decisionId?: string, answer?: number) {
     return this.locked(id, (c, room, item) => {
       if (waivers.length) ownerOnly('waive required checks');
       if (signIn || (decision !== 'stop' && (item.pending as Pending | null)?.kind === 'sign_in')) ownerOnly('answer a sign-in');
       if (decision === 'accept') needs('accept_work');
       if (decision === 'refuse_step') ownerOnly('refuse an agent\'s step');
       checkDecision(item, decisionId);
-      return this.decideIn(c, room, item, decision, note, waivers, signIn);
+      // By number: the text comes from the question that waits now, never from the caller.
+      const ready = answer === undefined ? null : (item.pending as Pending | null)?.answers?.[answer - 1];
+      if (ready === undefined) throw new DomainError('ready_answer_not_found', 409);
+      return this.decideIn(c, room, item, decision, ready?.text ?? note, waivers, signIn);
     });
   }
   /** An owner decision. Caller holds the room lock and the item row. */
@@ -1385,7 +1400,7 @@ export class WorkStore {
       if (answersStep !== (pending?.kind === 'permission') && !(pending?.kind === 'permission' && decision === 'send_back')) throw new DomainError('work_decision_not_allowed', 409);
       if (answersStep) await this.answerMissed(c, item, decision);
       if (decision === 'answer' && pending?.kind === 'question' && note.trim()) {
-        await recordDecision(c,item,'item',String(item.decision_id),'Answered: '+pending.detail.slice(0,800),note);
+        await recordDecision(c,item,'item',String(item.decision_id),'Answered: '+(pending.ask ?? pending.detail).slice(0,800),note);
       } else if (decision === 'send_back' && item.playbook !== 'plan') {
         await recordDecision(c,item,'item',String(item.decision_id),'Requested changes',note);
       } else if (decision === 'accept' && !['approve_plan','approve_split','review_proposal'].includes(pending?.kind ?? '')) {

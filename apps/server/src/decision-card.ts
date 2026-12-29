@@ -58,6 +58,7 @@ const T = {
     finish_conflict: (t: string) => ({q: `The finish of "${t}" stopped: it could not integrate the work as reviewed.`, answer: ['Retry the finish', 'The agent reads the target again and integrates the same reviewed commit, or reports an integration it finds there; it never merges twice.'], back: ['Send back for new work', 'The maker updates the branch so it integrates cleanly; it is reviewed again, and the next acceptance integrates the new commit.'], rec: 'Read what stopped it. A conflict or a changed source branch needs new work: send it back. A target that changed needs a check first, then retry. Nothing was resolved automatically.'}),
     finish_unassigned: (t: string) => ({q: `No agent can carry out the finish of "${t}".`, answer: ['Start the finish', 'Once the maker\'s agent is connected with an up-to-date connector, it integrates the accepted work.'], rec: 'Reconnect or update the maker\'s agent, or reassign the maker, then start the finish. The item is not completed until the finish reports its integration.'}),
     answer: ['Answer', 'The agent continues with your answer.'],
+    other: ['Write something else', 'The agent continues with your own words.'],
     approve_plan: (t: string) => ({q: `Approve the maker's plan for "${t}"?`, accept: ['Approve item plan', 'The maker starts the work on this plan.'], back: ['Send it back with a note', 'The maker revises the plan.'], rec: 'Approve if the plan covers the brief and its acceptance criteria.'}),
     ready: (t: string, unmet: number, reviews: boolean) => ({q: `Accept "${t}"?`, rec: reviews ? 'Read the reviews: accept if their findings need no more work, otherwise send it back with a note.' : unmet ? `${unmet} acceptance criteri${unmet === 1 ? 'on is' : 'a are'} not met or not checked: read ${unmet === 1 ? 'it' : 'them'} before accepting.` : 'Accept: the review found every acceptance criterion met.'}),
     repeated_finding: (t: string) => ({q: `The reviewer raised the same finding twice on "${t}". How should it go on?`, answer: ['Answer with guidance', 'The maker continues with your guidance.'], rec: 'Tell the maker how to settle the finding, or accept the work if the finding does not matter.'}),
@@ -98,6 +99,7 @@ const T = {
     finish_conflict: (t: string) => ({q: `"${t}"的收尾停下了：无法按评审通过的版本合并。`, answer: ['重试收尾', '代理重新读取目标分支，合并同一个评审通过的提交，或报告目标上已有的合并结果；不会重复合并。'], back: ['退回做新的修改', '制作者更新分支使其能干净合并，再次评审；下次验收后收尾合并新的提交。'], rec: '先看停下的原因。合并冲突或源分支变化需要新的修改：请退回。目标分支变化请先检查，再重试。系统没有自动处理任何冲突。'}),
     finish_unassigned: (t: string) => ({q: `没有代理能执行"${t}"的收尾。`, answer: ['开始收尾', '制作者的代理连接并使用最新连接器后，会合并验收通过的工作。'], rec: '请重新连接或更新制作者的代理，或者更换制作者，然后开始收尾。收尾报告合并结果之前，这一项不会完成。'}),
     answer: ['回答', '代理根据你的回答继续。'],
+    other: ['自己写回答', '代理按你写的内容继续。'],
     approve_plan: (t: string) => ({q: `批准制作者为"${t}"做的计划吗？`, accept: ['批准计划', '制作者按这个计划开始工作。'], back: ['附说明退回', '制作者修改计划。'], rec: '计划覆盖了任务说明和验收标准就批准。'}),
     ready: (t: string, unmet: number, reviews: boolean) => ({q: `验收"${t}"吗？`, rec: reviews ? '先看评审意见：如果发现的问题不需要再处理就验收，否则附说明退回。' : unmet ? `有 ${unmet} 条验收标准未达到或未检查，验收前请先看一下。` : '可以验收：评审认为每条验收标准都已达到。'}),
     repeated_finding: (t: string) => ({q: `评审在"${t}"上连续两轮提出了同一个问题，接下来怎么办？`, answer: ['给出指导', '制作者按你的指导继续。'], rec: '告诉制作者如何解决这个问题；如果这个问题不重要，也可以直接验收。'}),
@@ -170,6 +172,8 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   return said && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict', 'sign_in', 'permission'].includes(f.pending.kind) ? {...said, recommendation: t.blockingRec(blocking)} : said;
 }
 type Option = ReturnType<typeof opt>;
+/** The agent's ready answers as the card shows them, numbered in their order. */
+const readyParts = ({steps, answers}: Pending) => answers?.length ? {...steps?.length ? {steps} : {}, answers: answers.map((a, i) => ({number: i + 1, ...a}))} : null;
 function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accept: Option, stop: Option): Card | null {
   switch (f.pending.kind) {
     case 'finish_no_source': { const c = t.finish_no_source(f.title); return {question: c.q, options: [opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
@@ -179,8 +183,8 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'approve_plan': { const c = t.approve_plan(f.title); return {question: c.q, options: [opt('accept', c.accept), opt('send_back', c.back), stop], recommendation: c.rec, byDefault: null}; }
     case 'ready': { const c = t.ready(f.title, f.unmet, f.playbook === 'review'); return {question: c.q, options: [accept, opt('send_back', t.sendBack), stop], recommendation: c.rec, byDefault: null}; }
     case 'repeated_finding': { const c = t.repeated_finding(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
-    case 'question': { const c = t.question(f.title); return {question: f.question || f.pending.detail || c.q, options: [opt('answer', t.answer), accept, stop], recommendation: null, byDefault: null}; }
-    case 'blocked': { const c = t.blocked(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }
+    case 'question': { const c = t.question(f.title), ready = readyParts(f.pending); return {question: f.pending.ask || f.question || f.pending.detail || c.q, options: [opt('answer', ready ? t.other : t.answer), accept, stop], recommendation: null, ...ready, byDefault: null}; }
+    case 'blocked': { const c = t.blocked(f.title), ready = readyParts(f.pending); return {question: f.pending.ask || c.q, options: [opt('answer', ready ? t.other : c.answer), accept, stop], recommendation: ready ? null : c.rec, ...ready, byDefault: null}; }
     case 'permission': { const c = t.permission(f.title, f.missedSteps ?? 1); return {question: c.q, options: [opt('ask_again', c.again), opt('refuse_step', c.refuse), stop], recommendation: c.rec, byDefault: null}; }
     case 'limit': { const c = t.limit(f.title); return {question: c.q, options: [opt('extend', c.extend), accept, stop], recommendation: c.rec, byDefault: null}; }
     case 'turn_failed': { const c = t.turn_failed(f.title); return {question: c.q, options: [opt('answer', c.answer), accept, stop], recommendation: c.rec, byDefault: null}; }

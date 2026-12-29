@@ -77,6 +77,58 @@ A result that stops the item for you is not accepted without a briefing:
   the turn again, give the role to another agent, accept the work as it is, or
   stop it.
 
+## Ready answers
+
+A question or a blocker comes with answers you can choose from, so that you rarely
+have to type. The card in the room and in the Inbox shows, in this order:
+
+1. The one question that blocks the agent, in one sentence.
+2. **Details**, folded: the briefing, the agent's own text, files and links.
+3. Steps of the agent's program that nobody answered, if there are any.
+4. One to three answers. Each has a short label and, below it, the whole text that
+   is sent. One click sends it. **Edit** changes the text first. At most one is
+   marked *(recommended)*: that is the agent's advice.
+5. **Write something else** opens an empty field for your own words.
+6. The other ways out, each with what it leads to.
+
+When you have to do something first, the card lists it in short steps above two
+answers: **Done** and **I cannot do this**.
+
+**An answer is text for the agent. It never allows a step of its program.** Only the
+card of the open request does, and only you can use it. When a turn ends as blocked
+after a step that nobody answered, the card keeps the choices of that step and does
+not show the agent's answers. See
+[Steps nobody answered](work-items.md#steps-nobody-answered). An answer also does not
+replace an action approval, a standing approval or the owner's acceptance.
+
+A sign-in is not a question with answers. It has its own card with its own choices,
+and no sign-in page, code or personal link may stand in an answer. See
+[Signing in an agent's own tools](work-items.md#signing-in-an-agents-own-tools). When
+Synauta itself stops an item (a limit, a failed turn, a finish problem), the card has
+Synauta's own choices.
+
+### What the agent sends
+
+With the `ready-answers` connector feature, a `question` or `blocked` result needs:
+
+| Field | Rule |
+| --- | --- |
+| `ask` | the question, one sentence, at most 300 characters |
+| `answers` | one to three of `{label, text, recommended}`; a label has at most 60 characters on one line, a text at most 2,000; labels and texts differ; at most one is recommended |
+| `steps` | optional: one to six short lines the owner does first. Then there are exactly two answers, labelled "Done" and "I cannot do this" in the briefing language |
+
+All of it is in the briefing language. It may not contain an address with
+parameters, credentials or a long token, and may not ask for a secret in the room.
+
+A result without usable answers goes back to the agent **in the same turn** with
+`answers_invalid` and what to correct, as for a missing briefing. The server checks
+again (`409 answers_invalid`, with `problem`).
+
+A connector without the feature needs no answers. If its agent recommends something,
+the card offers **Continue as you recommend** and quotes the recommendation it sends.
+Otherwise the card has the free text field. A new connector sends no answers to an
+older server.
+
 ## Briefing language
 
 Set **Briefing language** in Room settings, or when you create a room. The
@@ -116,6 +168,17 @@ and enter any language tag, for example `pt-PT` or `sv`.
   (`agent` or `system`), `participantId`, `language`, `fallback`, `reason` and
   `createdAt`.
 - `briefingLanguage` on a room (`PATCH /v1/rooms/{id}`).
+- `decision` on a work item: `decisionId`, `question`, and for ready answers `answers`
+  (`number`, `label`, `text`, `recommended`, in order) and `steps`.
+- `POST /v1/work/{id}/decision` with `{"decision": "answer", "decisionId": ID, "answer": 2}`
+  sends answer 2 of that question. The server takes the text from the question that
+  waits; `note` cannot be given with it. To send changed text, use `note` instead.
+  - `409 decision_closed_or_changed`: the question was answered or replaced. A number
+    never reaches a later question.
+  - `409 ready_answer_not_found`: the question has no such answer.
+- Clients use `readyQuestion(item)` and `answerByNumber(question, number)` of
+  `@synauta/contracts`. The command line does, and an MCP server for assistants must
+  too: there is no second schema.
 - `GET /v1/plans/waiting`: the work plans of the workspace that need you:
   paused, with a proposal or a split to review, with blocked items, or ready to
   accept.

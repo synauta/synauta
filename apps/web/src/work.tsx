@@ -14,6 +14,7 @@ import { ActedBy, type Actor } from './acted-by.js';
 import { useDecision, useDecisionDraft, useDecisionRevision } from './decision-state.js';
 import { DecisionCardView, DecisionFrame, legacyItemCard } from './decision-card.js';
 import { AgentAccount, MissedSteps, PermissionNote, RecordedSteps, unanswered } from './permission-card.js';
+import { AnswerDetails, ReadyAnswers } from './ready-answers.js';
 import { StepApprovalCard, usePendingSteps } from './step-approvals.js';
 import { SignInPanel, useCountdown } from './sign-in.js';
 import { costText } from './billing.js';
@@ -904,6 +905,19 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
   const unmet = resultGate && unmetCriteria(item).length > 0 && <div className="work-unmet">
             <small><strong>If you accept now, you mark these criteria as met yourself:</strong></small>
             <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>;
+  const evidence = <>
+          {item.briefing && <>{missed.length > 0 && item.briefing.source === 'agent' && <AgentAccount name={speaker} missed={missed.length}/>}
+            <BriefingCard question={card.answers?.length ? '' : item.decision?.question ?? ''} briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></>}
+          {gateOnly && item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
+          {gateOnly && item.outputs.length > 0 && <Outputs outputs={item.outputs} checks={checks.byOutput} blockingListed={resultGate && blocking.length > 0}/>}
+          {(pending?.kind === 'approve_split' || (pending?.kind === 'review_proposal' && !proposal)) && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
+          {resultGate && <BlockingChecks checks={blocking}/>}
+          {rawDetail && !permission && (item.briefing ? <TechnicalDetail>{rawDetail}</TechnicalDetail> : rawDetail)}
+  </>;
+  // The agent's ready answers: the question first, what explains it folded, and one click to answer.
+  const ready = card.answers?.length ? card.answers : null, language = item.briefing?.language ?? 'en';
+  const answers = ready && <ReadyAnswers answers={ready} steps={card.steps} other={card.options.find(o => o.action === 'answer')} choices={pending?.options} draftKey={key} language={language} busy={busy}
+    note={note} setNote={setNote} noteNeeded={waives('accept')} grantsNote={!missed.length} send={text => void answerWait(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision: 'answer', note: text}))}/>;
   const itemGate = gate && <div className="work-gate">
       {item.decision?.notice && <p className="decision-notice" role="status"><strong>{item.decision.notice}</strong></p>}
       {!sharedDecision && <strong>{pending ? PENDING[pending.kind] : 'Awaiting acceptance'}</strong>}
@@ -915,15 +929,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
         <div className="form-actions">{reassignButtons}<button className="danger-outline" disabled={busy} onClick={() => void decide('stop')}>Stop work item</button></div></> : <>
         <DecisionFrame kind="item" id={id} roomId={item.roomId} decisionId={decisionId} busy={busy} step={pending ? PENDING[pending.kind]! : 'Awaiting acceptance'}
           ownerOnly={item.signIn && !item.signIn.deferred ? <SignInPanel key={item.signIn.requestId} signIn={item.signIn} now={now}/> : null}
-          evidence={<>
-          {item.briefing && <>{missed.length > 0 && item.briefing.source === 'agent' && <AgentAccount name={speaker} missed={missed.length}/>}
-            <BriefingCard question={item.decision?.question ?? ''} briefing={item.briefing} name={pid => name(pid) || 'the agent'}/></>}
-          {gateOnly && item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
-          {gateOnly && item.outputs.length > 0 && <Outputs outputs={item.outputs} checks={checks.byOutput} blockingListed={resultGate && blocking.length > 0}/>}
-          {(pending?.kind === 'approve_split' || (pending?.kind === 'review_proposal' && !proposal)) && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
-          {resultGate && <BlockingChecks checks={blocking}/>}
-          {rawDetail && !permission && (item.briefing ? <TechnicalDetail>{rawDetail}</TechnicalDetail> : rawDetail)}
-        </>}>
+          evidence={ready && !extend ? null : evidence}>
         {proposal && selection && <>
           {canStart && <PlanSelectionBar selection={selection} busy={busy} selectAll={() => chooseItems(checkAll(selected, selection))} unselectAll={() => chooseItems(uncheckAll(selected, selection))}/>}
           <ol className="inbox-proposed">{selection.selectable.map(i => <li key={i.id}>
@@ -932,7 +938,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
           {proposal.state === 'paused' && <small>Select work in the paused plan. It starts when you resume the plan.</small>}
         </>}
         {pending?.kind === 'review_proposal' && !proposal ? <p role="status">Loading proposalâ€¦</p> : extend ? <>{noteField}{extendForm}</> :
-          <DecisionCardView roomId={item.roomId} asked={Boolean(item.decision) && asksInstead(item.briefing)} body={<><MissedSteps steps={missed} refused={refused} asked={!permission}/>{unmet}</>} input={noteField} secondaryActions={itemActions} selected={selection?.checked.length ?? 0} card={visibleCard} busy={busy} note={note} requireAnswer={question} requireWaiver={waives('accept')} choose={action => {
+          <DecisionCardView roomId={item.roomId} asked={!ready && Boolean(item.decision) && asksInstead(item.briefing)} body={<><MissedSteps steps={missed} refused={refused} asked={!permission}/>{!ready && unmet}</>} input={noteField} answers={answers} details={ready && <AnswerDetails language={language}>{evidence}{unmet}</AnswerDetails>} secondaryActions={itemActions} selected={selection?.checked.length ?? 0} card={visibleCard} busy={busy} note={note} requireAnswer={question} requireWaiver={waives('accept')} choose={action => {
           if (action === 'start_all' || action === 'start_selected') {
             if (!proposal || !selection) return;
             const itemIds = (action === 'start_all' ? selection.selectable : selection.checked).map(i => i.id);

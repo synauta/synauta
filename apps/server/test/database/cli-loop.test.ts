@@ -352,3 +352,28 @@ it('lists the files of a room and saves one, without replacing a file or reachin
   expect(await run(['file', 'get', '--id', id, '--assistant'])).toMatchObject({code: 2});
   await expect(readFile(join(home, 'no.md'))).rejects.toThrow();
 });
+
+it('shows the numbered answers of a question and sends the one chosen for that question only', {timeout: 90000}, async () => {
+  const r = await room(), work = await store.work.create(r.id, r.spec('Venue'));
+  for (const a of Object.values(r.agents)) await pool.query("UPDATE runners SET features=features || '[\"ready-answers\"]'::jsonb WHERE id=$1", [a.runner]);
+  const answers = [{label: 'Book the park', text: 'Book the park for Saturday. Do not pay yet.', recommended: true}, {label: 'Book the hall', text: 'Book the hall instead.'}];
+  const asks = (ask: string): TurnResultInput => ({type: 'question', question: 'Both are free.', ask, answers, briefing} as never);
+  await r.turn('maker', asks('Which place shall I book?'));
+  const wait = (await ok('inbox')).waiting[0];
+  expect(wait).toMatchObject({needs: 'question', question: 'Which place shall I book?', exits: [{do: 'Book the park', number: 1, sends: answers[0]!.text, recommended: true}, {do: 'Book the hall', number: 2, sends: answers[1]!.text}, {do: 'Write something else'}, {}, {}]});
+  // An assistant sees the same answers in the same order.
+  await assistant([r.id]);
+  const seen = (await run(['inbox', '--assistant'], 'assistant')).json.waiting[0];
+  expect(seen.exits.slice(0, 2).map((e: Json) => [e.number, e.do, e.sends])).toEqual(wait.exits.slice(0, 2).map((e: Json) => [e.number, e.do, e.sends]));
+  const [, waitId] = /--wait (\S+)/.exec(wait.exits[0].command)!, at = ['work', 'answer', '--item', work.id];
+  for (const bad of [['--choose', '1'], ['--wait', waitId!, '--choose', '4'], ['--wait', waitId!, '--choose', 'one'], ['--wait', waitId!, '--choose', '1', '--text', 'Also pay.']]) expect((await run([...at, ...bad])).code, bad.join(' ')).toBe(2);
+  expect(await run([...at, '--wait', waitId!, '--choose', '3'])).toMatchObject({code: 7, error: {error: 'ready_answer_not_found'}});
+  expect((await run(['work', 'accept', '--item', work.id, '--wait', waitId!, '--choose', '1'])).code).toBe(2);
+  const sent = await run(/ (.*)$/.exec(seen.exits[1].command)![1]!.split(' '), 'assistant');
+  expect(sent.code, JSON.stringify(sent.error)).toBe(0);
+  const next = await r.claim('maker'); expect(next.task?.work?.carry).toContain('Book the hall instead.');
+  // The next question is another wait. The number seen before does not answer it.
+  await r.finish('maker', next, asks('May I pay the deposit?'));
+  expect((await run([...at, '--wait', waitId!, '--choose', '1'])).code).toBe(7);
+  expect((await ok('inbox')).waiting[0]).toMatchObject({question: 'May I pay the deposit?'});
+});

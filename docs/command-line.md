@@ -65,6 +65,23 @@ approve one. Read one in full with `synauta inbox show --id ID` before you decid
 `synauta inbox decide --id ID --choose OPTION`. An assistant sees that one waits, not
 what it asks, and gets the link for you.
 
+### Answering by number
+
+A question with [ready answers](briefings.md#ready-answers) has them first in `exits`,
+in the order of the page. Each has its `number`, `do` (the label), `sends` (the whole
+text) and, for one at most, `recommended`. `steps` lists what to do first. Run the
+`command` of the one you choose:
+
+```bash
+synauta work answer --item WEB-23 --wait WAIT --choose 2
+synauta plan answer --plan WEB-P2 --wait WAIT --choose 1
+synauta work answer --item WEB-23 --wait WAIT --text "Book the hall, but do not pay yet."
+```
+
+`--choose` needs `--wait`, because a number means something only for the question you
+saw. If that question was answered or replaced, or has no such number, nothing is
+sent and the exit code is 7. An answer never allows a step of an agent's program.
+
 ## Files
 
 `synauta file list --room ROOM` lists the files in a room's messages, newest first, up

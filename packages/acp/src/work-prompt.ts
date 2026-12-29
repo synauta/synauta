@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The part of a turn's prompt that carries a work item, in full (v0.4 Dispatch).
-import { type RemoteWork, onTarget, briefingRequired, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
+import { type RemoteWork, onTarget, briefingRequired, READY_ANSWERS_MAX, stepLabels, type TurnResultInput, type WorkTurnContextInput } from '@synauta/contracts';
 
 export function contitextPrompt(context: RemoteWork['context']['contitext'], workTurn: boolean) {
   if (!context) return [];
@@ -98,6 +98,7 @@ export function workTurnPrompt(work: WorkTurnContextInput, features: readonly st
     ...(work.planning ? [planningPrompt(work)] : []),
     ...(outcomes && work.stage === 'review' && work.allowedResults.includes('verdict') && work.acceptance.length ? [criteriaPrompt(work)] : []),
     ...(work.briefingLanguage ? [briefingPrompt(work)] : []),
+    ...(features.includes('ready-answers') ? [answersPrompt(work)] : []),
     ...(work.allowedResults.includes('sign_in') ? [!features.includes('sign-in-on-open') ? TOOL_SIGN_IN
       : work.issueSignIn ? `The owner opened the sign-in card for ${JSON.stringify(work.issueSignIn)}. Start that tool's sign-in now and return fresh material for the same tool. If it fails, report the reason with blocked. Do not defer again. ${TOOL_SIGN_IN}`
       : 'When your own tool needs a device or browser sign-in, do not start it yet. End with "sign_in" and signIn: {"tool":"tool name","flow":"device" or "browser","deferred":true}. Omit the page, code and expiry. Opening the card will start a turn to issue them. For a local command only, use flow "command" with the exact one-line command instead. Never ask for passwords or codes in the room.'] : []),
@@ -157,6 +158,19 @@ export function briefingPrompt(work: WorkTurnContextInput) {
     '- decision: what the owner needs to do now, with the choices available;',
     '- next: what happens after that decision.',
     'A result that needs a briefing and has none is not accepted. Keep everything else in the result (summary, checks, findings, outputs) and all code, commits and documentation in the project\'s language: they are for the other agents and the technical record.',
+  ].join('\n');
+}
+
+/** How a question or a blocker offers the owner its answers, so that nobody has to work out what to write. */
+export function answersPrompt(work: WorkTurnContextInput) {
+  const {name, tag} = work.briefingLanguage ?? {name: 'English', tag: 'en'}, labels = stepLabels(tag);
+  return [
+    `A "question" or "blocked" result also carries what the owner's card shows, all in ${name}:`,
+    '- "ask": the question, in one sentence. Ask one thing: the first that blocks you. The explanation belongs in "briefing", without listing the answers again.',
+    `- "answers": one to ${READY_ANSWERS_MAX}, each with "label" (the button, a few words), "text" (the full answer you need, written as the owner's words, so that you can act on it without asking again; name the exact branch, file or amount) and "recommended": true on at most one. Leave "options" out. Do not offer to stop the work or to write something else: the card has both.`,
+    `- "steps": only when the owner has to do something first, such as sign in on a website: what to do, as one to six short lines. Then the answers are exactly two, in this order: ${labels ? `"${labels[0]}" and "${labels[1]}"` : `the ${name} words for "Done" and "I cannot do this"`}.`,
+    'An answer is text. It never allows a step of your program: for a step that needs permission, do the step and your program asks the owner. Put no personal link, password or code in any of these.',
+    'For example: {"ask": "May I push the branch and open the pull request?", "answers": [{"label": "Agree", "text": "Agreed. Push work/example and open one pull request into next. Do not merge.", "recommended": true}, {"label": "Do not push yet", "text": "Do not push. Keep the branch on your computer and hand in the commit for review."}]}',
   ].join('\n');
 }
 
