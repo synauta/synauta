@@ -52,6 +52,10 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     GET /v1/plans/:id/history
     POST /v1/plans/:id/revise`),
   ...list('some', `
+    POST /v1/rooms
+    GET /v1/room-options
+    GET /v1/integrations/contitext/projects
+    POST /v1/rooms/:id/contitext/save
     POST /v1/rooms/:id/work
     POST /v1/rooms/:id/plans
     POST /v1/work/:id/decision
@@ -77,7 +81,6 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     POST /v1/templates/import
     GET /v1/rooms/:id/template-update
     POST /v1/rooms/:id/template-update
-    POST /v1/rooms
     PATCH /v1/rooms/:id
     POST /v1/rooms/:id/participants
     PATCH /v1/rooms/:id/participants/:participant
@@ -91,7 +94,6 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     POST /v1/rooms/:id/advisor
     GET /v1/rooms/:id/contitext
     GET /v1/rooms/:id/contitext/recording
-    POST /v1/rooms/:id/contitext/save
     POST /v1/work/:id/sign-in-link
     POST /v1/work/:id/undo-delegation
     PUT /v1/work/:id/checks-not-required
@@ -132,7 +134,6 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     GET /v1/integrations/contitext
     DELETE /v1/integrations/contitext
     POST /v1/integrations/contitext/link
-    GET /v1/integrations/contitext/projects
     GET /v1/integrations/contitext/readers
     PUT /v1/integrations/contitext/default
     GET /v1/governance

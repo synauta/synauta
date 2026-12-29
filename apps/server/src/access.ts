@@ -37,12 +37,12 @@ export async function pollLoginRequest(pool: Pool, id: string, secret: string) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const row = (await client.query<{status: string; owner_id: string | null; name: string; scope: string; computer: string | null; room_ids: string[]; start_plans: boolean; accept_work: boolean; expires_at: Date}>("SELECT * FROM login_requests WHERE id=$1 AND secret_hash=$2 AND expires_at+interval '24 hours'>now() FOR UPDATE", [id, digest(secret)])).rows[0];
+    const row = (await client.query<{status: string; owner_id: string | null; name: string; scope: string; computer: string | null; room_ids: string[]; start_plans: boolean; accept_work: boolean; create_rooms: Required<Assistant>['createRooms']; expires_at: Date}>("SELECT * FROM login_requests WHERE id=$1 AND secret_hash=$2 AND expires_at+interval '24 hours'>now() FOR UPDATE", [id, digest(secret)])).rows[0];
     if (!row) throw new DomainError('unauthorized', 401);
     let result: z.infer<typeof LoginPolled>;
     if (row.status === 'approved' && row.owner_id) {
       const token = newToken(row.scope);
-      const issued = (await client.query<{id: string}>('INSERT INTO access_tokens(owner_id,name,token_hash,scope,start_plans,accept_work,computer) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id', [row.owner_id, row.name, digest(token), row.scope, row.start_plans, row.accept_work, row.computer])).rows[0]!;
+      const issued = (await client.query<{id: string}>('INSERT INTO access_tokens(owner_id,name,token_hash,scope,start_plans,accept_work,computer,create_rooms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id', [row.owner_id, row.name, digest(token), row.scope, row.start_plans, row.accept_work, row.computer, row.create_rooms])).rows[0]!;
       await client.query('INSERT INTO access_token_rooms(token_id,room_id) SELECT $1,id FROM rooms WHERE owner_id=$2 AND id=ANY($3::uuid[])', [issued.id, row.owner_id, row.room_ids]);
       await client.query("UPDATE login_requests SET status='delivered',token_id=$2 WHERE id=$1", [id, issued.id]);
       result = {status: 'approved', token};
@@ -54,12 +54,12 @@ export async function pollLoginRequest(pool: Pool, id: string, secret: string) {
 
 /** The workspace a valid, unrevoked, unexpired token belongs to. */
 export async function tokenOwner(pool: Pool, token: string) {
-  const row = (await pool.query<{id: string; owner_id: string; name: string; scope: string; start_plans: boolean; accept_work: boolean; rooms: string[]}>(`SELECT *,${roomsSql('access_tokens.id')} AS rooms FROM access_tokens WHERE token_hash=$1 AND ${LIVE}`, [digest(token)])).rows[0];
+  const row = (await pool.query<{id: string; owner_id: string; name: string; scope: string; start_plans: boolean; accept_work: boolean; create_rooms: Required<Assistant>['createRooms']; rooms: string[]}>(`SELECT *,${roomsSql('access_tokens.id')} AS rooms FROM access_tokens WHERE token_hash=$1 AND ${LIVE}`, [digest(token)])).rows[0];
   if (!row) return null;
   await pool.query("UPDATE access_tokens SET last_used_at=now() WHERE id=$1 AND (last_used_at IS NULL OR last_used_at<now()-interval '1 minute')", [row.id]);
   // The name goes into text for agents and rooms: one line, without the quotes put around it.
   const assistant: Assistant | undefined = row.scope === 'manage' ? undefined
-    : {id: row.id, name: row.name.replace(/["\p{C}\s]+/gu, ' ').trim() || 'assistant', startPlans: row.start_plans, acceptWork: row.accept_work, rooms: row.rooms};
+    : {id: row.id, name: row.name.replace(/["\p{C}\s]+/gu, ' ').trim() || 'assistant', startPlans: row.start_plans, acceptWork: row.accept_work, createRooms: row.create_rooms, rooms: row.rooms};
   return {ownerId: row.owner_id, tokenId: row.id, assistant};
 }
 /** Whether an open stream of this token may go on: the token is live and, for an assistant, the room still its own. */
@@ -87,11 +87,11 @@ export class AccessStore {
     // An assistant gets the rooms and permissions chosen here. A page that does not know assistants names none, and
     // is refused rather than giving one the owner's whole access; another sign-in takes none.
     const chosen = Object.values(assistant).some(v => v !== undefined);
-    if (approve && row.scope === 'assistant' && !assistant.rooms?.length) throw new DomainError('assistant_rooms_required', 409, {message: 'This sign-in is for an assistant. Choose at least one room it may use.'});
+    if (approve && row.scope === 'assistant' && !assistant.rooms?.length && !assistant.createRooms) throw new DomainError('assistant_rooms_required', 409, {message: 'This sign-in is for an assistant. Choose a room or turn on Create rooms.'});
     if (approve && row.scope !== 'assistant' && chosen) throw new DomainError('not_an_assistant', 409);
     if (approve) await this.ownRooms(assistant.rooms ?? []);
-    const updated = (await this.pool.query("UPDATE login_requests SET status=$2,owner_id=$3,room_ids=$4,start_plans=$5,accept_work=$6 WHERE id=$1 AND status='waiting' RETURNING *",
-      [id, approve ? 'approved' : 'rejected', this.ownerId, JSON.stringify(assistant.rooms ?? []), assistant.startPlans ?? false, assistant.acceptWork ?? false])).rows[0];
+    const updated = (await this.pool.query("UPDATE login_requests SET status=$2,owner_id=$3,room_ids=$4,start_plans=$5,accept_work=$6,create_rooms=$7 WHERE id=$1 AND status='waiting' RETURNING *",
+      [id, approve ? 'approved' : 'rejected', this.ownerId, JSON.stringify(assistant.rooms ?? []), assistant.startPlans ?? false, assistant.acceptWork ?? false, assistant.createRooms ?? null])).rows[0];
     if (!updated) throw new DomainError('login_request_not_waiting', 409);
     return this.loginView(updated);
   }
@@ -99,7 +99,7 @@ export class AccessStore {
     if (ids.length && (await this.pool.query('SELECT 1 FROM rooms WHERE owner_id=$1 AND id=ANY($2::uuid[])', [this.ownerId, ids])).rowCount !== ids.length) throw new DomainError('room_not_found', 404);
   }
   private view(row: Record<string, unknown>, current?: string) {
-    return AccessTokenView.parse({id: row.id, name: row.name, scope: row.scope, ...row.scope === 'assistant' ? {...computerOf(row), rooms: row.rooms, startPlans: row.start_plans, acceptWork: row.accept_work} : {}, createdAt: iso(row.created_at), lastUsedAt: iso(row.last_used_at), expiresAt: iso(row.expires_at), current: row.id === current});
+    return AccessTokenView.parse({id: row.id, name: row.name, scope: row.scope, ...row.scope === 'assistant' ? {...computerOf(row), rooms: row.rooms, startPlans: row.start_plans, acceptWork: row.accept_work, createRooms: row.create_rooms} : {}, createdAt: iso(row.created_at), lastUsedAt: iso(row.last_used_at), expiresAt: iso(row.expires_at), current: row.id === current});
   }
   async list(current?: string) {
     return (await this.pool.query(`SELECT *,${roomsSql('access_tokens.id')} AS rooms FROM access_tokens WHERE owner_id=$1 AND ${LIVE} ORDER BY created_at DESC LIMIT 200`, [this.ownerId])).rows.map(r => this.view(r, current));
@@ -116,7 +116,7 @@ export class AccessStore {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const found = await client.query(`UPDATE access_tokens SET start_plans=coalesce($3,start_plans),accept_work=coalesce($4,accept_work) WHERE id=$1 AND owner_id=$2 AND scope='assistant' AND ${LIVE}`, [id, this.ownerId, change.startPlans ?? null, change.acceptWork ?? null]);
+      const found = await client.query(`UPDATE access_tokens SET start_plans=coalesce($3,start_plans),accept_work=coalesce($4,accept_work),create_rooms=CASE WHEN $5 THEN $6::jsonb ELSE create_rooms END WHERE id=$1 AND owner_id=$2 AND scope='assistant' AND ${LIVE}`, [id, this.ownerId, change.startPlans ?? null, change.acceptWork ?? null, change.createRooms !== undefined, change.createRooms ?? null]);
       if (!found.rowCount) throw new DomainError('access_token_not_found', 404);
       if (change.rooms) {
         await client.query('DELETE FROM access_token_rooms WHERE token_id=$1 AND NOT (room_id=ANY($2::uuid[]))', [id, change.rooms]);

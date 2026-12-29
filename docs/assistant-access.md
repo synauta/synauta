@@ -63,8 +63,8 @@ synauta login https://your-synauta.example --assistant --name Hermes
 
 The name signs what the assistant does; without `--name` it is `Assistant`. Where a
 sign-in already exists, the address can be left out. Open the link in a browser
-where you are signed in, choose at least one room, turn on the permissions below if
-you want them, check the code and select **Allow**.
+where you are signed in, choose a room or turn on **Create rooms**. Review the other
+permissions, check the code and select **Allow**.
 
 The sign-in is stored apart from your own `synauta login` on that computer, which
 stays as it was. A computer keeps one assistant: signing in another asks first
@@ -90,15 +90,26 @@ answer agents, send work back, pause and stop. Other rooms do not exist for it:
 they are missing from lists, and asking for one gives the same answer as asking
 for something that was never there.
 
-Two permissions are off until you turn them on:
+Three permissions are off until you turn them on.
 
 | Permission | Without it, the assistant cannot |
 | --- | --- |
+| `create_rooms` | create a room or list choices for a new room |
 | `start_plans` | start or resume a plan or a work item, run an item again, create a single work item, answer a plan's lead, or select or change what runs in a plan that has started |
 | `accept_work` | accept work, a maker's plan, a planner's proposal, a split or a finished plan; or give a started plan milestones or a lead |
 
+**Create rooms** lets the assistant use active site and personal templates and choose
+a repository. Select the agents and Contitext projects it may use. An empty list
+allows none. An omitted project leaves the room without a project, even if you
+have a default. Project readers can see recorded milestones.
+
+The assistant gets access to rooms it creates. Turning off creation keeps that
+access. Remove individual rooms under **Change** or revoke the sign-in to end it.
+In any accessible room with recording on, the assistant can save a message as
+a decision or question to that room's project.
+
 A plan that asks at milestones, has a lead, or has a proposal waiting lets work be
-accepted without you. In such a plan the assistant needs both permissions to start
+accepted without you. In such a plan the assistant needs both Start plans and Accept work to start
 it, to select or change what runs, or to run an item again.
 
 It sees the [ready answers](briefings.md#ready-answers) of a question as you do and can
@@ -120,7 +131,7 @@ Whatever you turn on, an assistant cannot:
   agent ask you again for a step nobody answered, which allows nothing, but it cannot
   refuse the step for you;
 - answer an agent's sign-in, or see its code;
-- manage tokens, connections, agents, members, room settings or rules;
+- manage tokens, connections or agents, supply its own rules, or change room settings or members after creation;
 - change standing approvals, delegation or which checks are required, or waive a
   check;
 - raise a time or cost limit, also one of an item that is below the default. A limit

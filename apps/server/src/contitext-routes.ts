@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
+import {roomChoices} from './assistant.js';
 import {saveMessage} from './milestones.js';
 import { EntityId, ContitextProjectRef, ErrorResponse, IdParam } from '@synauta/contracts';
 import type { ContitextIntegration } from './contitext.js';
@@ -35,7 +36,11 @@ export function registerContitext(app: OpenAPIHono, store: RoomStore, contitext:
     c.header('Set-Cookie', flowCookie(binding, 600)); return c.json({url}, 200);
   });
   app.openapi(createRoute({method: 'delete', path: base, security, responses: {...errors, 200: json(z.object({ok: z.literal(true)}))}}), async c => { await contitext.unlink(owner); return c.json({ok: true as const}, 200); });
-  app.openapi(createRoute({method: 'get', path: `${base}/projects`, security, responses: {...errors, 200: json(z.array(Project))}}), async c => c.json(await contitext.projects(owner), 200));
+  app.openapi(createRoute({method: 'get', path: `${base}/projects`, security, responses: {...errors, 200: json(z.array(Project))}}), async c => {
+    const grant = roomChoices();
+    if (grant && !grant.projects.length) return c.json([],200);
+    return c.json((await contitext.projects(owner)).filter(p => !grant || grant.projects.includes(p.fullName)),200);
+  });
   app.openapi(createRoute({method: 'get', path: `${base}/readers`, security, request: {query: z.object({project: ExactRef})}, responses: {...errors, 200: json(Readers)}}),
     async c => c.json(await contitext.readers(owner, c.req.valid('query').project), 200));
   app.openapi(createRoute({method: 'put', path: `${base}/default`, security, request: {body: {required: true, content: {'application/json': {schema: z.strictObject({project: ContitextProjectRef.nullable()})}}}}, responses: {...errors, 200: json(Status)}}), async c => {
