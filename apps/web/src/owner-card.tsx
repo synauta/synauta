@@ -50,6 +50,7 @@ type Target = Extract<AdvisorInput, {op: 'ask'}>['target']['kind'];
 /** The one place on a card for help with it. Help never decides, and nothing asked here answers the card. */
 export function CardHelp({kind, id, roomId, pending}: {kind: Target; id: string; roomId: string; pending: boolean}) {
   return <div className="card-help" role="group" aria-label="Help with this decision">
+    {pending && <Advisor kind={kind} roomId={roomId} id={id} explain/>}
     {pending && <Advisor kind={kind} roomId={roomId} id={id}/>}
     <Advisor kind={kind} roomId={roomId} id={id} history/>
   </div>;

@@ -160,6 +160,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     POST /v1/runners/register
     POST /v1/runners/reply-checks
     POST /v1/runners/advisor/claim
+    POST /v1/runners/advisor/status
     POST /v1/runners/advisor/reply
     POST /v1/runners/agent-requests
     POST /v1/runners/agent-requests/poll

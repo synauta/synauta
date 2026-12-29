@@ -325,6 +325,7 @@ it.each(['renew', 'completed', 'declined', 'expiry'] as const)('keeps a personal
     const card = await store.transaction(c => cardFor(store, c, item.roomId, {kind: 'item', id: item.id}));
     const clean = (v: unknown) => expect(JSON.stringify(v).includes('synthetic-marker')).toBe(false);
     clean(advisorContext(card!, []));
+    clean(advisorContext(card!, [], 'explain'));
     clean(await store.work.get(item.id));
     clean(await store.exportSnapshot(item.roomId));
     clean(await storedSignIns(item.id));

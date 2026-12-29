@@ -534,8 +534,24 @@ export const advisorThreads = pgTable('advisor_threads', {
   createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
   jobId: uuid('job_id'), runnerId: uuid('runner_id'), participantId: uuid('participant_id'),
   claimed: boolean('claimed').default(false).notNull(), deadline: timestamp('deadline',{withTimezone:true}),
+  // 'explain': the agent that asked explains its own card.
+  mode: text('mode').default('advice').notNull(),
 }, t => [index('advisor_target').on(t.roomId,t.kind,t.targetId), uniqueIndex('advisor_job').on(t.jobId),
   index('advisor_queue').on(t.runnerId).where(sql`${t.jobId} IS NOT NULL`)]);
+
+/** A claimed advice job while its connector may still run it. It counts toward capacity until the connector
+ * reports its end or it expires, also after the question was withdrawn, moved or decided. */
+export const adviceSessions = pgTable('advice_sessions', {
+  jobId: uuid('job_id').primaryKey(), runnerId: uuid('runner_id').notNull(), templateId: uuid('template_id').notNull(),
+  // Beside work, where setup confirmed it for the program; otherwise it holds the agent's work place.
+  parallel: boolean('parallel').notNull(),
+  expiresAt: timestamp('expires_at',{withTimezone:true}).notNull(), endedAt: timestamp('ended_at',{withTimezone:true}),
+}, t => [index('advice_sessions_live').on(t.runnerId).where(sql`${t.endedAt} IS NULL`)]);
+
+/** After advice yields to work, the freed connector place is kept for that work until it starts there or this expires. */
+export const adviceHolds = pgTable('advice_holds', {
+  runnerId: uuid('runner_id').primaryKey(), until: timestamp('until',{withTimezone:true}).notNull(),
+});
 
 /** A pending suggestion uses a future due time until a milestone releases it.
  * Event keys also identify a single turn, plan outcome or room/day checkpoint. */
