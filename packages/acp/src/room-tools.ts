@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { signInFallbackProblem } from '@synauta/contracts';
 import { EventEmitter, once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { containsPrivate, redactPrivate } from './environment.js';
@@ -75,6 +76,9 @@ export class RoomTools {
    * that could begin a code is held until the next chunk shows whether it does, or until `final` releases it.
    */
   redactReply(text: string, final = false) {
+    // On an issuance turn a link can be echoed before submit, even across chunks.
+    // Keep it out of the public stream without retaining a second copy to match.
+    if (this.active?.work.task?.work?.issueSignIn) return final ? 'See the sign-in card for the result.' : '';
     const all = redactPrivate(this.privateValues, this.redactSignIn(this.heldReply + text));
     let keep = 0;
     if (!final) for (const code of [...this.signInCodes, ...this.privateValues]) for (let n = Math.min(code.length - 1, all.length); n > keep; n--) if (all.endsWith(code.slice(0, n))) { keep = n; break; }
@@ -84,6 +88,7 @@ export class RoomTools {
   finish() {const result={...(this.active?.approval?{approval:this.active.approval}:{}),decisions:this.active?.decisions ?? [],replyRequests:this.active?.requests ?? [],handoffs:this.active?.handoffs ?? [],files:this.active?.files ?? []};this.active=undefined;return result;}
   async reportProgress(report:WorkReportInput) {
     const active=this.active;if(!active||!active.work.features?.includes('work-status')||active.reportCount>=120)return false;
+    if (active.work.task?.work?.issueSignIn) report = {...report, summary: 'Preparing sign-in.'};
     if (this.privateValues.some(value => report.summary.includes(value))) return false;
     active.reportCount++;
     try {await active.report({state:report.state,summary:publicWorkSummary(this.redactSignIn(report.summary.replaceAll(this.token,'[redacted]')))});return true;}catch{return false;}
@@ -138,6 +143,11 @@ export class RoomTools {
         if(value.type==='submit_turn_result') {
           const turn=active.work.task?.work;
           if(!active.work.features?.includes('dispatch')||!turn)throw new Error();
+          const fallback = turn.issueSignIn && signInFallbackProblem(value.result);
+          if (fallback) {
+            res.writeHead(409, {'content-type':'application/json'}).end(JSON.stringify({error: 'sign_in_invalid: ' + fallback}));
+            return;
+          }
           if (value.result.suggestion) {
             if (!active.work.features.includes('contitext-recording')) delete value.result.suggestion;
             else if (active.submitted || !active.work.context.contitext?.recording) {
@@ -225,6 +235,10 @@ export class RoomTools {
           if(prior && JSON.stringify(prior)!==JSON.stringify(decision))throw new Error();
           if(!prior){if(active.decisions.length>=8)throw new Error();active.decisions.push(decision);}
           res.writeHead(200,{'content-type':'application/json'}).end('{"queued":true}');return;
+        }
+        if (active.work.task?.work?.issueSignIn && (value.type === 'publish_artifact' || value.type === 'attach_file')) {
+          res.writeHead(409, {'content-type': 'application/json'}).end(JSON.stringify({error: 'Do not share files while issuing a sign-in.'}));
+          return;
         }
         if(value.type==='publish_artifact') {
           if(!active.work.features?.includes('artifacts'))throw new Error();

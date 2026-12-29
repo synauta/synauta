@@ -278,6 +278,7 @@ export function registerRunners(app: OpenAPIHono, runners: RunnerStore) {
             false,
           );
           if (run.cancel_requested) throw new DomainError('run_cancelled', 409);
+          if (run.issuing_sign_in) throw new DomainError('file_output_unavailable', 409);
           if(!(run.runner_capabilities as {fileOutput?:boolean})?.fileOutput)throw new DomainError('file_output_unavailable',409);
           await client.query(
             'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',

@@ -31,6 +31,9 @@ const runnerInstance = ({retired: _retired, browser: _browser, replyCheck: _repl
 
 
 type Row = Record<string, unknown>;
+// Issuance can echo a personal link even before the structured result arrives.
+const issuingSignIn = `EXISTS (SELECT 1 FROM task_attempts a JOIN work_turns w ON w.task_id=a.task_id
+  WHERE a.chain_id=q.chain_id AND w.issue_sign_in IS NOT NULL)`;
 const digest = (text: string) =>
   createHash('sha256').update(text).digest('hex');
 const iso = (value: unknown) =>
@@ -251,7 +254,7 @@ export class RunnerStore {
   ) {
     const row = (
       await client.query<Row>(
-        `SELECT q.*,q.lease_expires_at>now() AS valid FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND q.runner_id=$2 AND r.owner_id=$3 ${lock ? 'FOR UPDATE OF q' : ''}`,
+        `SELECT q.*,${issuingSignIn} AS issuing_sign_in,q.lease_expires_at>now() AS valid FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND q.runner_id=$2 AND r.owner_id=$3 ${lock ? 'FOR UPDATE OF q' : ''}`,
         [runId, id, this.store.ownerId],
       )
     ).rows[0];
@@ -402,6 +405,7 @@ export class RunnerStore {
         input.runId,
         input.sequence,
       ]);
+      if (row.issuing_sign_in && ['delta', 'work_status', 'activity', 'tool_activity', 'failure_report'].includes(input.event.type)) return null;
       // Raw tool inputs, traces and private reasoning are not stored or broadcast.
       if(input.event.type==='work_status') {
         if(row.cancel_requested || !(row.runner_features as string[]).includes('work-status'))throw new DomainError('work_status_unavailable',409);
@@ -467,11 +471,17 @@ export class RunnerStore {
   async complete(id: string, input: z.infer<typeof CompletePost>) {
     const row = (
       await this.store.pool.query<Row>(
-        'SELECT q.* FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND q.runner_id=$2 AND r.owner_id=$3',
+        `SELECT q.*,${issuingSignIn} AS issuing_sign_in FROM runs q JOIN rooms r ON r.id=q.room_id WHERE q.id=$1 AND q.runner_id=$2 AND r.owner_id=$3`,
         [input.runId, id, this.store.ownerId],
       )
     ).rows[0];
     if (!row) throw new DomainError('run_not_found', 404);
+    if (row.issuing_sign_in) {
+      input = {...input, text: 'See the sign-in card for the result.', replyRequests: [], attachmentIds: []};
+      delete input.failure;
+      delete input.handoffs;
+      delete input.decisions;
+    }
     if (input.failure && !(row.runner_features as string[]).includes('failure-reports')) throw new DomainError('feature_not_negotiated', 409);
     const claim = await this.store.claimed(this.store.pool, row);
     claim.fence = input.fencingToken;
