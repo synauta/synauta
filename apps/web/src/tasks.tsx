@@ -45,7 +45,7 @@ export function RoomTasks({room,participants,messages,initialTaskId,initialSched
       try{const [t,s]=await Promise.all([range<Task>('tasks'),range<Schedule>('schedules')]);if(alive&&epoch===loadEpoch.current){setTasks(t);setSchedules(s);}}
       catch(e){if(alive&&epoch===loadEpoch.current)setError(errorText(e));}finally{loading=false;}
     };
-    void load();const timer=setInterval(()=>void load(),5000);return()=>{alive=false;clearInterval(timer);};
+    void load();const timer=setInterval(()=>{if(document.visibilityState==='visible')void load();},5000);return()=>{alive=false;clearInterval(timer);};
   },[base]);
   async function perform(fn:()=>Promise<void>) {working.current=true;loadEpoch.current++;setBusy(true);setError('');try{await fn();}catch(e){setError(errorText(e));}finally{working.current=false;setBusy(false);}}
   async function mutate<T>(path:string,method:string,body:unknown):Promise<T> {
@@ -65,7 +65,7 @@ export function RoomTasks({room,participants,messages,initialTaskId,initialSched
   useEffect(()=>{if(initialTaskId)void openTask(initialTaskId).catch(e=>setError(errorText(e)));},[initialTaskId]);
   useEffect(()=>{
     const id=detail?.task.id;if(!id)return;let alive=true,loading=false;
-    const timer=setInterval(()=>{if(working.current||loading)return;loading=true;const epoch=loadEpoch.current;void api<Detail>(`${base}/tasks/${id}`).then(value=>{if(alive&&epoch===loadEpoch.current)setDetail(old=>old?.task.id===id?{...value,events:old.events.length>value.events.length?old.events:value.events}:old);}).catch(e=>{if(alive)setError(errorText(e));}).finally(()=>{loading=false;});},5000);
+    const timer=setInterval(()=>{if(document.visibilityState==='hidden'||working.current||loading)return;loading=true;const epoch=loadEpoch.current;void api<Detail>(`${base}/tasks/${id}`).then(value=>{if(alive&&epoch===loadEpoch.current)setDetail(old=>old?.task.id===id?{...value,events:old.events.length>value.events.length?old.events:value.events}:old);}).catch(e=>{if(alive)setError(errorText(e));}).finally(()=>{loading=false;});},5000);
     return()=>{alive=false;clearInterval(timer);};
   },[detail?.task.id,base]);
   async function taskAction(action:'complete'|'retry'|'cancel') {if(!detail)return;await mutate(`${base}/tasks/${detail.task.id}/actions`,'POST',{action});await openTask(detail.task.id);await refresh();}

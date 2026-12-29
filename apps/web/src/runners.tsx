@@ -49,7 +49,7 @@ export function RunnerSettings({ changed, connect,openRun }: { changed: () => Pr
     mounted.current = true;
     let polling = false;
     async function poll() {
-      if (polling) return;
+      if (polling || document.visibilityState === 'hidden') return;
       polling = true;
       try { await refresh(); }
       catch (e) { if (mounted.current) setRefreshError(errorText(e)); }

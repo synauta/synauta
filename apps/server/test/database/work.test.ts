@@ -471,7 +471,7 @@ it.each([
 it('keeps the full question, distinct choices and all prior outputs on one long decision', async () => {
   const {room,a,b,maker,reviewer} = await setup();
   const item = await store.work.create(room.id,brief(maker.id,reviewer.id));
-  const outputs = [{kind:'attachment' as const,attachmentId:randomUUID()}, {kind:'file' as const,path:'report.md',label:'Report'},
+  const outputs = [{kind:'link' as const,url:'https://example.com/map'}, {kind:'file' as const,path:'report.md',label:'Report'},
     {kind:'pull_request' as const,url:'https://example.com/demo/pull/7'}];
   await turn((await claim(a.executionTarget))!,{...ready,outputs});
   const question = 'Choose the route. ' + 'Details of the itinerary. '.repeat(100) + 'Final detail.';
@@ -481,4 +481,70 @@ it('keeps the full question, distinct choices and all prior outputs on one long 
   expect(view.decision?.summary).toHaveLength(180);
   expect(view.decision?.options.every(o=>o.leadsTo)).toBe(true);
   expect(view.briefing).toMatchObject({done:expect.any(String),problems:expect.any(String),decision:expect.any(String)});
+});
+
+it.each(['maker','reviewer'] as const)('runs a stopped %s turn again with the current assignee', async role => {
+  const {room,a,b,d,maker,reviewer,second}=await setup();
+  const item=await store.work.create(room.id,brief(maker.id,reviewer.id));
+  if (role==='reviewer') await turn((await claim(a.executionTarget))!,ready);
+  const original=(await claim((role==='maker'?a:b).executionTarget))!;
+  await store.work.reassign(item.id,role,second.id);
+  expect((await store.work.get(item.id)).item.currentParticipantId).toBe(role==='maker'?maker.id:reviewer.id);
+  await store.stopRun(original.lease.runId);
+  await runners.complete(original.instance.executionTarget.slice(7),CompletePost.parse({runId:original.lease.runId,
+    fencingToken:original.lease.fencingToken,status:'cancelled',errorCode:'server_cancelled',text:''}));
+  await store.work.decide(item.id,'answer','Run again.');
+  expect((await claim(d.executionTarget))?.task?.work?.role).toBe(role);
+});
+
+it('resumes a paused turn with the replacement maker after a question',async()=>{
+  const {room,a,d,maker,reviewer,second}=await setup();
+  const item=await store.work.create(room.id,brief(maker.id,reviewer.id));
+  const original=(await claim(a.executionTarget))!;
+  await store.work.reassign(item.id,'maker',second.id);
+  await store.work.control(item.id,true);
+  await turn(original,{type:'question',question:'Which month?',options:[]});
+  await store.work.decide(item.id,'answer','May');
+  expect(await claim(d.executionTarget)).toBeNull();
+  await store.work.control(item.id,false);
+  expect((await claim(d.executionTarget))?.task?.work?.role).toBe('maker');
+});
+
+it('rejects an unknown output attachment while the agent can still correct it',async()=>{
+  const {room,a,maker,reviewer}=await setup();
+  await store.work.create(room.id,brief(maker.id,reviewer.id));
+  const w=(await claim(a.executionTarget))!;
+  await expect(turn(w,{...ready,outputs:[{kind:'attachment',attachmentId:randomUUID()}]})).rejects.toMatchObject({code:'output_attachment_unavailable'});
+  await turn(w,ready);
+});
+
+it.each(['key','filename','late filename'])('resolves an uploaded output by %s to the delivered file',async by=>{
+  const {room,a,maker,reviewer}=await setup();
+  const item=await store.work.create(room.id,brief(maker.id,reviewer.id));
+  const w=(await claim(a.executionTarget))!;
+  const id=randomUUID(),key=randomUUID();
+  const upload = () => pool.query(`INSERT INTO attachments(id,owner_id,room_id,filename,media_type,size,storage_key,state,sha256,run_id,upload_key,direction)
+    VALUES ($1,$2,$3,'report.md','text/plain',4,$4,'ready',repeat('a',64),$5,$6,'out')`,[id,store.ownerId,room.id,randomUUID(),w.lease.runId,key]);
+  if (by !== 'late filename') await upload();
+  const output=by==='key'?{kind:'attachment',attachmentId:key}:{kind:'file',path:'report.md'};
+  const runner=a.executionTarget.slice(7),lease={runId:w.lease.runId,fencingToken:w.lease.fencingToken};
+  await runners.event(runner,EventPost.parse({...lease,sequence:1,event:{type:'turn_result',result:{...ready,outputs:[output]}}}));
+  if (by === 'late filename') await upload();
+  await runners.complete(runner,CompletePost.parse({...lease,status:'succeeded',text:'Report.',attachmentIds:[id]}));
+  expect((await store.work.get(item.id)).item.outputs).toEqual([{kind:'attachment',attachmentId:id}]);
+  expect((await pool.query('SELECT message_id FROM attachments WHERE id=$1',[id])).rows[0].message_id).toBeTruthy();
+});
+
+it('keeps the second review slot on pause, reassignment and resume',async()=>{
+  const {room,a,b,d,maker,reviewer,second}=await setup();
+  const item=await store.work.create(room.id,WorkItemCreate.parse({title:'Review',brief:'Check the dates.',
+    playbook:'review',reviewerIds:[reviewer.id,second.id]}));
+  await turn((await claim(b.executionTarget))!,approve);
+  const running=(await claim(d.executionTarget))!;
+  await store.work.reassign(item.id,'reviewer',maker.id,second.id);
+  await store.work.control(item.id,true);
+  await turn(running,{type:'question',question:'Which month?',options:[]});
+  await store.work.decide(item.id,'answer','May');
+  await store.work.control(item.id,false);
+  expect((await claim(a.executionTarget))?.task?.work?.role).toBe('reviewer');
 });

@@ -231,6 +231,7 @@ it('shows an assistant that a step waits for the owner, not what it asks, and hi
   const item = await store.work.create(a.id, a.spec('One'));
   const work = (await a.claim())!, runner = a.a.executionTarget.slice(7);
   const step = await new StepApprovals(runners).request(runner, work.lease.runId, {fencingToken: work.lease.fencingToken, requestKey: randomUUID(), title: 'Run secret-command', detail: 'secret-detail', options: [{optionId: 'yes', name: 'Allow', kind: 'allow_once'}]} as never);
+  expect((await call(helper, 'GET', '/v1/inbox')).json.error).toBe('assistant_not_allowed');
   const listed = await call(helper, 'GET', '/v1/step-approvals');
   expect(listed.json).toMatchObject([{id: step.id, roomId: a.id, options: []}]); expect(listed.text).not.toContain('secret-');
   expect((await call(browser, 'GET', '/v1/step-approvals')).text).toContain('secret-detail');

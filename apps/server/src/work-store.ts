@@ -726,7 +726,7 @@ export class WorkStore {
     // The turn keeps the briefing language it was given; a later room change applies to later turns.
     await c.query('INSERT INTO work_turns(work_item_id,task_id,round,stage,role,participant_id,carry,briefing_language,issue_sign_in) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [item.id, task.id, next.round, next.stage, next.role, next.participantId, next.carry.slice(0, 8000), String(room.briefing_language ?? 'en'), next.issueSignIn ?? null]);
     await this.set(c, item, {state: next.stage === 'finish' ? 'finishing' : 'queued', stage: next.stage, round: next.round, pending: null, next_turn: null});
-    await this.event(c, item, 'turn_started', {stage: next.stage, role: next.role, round: next.round, participantId: next.participantId, taskId: task.id});
+    await this.event(c, item, 'turn_started', {...next.role === 'reviewer' ? {reviewerIndex: (item.reviewer_ids as string[]).indexOf(next.participantId)} : {}, stage: next.stage, role: next.role, round: next.round, participantId: next.participantId, taskId: task.id});
   }
   /**
    * Takes back the open turn while its agent has not started it, so pause holds it and a
@@ -941,6 +941,18 @@ export class WorkStore {
     const signIn = result.type === 'sign_in' && features.includes('tool-sign-in');
     if (!STAGE_RESULTS[turn.stage as Stage].includes(result.type) && !split && !signIn) throw new DomainError('result_not_allowed_for_stage', 409, {allowed: STAGE_RESULTS[turn.stage as Stage]});
     const parsed = TurnResult.parse(result);
+    if ('outputs' in parsed) {
+      for (const output of parsed.outputs) {
+        if (output.kind !== 'attachment') continue;
+        // Only a delivered room file or a staged upload of this very run is eligible.
+        const files = await c.query<{id:string}>(`SELECT id FROM attachments
+          WHERE owner_id=$1 AND room_id=$2 AND state='ready'
+          AND ((id=$4 AND (message_id IS NOT NULL OR run_id=$3)) OR (run_id=$3 AND upload_key=$4)) LIMIT 2`,
+          [this.store.ownerId,run.room_id,run.id,output.attachmentId]);
+        if (files.rows.length !== 1) throw new DomainError('output_attachment_unavailable',409);
+        output.attachmentId = files.rows[0]!.id;
+      }
+    }
     const fallback = turn.issue_sign_in ? signInFallbackProblem(parsed) : null;
     if (fallback) throw new DomainError('sign_in_invalid', 409, {problem: fallback});
     if (parsed.suggestion) {
@@ -1094,6 +1106,23 @@ export class WorkStore {
       await closeSteps(this.store, c, roomId, 's.run_id IN (SELECT r.id FROM runs r JOIN task_attempts a ON a.chain_id=r.chain_id WHERE a.task_id=$2)', [turn.task_id]);
       // The task left execution: close the turn with its result, or as failed.
       const result = turn.result ? TurnResult.parse(turn.result) : null;
+      // Some programs supply files with their final reply, after submitting the result.
+      // Match names only within this task's delivered files. Never guess between namesakes.
+      if (result && 'outputs' in result && result.outputs.some(o => o.kind === 'file')) {
+        const files = (await c.query<{id:string;filename:string}>(`SELECT f.id,f.filename FROM attachments f
+          JOIN runs r ON r.id=f.run_id JOIN task_attempts a ON a.chain_id=r.chain_id
+          WHERE a.task_id=$1 AND f.message_id=r.result_message_id AND f.state='ready' AND f.direction='out'`,[turn.task_id])).rows;
+        let changed = false;
+        for (const [index, output] of result.outputs.entries()) {
+          if (output.kind !== 'file') continue;
+          const name = output.path.split(/[\\/]/).at(-1);
+          const matches = files.filter(f => f.filename === name);
+          if (matches.length !== 1) continue;
+          result.outputs[index] = {kind:'attachment', attachmentId:matches[0]!.id};
+          changed = true;
+        }
+        if (changed) await c.query('UPDATE work_turns SET result=$2 WHERE id=$1',[turn.id,JSON.stringify(result)]);
+      }
       const report = result ? null : await this.lastFailureReport(c, String(turn.task_id));
       const end = result ? null : turn.task_state === 'cancelled' ? String(turn.task_reason ?? 'cancelled') : turn.task_state === 'reply_received' ? 'no_result' : String(turn.task_reason ?? turn.task_state);
       // Keep explicit cancellation, budget and deadline outcomes. A generic end must not hide a concrete failure.
@@ -1101,7 +1130,18 @@ export class WorkStore {
       await c.query('UPDATE work_turns SET state=$2,reason=$3,finished_at=now() WHERE id=$1', [turn.id, result ? 'done' : 'failed', reason]);
       await this.event(c, item, result ? 'turn_result' : 'turn_failed', {turnId: turn.id, stage: turn.stage, round: turn.round, ...(result ? {result: result.type} : {reason})});
       // A lead turn run again keeps what it was handed, such as the owner's answer (P10).
-      const again: NextTurn = {stage: turn.stage as Stage, role: turn.role as Role, participantId: String(turn.participant_id), round: Number(turn.round), carry: turn.stage === 'lead' ? String(turn.carry ?? '') : '',
+      let participantId = String(item.maker_id);
+      if (turn.role === 'reviewer') {
+        // The reviewer slot survives reassignment. Keep the original participant on the historical turn.
+        const reviewers = item.reviewer_ids as string[];
+        participantId = String(turn.participant_id);
+        if (!reviewers.includes(participantId)) {
+          const slot = (await c.query<{idx:number}>(`SELECT (detail->>'reviewerIndex')::int AS idx FROM work_events
+            WHERE work_item_id=$1 AND type='turn_started' AND detail->>'taskId'=$2`, [item.id,turn.task_id])).rows[0]?.idx;
+          participantId = reviewers[slot ?? 0]!;
+        }
+      }
+      const again: NextTurn = {stage: turn.stage as Stage, role: turn.role as Role, participantId, round: Number(turn.round), carry: turn.stage === 'lead' ? String(turn.carry ?? '') : '',
         ...!result && turn.issue_sign_in ? {issueSignIn: String(turn.issue_sign_in)} : {}};
       // A turn cut off by the item's time allowance waits as a limit, so Extend continues it.
       if (!result && DURATION_REASONS.includes(String(reason)) && await this.outOfTime(c, item)) {

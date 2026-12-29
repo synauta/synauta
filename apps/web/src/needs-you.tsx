@@ -108,7 +108,7 @@ export function NeedsYou({waits, plans, rooms, reloadSteps, links, target = null
         </button></h3>
         {open && <div className="wait-body" id={body} onPointerDownCapture={use} onKeyDownCapture={use} onInputCapture={use}>
           <p className="wait-about muted">{deadline && <span>Waiting since {ago(wait.since)}</span>}
-            {wait.kind === 'item' && <OutcomeBadge outcome={wait.item.outcome}/>}{wait.kind === 'plan' && <><OutcomeBadge outcome={wait.plan.outcome}/><span>{planNeeds(wait.plan)}</span></>}
+            {wait.kind === 'item' && wait.item.outcome !== 'needs_you' && <OutcomeBadge outcome={wait.item.outcome}/>}{wait.kind === 'plan' && <>{(!wait.plan.decision || wait.plan.outcome !== 'needs_you') && <OutcomeBadge outcome={wait.plan.outcome}/>}<span>{planNeeds(wait.plan)}</span></>}
             {wait.kind === 'item' && whereOf(wait.item) && <span>{whereOf(wait.item)}</span>}
             {wait.kind === 'item' && <button type="button" className="text-button" onClick={() => links.openItem(wait.roomId, wait.item.id)}>{wait.item.playbook === 'plan' ? 'Open planning turn' : wait.item.playbook === 'lead' ? 'Open lead turn' : 'Open work item'}</button>}
             {wait.kind === 'item' && wait.item.planId && <button type="button" className="text-button" onClick={() => links.openPlan(wait.roomId, wait.item.planId!)}>Open plan</button>}
