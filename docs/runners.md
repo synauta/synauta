@@ -153,7 +153,9 @@ process group. On Windows, process cancellation does not attest descendant exit;
 an uncertain cancelled run therefore requires reconciliation. Successful terminal
 ACP replies are acknowledged normally on both platforms. Existing process locks
 prevent two connector processes sharing the same private state directory. After a
-crash, verify the prior process has stopped before removing a stale `acp.lock`.
+crash, restart the connector. It takes over a stale `acp.lock` when the recorded
+process is gone or its PID belongs to a newer process. If it cannot verify this,
+check for a running connection before removing the lock manually.
 
 ### Fair admission and scheduled starts
 

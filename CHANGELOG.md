@@ -54,6 +54,10 @@
 
 ### Fixes from testing
 
+- After a crash or restart the connector recovers a stale process lock, even
+  when the operating system has reused the process number. A running
+  connector keeps exclusive use of its state directory.
+
 - The Inbox and room share one refresh every five seconds while visible.
   Background tabs stop polling. A decision card says **Needs you** once.
 - Reassigning a running role leaves its current turn alone. A retry or
