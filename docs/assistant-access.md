@@ -101,6 +101,10 @@ A plan that asks at milestones, has a lead, or has a proposal waiting lets work 
 accepted without you. In such a plan the assistant needs both permissions to start
 it, to select or change what runs, or to run an item again.
 
+It sees the [ready answers](briefings.md#ready-answers) of a question as you do and can
+send one by number, or your own words. The answer is recorded as the assistant's. It
+is text for the agent: no answer allows a step, accepts work or approves an action.
+
 It sees that a step, an action or a Council decision waits for you in its rooms,
 but not what it asks. The [command line](command-line.md) tells it which permission
 is missing and gives the link where you can do the step.

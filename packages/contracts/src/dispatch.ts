@@ -7,6 +7,7 @@ import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
 import { publicText } from './public-text.js';
 import { MissedStepView, StepRecordView } from './step-approvals.js';
+import { NumberedAnswer, ReadyAnswer, readyAnswerFields, readyAnswersShapeProblem, type ReadyAnswerFields } from './ready-answers.js';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
@@ -632,11 +633,13 @@ export type SignInRequestInput = z.infer<typeof SignInRequest>;
 const SIGN_IN_PARAMS = /^(?:user_code|usercode|code_hint|otp_hint|hl|lang|locale)$/i;
 /** A short code as a tool shows it. */
 const SIGN_IN_CODE = /^[A-Za-z0-9-]{4,32}$/;
-/** Text shaped like a credential: a private key, a bearer token, a known key prefix, a key=value secret, a JWT, or a long unbroken token. */
-function tokenText(value: string): boolean {
+/** Text shaped like a credential: a private key, a bearer token, a known key prefix, a key=value secret or a JWT. */
+function secretText(value: string): boolean {
   return /-----BEGIN [^-]*PRIVATE KEY-----/.test(value) || /Bearer\s+\S+/i.test(value) || /(?:^|[^A-Za-z0-9])(?:sk-|gh[pousr]_|github_pat_|npm_)[A-Za-z0-9_-]{8,}/.test(value)
-    || /(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S/i.test(value) || /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(value) || /[A-Za-z0-9+_=-]{40,}/.test(value);
+    || /(?:api[_-]?key|token|secret|password)\s*[:=]\s*\S/i.test(value) || /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/.test(value);
 }
+/** The same, or a long unbroken token. */
+const tokenText = (value: string) => secretText(value) || /[A-Za-z0-9+_=-]{40,}/.test(value);
 /** Text that may be a credential or a local path: what the room's public text removes, or text shaped like a credential. */
 function credentialText(value: string): boolean {
   if (!value) return false;
@@ -765,6 +768,49 @@ export function signInResultProblem(result: {suggestion?: {text: string} | undef
   }
   return null;
 }
+/** Addresses in a text, with or without "https://". Chinese text and punctuation can follow one without a space. */
+const ADDRESS = /(?:https?:\/\/|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?\/)[^\s<>"'`\u3000-\u303f\u3400-\u9fff\uff00-\uffef]*/gi;
+const SIGN_IN_WORD = /^(?:log-?in|sign-?in|sso|oauth2?|auth|authorize|authenticate|magic(?:-?link)?|verify|activate|invite)$/i;
+/** Where work is reviewed: a repository or branch there may be named "auth". */
+const REVIEW_WORD = /^(?:pull|merge_requests|commit|compare|tree|blob|issues|actions|releases)$/;
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+/** A part of a path that names one thing nobody could guess: a UUID, or letters and digits mixed without a break. */
+const opaque = (part: string) => !COMMIT_ID.test(part) && (/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.test(part) || /(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{16,}/i.test(part) || tokenText(part));
+/**
+ * Whether an address in an answer could be a personal link: it carries sign-in data, parameters or an opaque id, or it
+ * leads further into a sign-in than its public first page.
+ */
+function personalLink(raw: string): boolean {
+  let url: URL, path: string;
+  try { url = new URL(/^https?:/i.test(raw) ? raw : 'https://' + raw); path = decodeURIComponent(url.pathname); } catch { return true; }
+  if (url.username || url.password || url.search || url.hash) return true;
+  const parts = path.split('/').map(p => p.replace(/[.,;:!)\]]+$/, '')).filter(Boolean);
+  if (parts.some(opaque)) return true;
+  return parts.length > 0 && url.hostname.split('.').some(label => SIGN_IN_WORD.test(label)) || !parts.some(p => REVIEW_WORD.test(p)) && parts.slice(0, -1).some(p => SIGN_IN_WORD.test(p));
+}
+/**
+ * Why a question or blocker cannot be shown with its ready answers, or null. Shared by the connector, which tells the
+ * agent within its turn, and the server, which checks again. Answers are sent to agents, assistants and the room, so a
+ * personal link never belongs in them: a tool's sign-in has its own card.
+ */
+export function readyAnswersProblem(r: ReadyAnswerFields, language: string): string | null {
+  const shape = readyAnswersShapeProblem(r, language);
+  if (shape) return shape;
+  const parts: [string, string][] = [['ask', r.ask ?? ''], ...(r.steps ?? []).map((s, i): [string, string] => [`steps[${i}]`, s]),
+    ...(r.answers ?? []).flatMap((a, i): [string, string][] => [[`answers[${i}].label`, a.label], [`answers[${i}].text`, a.text]])];
+  for (const [field, value] of parts) {
+    if ((value.match(ADDRESS) ?? []).some(personalLink)) return `"${field}" has an address with parameters or a personal link: give a public address without them, and use "sign_in" for a tool's sign-in`;
+    if (secretText(value)) return `"${field}" looks like it carries a credential`;
+    if (asksForSecret(value)) return `"${field}" must not ask the owner to put a password, code or other secret in the room`;
+  }
+  return null;
+}
+/** A result as a connector without `ready-answers` can read it. */
+export function withoutAnswers<T extends {type: string}>(result: T): T {
+  if (result.type !== 'question' && result.type !== 'blocked') return result;
+  const {ask: _ask, steps: _steps, answers: _answers, ...rest} = result as T & ReadyAnswerFields; void _ask; void _steps; void _answers;
+  return rest as unknown as T;
+}
 // Only the turn scheduled by the owner may return short-lived material.
 export function signInStageProblem(r: SignInRequestInput, issue: string | undefined, onOpen: boolean) {
   if (r.flow === 'link' && !onOpen) return 'Personal links require sign-in on open.';
@@ -804,8 +850,8 @@ export const TurnResult = z.discriminatedUnion('type', [
     .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
   z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000),
     /** In a finish with a target: what stopped the integration, from connectors with `finish-recovery`. */
-    finishProblem: FinishProblem.optional(), briefing, suggestion}),
-  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), briefing, suggestion}),
+    finishProblem: FinishProblem.optional(), ...readyAnswerFields, briefing, suggestion}),
+  z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), ...readyAnswerFields, briefing, suggestion}),
   /** A sign-in an agent's own tool needs from the owner (tool-sign-in): the item waits; the owner's confirmation resumes the same work. */
   z.strictObject({type: z.literal('sign_in'), signIn: SignInRequest, briefing, suggestion}),
   /** A planner's proposed items for a work plan, in order, with a briefing for the owner (P1). */
@@ -1047,6 +1093,14 @@ export const DecisionCard = z.strictObject({
   question: z.string(),
   options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(5),
   recommendation: z.string().nullable(),
+  /** What the owner does before answering, as a short list. */
+  steps: z.array(z.string()).optional(),
+  /**
+   * The answers the agent offers to this question, numbered in order; see ready-answers.ts. Each sends its text and grants
+   * nothing. Beside them the option `answer` is for the owner's own words. A missed step, a sign-in and Synauta's own
+   * questions have none: they are answered with their options only.
+   */
+  answers: z.array(NumberedAnswer).optional(),
   /** Said before the question: the work is already merged, so whatever is decided, nothing is merged again. */
   notice: z.string().nullable().optional(),
   /** P10: what Synauta does when the owner has not answered by `at`; null when the decision waits for the owner. */
@@ -1057,6 +1111,8 @@ export const WorkPending = z.strictObject({
   detail: z.string().max(4000).default(''),
   /** Distinct answers an agent offers, separate from the question text. */
   options: z.array(z.string().max(500)).max(8).optional(),
+  /** The agent's question to the owner with its ready answers. A view has them on the decision card only. */
+  ask: z.string().optional(), steps: z.array(z.string()).optional(), answers: z.array(ReadyAnswer).optional(),
 });
 export const WorkTurnView = z.strictObject({
   failureReport: FailureReportView.optional(),
@@ -1245,7 +1301,10 @@ export const WorkDecision = z.strictObject({decisionId: EntityId.optional(),
    * (cannot or will not), or renew (ask the agent for a new code). requestId names the request the owner saw.
    */
   signIn: z.strictObject({requestId: EntityId, outcome: z.enum(['completed', 'declined', 'renew'])}).optional(),
-}).refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note')
+  /** With decision "answer": the number of a ready answer on the card `decisionId` names. The server sends that answer's text. */
+  answer: z.number().int().min(1).max(3).optional(),
+}).refine(v => v.answer === undefined || v.decision === 'answer' && Boolean(v.decisionId) && !v.note && !v.signIn, 'An answer by number needs decision "answer" and decisionId, without a note')
+  .refine(v => v.decision !== 'send_back' || v.note.length > 0, 'Sending back needs a note')
   .refine(v => !v.signIn || v.decision === 'answer', 'A sign-in is answered with decision "answer"')
   .refine(v => !v.waiveChecks.length || v.decision === 'accept', 'Checks are waived only when accepting')
   .refine(v => !v.waiveChecks.length || v.note.length > 0, 'Waiving checks needs a note');
