@@ -72,7 +72,7 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
     return found;
   }
   const app = new OpenAPIHono();
-  if (input.mcpEnabled && auth.secure) registerMcp(app, pool, auth, contitext);
+  if (input.mcpEnabled && auth.secure) registerMcp(app, pool, auth, owner => context(owner).app, contitext);
   const machineRate = new RateLimit(2400), pairingRate = new RateLimit(120), rejected = new RateLimit(120);
   app.all('*', async c => {
     if (!c.req.path.startsWith('/v1/')) return publicApp.fetch(c.req.raw, c.env);

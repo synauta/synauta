@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { BUILD_INFO, RUNNER_POLICY, EntityId, MessageAccepted, RunView } from '@synauta/contracts';
@@ -248,7 +248,10 @@ async function main() {
       if (response.status === 401 && saved) throw revoked();
       if (response.status === 404 && payload === null) throw new CliError(`This server does not support this command yet (it needs Synauta ${LOOP.includes(positionals[0]!) ? '0.4.4' : '0.4.5'}).`, EXIT.failed, 'server_too_old');
       throw serverError(response.status, payload);
-    }, url.origin, values, token.startsWith('syn_a_'), assistantFlag);
+    }, url.origin, values, token.startsWith('syn_a_'), assistantFlag, {
+      command: (await import('@synauta/runner')).commandName(),
+      read: path => readFile(path, 'utf8'), save: (path, data) => writeFile(path, data, {flag: 'wx'}),
+    });
     try {
       const {answer, exit, full} = await answers.main(positionals[0]!, positionals.slice(1).join(' '));
       console.info(full ? JSON.stringify(answer, null, 2) : printed(answer));

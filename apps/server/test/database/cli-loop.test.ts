@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: the whole loop of a plan with only the command line. Runs the built CLI as its users do, against a server
 // on a loopback port; the agents are synthetic.
+import { chatClient } from './chat-client.js';
 import { testSoftware } from './software.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -36,7 +37,7 @@ const hangUp = () => new Promise<void>(resolve => { server.close(() => resolve()
 beforeEach(async () => {
   owner = (await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Synthetic owner',$1) RETURNING id", [randomUUID()])).rows[0]!.id;
   key = randomBytes(32).toString('hex'); home = await mkdtemp(join(dir, 'home-')); await writeFile(join(home, 'key'), key, {mode: 0o600});
-  workspaces = createWorkspaces({pool, bootstrapOwner: owner, storage: new LocalAttachmentStorage(dir), ownerToken: key, publicOrigin: 'https://rooms.example.invalid', ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
+  workspaces = createWorkspaces({mcpEnabled: true, pool, bootstrapOwner: owner, storage: new LocalAttachmentStorage(dir), ownerToken: key, publicOrigin: 'https://rooms.example.invalid', ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
   store = new ProtocolRoomStore(pool, owner); runners = new RunnerStore(store);
   await listen(0);
 });
@@ -348,6 +349,16 @@ it('lists the files of a room and saves one, without replacing a file or reachin
   const rest = await run(['file', 'list', '--room', r.id, '--before', String(first.json.files[19].message), '--assistant']);
   expect(rest.json).toMatchObject({next: []}); expect(new Set([...first.json.files, ...rest.json.files].map((f: Json) => f.name)).size).toBe(28);
   const out = join(home, 'saved.md'), id = first.json.files[0].id as string;
+  const chat = await chatClient(workspaces,owner,{rooms:[r.id]});
+  expect((await chat.call('files',{action:'list',room:r.id})).files).toEqual(first.json.files);
+  const resource = (await chat.raw('files',{action:'get',id})).content[1];
+  if (resource?.type !== 'resource' || !('blob' in resource.resource)) throw new Error('Missing file');
+  expect(Buffer.from(resource.resource.blob,'base64').toString()).toBe('Grüße '+String(first.json.files[0].name).slice(0,2));
+  const missing = (id:string) => chat.call('files',{action:'get',id},true);
+  expect(await missing(secret)).toEqual(await missing(randomUUID()));
+  const large = await upload(r.id,'large.txt','a'.repeat(256*1024+1)); await post(r.id,large);
+  expect(await missing(large)).toMatchObject({error:'file_too_large'});
+  await chat.client.close();
   const saved = await run(['file', 'get', '--id', id, '--out', out, '--assistant']); answered(saved);
   expect(saved.json).toMatchObject({id, saved: out, size: 10}); expect(await readFile(out, 'utf8')).toBe(`Grüße ${String(first.json.files[0].name).slice(0, 2)}`);
   expect(await run(['file', 'get', '--id', first.json.files[1].id, '--out', out, '--assistant'])).toMatchObject({code: 7, error: {error: 'file_exists'}});
@@ -428,4 +439,185 @@ it('offers work acceptance only after submission and never for a missed permissi
   const after = (await ok('inbox')).waiting[0];
   expect(after.needs).toBe('blocked');
   expect(await offered(exitOf(after, 'Accept').command)).toMatchObject({state: 'accepted'});
+});
+
+it('records the SDK path from room creation through a proposal, current answers and accepted result', {timeout:60000}, async()=>{
+  const models = await Promise.all(['maker','reviewer','planner'].map(name=>store.createModel({name,providerRef:'mock',model:name})));
+  for (const model of models) await runners.register(model.executionTarget.slice(7),{protocol:'v1',software:testSoftware,
+    features:[...FEATURES,'ready-answers'] as never,instances:[{id:model.id,capabilities:chatCapabilities}],repositoryBindings:[]});
+  const turn = async (position:number,result:object,carry?:string)=>{
+    const runner = models[position]!.executionTarget.slice(7), w = (await runners.claim(runner,randomUUID())).work!;
+    if (carry) expect(w.task?.work?.carry).toContain(carry);
+    const lease = {runId:w.lease.runId,fencingToken:w.lease.fencingToken};
+    await runners.event(runner,EventPost.parse({...lease,sequence:1,event:{type:'turn_result',result}}));
+    await runners.complete(runner,CompletePost.parse({...lease,status:'succeeded',text:'Synthetic reply'}));
+  };
+  const {call,calls,client} = await chatClient(workspaces,owner,{rooms:[],startPlans:true,acceptWork:true,
+    createRooms:{agentIds:models.map(m=>m.id),projects:[]}});
+  const made = await call('rooms',{action:'create',title:'Park',agents:'maker,reviewer,planner',mode:'collaborative',template:'general'});
+  const id = String(made.id);
+  await assistant([id],{startPlans:true,acceptWork:true});
+  const cli = (...args:string[])=>run([...args,'--assistant'],'assistant');
+  const plan = (await call('propose_plan',{room:id,goal:'Plan a picnic',planner:'planner',asks:'every-step'})).id;
+  expect(await call('watch',{plan})).toHaveProperty('poll');
+  await turn(2,proposal(proposed('park','Book the park')));
+  await call('plans',{action:'edit',plan,item:'1',title:'Choose a park'});
+  expect(await call('plans',{action:'start',plan})).toMatchObject({state:'running'});
+  const item = (await store.work.plans.get(String(plan))).items[0]!.workItemId!;
+  const answers = [{label:'Use the park',text:'Choose the park. Do not pay.',recommended:true},{label:'Use the hall',text:'Reserve the hall.'}];
+  let previous = '';
+  for (const type of ['question','blocked']) {
+    await turn(0,{type,briefing,ask:'Which place?',answers,...type==='question'?{question:'Which place?'}:{reason:'No venue.',needed:'Choose one.'}},previous ? answers[1]!.text : undefined);
+    const shown = (await cli('inbox')).json.waiting[0];
+    const wait = String(shown.id);
+    expect(await call('inbox')).toMatchObject({waiting:[{id:wait,needs:type,exits:shown.exits}]});
+    expect(JSON.stringify(shown.exits)).not.toContain('work accept');
+    const refused = await cli('work','accept','--item',item);
+    expect(refused.error.error).toBe('work_decision_not_allowed');
+    expect(await call('work',{action:'accept',item},true)).toMatchObject({error:refused.error.error});
+    for (const [key,choose] of [[wait,3],[previous || 'stale',1]] as const) {
+      const failed = await cli('work','answer','--item',item,'--wait',key,'--choose',String(choose));
+      expect(failed.code).toBe(7);
+      expect(await call('work',{action:'answer',item,wait:key,choose},true)).toMatchObject({error:failed.error.error});
+    }
+    await call('plans',{action:'answer',plan,wait,choose:2});
+    previous = wait;
+  }
+  await turn(0,ready,answers[1]!.text); await turn(1,approve);
+  expect(await call('work',{action:'accept',item})).toMatchObject({state:'accepted'});
+  expect(await call('plans',{action:'show',plan})).toMatchObject({outcome:'completed'});
+  expect(calls.slice(0,5)).toEqual(['rooms create','propose_plan','watch','plans edit','plans start']);
+  expect(calls.filter(s=>s==='plans answer')).toHaveLength(2);
+  expect(calls.slice(-2)).toEqual(['work accept','plans show']);
+  await client.close();
+});
+
+it.each([0,1,2,3,4,5,6,7])('matches the CLI with Start, Accept and Create mask %i', {timeout:90000}, async mask=>{
+  const startPlans = Boolean(mask&1), acceptWork = Boolean(mask&2), create = Boolean(mask&4);
+  const access = {startPlans,acceptWork,...create ? {createRooms:{agentIds:[],projects:[]}} : {}};
+  const a = await room(), b = await room(), hidden = await room(), ids = [a.id,b.id];
+  await assistant(ids,access);
+  const {client,call,raw} = await chatClient(workspaces,owner,{rooms:ids,...access});
+  const cli = (...args:string[])=>run([...args,'--assistant'],'assistant');
+  const compare = async (args:string[],name:string,params:Json,permission?:string) => {
+    const left = await cli(...args), right = await call(name,params,Boolean(permission));
+    expect(left.code,JSON.stringify(left.error)).toBe(permission ? 5 : 0);
+    if (permission) {
+      expect(left.error.permission).toBe(permission);
+      expect(right).toMatchObject({error:left.error.error,permission,message:left.error.message,
+        link:left.error.link.replace(new URL(left.error.link).origin,workspaces.auth.origin)});
+    }
+    return right;
+  };
+  // State-dependent actions can reach the same business refusal on both surfaces.
+  const refused = async (args:string[],name:string,params:Json) => {
+    const left = await cli(...args), right = await call(name,params,true);
+    expect(left.code).not.toBe(0);
+    expect(right.error).toBe(left.error.error);
+    expect(right.permission).toBe(left.error.permission);
+  };
+  const creation = create ? undefined : 'create_rooms';
+  await compare(['room','list'],'rooms',{action:'list'});
+  await compare(['rooms','say','--room',a.id,'--text','Hello','--no-wait'],'messages',{action:'send',room:a.id,text:'Hello'});
+  await compare(['rooms','history','--room',a.id],'messages',{action:'list',room:a.id});
+  await refused(['contitext','save','--room',a.id,'--message','1','--kind','decision'],'save_to_project',{room:a.id,message:1,kind:'decision'});
+  const absent = randomUUID();
+  await refused(['file','get','--id',absent,'--out',join(home,'absent.md')],'files',{action:'get',id:absent});
+  await compare(['contitext','project','list'],'room_choices',{action:'projects'},creation);
+  await compare(['room','options'],'room_choices',{action:'options'},creation);
+  await compare(['template','list'],'room_choices',{action:'templates'},creation);
+  await compare(['room','create','--title','CLI','--template','general'],'rooms',{action:'create',title:'Chat',template:'general'},creation);
+  await compare(['room','show','--room',a.id],'rooms',{action:'show',room:a.id});
+  await compare(['inbox'],'inbox',{});
+  await compare(['work','list'],'work',{action:'list'});
+  await compare(['file','list','--room',a.id],'files',{action:'list',room:a.id});
+  const missing = (room:string)=>call('rooms',{action:'show',room},true);
+  expect(await missing(hidden.id)).toEqual(await missing(randomUUID()));
+  expect(await missing(hidden.title)).toEqual(await missing('Absent room'));
+  expect(JSON.stringify(await call('rooms',{action:'list'}))).not.toContain(hidden.id);
+  for (const [name,args] of [
+    ['work',{action:'signed-in'}],['work',{action:'refuse-step'}],['work',{action:'extend'}],
+    ['work',{action:'accept','waive-checks':true}],['plans',{action:'edit',plan:randomUUID(),limits:{}}],
+    ['rooms',{action:'create',title:'Unsafe',template:'general',standingGrants:[]}],
+    ['inbox',{action:'decide'}],['request_approval',{}],['consume_approval',{}]
+  ] as const) await expect(raw(name,args)).rejects.toMatchObject({code:-32602});
+  const plan = await store.work.plans.create(a.id,{title:'Venue',autonomy:'every_step',items:[a.spec('Map')]});
+  await compare(['plan','edit','--plan',plan.id,'--item','1','--title','Map'],'plans',{action:'edit',plan:plan.id,item:'1',title:'Map'});
+  const other = await store.work.plans.create(b.id,{title:'Venue',autonomy:'every_step',items:[b.spec('Map')]});
+  await compare(['work','show','--plan',plan.id],'plans',{action:'show',plan:plan.id});
+  await compare(['watch','--plan',plan.id],'watch',{plan:plan.id});
+  await compare(['plan','item','--plan',plan.id,'--item','1'],'plans',{action:'item',plan:plan.id,item:'1'});
+  await compare(['plan','add','--plan',plan.id,'--title','Extra','--brief',await file('Test'),'--reviewer','reviewer'],
+    'plans',{action:'add',plan:other.id,title:'Extra',brief:'Test',reviewer:'reviewer'});
+  await compare(['plan','remove','--plan',plan.id,'--item','2'],'plans',{action:'remove',plan:other.id,item:'2'});
+  await refused(['plan','accept','--plan',plan.id],'plans',{action:'accept',plan:plan.id});
+  await refused(['plan','rerun','--plan',plan.id,'--item','1'],'plans',{action:'rerun',plan:plan.id,item:'1'});
+  if (!startPlans) {
+    await compare(['plan','start','--plan',plan.id],'plans',{action:'start',plan:plan.id},'start_plans');
+    for (const p of [plan,other]) await store.work.plans.start(p.id,[p.items[0]!.id]);
+  } else {
+    await compare(['plan','start','--plan',plan.id],'plans',{action:'start',plan:other.id});
+  }
+  await compare(['plan','pause','--plan',plan.id],'plans',{action:'pause',plan:other.id});
+  if (startPlans) await compare(['plan','resume','--plan',plan.id],'plans',{action:'resume',plan:other.id});
+  else {
+    await compare(['plan','resume','--plan',plan.id],'plans',{action:'resume',plan:plan.id},'start_plans');
+    for (const p of [plan,other]) await store.work.plans.control(p.id,'resume');
+  }
+  const [one,two] = await Promise.all([plan,other].map(async p=>(await store.work.plans.get(p.id)).items[0]!.workItemId!));
+  for (const r of [a,b]) await r.turn('maker',question);
+  await compare(['work','show','--item',one!],'work',{action:'show',item:one});
+  await compare(['work','note','--item',one!,'--text','Draft'],'work',{action:'note',item:two,text:'Draft'});
+  await refused(['work','ask-again','--item',one!],'work',{action:'ask-again',item:one});
+  await refused(['work','guide','--item',one!,'--text','Draft'],'work',{action:'guide',item:one,text:'Draft'});
+  await compare(['work','answer','--item',one!,'--text','Saturday'],'work',{action:'answer',item:two,text:'Saturday'});
+  for (const r of [a,b]) await r.turn('maker',question);
+  await compare(['plan','answer','--plan',plan.id,'--text','Saturday'],'plans',{action:'answer',plan:other.id,text:'Saturday'});
+  for (const r of [a,b]) await r.turn('maker',ready);
+  for (const r of [a,b]) await r.turn('reviewer',approve);
+  await compare(['work','accept','--item',one!],'work',{action:'accept',item:acceptWork ? two : one},acceptWork ? undefined : 'accept_work');
+  if (!acceptWork) await compare(['work','send-back','--item',one!,'--text','Revise'],'work',{action:'send-back',item:two,text:'Revise'});
+  else await refused(['work','send-back','--item',one!,'--text','Revise'],'work',{action:'send-back',item:one,text:'Revise'});
+  const start = ['work','start','--room',a.id,'--maker','maker','--reviewer','reviewer','--brief',await file('Draft')];
+  await compare(start,'work',{action:'start',room:a.id,maker:'maker',reviewer:'reviewer',brief:'Draft'},startPlans ? undefined : 'start_plans');
+  const goal = 'Write a note';
+  const proposed = await compare(['work','plan','--room',a.id,'--goal',await file(goal),'--planner','planner'],
+    'propose_plan',{room:b.id,goal,planner:'planner'});
+  const draft = String(proposed.id);
+  await refused(['work','plan','--plan',draft,'--text','Revise'],'plans',{action:'revise',plan:draft,text:'Revise'});
+  const removable = await store.work.plans.create(a.id,{title:'Extra',items:[]});
+  const second = await store.work.plans.create(b.id,{title:'Extra',items:[]});
+  await compare(['plan','stop','--plan',removable.id],'plans',{action:'stop',plan:second.id});
+  const aWork = await store.work.create(a.id,a.spec('Extra')), bWork = await store.work.create(b.id,b.spec('Extra'));
+  await compare(['work','stop','--item',aWork.id],'work',{action:'stop',item:bWork.id});
+  await client.close();
+});
+
+it('uses legacy recommendations, free text and an owner-only missed step with the SDK',async()=>{
+  const r = await room(), {id:item} = await store.work.create(r.id,r.spec('Map'));
+  await assistant([r.id]);
+  const {client,call} = await chatClient(workspaces,owner,{rooms:[r.id]});
+  const wait = async()=>{
+    const shown = (await run(['inbox','--assistant'],'assistant')).json.waiting[0];
+    const exits = JSON.parse(JSON.stringify(shown.exits).replaceAll(new URL(shown.link).origin,workspaces.auth.origin));
+    expect(await call('inbox')).toMatchObject({waiting:[{id:shown.id,needs:shown.needs,exits}]});
+    return shown.id;
+  };
+  await r.turn('maker',{...question,question:'I recommend the park.',briefing:{...briefing,decision:'I recommend the park.'}});
+  await call('work',{action:'answer',item,wait:await wait(),choose:1});
+  const again = await r.claim('maker');
+  expect(again.task?.work?.carry).toContain('I recommend the park.');
+  await r.finish('maker',again,question);
+  const current = await wait();
+  expect(await call('work',{action:'answer',item,wait:current,choose:1},true)).toMatchObject({error:'ready_answer_not_found'});
+  await call('work',{action:'answer',item,wait:current,text:'Saturday'});
+  const w = await r.claim('maker');
+  await new StepApprovals(runners).request(r.agents.maker!.runner,w.lease.runId,{fencingToken:w.lease.fencingToken,
+    requestKey:randomUUID(),title:'Private step',detail:'Private detail',options:[{optionId:'yes',name:'Allow',kind:'allow_once'}]});
+  expect(JSON.stringify(await call('inbox'))).not.toMatch(/Private step|Private detail|allow_once/);
+  await r.finish('maker',w,{type:'blocked',reason:'Missing map.',needed:'Send a map.',briefing});
+  const missed = await wait();
+  for (const choice of [{text:'Allow'},{choose:1}]) await call('work',{action:'answer',item,wait:missed,...choice},true);
+  expect(await wait()).toBe(missed);
+  await client.close();
 });
