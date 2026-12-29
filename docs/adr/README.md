@@ -28,6 +28,7 @@ and superseding references; older records are not automatically current guidance
 | ADR-0020 | [Who decides in a room](0020-room-decision-model.md) |
 | ADR-0021 | [Live browser operation](0021-live-browser-operation.md) (see review gate) |
 | ADR-0022 | [Protected browser dispatch](0022-protected-browser-dispatch.md) (draft, pending separate security review) |
+| ADR-0023 | [MCP delegated access](0023-mcp-delegated-access.md) |
 
 ## Planned v0.3 numbering
 

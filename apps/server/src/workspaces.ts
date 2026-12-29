@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { registerMcp } from './mcp.js';
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import { OpenAPIHono } from '@hono/zod-openapi';
@@ -41,7 +42,7 @@ async function pairingBody(request: Request): Promise<unknown> {
 
 /** A credential selects one owner before entering the existing scoped routes. */
 export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachments' | 'contitext'> & {
-  pool: Pool; bootstrapOwner: string; storage: AttachmentStorage;
+  mcpEnabled?: boolean; pool: Pool; bootstrapOwner: string; storage: AttachmentStorage;
   /** Contitext API base; null turns the optional integration off. */
   contitextApiUrl?: string | null | undefined;
   /** Stored files per workspace, uploads and agent files together. Default 2 GB. */
@@ -71,6 +72,7 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
     return found;
   }
   const app = new OpenAPIHono();
+  if (input.mcpEnabled && auth.secure) registerMcp(app, pool, auth, contitext);
   const machineRate = new RateLimit(2400), pairingRate = new RateLimit(120), rejected = new RateLimit(120);
   app.all('*', async c => {
     if (!c.req.path.startsWith('/v1/')) return publicApp.fetch(c.req.raw, c.env);
