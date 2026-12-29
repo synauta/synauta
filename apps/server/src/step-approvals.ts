@@ -3,7 +3,7 @@ import { pauseStep, finishStepWait } from './step-clock.js';
 import { closeAdvice, correctAdvice } from './advisor-history.js';
 import { createRoute, z, type OpenAPIHono } from '@hono/zod-openapi';
 import type { PoolClient } from 'pg';
-import { StepApprovalDecision, StepApprovalRequest, StepApprovalState, StepApprovalView, StepApprovalWait, type StepApproval } from '@synauta/contracts';
+import { approvalDisplay, StepApprovalDecision, StepApprovalRequest, StepApprovalState, StepApprovalView, StepApprovalWait, type StepApproval } from '@synauta/contracts';
 import { DomainError } from './errors.js';
 import type { RunnerStore } from './runner-store.js';
 import { visibleRooms } from './assistant.js';
@@ -60,10 +60,11 @@ export class StepApprovals {
       // on the earlier one, so nobody answered it: it is closed instead of blocking
       // every later step in this run.
       await lapseSteps(this.runners.store, c, 's.run_id=$1', [runId]);
+      const display = approvalDisplay(input.title, input.detail);
       const timing = await pauseStep(c, runId, input.requestedAt);
       return (await c.query<Row>(`INSERT INTO step_approvals(owner_id,room_id,run_id,participant_id,runner_id,fencing_token,request_key,title,detail,options,expires_at,created_at,program_expires_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`, [this.ownerId, run.room_id, runId, run.participant_id, runnerId, input.fencingToken, input.requestKey,
-        input.title, input.detail, JSON.stringify(input.options), timing.cutoff, timing.start, timing.program])).rows[0]!;
+        display.title.slice(0,300), display.detail.slice(0,4000), JSON.stringify(input.options), timing.cutoff, timing.start, timing.program])).rows[0]!;
     });
     return this.state(runnerId, runId, String(row.id), input.fencingToken);
   }

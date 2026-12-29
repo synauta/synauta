@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
+import { approvalDisplay } from './step-approvals.js';
 import { publicText } from './public-text.js';
 import { EntityId, Handle } from './rooms.js';
 import { TaskRequest } from './tasks.js';
@@ -34,7 +35,7 @@ export type WorkReportInput = z.infer<typeof WorkReport>;
 export type WorkStatus = z.infer<typeof WorkStatusView>;
 // Defense in depth for public progress summaries, not a general secret detector.
 export function publicWorkSummary(value:string):string {
-  return publicText(value,300) || 'Progress updated.';
+  return publicText(approvalDisplay(value, '').title,300) || 'Progress updated.';
 }
 
 export const ArtifactRequest = z.strictObject({requestId:EntityId,filename:z.string().trim().min(1).max(255).refine(v=>!/[\\/]/.test(v)&&v!=='.'&&v!=='..'&&![...v].some(c=>c.charCodeAt(0)<32||c.charCodeAt(0)===127),'Use a filename, not a path').transform(v=>v.normalize('NFC')),encoding:z.enum(['utf8','base64']),content:z.string().max(28*1024*1024)});

@@ -3,10 +3,10 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import type { StepApproval, WorkItem } from '@synauta/contracts';
+import { approvalDisplay, type StepApproval, type WorkItem } from '@synauta/contracts';
 import { ApiError } from '../src/api.js';
 import { DecisionCardView } from '../src/decision-card.js';
-import { MissedSteps, PermissionNote, permissions } from '../src/permission-card.js';
+import { RecordedSteps, MissedSteps, PermissionNote, permissions } from '../src/permission-card.js';
 import { StepApprovalCard, closedText } from '../src/step-approvals.js';
 
 const missed = [{id: 's1', title: 'git push origin work/example', detail: '{"branch":"work/example"}', agentName: 'Maker', endedAt: '2026-12-26T10:00:00.000Z'}, {id: 's2', title: 'Send the notes', detail: '', agentName: 'Maker', endedAt: '2026-12-26T10:01:00.000Z'}];
@@ -57,5 +57,17 @@ it('shows the actual program cutoff separately from an earlier cap, and no guess
   for (const closed of [{...open,expiresAt:new Date(Date.now()-1).toISOString()},{...open,status:'lapsed' as const}]) {
     expect(render(closed)).not.toContain('Allow once');
     expect(permissions([], [closed])).toEqual([]);
+  }
+});
+
+it('shows the tool and safe details on both the open and answered sign-in step', () => {
+  const display = approvalDisplay('submit_turn_result', JSON.stringify({signIn:{tool:'Example',code:'ZYXW-5678',url:'https://example.com/private-marker'}}));
+  const item = {...step('s3','i1'), ...display};
+  const open = html(createElement(StepApprovalCard,{item,done:()=>{}}));
+  const history = html(createElement(RecordedSteps,{steps:[{...display,id:item.id,agentName:item.agentName,outcome:'allowed',askedAt:item.createdAt,endedAt:item.createdAt}]}));
+  for (const card of [open,history]) {
+    expect(card).toContain('submit_turn_result');
+    expect(card).toContain('Example');
+    expect(card).not.toMatch(/private-marker|ZYXW-5678/);
   }
 });
