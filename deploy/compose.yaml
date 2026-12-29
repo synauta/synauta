@@ -56,6 +56,7 @@ services:
       <<: *env
       OWNER_TOKEN_FILE: /run/secrets/owner-token
       AUTH_CONFIG_FILE: /run/synauta-auth/auth.json
+      SYNAUTA_MCP_ENABLED: "${SYNAUTA_MCP_ENABLED:-true}"
       ATTACHMENTS_DIR: /var/lib/synauta/attachments
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?Set the exact browser origin}
     volumes:

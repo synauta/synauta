@@ -9,11 +9,12 @@ Synauta is the OAuth authorization server for its own MCP resource. The
 owner. Clients cannot select a workspace. An MCP connection is one assistant
 under Account → Access, with the same room choices, Start plans, Accept work,
 Create rooms and agent and project lists. All start off. The approval page
-shows the unverified client name and full return address. The owner chooses
+shows the site it returns to, then the full address and the unverified client name. The owner chooses
 at least one room or Create rooms. A client cannot turn a scope into a grant.
 
-The operator switch SYNAUTA_MCP_ENABLED defaults to false. Keep it off until
-the separate B4 security review is accepted. Only an HTTPS public origin
+The operator switch SYNAUTA_MCP_ENABLED defaults to true since the
+[security review](../verification/b4-security-review.md). Set it to false to turn
+the server off. Any other value than true also does. Only an HTTPS public origin
 can enable discovery, registration, consent, token exchange and /mcp.
 Proxy operators must preserve Host and exclude authorization headers, bodies,
 query strings, redirects and cookies from logs. The server never forwards
@@ -46,6 +47,8 @@ or client_secret_post. Each client is bound to the configured resource.
   separate bounds. Rate limits use the direct peer and client or grant.
   A shared proxy shares the peer budget. Reject large bodies before parsing.
   Prune expired pending requests and retire inactive clients with no grants.
+  At the limit of 5,000 clients, the one unused for longest that has no grant or
+  pending request makes room for a new one.
 - Renewal locks the grant and checks the client, resource and current
   authorization. It replaces both tokens and moves the idle deadline to
   30 days after that renewal. It never restores previous permissions.

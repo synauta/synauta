@@ -1,8 +1,11 @@
 # Connect a chat app to Synauta
 
-The remote MCP server is off by default. Keep `SYNAUTA_MCP_ENABLED` off
-until the B4 security review is accepted. These instructions apply to an
-installation where the operator has made the service available over HTTPS.
+The remote MCP server is on by default for an installation with an HTTPS
+address and does nothing until somebody approves a chat app. To turn it off,
+the operator sets `SYNAUTA_MCP_ENABLED=false`, in `.env` with Compose, and
+starts the server again. Its addresses then return 404 and connected chat apps
+stop working. Revoke them under **Account → Access** too, because they work
+again if the server is turned on before they expire.
 The chat provider can receive information from every room you select, including
 messages and files. Check its data handling before connecting it.
 
@@ -17,9 +20,10 @@ messages and files. Check its data handling before connecting it.
    the server URL and save. Choose **Authenticate** if prompted. See the
    [Grok Bot setup guide](https://docs.grok.com/grok-bot/computer-and-apps)
    and [supported MCP features](https://docs.grok.com/grok-bot/mcp).
-3. Sign in yourself in the browser. Check the Synauta address and the full
-   return address. The app supplies its own name and another app can copy it.
-   Cancel if you do not recognize the destination.
+3. Sign in yourself in the browser. Check the Synauta address and the site
+   that the page names first, above all how it ends. The full return address is
+   below it. The app supplies its own name and another app can copy it.
+   Decline if you do not recognize the site.
 4. Select just the rooms needed. All three extra permissions start off.
    **Start plans** lets the assistant start or resume work. **Accept work**
    lets it accept proposals and results. Starting a planner's proposal, a plan

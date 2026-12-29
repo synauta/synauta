@@ -226,7 +226,7 @@ it.each(['revoke','expiry','replay'])('closes open SSE on %s before a delayed re
   } finally {release(true);check.mockRestore();}
 });
 
-it('is off by default and bounds registration, authorization and message size',async()=>{
+it('can be turned off and bounds registration, authorization and message size',async()=>{
   ws=setup(ownerId,false);
   for (const path of ['/mcp','/.well-known/oauth-authorization-server','/.well-known/oauth-protected-resource/mcp','/oauth/authorize','/oauth/register','/oauth/token','/v1/mcp-consent/'+randomUUID()])
     expect((await send(path,{method:path.endsWith('register')||path.endsWith('token')?'POST':'GET'})).status).toBeGreaterThanOrEqual(400);
