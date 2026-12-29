@@ -13,7 +13,7 @@ const itemActions = {
   sign_in: 'signed_in decline_sign_in stop', permission: 'ask_again refuse_step stop', approval_pending: '', with_lead: '',
 };
 const facts = (kind: keyof typeof itemActions): ItemFacts => ({
-  title: 'Report', state: 'waiting_for_you', playbook: 'make_and_review', finishing: false,
+  title: 'Report', state: 'waiting_for_you', playbook: 'make_and_review', submitted: true, finishing: false,
   pending: {kind, detail: 'Review this'}, finishInstruction: null, unmet: 0, planner: true,
   signIn: {tool: 'Example', computer: null, flow: 'browser', expired: false},
 });
@@ -25,6 +25,14 @@ for (const kind of Object.keys(itemActions) as (keyof typeof itemActions)[]) {
     }
   });
 }
+it('requires a submission for work acceptance, including waivers, but keeps other approvals', () => {
+  for (const kind of Object.keys(itemActions) as (keyof typeof itemActions)[]) {
+    const card = itemCard({...facts(kind), submitted: false, blocking: 1}, 'en');
+    expect(card?.options.some(o => o.action === 'accept') ?? false, kind)
+      .toBe(['approve_plan', 'approve_split', 'review_proposal'].includes(kind));
+  }
+});
+
 it('keeps waiver, finish recovery and expiry rules', () => {
   expect(itemCard({...facts('checks_blocking'), blocking: 2}, 'en')?.options[1]?.label).toContain('Waive 2');
   expect(itemCard({...facts('finish_conflict'), finishing: true, held: true, finishRequired: true}, 'en')?.options.map(o => o.action)).toEqual(['send_back','answer','stop']);
