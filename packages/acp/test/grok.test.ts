@@ -28,7 +28,7 @@ beforeEach(async () => {
 export FAKE_GROK_ARGS="$*" GROK_HOME="\${GROK_HOME:-${shared}}"
 case "$*" in
   login) : > "$GROK_HOME/signed-in";;
-  "agent stdio") exec ${quoteArgument(process.execPath)} ${quoteArgument(fileURLToPath(new URL('./fixture.mjs', import.meta.url)))} ${quoteArgument(join(root, 'events.jsonl'))} ok --grok --resume;;
+  "agent stdio") exec ${quoteArgument(process.execPath)} ${quoteArgument(fileURLToPath(new URL('./fixture.mjs', import.meta.url)))} ${quoteArgument(join(root, 'events.jsonl'))} ok --grok --resume --paired;;
   *) exit 64;;
 esac
 `, {mode: 0o700});
