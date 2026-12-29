@@ -9,6 +9,13 @@ import type { z } from '@hono/zod-openapi';
 import { DomainError } from './errors.js';
 import type { Assistant } from './assistant.js';
 
+const listeners = new Map<string, Set<()=>void>>();
+export function onRevoked(id:string, close:()=>void) {
+  const set=listeners.get(id) ?? new Set<()=>void>();
+  listeners.set(id,set); set.add(close);
+  return ()=>{ set.delete(close); if (!set.size) listeners.delete(id); };
+}
+export function closeStreams(id:string) { listeners.get(id)?.forEach(close=>close()); }
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const iso = (v: unknown) => v instanceof Date ? v.toISOString() : null;
 const computerOf = (row: Record<string, unknown>) => row.computer ? {computer: row.computer} : {};
@@ -53,14 +60,19 @@ export async function pollLoginRequest(pool: Pool, id: string, secret: string) {
 }
 
 /** The workspace a valid, unrevoked, unexpired token belongs to. */
-export async function tokenOwner(pool: Pool, token: string) {
-  const row = (await pool.query<{id: string; owner_id: string; name: string; scope: string; start_plans: boolean; accept_work: boolean; create_rooms: Required<Assistant>['createRooms']; rooms: string[]}>(`SELECT *,${roomsSql('access_tokens.id')} AS rooms FROM access_tokens WHERE token_hash=$1 AND ${LIVE}`, [digest(token)])).rows[0];
+export async function tokenOwner(pool: Pool, token: string, resource?: string) {
+  const match = resource ? `id IN (SELECT g.id FROM mcp_grants g JOIN mcp_clients c ON c.id=g.client_id WHERE g.access_hash=$1 AND g.access_until>now() AND c.resource=$2) AND scope='assistant'` : 'token_hash=$1';
+  const row = (await pool.query<{id: string; owner_id: string; name: string; scope: string; start_plans: boolean; accept_work: boolean; create_rooms: Required<Assistant>['createRooms']; rooms: string[]}>(`SELECT *,${roomsSql('access_tokens.id')} AS rooms FROM access_tokens WHERE ${match} AND ${LIVE}`, resource ? [digest(token),resource] : [digest(token)])).rows[0];
   if (!row) return null;
   await pool.query("UPDATE access_tokens SET last_used_at=now() WHERE id=$1 AND (last_used_at IS NULL OR last_used_at<now()-interval '1 minute')", [row.id]);
   // The name goes into text for agents and rooms: one line, without the quotes put around it.
   const assistant: Assistant | undefined = row.scope === 'manage' ? undefined
     : {id: row.id, name: row.name.replace(/["\p{C}\s]+/gu, ' ').trim() || 'assistant', startPlans: row.start_plans, acceptWork: row.accept_work, createRooms: row.create_rooms, rooms: row.rooms};
   return {ownerId: row.owner_id, tokenId: row.id, assistant};
+}
+export async function mcpLive(pool:Pool,id:string,token:string) {
+  return Boolean((await pool.query(`SELECT 1 FROM mcp_grants g JOIN access_tokens a USING(id)
+    WHERE g.id=$1 AND g.access_hash=$2 AND g.access_until>now() AND a.revoked_at IS NULL AND a.expires_at>now()`,[id,digest(token)])).rowCount);
 }
 /** Whether an open stream of this token may go on: the token is live and, for an assistant, the room still its own. */
 export async function tokenSees(pool: Pool, tokenId: string, roomId: string) {
@@ -95,7 +107,7 @@ export class AccessStore {
     if (!updated) throw new DomainError('login_request_not_waiting', 409);
     return this.loginView(updated);
   }
-  private async ownRooms(ids: string[]) {
+  async ownRooms(ids: string[]) {
     if (ids.length && (await this.pool.query('SELECT 1 FROM rooms WHERE owner_id=$1 AND id=ANY($2::uuid[])', [this.ownerId, ids])).rowCount !== ids.length) throw new DomainError('room_not_found', 404);
   }
   private view(row: Record<string, unknown>, current?: string) {
@@ -105,7 +117,7 @@ export class AccessStore {
     return (await this.pool.query(`SELECT *,${roomsSql('access_tokens.id')} AS rooms FROM access_tokens WHERE owner_id=$1 AND ${LIVE} ORDER BY created_at DESC LIMIT 200`, [this.ownerId])).rows.map(r => this.view(r, current));
   }
   async create(name: string, days: number | null) {
-    if (Number((await this.pool.query('SELECT count(*) FROM access_tokens WHERE owner_id=$1 AND revoked_at IS NULL', [this.ownerId])).rows[0].count) >= 200) throw new DomainError('too_many_tokens', 409);
+    if (Number((await this.pool.query('SELECT count(*) FROM access_tokens WHERE owner_id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())', [this.ownerId])).rows[0].count) >= 200) throw new DomainError('too_many_tokens', 409);
     const secret = newToken('manage');
     const row = (await this.pool.query("INSERT INTO access_tokens(owner_id,name,token_hash,expires_at) VALUES ($1,$2,$3,CASE WHEN $4::int IS NULL THEN NULL ELSE now()+make_interval(days => $4::int) END) RETURNING *", [this.ownerId, name, digest(secret), days])).rows[0]!;
     return {token: this.view(row), secret};
@@ -129,5 +141,6 @@ export class AccessStore {
   }
   async revoke(id: string) {
     if (!(await this.pool.query('UPDATE access_tokens SET revoked_at=now() WHERE id=$1 AND owner_id=$2 AND revoked_at IS NULL', [id, this.ownerId])).rowCount) throw new DomainError('access_token_not_found', 404);
+    closeStreams(id);
   }
 }
