@@ -603,7 +603,8 @@ export const LEAD_MAX_ITEMS = 10;
 /** How far ahead a sign-in request may expire (tool-sign-in): device and browser codes are short-lived. */
 export const SIGN_IN_MAX_SECONDS = 3600;
 /**
- * A sign-in an agent's own tool needs from the owner (tool-sign-in). Only what the tool shows in public: its sign-in
+ * A sign-in an agent's own tool needs from the owner. A personal link travels only in the
+ * issuance result. Otherwise what the tool shows in public: its sign-in
  * page, the one-time code to enter there, and when that code expires. For a tool with no remote flow, the command to
  * run, and Synauta names the computer. The credential the tool receives stays with the tool on the agent's computer.
  * The shape is checked here; `signInProblem` checks the content as an agent submits it.
@@ -612,9 +613,12 @@ export const SignInRequest = z.strictObject({
   /** The tool that needs the sign-in, for example "gh" or the agent harness. */
   tool: text(100),
   /** device: a page and a code to enter there; browser: a page to sign in on; command: no remote flow, a command to run. */
-  flow: z.enum(['device', 'browser', 'command']),
+  flow: z.enum(['device', 'browser', 'command', 'link']),
+  account: text(160).optional(),
+  remaining: z.int().min(0).max(999).optional(),
+  choice: text(300).optional(),
   deferred: z.literal(true).optional(),
-  url: z.string().trim().max(2000).optional(),
+  url: z.string().trim().max(16384).optional(),
   code: z.string().trim().max(32).optional(),
   expiresAt: z.iso.datetime({offset: true}).optional(),
   /** For flow "command": the exact command to run on the computer. */
@@ -652,6 +656,40 @@ function signInUrlProblem(raw: string): string | null {
   for (const [k, v] of url.searchParams) if (!(/^(?:user_?code)$/i.test(k) ? SIGN_IN_CODE : /^[A-Za-z0-9_-]{1,32}$/).test(v) || tokenText(v)) return `"url" carries a value in "${k}" that is not a short code: give the public sign-in page with the user code only`;
   return null;
 }
+// Check the entire result before negotiating fields away or recording anything.
+export function signInFallbackProblem(result: TurnResultInput): string | null {
+  return result.type !== 'sign_in' && /https?:|www\.|%2f/i.test(JSON.stringify(result))
+    ? 'Remove all web links and submit again. Only signIn.url may carry the sign-in link.'
+    : null;
+}
+// Sign-in requests use options such as token_usage and authuser. Match whole
+// names here, leaving the stricter public-output policy in credentialInUrl.
+const LINK_CREDENTIAL = /^(?:(?:access|refresh|id|auth|bearer)?[-_]?token|password|passwd|pwd|passphrase|(?:client[-_]?)?secret|(?:api|access)[-_]?key|key|authorization|credential|signature|sig|jwt)$/i;
+// A personal authorization URL can include a long state, challenge or ticket.
+// Do not echo any part of the input in validation errors.
+export function personalLinkProblem(raw: string): string | null {
+  const invalid = 'Use a public HTTPS sign-in link without credentials.';
+  if (!/^https:\/\/[^/\\?#@]+(?:[/?#]|$)/i.test(raw) || /[\s\\]/.test(raw)) return invalid;
+  let url: URL;
+  try { url = new URL(raw); } catch { return invalid; }
+  const host = url.hostname.replace(/\.$/, '');
+  if (url.username || url.password || !host.includes('.') || host.includes(':') ||
+    /(?:^|\.)(?:localhost|local|internal|lan|home|home\.arpa|localdomain|intranet|onion|nip\.io|sslip\.io|lvh\.me|localtest\.me|\d+)$/i.test(host)) return invalid;
+  for (const params of [url.searchParams, new URLSearchParams(url.hash.slice(1))]) {
+    for (const [name, value] of params) {
+      // Some tools request a code with a boolean flag. Never accept the returned code.
+      if (LINK_CREDENTIAL.test(name) || (/^code$/i.test(name) && !/^(true|false)$/i.test(value))) return invalid;
+    }
+  }
+  let value = raw;
+  for (let depth = 0; depth < 5; depth++) {
+    if (/(?:^|[^\w])(?:password|passwd|pwd|passphrase|(?:access|refresh|id|auth|bearer)?[_-]?token|api[_-]?key|client[_-]?secret|authorization)\s*[\s=:/]|Bearer[+\s]+|(?:^|[^\w])(?:sk-|gh[pousr]_|github_pat_|npm_)[\w-]{8,}|\beyJ[\w-]{8,}\.[\w-]{8,}|\/\/[^/?#\s]*@/i.test(value)) return invalid;
+    if (!/%[a-f0-9]{2}/i.test(value)) return null;
+    try { value = decodeURIComponent(value); } catch { return invalid; }
+  }
+  return invalid;
+}
+
 /** Words that turn a sentence into a warning rather than a request ("never post the code in the room"). */
 const NEGATED = /\b(?:never|not|don't|dont|do not|no)\b|不要|切勿|请勿|别|不能|勿|禁止/i;
 const SECRET_EN = '(?:password|passcode|passphrase|pin|code|verification code|one[- ]time (?:code|password)|otp|2fa|two[- ]factor(?: code)?|mfa(?: code)?|token|secret|recovery code)s?';
@@ -677,6 +715,15 @@ export function asksForSecret(text: string): boolean {
  * agent within its turn, and the server, which checks again before storing it.
  */
 export function signInProblem(r: SignInRequestInput, now = Date.now()): string | null {
+  if (r.flow !== 'link' && (r.account !== undefined || r.choice !== undefined || r.remaining !== undefined || (r.url?.length ?? 0) > 2000))
+    return 'Only a personal link uses account, remaining, choice or a long URL.';
+  if (r.flow === 'link') {
+    if (!r.deferred && (!r.account || !r.choice || r.remaining === undefined)) return 'Give account, remaining and choice for this link.';
+    if (r.code !== undefined || r.command !== undefined) return 'A link has no code or command.';
+    for (const value of [r.account, r.choice, r.tool, r.instructions]) {
+      if (value && (/https?:|www\.|%2f/i.test(value) || credentialText(value) || asksForSecret(value))) return 'Give plain sign-in directions without links or credentials.';
+    }
+  }
   if (r.deferred) {
     if (r.flow === 'command' || r.url !== undefined || r.code !== undefined || r.command !== undefined || r.expiresAt !== undefined)
       return 'a deferred sign-in gives the tool and remote flow only, without a command, page, code or expiry';
@@ -686,7 +733,7 @@ export function signInProblem(r: SignInRequestInput, now = Date.now()): string |
     if (r.url || r.code) return 'a "command" sign-in has no "url" or "code": use flow "device" or "browser" for a sign-in page';
   } else {
     if (!r.url) return `a "${r.flow}" sign-in gives the tool's sign-in page in "url"`;
-    const url = signInUrlProblem(r.url);
+    const url = r.flow === 'link' ? personalLinkProblem(r.url) : signInUrlProblem(r.url);
     if (url) return url;
     if (r.flow === 'device' && !r.code) return 'a "device" sign-in gives the code to enter in "code"';
     if (r.code && !SIGN_IN_CODE.test(r.code)) return '"code" is the short code the tool shows: 4 to 32 letters, digits or dashes';
@@ -706,7 +753,9 @@ export function signInProblem(r: SignInRequestInput, now = Date.now()): string |
  * Why a whole sign-in result cannot be stored or shown, or null (tool-sign-in): the request, and every part of the
  * briefing, which the room posts as a message.
  */
-export function signInResultProblem(result: {signIn: SignInRequestInput; briefing?: Partial<Record<string, string>> | undefined}, now = Date.now()): string | null {
+export function signInResultProblem(result: {suggestion?: {text: string} | undefined; signIn: SignInRequestInput; briefing?: Partial<Record<string, string>> | undefined}, now = Date.now()): string | null {
+  if (result.signIn.flow === 'link' && (result.suggestion || Object.values(result.briefing ?? {}).some(v => /https?:|www\.|%2f/i.test(v ?? ''))))
+    return 'Keep personal links only in signIn.url and omit suggestions.';
   const request = signInProblem(result.signIn, now);
   if (request) return request;
   for (const [part, value] of Object.entries(result.briefing ?? {})) {
@@ -718,6 +767,7 @@ export function signInResultProblem(result: {signIn: SignInRequestInput; briefin
 }
 // Only the turn scheduled by the owner may return short-lived material.
 export function signInStageProblem(r: SignInRequestInput, issue: string | undefined, onOpen: boolean) {
+  if (r.flow === 'link' && !onOpen) return 'Personal links require sign-in on open.';
   if (!onOpen) return r.deferred ? 'this connector does not support deferred sign-in' : null;
   if (issue) return r.deferred || r.tool !== issue || r.flow === 'command'
     ? 'start the requested tool sign-in now and return its page and expiry, or report why it failed' : null;
@@ -726,6 +776,7 @@ export function signInStageProblem(r: SignInRequestInput, issue: string | undefi
 
 /** A sign-in request after it ended (tool-sign-in): its code and the page's query are no longer kept. */
 export function endedSignIn(r: SignInRequestInput): SignInRequestInput {
+  if (r.flow === 'link') return {tool: r.tool, flow: r.flow, instructions: '', ...r.computer ? {computer: r.computer} : {}};
   const {code, ...ended} = r;
   const rest = code ? {...ended, instructions: ended.instructions.split(code).join('[sign-in code]')} : ended;
   if (!rest.url) return rest;
@@ -1110,6 +1161,7 @@ export const FinishStatusView = z.strictObject({
  * its code or page has expired, so confirming is refused and the owner asks for a new code.
  */
 export const SignInView = z.strictObject({deferred: z.boolean().optional(), requestId: EntityId, tool: z.string(), flow: SignInRequest.shape.flow,
+  itemId: EntityId.optional(), host: z.string().optional(), account: z.string().optional(), choice: z.string().optional(), remaining: z.number().optional(),
   url: z.string().nullable(), code: z.string().nullable(), expiresAt: z.iso.datetime({offset: true}).nullable(), command: z.string().nullable(),
   instructions: z.string(), computer: z.string().nullable(), expired: z.boolean()}).openapi('SignIn');
 export const WorkItemView = z.strictObject({

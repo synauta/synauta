@@ -484,7 +484,7 @@ export class AcpExecutor implements Executor {
     });
     const item = work.task?.work && work.features?.includes('dispatch') ? work.task.work : undefined;
     const activity = channel ? new ActivityRelay(update => channel.activity(update), agent.cwd) : undefined;
-    const turn: Turn = {...work.features?.includes('artifacts')?{capture:[]}:{},...askOwner?{ask:askOwner}:{},...activity?{activity}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit, filter: new NoticeFilter(), steps: new Set(), redact: (text, final) => session.tools.redactReply(text, final)};
+    const turn: Turn = {...!item?.issueSignIn && work.features?.includes('artifacts')?{capture:[]}:{},...askOwner?{ask:askOwner}:{},...activity?{activity}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit, filter: new NoticeFilter(), steps: new Set(), redact: (text, final) => session.tools.redactReply(text, final)};
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
     // Owner guidance reaches the agent with its next room tool response (P6).
     const takeGuidance = (take = true) => { const pending = channel?.guidance() ?? []; if (take && pending.length) void channel!.delivered(pending.map(g => g.id)); return pending.map(g => g.text); };

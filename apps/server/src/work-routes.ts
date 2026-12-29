@@ -4,6 +4,8 @@ import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import { CodeView, EntityId, ErrorResponse, IdParam, WorkChecksUpdate, WorkControl, WorkDecision, WorkDetail, WorkExtend, WorkItemCreate, WorkItemView, WorkNote, WorkPlanControl, WorkPlanCreate, WorkPlanExtend, WorkPlanItemRerun, WorkPlanItemUpdate, WorkPlanRevise, WorkPlanStart, WorkPlanAnswer, WorkPlanEventView, WorkPlanUpdate, WorkPlanView, WorkReassign, GuidanceView, TurnExtend, TurnGuidance } from '@synauta/contracts';
 import { AdvisorRequest, AdvisorView } from '@synauta/contracts';
+import { currentLink, publicDestination } from './personal-links.js';
+import { DomainError } from './errors.js';
 import { AdvisorStore } from './advisor-store.js';
 import type { RoomStore } from './store.js';
 
@@ -19,6 +21,19 @@ export function registerWork(app: OpenAPIHono, store: RoomStore) {
     request:{params:IdParam,body:body(AdvisorRequest)},responses:{...errors,200:json(AdvisorView,'Advisor and decision history')}}),
     async c=>c.json(await advisor.request(c.req.valid('param').id,AdvisorRequest.parse(await c.req.json())),200));
   const work = store.work;
+  const OpenLink = z.strictObject({requestId: EntityId});
+  app.openapi(createRoute({method: 'post', path: '/v1/work/{id}/sign-in-link', security: [{browserSession: []}],
+    request: {params: IdParam, body: body(OpenLink)}, responses: {...errors, 200: json(z.object({url: z.string()}), 'Active personal sign-in')}}),
+    async c => {
+      if (c.req.header('authorization')) throw new DomainError('browser_required', 403);
+      c.header('Cache-Control', 'private, no-store');
+      const {requestId} = OpenLink.parse(c.req.valid('json'));
+      const {url} = await work.openLink(c.req.valid('param').id, requestId);
+      if (!await publicDestination(new URL(url).hostname)) throw new DomainError('sign_in_destination_unavailable', 409);
+      // The owner may have answered or renewed while DNS was in flight.
+      if (currentLink(requestId) !== url) throw new DomainError('sign_in_ended', 409);
+      return c.json({url}, 200);
+    });
   app.openapi(createRoute({method: 'post', path: '/v1/rooms/{id}/work', security, request: {params: IdParam, body: body(WorkItemCreate)}, responses: {...errors, 200: json(WorkItemView)}}),
     async c => c.json(await work.create(c.req.valid('param').id, WorkItemCreate.parse(await c.req.json())), 200));
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/work', security, request: {params: IdParam}, responses: {...errors, 200: json(z.array(WorkItemView), 'Work items of the room')}}),
