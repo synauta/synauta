@@ -27,7 +27,7 @@ import type { RoomStore } from './store.js';
 import { closeSteps, itemSteps, stepsForAgent, turnSteps } from './step-records.js';
 import { parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
-import { checkDecision, identifyDecision, mergedNotice, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
+import { acceptsWork, checkDecision, identifyDecision, mergedNotice, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { askedOf } from './ready-answers.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
@@ -218,6 +218,13 @@ export class WorkStore {
         WITH RECURSIVE family AS (SELECT task_id AS id FROM work_turns WHERE work_item_id=$1 UNION SELECT t.id FROM tasks t JOIN family f ON t.parent_task_id=f.id) SELECT id FROM family))`, [id])).rows[0]!;
     return {turns: Number(row.turns), seconds: Number(row.seconds), ...costColumns(row)};
   }
+  /** Review-only items deliver verdicts. A make-and-review item needs its own completed maker submission. */
+  private async submitted(db: Pool | PoolClient, item: Row) {
+    const review = item.playbook === 'review';
+    return (await db.query(`SELECT 1 FROM work_turns WHERE work_item_id=$1 AND state='done'
+      AND stage=$2 AND result->>'type'=$3 LIMIT 1`, [item.id, review ? 'review' : 'make', review ? 'verdict' : 'ready_for_review'])).rowCount === 1;
+  }
+
   async view(c: PoolClient | null, row: Row) {
     const db = c ?? this.store.pool;
     const used = await this.usage(db as PoolClient, row.id);
@@ -252,7 +259,8 @@ export class WorkStore {
           WHERE p.id=$1 AND p.state NOT IN ('paused','stopped') AND i.work_item_id IS NULL AND NOT i.selected
           AND i.replaced_by='[]'`, [plan.id])).rows[0]?.count) : 0;
     const missed = row.state === 'waiting_for_you' && (row.pending as Pending | null)?.kind !== 'approval_pending' ? (await itemSteps(db, row.id)).missed : [];
-    const decision = withDefault(itemCard({title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
+    const submitted = Boolean(row.pending) && await this.submitted(db, row);
+    const decision = withDefault(itemCard({submitted, title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
       ...result?.type === 'question' ? {question: result.question} : {},
       merged: alreadyIntegrated ? {branch: alreadyIntegrated.target.branch, revision: alreadyIntegrated.integratedRevision} : null,
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
@@ -582,7 +590,7 @@ export class WorkStore {
     const item = await this.item(c, itemId);
     if (item.state !== 'waiting_for_agent' || (item.pending as Pending | null)?.kind !== 'with_lead') return;
     const limits = WorkLimits.parse(item.limits);
-    await this.wait(c, item, {kind: 'limit', detail: `The round limit (${limits.rounds}) is reached and the plan's lead could not settle it. Extend the limits to continue, or accept or stop the work.`}, item.next_turn as NextTurn | null,
+    await this.wait(c, item, {kind: 'limit', detail: `The round limit (${limits.rounds}) is reached and the plan's lead could not settle it. Extend the limits to continue or stop the work.`}, item.next_turn as NextTurn | null,
       await this.system(c, item, {reason: 'limit', limit: 'rounds', value: String(limits.rounds)}));
   }
   /** Checks that referenced messages and files belong to the room. */
@@ -692,7 +700,7 @@ export class WorkStore {
       await this.plans.nextLead(c, room, leadPlan);
       return;
     }
-    if (over) { await this.wait(c, item, {kind: 'limit', detail: over + ' Extend the limits to continue, or accept or stop the work.'}, next, await this.system(c, item, stop!)); return; }
+    if (over) { await this.wait(c, item, {kind: 'limit', detail: over + ' Extend the limits to continue or stop the work.'}, next, await this.system(c, item, stop!)); return; }
     // The plan's allowance covers its items (P5): when it is used up the turn waits and the plan pauses for the owner.
     const plan = await this.plans.allowanceFor(c, item.id, (item.plan_id as string | undefined) ?? null);
     const planHold = plan ? planStop(plan, metered) : null;
@@ -1099,7 +1107,7 @@ export class WorkStore {
       if (!result && DURATION_REASONS.includes(String(reason)) && await this.outOfTime(c, item)) {
         if (await this.extendWithinPlan(c, room, item, again)) { await this.start(c, room, item, again); continue; }
         const seconds = allowance(WorkLimits.parse(item.limits).seconds);
-        await this.wait(c, item, {kind: 'limit', detail: `The execution time allowance (${seconds}) ran out during this turn. Extend the limits to run the turn again, or accept or stop the work.`}, again,
+        await this.wait(c, item, {kind: 'limit', detail: `The execution time allowance (${seconds}) ran out during this turn. Extend the limits to run the turn again or stop the work.`}, again,
           await this.system(c, item, {reason: 'limit', limit: 'time', value: seconds, duringTurn: true}));
         continue;
       }
@@ -1415,7 +1423,8 @@ export class WorkStore {
         await recordDecision(c,item,'item',String(item.decision_id),'Answered: '+(pending.ask ?? pending.detail).slice(0,800),note);
       } else if (decision === 'send_back' && item.playbook !== 'plan') {
         await recordDecision(c,item,'item',String(item.decision_id),'Requested changes',note);
-      } else if (decision === 'accept' && !['approve_plan','approve_split','review_proposal'].includes(pending?.kind ?? '')) {
+      } else if (decision === 'accept' && acceptsWork(pending?.kind)) {
+        if (!await this.submitted(c, item)) throw new DomainError('work_decision_not_allowed', 409);
         const unmet = (item.criteria as {status:string;criterion:string}[]).filter(k=>k.status==='not_met').map(k=>k.criterion);
         const exceptions = [...waivers.map(w=>w.name),...unmet];
         const objections = await c.query(`SELECT 1 FROM (
