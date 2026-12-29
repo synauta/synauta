@@ -17,6 +17,18 @@
   permission: allowed, refused, not answered or stopped. An agent's claim that you
   refused a step that nobody answered stays, marked as its own words.
 
+### Answer with one click
+
+- An agent's question or blocker comes with one to three ready answers. The card asks
+  one question in one sentence, folds the explanation under **Details**, and shows the
+  whole text each answer sends. One click sends it; you can edit it or write something
+  else. What you have to do first stands above **Done** and **I cannot do this**.
+- An answer is text for the agent. It never allows a step of its program.
+- The command line shows the same numbered answers: `--choose 2`. *(0.4.5 CLI)*
+- Agents on older connectors need no answers. If one recommends something, the card
+  offers **Continue as you recommend**. *(0.4.5 connectors)* See
+  [Ready answers](docs/briefings.md#ready-answers).
+
 ### A room keeps its Contitext project up to date
 
 - **Room settings → Contitext project → Record milestones** lets Synauta write a

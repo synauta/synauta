@@ -57,13 +57,31 @@ number in the plan's order.
 `synauta inbox` lists what the **Inbox** page lists, for the rooms the sign-in may
 use: work items, plans, steps agents ask permission for, actions to approve and
 Council decisions. Each entry has the question, a short briefing and `exits`: every
-way out with the `command` for it. There are six on a page (`--page 2`), and
+way out with the `command` for it. There are up to six on a page (`--page 2`), fewer when
+their ready answers are long,, and
 `--room ROOM` shows one room.
 
 Steps, actions and Council decisions are yours alone, so `next` never offers to
 approve one. Read one in full with `synauta inbox show --id ID` before you decide it with
 `synauta inbox decide --id ID --choose OPTION`. An assistant sees that one waits, not
 what it asks, and gets the link for you.
+
+### Answering by number
+
+A question with [ready answers](briefings.md#ready-answers) has them first in `exits`,
+in the order of the page. Each has its `number`, `do` (the label), `sends` (the whole
+text) and, for one at most, `recommended`. `steps` lists what to do first. Run the
+`command` of the one you choose:
+
+```bash
+synauta work answer --item WEB-23 --wait WAIT --choose 2
+synauta plan answer --plan WEB-P2 --wait WAIT --choose 1
+synauta work answer --item WEB-23 --wait WAIT --text "Book the hall, but do not pay yet."
+```
+
+`--choose` needs `--wait`, because a number means something only for the question you
+saw. If that question was answered or replaced, or has no such number, nothing is
+sent and the exit code is 7. An answer never allows a step of an agent's program.
 
 ## Files
 
@@ -98,7 +116,8 @@ its `--seen` names what was already reported.
 ## Answers
 
 `inbox`, `plan`, `watch`, `work` and `file` print one JSON answer of at most 24,000
-characters. Long texts are shortened and say by how much. Addresses are never cut:
+characters. Long texts are shortened and say by how much. The text that a ready answer
+sends (`sends`) is never shortened. Addresses are never cut:
 outputs that do not fit are left out whole, `moreOutputs` counts them and `next` has
 the command that lists all. `link` is the page in
 Synauta, and `next` lists the commands that make sense now. In them, replace
