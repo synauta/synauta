@@ -6,7 +6,64 @@ can use it, and so can an assistant with [access of its own](assistant-access.md
 assistant to use it.
 
 Sign in once with `synauta login https://your-synauta.example`. The server must be
-0.4.4 or later. `synauta rooms --help` lists every command with its options.
+0.4.4 or later, and 0.4.5 for [setting up a room](#set-up-a-room). `synauta rooms --help` lists every command with its options.
+
+## Set up a room
+
+```bash
+# What a room can have.
+synauta template list
+synauta room options
+synauta contitext project list
+
+# Make it, look at it, change it.
+synauta room create --title "Garden" --template "Software development" --agents "Maker,Reviewer" --mode collaborative
+synauta room create --title "Report" --template general --project team/report --repository "Report" --agents "Maker,Reviewer" --mode collaborative
+synauta room show --room Garden
+synauta room set --room Garden --project team/garden
+synauta participant add --room Garden --agent "Tester"
+```
+
+| Option | What it takes |
+| --- | --- |
+| `--template` | a template from `template list` |
+| `--project` | `OWNER/NAME` from `contitext project list` |
+| `--repository` | a repository from `room options` |
+| `--agents` | up to 16 agents from `room options`, separated by commas |
+
+Each takes a name or an id. If several have the name, the error lists them in `choices`
+with their ids, and nothing is done. Use the id for a name with a comma. A project and a
+repository are optional.
+
+- `room create` makes the room with everything or not at all. Without `--project`, your own
+  sign-in uses your default Contitext project if you have one; `--project none` uses none.
+  Work items need `--mode collaborative`; without it the room is human-led.
+- If the answer is lost, the command looks for the room and says whether it exists. Read that
+  before you run it again: each run makes a room.
+- `room show` prints the mode, template, project, repository and agents. `recording` says
+  whether [milestones](contitext.md#what-the-room-records) go to the project.
+- `room set` changes only what you name, and `none` takes it away. A template replaces the
+  room's rules, also when you edited them; `--template none` keeps their text. The agents you
+  name become the room's agents: others are turned off, not removed. If it stops part way, the
+  error says what was changed.
+- `participant add --agent` adds one agent, or turns it on again. Repeating it adds no second one.
+
+`room set` and `participant add` are only for your own sign-in. An assistant with the permission
+[**Create rooms**](assistant-access.md#what-it-may-do) chooses these when it creates a room.
+It must name a template, sees only the agents and projects you allowed, and has no project
+unless it names one.
+
+### Save an entry to the project
+
+```bash
+synauta contitext save --room Garden --message 12 --kind decision
+```
+
+This is [**Save to project**](contitext.md#save-a-message-to-the-project) for message 12, as a
+`decision` or a `question`. `--message` takes the number or the id of a message; `synauta rooms history` and `say`
+show both. `result` is `saved`, or `already_saved` when the message was saved
+before. A message is saved once, so after a lost answer run the same command again. The room
+needs a project and **Record milestones** on.
 
 ## The loop
 
@@ -58,7 +115,7 @@ number in the plan's order.
 use: work items, plans, steps agents ask permission for, actions to approve and
 Council decisions. Each entry has the question, a short briefing and `exits`: every
 way out with the `command` for it. There are up to six on a page (`--page 2`), fewer when
-their ready answers are long,, and
+their ready answers are long, and
 `--room ROOM` shows one room.
 
 Steps, actions and Council decisions are yours alone, so `next` never offers to
@@ -82,6 +139,10 @@ synauta work answer --item WEB-23 --wait WAIT --text "Book the hall, but do not 
 `--choose` needs `--wait`, because a number means something only for the question you
 saw. If that question was answered or replaced, or has no such number, nothing is
 sent and the exit code is 7. An answer never allows a step of an agent's program.
+
+An agent's sign-in has no numbered answers. An assistant sees only that it waits, with the
+link to its card: never the page, code or personal link. When the sign-in is refreshed, it is
+another wait, with another id.
 
 ## Files
 
@@ -115,13 +176,13 @@ its `--seen` names what was already reported.
 
 ## Answers
 
-`inbox`, `plan`, `watch`, `work` and `file` print one JSON answer of at most 24,000
+`inbox`, `plan`, `watch`, `work`, `file` and the commands that [set up a room](#set-up-a-room) print one JSON answer of at most 24,000
 characters. Long texts are shortened and say by how much. The text that a ready answer
 sends (`sends`) is never shortened. Addresses are never cut:
 outputs that do not fit are left out whole, `moreOutputs` counts them and `next` has
 the command that lists all. `link` is the page in
 Synauta, and `next` lists the commands that make sense now. In them, replace
-`TEXT`, `WHY`, `QUESTION` and `FILE`. For everything, uncut, use `work show --full`,
+words in capitals such as `TEXT`, `WHY`, `NAME` and `FILE`. For everything, uncut, use `work show --full`,
 `work list --full`, `plan item --full` or `inbox show`.
 
 Many of these commands have `--wait ID`. It names the wait you saw: if that was
@@ -133,19 +194,21 @@ only the checks as you saw them.
 
 An error of these commands is JSON on stderr: `error` (a code), `message` (what to
 do) and often `link` or `next`. When an assistant lacks a permission,
-`permission` names it and `link` is where the owner can do the step.
+`permission` names it and `link` is where the owner can do the step. For `create_rooms`, `link`
+opens **Access**, where the owner turns the permission on and chooses its agents and projects.
+`choices` lists what a name could have meant.
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Done. For `watch`: something needs a person, or the work ended; see `result` |
 | 1 | Another failure, for example a server older than 0.4.4 |
-| 2 | The command or a value is wrong |
+| 2 | The command or a value is wrong, or a name fits several choices |
 | 3 | `watch` reached its time limit |
 | 4 | Not signed in, or the sign-in ended |
-| 5 | This sign-in may not do it: a missing permission, or only the owner can |
+| 5 | This sign-in may not do it: a missing permission, an agent or project it may not use, or only the owner can |
 | 6 | Not found, or in a room this sign-in may not use |
 | 7 | Not possible now, or changed meanwhile |
 | 8 | The server could not be reached, had a problem or is busy; try again |
 
-Other commands, such as `room` and `say`, end with 1 on any error, and with 2 when a
+Other commands, such as `room list`, `room mode`, `participant list` and `say`, end with 1 on any error, and with 2 when a
 run did not succeed.

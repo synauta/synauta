@@ -11,6 +11,7 @@ it('restores exact room destinations without accepting action parameters', () =>
   for (const kind of ['approval','digest','decision','work']) {
     expect(destination(`#${kind}=${id}`)).toEqual({kind,id});
   }
+  expect(destination('#access')).toEqual({kind:'access'});
   expect(destination('#room='+room)).toEqual({kind:'room',room});
   expect(destination('#room='+room+'&schedules')).toEqual({kind:'schedules',room});
   expect(destination('#room='+room+'&settings')).toEqual({kind:'settings',room});
