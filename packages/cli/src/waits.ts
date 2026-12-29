@@ -108,7 +108,7 @@ export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
   return {id, kind: 'item', ...item.code ? {code: item.questionCode ?? item.code} : {}, title: item.title, ...room ? {room} : {}, ...where ? {where} : {}, needs: kind, question: [item.decision?.notice, item.decision?.question || item.pending?.detail || item.title].filter(Boolean).join(' '),
     ...asked?.steps.length ? {steps: asked.steps} : {}, ...item.pending?.options?.length ? {choices: item.pending.options} : {}, ...item.decision?.recommendation ? {recommendation: item.decision.recommendation} : {},
     ...item.decision?.byDefault ? {byDefault: `${item.decision.byDefault.label} at ${item.decision.byDefault.at}`} : {},
-    ...blocking ? {blockingChecks: blockingNames(item, blocking)} : {}, ...missed(item),
+    ...blocking ? {blockingChecks: blockingNames(item, item.decision?.options.some(o => o.action === 'accept') ? blocking : 10)} : {}, ...missed(item),
     ...item.briefing ? {briefing: shortBriefing(item.briefing)!} : {}, exits, link, since: item.updatedAt};
 }
 
