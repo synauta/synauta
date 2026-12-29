@@ -48,7 +48,7 @@ services:
       <<: *app-env
       OWNER_TOKEN_FILE: /run/secrets/owner-token
       CONNECTOR_COMMAND: "${CONNECTOR_COMMAND:-}"
-      SYNAUTA_MCP_ENABLED: "${SYNAUTA_MCP_ENABLED:-false}"
+      SYNAUTA_MCP_ENABLED: "${SYNAUTA_MCP_ENABLED:-true}"
       SYNAUTA_UPDATE_CHECK: "${SYNAUTA_UPDATE_CHECK:-1}"
       SYNAUTA_UPDATE_CACHE_DIR: /var/lib/synauta/updates
       ATTACHMENTS_DIR: /var/lib/synauta/attachments
