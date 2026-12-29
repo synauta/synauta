@@ -75,6 +75,13 @@ default, and a cost limit for metered agents only if you set one; see
 does not use execution time. An item in a plan also stops at the plan's
 allowance.
 
+**Accept work item** requires a completed maker turn that submitted this item
+for review. For a review-only item, the submission is a completed verdict.
+An earlier submission still counts if a later turn is blocked. A question,
+a file or a note on its own never counts. The server checks the item's history
+again when you act. A missed permission still has its own choices. Approving
+a plan, proposal or split does not accept the work.
+
 Each turn may run for the item's **Hours per turn** (2 hours by default, at most
 24), within the execution time left; the room's per-reply limit does not apply
 to work turns. A work turn tells the agent it owns the item until it submits the

@@ -319,6 +319,7 @@
 .advisor-body, .advisor-thread, .advisor-body label { display:grid; gap:8px; }
 .advisor-body { padding:4px 0 12px; }
 .advisor-body p { margin:0; }
+.advisor-move { display:flex; flex-wrap:wrap; gap:6px; }
 .advisor-body select, .advisor-body textarea { box-sizing:border-box; width:100%; min-width:0; font:inherit; border:1px solid #b9ceca; border-radius:8px; padding:8px; background:white; color:inherit; }
 .advisor-event { background:#fff; padding:10px; border-left:3px solid #b8c7cc; border-radius:6px; }
 .advisor-event > div { white-space:pre-wrap; }

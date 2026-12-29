@@ -40,7 +40,7 @@ it('keeps the text short with many steps, and says how many are left out', () =>
   expect(text.length).toBeLessThan(6000); expect(text).toMatch(/- and \d+ more/);
 });
 it('says on the card what was missed and that it was not done, for one step and for several', () => {
-  const facts = {title: 'Report', state: 'waiting_for_you', playbook: 'make_and_review', finishing: false, pending: {kind: 'permission' as const, detail: 'x'}, finishInstruction: null, unmet: 1, planner: false, blocking: 2};
+  const facts = {title: 'Report', state: 'waiting_for_you', playbook: 'make_and_review', submitted: false, finishing: false, pending: {kind: 'permission' as const, detail: 'x'}, finishInstruction: null, unmet: 1, planner: false, blocking: 2};
   expect(itemCard({...facts, missedSteps: 1}, 'en')).toMatchObject({question: '"Report" needs your permission for a step. Nobody answered in time, so it was not done. How should it go on?', recommendation: null, byDefault: null});
   expect(itemCard({...facts, missedSteps: 3}, 'en')?.question).toContain('for 3 steps. Nobody answered in time, so they were not done.');
   expect(itemCard({...facts, missedSteps: 3}, 'zh-CN')?.options.map(o => o.label)).toEqual(['再问我一次', '不允许', '停止']);

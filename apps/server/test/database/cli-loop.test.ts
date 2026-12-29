@@ -123,6 +123,11 @@ it('takes a goal to an accepted plan with only the command line', {timeout: 9000
   await r.turn('maker', question);
   const asked = await ok('watch', '--plan', plan, '--minutes', '1');
   expect(asked.waiting[0]).toMatchObject({needs: 'question', question: 'Which day?', choices: ['Saturday', 'Sunday']});
+  const waitingItem = (await store.work.plans.get(plan)).items[0]!.workItemId!;
+  for (const response of [asked, await ok('inbox'), await ok('work', 'show', '--item', waitingItem)]) {
+    expect(JSON.stringify(response)).not.toContain('work accept');
+  }
+  expect(await run(['work', 'accept', '--item', waitingItem])).toMatchObject({code: 7, error: {error: 'work_decision_not_allowed'}});
   await ok('plan', 'answer', '--plan', plan, '--text', 'Saturday');
   const again = await r.claim('maker'); expect(again.task?.work?.carry).toContain('Saturday');
   await r.finish('maker', again, ready); await r.turn('reviewer', approve);
@@ -360,7 +365,7 @@ it('shows the numbered answers of a question and sends the one chosen for that q
   const asks = (ask: string): TurnResultInput => ({type: 'question', question: 'Both are free.', ask, answers, briefing} as never);
   await r.turn('maker', asks('Which place shall I book?'));
   const wait = (await ok('inbox')).waiting[0];
-  expect(wait).toMatchObject({needs: 'question', question: 'Which place shall I book?', exits: [{do: 'Book the park', number: 1, sends: answers[0]!.text, recommended: true}, {do: 'Book the hall', number: 2, sends: answers[1]!.text}, {do: 'Write something else'}, {}, {}]});
+  expect(wait).toMatchObject({needs: 'question', question: 'Which place shall I book?', exits: [{do: 'Book the park', number: 1, sends: answers[0]!.text, recommended: true}, {do: 'Book the hall', number: 2, sends: answers[1]!.text}, {do: 'Write something else'}, {do: 'Stop work item'}]});
   // An assistant sees the same answers in the same order.
   await assistant([r.id]);
   const seen = (await run(['inbox', '--assistant'], 'assistant')).json.waiting[0];
@@ -397,4 +402,30 @@ it('never hides the end of an answer it offers to send, however many long ones w
   for (const e of (watched.waiting as Json[]).flatMap(w => w.exits as Json[]).filter(e => e.number)) expect(all).toContain(e.sends);
   await offered(offers[0]!.command);
   expect((await r.claim('maker')).task?.work?.carry).toContain(offers[0]!.sends);
+});
+
+it('offers work acceptance only after submission and never for a missed permission', {timeout: 60000}, async () => {
+  const r = await room(), item = await store.work.create(r.id, r.spec('Map'));
+  const blocked: TurnResultInput = {type: 'blocked', reason: 'Missing map.', needed: 'Send a map.', briefing};
+  const check = async (kind: string) => {
+    for (const response of [await ok('inbox'), await ok('work', 'show', '--item', item.id)]) {
+      expect(response.waiting[0].needs).toBe(kind);
+      expect(JSON.stringify(response)).not.toContain('work accept');
+    }
+    expect(await run(['work', 'accept', '--item', item.id])).toMatchObject({code: 7, error: {error: 'work_decision_not_allowed'}});
+  };
+  await r.turn('maker', blocked);
+  await check('blocked');
+  await ok('work', 'answer', '--item', item.id, '--text', 'Use the draft.');
+  const w = await r.claim('maker');
+  await new StepApprovals(runners).request(r.agents.maker!.runner, w.lease.runId, {fencingToken: w.lease.fencingToken,
+    requestKey: randomUUID(), title: 'Save draft', detail: 'Save draft', options: [{optionId: 'yes', name: 'Allow', kind: 'allow_once'}]});
+  await r.finish('maker', w, blocked);
+  await check('permission');
+  await ok('work', 'ask-again', '--item', item.id);
+  await r.turn('maker', ready);
+  await r.turn('reviewer', blocked);
+  const after = (await ok('inbox')).waiting[0];
+  expect(after.needs).toBe('blocked');
+  expect(await offered(exitOf(after, 'Accept').command)).toMatchObject({state: 'accepted'});
 });

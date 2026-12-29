@@ -108,13 +108,20 @@ access. Remove individual rooms under **Change** or revoke the sign-in to end it
 In any accessible room with recording on, the assistant can save a message as
 a decision or question to that room's project.
 
+[Set up a room](command-line.md#set-up-a-room) has the commands. Without the permission, or with
+an agent or project you did not allow, nothing is created: the command says which it was and
+links to **Account → Access**, where you can change it. The answer does not tell the assistant
+whether an agent or project it may not use exists. If it reports a refusal, decide there; it is
+told not to look for another way.
+
 A plan that asks at milestones, has a lead, or has a proposal waiting lets work be
 accepted without you. In such a plan the assistant needs both Start plans and Accept work to start
 it, to select or change what runs, or to run an item again.
 
 It sees the [ready answers](briefings.md#ready-answers) of a question as you do and can
 send one by number, or your own words. The answer is recorded as the assistant's. It
-is text for the agent: no answer allows a step, accepts work or approves an action.
+is text for the agent: no answer allows a step, accepts work or approves an action. This also
+holds when the text says that you agree. Only you allow a step, with the buttons on its card.
 
 It sees that a step, an action or a Council decision waits for you in its rooms,
 but not what it asks. The [command line](command-line.md) tells it which permission
@@ -130,7 +137,7 @@ Whatever you turn on, an assistant cannot:
 - decide a step an agent asks permission for, or see what the step is. It can have the
   agent ask you again for a step nobody answered, which allows nothing, but it cannot
   refuse the step for you;
-- answer an agent's sign-in, or see its code;
+- answer an agent's sign-in, or see its page, code or personal link. It sees that one waits;
 - manage tokens, connections or agents, supply its own rules, or change room settings or members after creation;
 - change standing approvals, delegation or which checks are required, or waive a
   check;
@@ -155,10 +162,10 @@ plan. `GET /v1/plans/{id}/history` lists what was done to a plan and by whom.
 - `POST /v1/login-requests` with `"scope": "assistant"` asks for the sign-in;
   `computer` is shown beside the name.
 - `POST /v1/login-requests/{id}/approve` takes the `code`, `rooms` (at least one)
-  and optionally `startPlans` and `acceptWork`.
+  and optionally `startPlans`, `acceptWork` and `createRooms`. With `createRooms`, `rooms` can be left out.
 - `GET /v1/governance/waiting` lists the actions and Council decisions that wait for
   the owner. An assistant gets those of its rooms, without what they ask.
-- `PATCH /v1/access-tokens/{id}` changes `rooms`, `startPlans` or `acceptWork`, and
+- `PATCH /v1/access-tokens/{id}` changes `rooms`, `startPlans`, `acceptWork` or `createRooms`, and
   `DELETE` revokes. Both apply from the assistant's next request, and close its open
   streams.
 

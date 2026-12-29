@@ -232,7 +232,7 @@ export class RoomStore {
     return CodeView.parse({...found, kind: 'item', code, title: planned?.title ?? item!.title, planId: planned?.plan_id ?? null, planItemId: planned?.id ?? null, itemId: planned?.work_item_id ?? item?.id ?? null});
   }
   async getRoom(id: string): Promise<Room> { return roomView(await this.room(this.pool, id)); }
-  async addParticipant(roomId: string, input: {agentName: string} | {modelId: string; handle: string; displayName: string; position: number}): Promise<RoomParticipant> {
+  async addParticipant(roomId: string, input: {agentName: string} | {agentId: string} | {modelId: string; handle: string; displayName: string; position: number}): Promise<RoomParticipant> {
     return this.transaction(async client => {
       const room = await this.room(client, roomId, true);
       if (room.status !== 'active') throw new DomainError('room_not_active', 409);
@@ -241,7 +241,7 @@ export class RoomStore {
         if (matches.rows.length !== 1) throw new DomainError('agent_name_unavailable',409);
         return this.insertParticipant(client,roomId,{modelId:matches.rows[0]!.id});
       }
-      return this.insertParticipant(client,roomId,input);
+      return this.insertParticipant(client,roomId,'agentId' in input ? {modelId:input.agentId} : input);
     });
   }
   private async insertParticipant(client: PoolClient, roomId: string, input: {modelId: string; handle?: string; displayName?: string; position?: number}) {
