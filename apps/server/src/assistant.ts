@@ -9,7 +9,7 @@ import { DomainError } from './errors.js';
 
 type Row = Record<string, unknown>;
 /** An assistant's token as it stood when the request arrived. */
-export interface Assistant { id: string; name: string; startPlans: boolean; acceptWork: boolean; createRooms?: z.infer<typeof RoomCreation> | null; rooms: string[] }
+export interface Assistant { mcp?: boolean; id: string; name: string; startPlans: boolean; acceptWork: boolean; createRooms?: z.infer<typeof RoomCreation> | null; rooms: string[] }
 /** `text` names the assistant that wrote the record's text; it stays when others change the record later. */
 interface Stamp { id: string; name: string; text?: string }
 /** On a message by someone else that repeats an assistant's text, such as the title of its plan. Not an actor. */

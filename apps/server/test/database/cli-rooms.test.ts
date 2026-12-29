@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.5: setting up a room with only the command line. Runs the built CLI against a server on a loopback port, with a
 // home folder of its own; the agents, the Contitext server and every sign-in are synthetic.
+import { chatClient } from './chat-client.js';
 import { testSoftware } from './software.js';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -55,7 +56,7 @@ beforeEach(async () => {
   lose = null; written = []; titles = {};
   owner = (await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Synthetic owner',$1) RETURNING id", [randomUUID()])).rows[0]!.id;
   key = randomBytes(32).toString('hex'); home = await mkdtemp(join(dir, 'home-')); await writeFile(join(home, 'key'), key, {mode: 0o600});
-  workspaces = createWorkspaces({pool, bootstrapOwner: owner, storage: new LocalAttachmentStorage(dir), ownerToken: key, publicOrigin: ORIGIN, contitextApiUrl: api, ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
+  workspaces = createWorkspaces({mcpEnabled: true, pool, bootstrapOwner: owner, storage: new LocalAttachmentStorage(dir), ownerToken: key, publicOrigin: ORIGIN, contitextApiUrl: api, ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
   store = new ProtocolRoomStore(pool, owner);
   await new Promise<void>(resolve => {
     server = serve({hostname: '127.0.0.1', port: 0, fetch: async (request, env) => {
@@ -118,6 +119,22 @@ it('lets a permitted assistant set up a room from the command line alone, with o
   expect((await ok(helper('template', 'list'))).templates).toEqual(expect.arrayContaining([expect.objectContaining({id: 'general'}), {id: own.id, name: 'Garden rules', version: 1, from: 'the owner'}]));
   expect(await ok(helper('room', 'options'))).toMatchObject({agents: [{id: maker.id, name: 'Maker'}, {id: reviewer.id, name: 'Reviewer'}], repositories: [{id: repo.id, name: 'Garden site'}]});
   expect((await ok(helper('contitext', 'project', 'list'))).projects).toEqual([{id: 'team/garden', name: expect.any(String), role: 'writer'}]);
+  const chat = await chatClient(workspaces,owner,{rooms:[],createRooms:{agentIds:[maker.id,reviewer.id],projects:['team/garden']}});
+  expect(await chat.call('room_choices',{action:'projects'})).toMatchObject({projects:[{id:'team/garden'}]});
+  const chosen = {action:'create',title:'Park',agents:'Maker,Reviewer',project:'team/garden',template:'general',repository:'Garden site'};
+  for (const extra of [{project:'sample/garden'},{agents:'Private agent'}])
+    expect(await chat.call('rooms',{...chosen,...extra},true)).toMatchObject({error:'room_choice_unavailable',link:ORIGIN+'/#access'});
+  const created = await chat.call('rooms',chosen);
+  expect(created).toMatchObject({project:'team/garden',repository:{id:repo.id},agents:[{handle:'@maker'},{handle:'@reviewer'}]});
+  expect(await chat.call('rooms',{action:'show',room:created.id})).toEqual(created);
+  const send = {action:'send',room:created.id,text:'Plant beans.',key:randomUUID()};
+  const message = await chat.call('messages',send);
+  expect(await chat.call('messages',send)).toEqual(message);
+  expect(await chat.call('messages',{action:'list',room:created.id})).toMatchObject({messages:expect.arrayContaining([expect.objectContaining({body:send.text})])});
+  const save = {room:created.id,message:message.seq,kind:'decision'};
+  expect(await chat.call('save_to_project',save)).toMatchObject({result:'saved',project:'team/garden'});
+  expect(await chat.call('save_to_project',save)).toMatchObject({result:'already_saved'});
+  await chat.client.close();
   const made = await ok(helper('room', 'create', '--title', 'Garden', '--template', 'garden rules', '--project', 'team/garden', '--repository', 'Garden site', '--agents', 'Maker, Reviewer', '--mode', 'collaborative'));
   expect(made).toMatchObject({title: 'Garden', mode: 'collaborative', template: {id: own.id, name: 'Garden rules', version: 1}, project: 'team/garden', recording: 'on', repository: {id: repo.id, name: 'Garden site'}, agents: [{handle: '@maker', name: 'Maker', enabled: true}, {handle: '@reviewer', name: 'Reviewer', enabled: true}]});
   expect(await ok(helper('room', 'show', '--room', 'Garden'))).toEqual(made);
@@ -251,6 +268,7 @@ it('shows an assistant only that a personal-link sign-in waits, also after it wa
     await runners.event(a.executionTarget.slice(7), EventPost.parse({...lease, sequence: 1, event: {type: 'turn_result', result}}));
     await runners.complete(a.executionTarget.slice(7), CompletePost.parse({...lease, status: 'succeeded', text: 'Synthetic turn reply'}));
   };
+  const chat = await chatClient(workspaces,owner,{rooms:[room.id],startPlans:true,acceptWork:true});
   const link = {flow: 'link', tool: 'Example', instructions: ''} as const, request = async () => (await store.work.get(item.id)).item.signIn!.requestId;
   const issue = (marker: string) => turn({type: 'sign_in', signIn: {...link, url: `https://login.example.com/${marker}?state=${'a'.repeat(40)}`, expiresAt: new Date(Date.now() + 900000).toISOString(), account: 'Team', remaining: 1, choice: 'Select Work.'}});
   const renew = async () => store.work.decide(item.id, 'answer', '', [], {requestId: await request(), outcome: 'renew'});
@@ -259,6 +277,13 @@ it('shows an assistant only that a personal-link sign-in waits, also after it wa
     for (const r of all) { expect(r.code, r.text).toBe(0); expect(r.text).not.toContain('login.example.com'); expect(r.text).not.toContain('synthetic-marker'); }
     const wait = all[0]!.json.waiting[0];
     expect(wait).toMatchObject({needs: 'sign_in'});
+    const inbox = await chat.call('inbox');
+    expect(inbox.waiting).toMatchObject([{id:wait.id,needs:'sign_in',question:'Sign-in pending.'}]);
+    const views = [inbox,await chat.call('work',{action:'show',item:item.id}),await chat.call('watch',{item:item.id}),
+      await chat.call('messages',{action:'list',room:room.id}),await chat.call('files',{action:'list',room:room.id})];
+    expect(JSON.stringify(views)).not.toMatch(/login.example.com|synthetic-marker|Select Work|signed-in|renew-sign-in/);
+    for (const choice of [{choose:1},{text:'Signed in.'}])
+      await chat.call('work',{action:'answer',item:item.id,wait:wait.id,...choice},true);
     // Only the owner acts on it. The assistant gets the page, and can stop the item as at any time.
     expect(wait.exits.length).toBeGreaterThan(0);
     for (const e of wait.exits as Json[]) { if (e.command) expect(e.command).toContain('work stop'); else expect(e).toMatchObject({needs: 'the owner', link: expect.stringContaining(item.id)}); }
@@ -279,5 +304,6 @@ it('shows an assistant only that a personal-link sign-in waits, also after it wa
   }
   for (const args of [['--text', 'Signed in.'], ['--choose', '1']]) expect((await helper('work', 'answer', '--item', item.id, '--wait', two, ...args)).code).not.toBe(0);
   expect(await seen()).toBe(two);
+  await chat.client.close();
   expect((await mine('work', 'show', '--item', item.id, '--full')).text).not.toContain('synthetic-marker');
 });

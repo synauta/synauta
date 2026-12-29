@@ -10,8 +10,8 @@
     "NOTICE"
   ],
   "scripts": {
-    "build": "tsc -b",
-    "dev": "tsx watch src/main.ts",
+    "build": "node assistant-sources.mjs && tsc -b",
+    "dev": "node assistant-sources.mjs && tsx watch src/main.ts",
     "start": "node dist/main.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/migrate.ts"

@@ -1,5 +1,7 @@
 # Access for your assistant
 
+For a chat app such as Grok Bot, see [Connect a chat app](chat-apps.md).
+
 An assistant is a program that uses Synauta for you, such as a personal agent
 that plans work and tells you what waits for you. It gets a token of its own,
 with less than your access. An agent that works in a room is something else: it

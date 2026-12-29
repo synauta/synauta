@@ -206,7 +206,7 @@ export async function assistantRequest(c: Context, next: () => Promise<void>, by
   }
   await asAssistant(by, next);
   if (c.res.headers.get('content-type')?.startsWith('application/json')) {
-    const text = JSON.stringify(forAssistant(await c.res.json()));
+    const text = JSON.stringify(forAssistant(await c.res.json(), by.mcp));
     c.res = new Response(text, {status: c.res.status, headers: c.res.headers});
   }
   return undefined;
@@ -218,11 +218,11 @@ const ELSEWHERE = new Set(['waiting_for_fair_turn', 'waiting_for_connector', 'wa
  * A view without what an assistant must not learn: that other rooms keep an agent busy, the details of a step an agent
  * asks permission for, and the code and page of a sign-in, which are the owner's to use.
  */
-export function forAssistant(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(forAssistant);
+export function forAssistant(value: unknown, hideSignIn = false): unknown {
+  if (Array.isArray(value)) return value.map(v => forAssistant(v, hideSignIn));
   if (!value || typeof value !== 'object') return value;
-  if ('signIn' in value && value.signIn && typeof value.signIn === 'object' && 'flow' in value.signIn && value.signIn.flow === 'link') {
-    if ('pending' in value) return forAssistant({...value, signIn: null, decision: null, briefing: null, pending: {kind: 'sign_in', detail: 'Sign-in pending.'}});
+  if ('signIn' in value && value.signIn && typeof value.signIn === 'object' && 'flow' in value.signIn && (hideSignIn || value.signIn.flow === 'link')) {
+    if ('pending' in value) return forAssistant({...value, signIn: null, decision: null, briefing: null, pending: {kind: 'sign_in', detail: 'Sign-in pending.'}}, hideSignIn);
     return null; // A historical turn may have no public result.
   }
   return Object.fromEntries(Object.entries(value).flatMap(([key, v]): [string, unknown][] => {
@@ -234,7 +234,7 @@ export function forAssistant(value: unknown): unknown {
       const shown = Object.entries(v).filter(([k]) => k !== 'url' && k !== 'code');
       return [[key, {...Object.fromEntries(shown), ...'requestId' in v ? {url: null, code: null} : {}}]];
     }
-    return [[key, forAssistant(v)]];
+    return [[key, forAssistant(v, hideSignIn)]];
   }));
 }
 /** A step approval, open or missed, as an assistant sees it: that an agent waits for the owner, not what it asks. */
