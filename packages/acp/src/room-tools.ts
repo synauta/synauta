@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
+import { signInFallbackProblem } from '@synauta/contracts';
 import { EventEmitter, once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { containsPrivate, redactPrivate } from './environment.js';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { GrantUse, type GrantUseInput, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, notApplicableProblem, pullRequestJob, checkNameKey, GITHUB_ACTIONS, type WorkflowFile, finishProblemIssue, signInFallbackProblem, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { GrantUse, type GrantUseInput, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, notApplicableProblem, pullRequestJob, checkNameKey, GITHUB_ACTIONS, type WorkflowFile, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 export const COUNCIL_ONLY = 'Only for Council tasks. Do the step; your program asks the owner.';
 
