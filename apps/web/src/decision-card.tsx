@@ -67,9 +67,7 @@ export function DecisionFrame({kind, id, roomId, decisionId, pending = true, chi
  * the same renderer and dispatch path, including required notes and waivers. */
 export function legacyItemCard(item: WorkItem): DecisionCard {
   const option = (action: Action, label: string, leadsTo = '') => ({action, label, leadsTo});
-  const blocking = item.blockingChecks?.length ?? 0;
-  const accept = option('accept', blocking ? `Waive ${blocking} blocking check${blocking === 1 ? '' : 's'} and accept` : 'Accept work item',
-    item.finishInstruction ? 'Then finish: ' + item.finishInstruction : '');
+  // Only the server card can attest to a submission and offer work acceptance.
   const back = option('send_back', 'Send back with a note');
   const kind = item.pending?.kind;
   const options = () => {
@@ -77,16 +75,16 @@ export function legacyItemCard(item: WorkItem): DecisionCard {
       case 'approve_plan': return [option('accept', 'Approve item plan'), back];
       case 'approve_split': return [option('accept', 'Split it'), option('send_back', 'Keep it whole')];
       case 'review_proposal': return [option('accept', 'Accept the proposal'), option('send_back', 'Ask for a revision')];
-      case 'ready': return [accept, back];
+      case 'ready': return [back];
       case 'permission': return [option('ask_again', 'Ask me again'), option('refuse_step', 'Do not allow')];
-      case 'limit': return [option('extend', 'Extend item limits'), accept];
+      case 'limit': return [option('extend', 'Extend item limits')];
       case 'sign_in': return item.signIn ? [
         item.signIn.deferred ? option('renew_sign_in', 'Open sign-in for ' + item.signIn.tool)
           : item.signIn.expired ? option('renew_sign_in', 'Renew sign-in') : option('signed_in', "I've signed in"),
         option('decline_sign_in', "I can't sign in"),
       ] : [];
-      default: return item.state === 'ready_for_you' ? [accept, back] :
-        [option('answer', kind === 'turn_failed' ? 'Retry turn' : 'Answer and continue'), accept];
+      default: return item.state === 'ready_for_you' ? [back] :
+        [option('answer', kind === 'turn_failed' ? 'Retry turn' : 'Answer and continue')];
     }
   };
   return {question: item.title, recommendation: null, byDefault: null, options: [...options(), option('stop', 'Stop work item')]};
