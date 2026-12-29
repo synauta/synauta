@@ -99,8 +99,8 @@ function en(stop: SystemStop, title: string): Parts {
     case 'limit': return {
       done: `Work on ${quoted(title)} stopped because its ${EN.limit[stop.limit]} (${stop.value}) is ${stop.duringTurn ? 'used up during a turn' : 'reached'}. What was done so far is kept.`,
       problems: stop.duringTurn ? 'The last turn was cut off, so its work may be incomplete and was not reviewed.' : 'Nothing is lost, but the remaining steps have not run and were not checked.',
-      decision: 'Choose one: extend the limits to continue, accept the work as it is, or stop it.',
-      next: 'If you extend, the next step starts at once. If you accept or stop, the work item ends.',
+      decision: 'Choose one: extend the limits to continue or stop the work.',
+      next: 'If you extend, the next step starts at once. If you stop, the work item ends.',
     };
     case 'turn_failed': return {
       done: `A turn of ${EN.role(stop.role)} on ${quoted(title)} did not finish. ${stop.report && stop.report.code === stop.code ? stop.report.reason + '.' : EN.failure[failureKind(stop.code)]}`,
@@ -109,7 +109,7 @@ function en(stop: SystemStop, title: string): Parts {
         : stop.code === 'unsupported_model' ? 'Select a supported model or reassign this role, then run the turn again.'
         : failureKind(stop.code) === 'connector'
         ? 'Check that the agent\'s connector is running, then run the turn again. You can also give the role to another agent, or stop the work.'
-        : 'Choose one: run the turn again, give the role to another agent, accept the work as it is, or stop it.',
+        : 'Choose one: run the turn again, give the role to another agent, or stop the work.',
       next: 'If you run it again, the same step starts over with the same instructions and your note.',
     };
     case 'cannot_start': return {
@@ -135,7 +135,7 @@ function en(stop: SystemStop, title: string): Parts {
       problems: 'Synauta cannot say what was or was not checked. Read the technical detail below. Update the agent\'s connector to get briefings from it.',
       decision: stop.result === 'plan' ? 'Approve the plan, or send it back with a note.'
         : stop.result === 'question' ? 'Answer the question.'
-          : stop.result === 'blocked' ? 'Give the agent what it needs and answer, accept the work as it is, or stop it.'
+          : stop.result === 'blocked' ? 'Give the agent what it needs and answer, or stop the work.'
             : stop.result === 'finished' ? 'Nothing is needed. Check the result if you want to.'
               : stop.result === 'repeated_finding' ? 'Give guidance to continue, accept the work as it is, or stop it.'
                 : 'Accept the work, send it back with a note, or stop it.',
@@ -237,8 +237,8 @@ function zh(stop: SystemStop, title: string): Parts {
     case 'limit': return {
       done: `${quoted(title)} 已停止，因为${ZH.limit[stop.limit]}（${stop.value}）${stop.duringTurn ? '在一个回合中用完了' : '已经达到'}。目前完成的工作都保留着。`,
       problems: stop.duringTurn ? '最后一个回合被中断，它的工作可能不完整，也没有经过评审。' : '没有丢失任何内容，但剩下的步骤还没有执行，也没有检查。',
-      decision: '请选择：提高限额继续、按现状验收，或者停止这项工作。',
-      next: '如果提高限额，下一步会立即开始；如果验收或停止，这个工作项就结束了。',
+      decision: '请选择：提高限额继续，或者停止这项工作。',
+      next: '如果提高限额，下一步会立即开始；如果停止，这个工作项就结束了。',
     };
     case 'turn_failed': return {
       done: `${quoted(title)} 中${ZH.role(stop.role)}的一个回合没有完成。${stop.code === 'room_tools_start_failed' ? '房间工具无法启动。' : stop.code === 'unsupported_model' ? '代理不支持所选模型。' : ZH.failure[failureKind(stop.code)]}`,
@@ -247,7 +247,7 @@ function zh(stop: SystemStop, title: string): Parts {
         : stop.code === 'unsupported_model' ? '请选择受支持的模型或更换代理，然后重新运行这一回合。'
         : failureKind(stop.code) === 'connector'
         ? '请先确认代理的连接器正在运行，然后重新运行这一回合。也可以把这个角色交给另一个代理，或者停止这项工作。'
-        : '请选择：重新运行这一回合、把这个角色交给另一个代理、按现状验收，或者停止这项工作。',
+        : '请选择：重新运行这一回合、把这个角色交给另一个代理，或者停止这项工作。',
       next: '如果重新运行，同一步骤会带着原来的指令和你的备注重新开始。',
     };
     case 'cannot_start': return {
@@ -273,7 +273,7 @@ function zh(stop: SystemStop, title: string): Parts {
       problems: 'Synauta 无法判断哪些内容检查过、哪些没有。请阅读下方的技术细节。更新代理的连接器后，就能收到它写的简报。',
       decision: stop.result === 'plan' ? '批准这份计划，或者附上备注退回。'
         : stop.result === 'question' ? '请回答这个问题。'
-          : stop.result === 'blocked' ? '请提供代理需要的东西并回复，或者按现状验收，或者停止这项工作。'
+          : stop.result === 'blocked' ? '请提供代理需要的东西并回复，或者停止这项工作。'
             : stop.result === 'finished' ? '不需要你做什么。需要的话可以查看结果。'
               : stop.result === 'repeated_finding' ? '请给出继续的指导意见，或者按现状验收，或者停止这项工作。'
                 : '验收这项工作、附上备注退回，或者停止。',

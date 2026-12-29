@@ -13,6 +13,8 @@ type Row = Record<string, unknown>;
 export type Card = {
   decisionId: string; question: string; planner: string | null; reviewers: string[];
   excluded: Set<string>; context: object;
+  /** The agent whose work the card is: it asked, or it made what waits. Ask this agent goes to it. */
+  source: string | null;
 };
 
 // Use the same decision builder as the work pages. Never serialize an entire item, plan,
@@ -21,7 +23,7 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
   const {kind, id} = target;
   const excluded = new Set<string>();
   const exclude = (participant: unknown) => { if (participant) excluded.add(String(participant)); };
-  let decisionId = id, question = '', decision: object | null = null;
+  let decisionId = id, question = '', decision: object | null = null, asked: string | null = null;
   let itemId: string | null = kind === 'item' ? id : null;
   let planId: string | null = kind === 'plan' ? id : null;
   if (kind !== 'item' && kind !== 'plan') {
@@ -35,6 +37,7 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
     const source = (await c.query<{participant_id:string; work_item_id:string | null}>(`SELECT r.participant_id,w.work_item_id FROM runs r
       LEFT JOIN task_attempts a ON a.chain_id=r.chain_id LEFT JOIN work_turns w ON w.task_id=a.task_id WHERE r.id=$1 AND r.room_id=$2`, [row.source_run_id ?? row.run_id,room])).rows[0];
     exclude(row.participant_id ?? source?.participant_id);
+    asked = String(row.participant_id ?? source?.participant_id ?? '') || null;
     itemId = source?.work_item_id ?? null;
     const proposal = kind === 'action' ? (row.request as {decision:Row}).decision : row;
     question = String(proposal.statement ?? row.title);
@@ -67,6 +70,8 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
     if (maker) exclude(maker.participant_id);
     const last = turns.at(-1);
     if (last && ['question','blocked','proposal','split','plan','sign_in','lead'].includes(String(last.type))) exclude(last.participant_id);
+    // Even for its own item: the agent that asked is the one that can say what it means.
+    if (kind === 'item') asked = String((last && ['question','blocked','proposal','split','plan','sign_in','lead'].includes(String(last.type)) ? last.participant_id : maker?.participant_id ?? item.makerId) ?? '') || null;
     const history = (await c.query(`SELECT type,created_at,detail->>'state' AS state,
       CASE WHEN type='note' THEN detail->>'note' END AS note,assistant FROM work_events WHERE work_item_id=$1 ORDER BY created_at,id`,[itemId])).rows
       .map(({assistant,...e}: Row)=>({...e,note:e.note?markedRow({assistant},String(e.note)):null}));
@@ -83,6 +88,8 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
       // Proposal, split and item waits use the underlying item's target.
       if (!plan.decision) return null;
       if (row.lead_ask) exclude(plan.leadId);
+      // A pause, milestone, limit or acceptance of the plan is Synauta's; only the lead's own question has an asker.
+      asked = row.lead_ask ? plan.leadId ?? null : null;
       decisionId = String(row.decision_id);
       question = plan.decision.question;
       decision = {...plan.decision, pending:plan.pending, briefing:plan.briefing};
@@ -93,11 +100,53 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
         code,position,title:spec.title,brief:spec.brief,acceptance:spec.acceptance,status,dependsOn,milestone,
       }))};
   }
-  return {decisionId,question,planner,reviewers,excluded,context:{decision,plan:planContext,item:itemContext}};
+  // The agent that asked never gives the independent opinion on its own card.
+  if (asked) excluded.add(asked);
+  return {decisionId,question,planner,reviewers,excluded,source:asked,context:{kind,decision,plan:planContext,item:itemContext}};
 }
 
-export function advisorContext(card: Card, events: Event[]) {
-  const conversation = events.filter(e => e.type === 'owner' || e.type === 'advisor');
-  return JSON.stringify({naming:CODE_RULE, ...card.context, conversation}, (_key, value: unknown) =>
+/** What the buttons of each card do and cannot do, for both kinds of help (change 9). Synauta's text, not the agent's. */
+export const BUTTONS: Record<Target['kind'], string[]> = {
+  item: [
+    'The card\'s options are listed in decision.options with what each leads to; ready answers are in decision.answers. Only the owner presses them.',
+    'A ready answer or Write something else sends text to the agent as its next instruction. Text can express the owner\'s consent to what the agent should do, but it never allows a step that the agent\'s program asks permission for.',
+    'Accept as it is appears only after a turn of this item submitted work for review. Stop ends the item and keeps what was done.',
+    'On a permission card, Ask me again starts a new turn in which the agent repeats the step and the owner sees a new card with Allow and Deny; Do not allow tells the agent that the owner refused; a note never allows the step.',
+    'On a sign-in card the owner signs in on the tool\'s own page and then presses I have signed in, Get a new link or I cannot do this. The page, code or personal link is only on the owner\'s card; you never receive it and must never ask for it, for a password or for a code.',
+  ],
+  plan: [
+    'The card\'s options are listed in decision.options with what each leads to. Only the owner presses them.',
+    'A note or ready answer is text for the planner or lead. It never allows a step that an agent\'s program asks permission for.',
+  ],
+  step: [
+    'This card is a step approval from the agent\'s own program. Its buttons are in decision.options, each with the program\'s kind. Only the owner presses them, and the program enforces the choice.',
+    'allow_once: this one step is done and the turn goes on.',
+    'allow_always: this step is done, and the agent\'s program may do steps like it later without asking the owner again.',
+    'reject_once: this step is not done, and the agent is told that the owner refused it.',
+    'reject_always: this step is not done, and the agent\'s program refuses steps like it later without asking the owner.',
+    'Pressing a button on this card is the only way to allow the step. Written consent in the room, a note or an answer on another card never allows it.',
+    'If the program stops waiting before the owner answers, the step is not done and this card can no longer allow it. A later turn may ask again; there is no way to allow it afterwards from text.',
+  ],
+  action: [
+    'This card asks the owner to approve one exact recorded action once, or to reject it. Only the owner presses the buttons.',
+    'Approve this action once needs the owner to confirm first that they reviewed the exact action and its parameters. It lets the agent do exactly that action, one time; it does not do the action itself and is no proof that it succeeded.',
+    'Reject action: the action is not done and the agent is told. Text in the room never approves the action.',
+  ],
+  council: [
+    'This card asks the owner about a Council decision. Only the owner presses the buttons.',
+    'Approve decision records it as approved and does not run anything. Reject records it as rejected. Ask for more sends the owner\'s question to the Council and keeps the decision open for its answer.',
+    'Text in the room never approves it.',
+  ],
+};
+const ROLE = {
+  advice: 'You are asked for an independent opinion on this decision. Explain, compare consequences and recommend one of the card\'s options.',
+  explain: 'You are the agent whose work this card is. The owner asks you what you meant. Only explain your question and the choices; this is not an answer to the card, your work does not continue and no turn of it starts. Do not argue for more permissions.',
+};
+const LIMITS = 'Never suggest that the owner write consent, a note or an answer as a way to allow a step that a program asks permission for: only the owner\'s button on the active step card does that. Never ask for or repeat a sign-in link, page, code, password or token.';
+
+export function advisorContext(card: Card, events: Event[], mode: 'advice' | 'explain' = 'advice') {
+  const conversation = events.filter(e => e.type === 'owner' || e.type === 'advisor' || e.type === 'explanation');
+  const kind = (card.context as {kind?: Target['kind']}).kind ?? 'item';
+  return JSON.stringify({naming:CODE_RULE, role:ROLE[mode], buttons:BUTTONS[kind], limits:LIMITS, ...card.context, conversation}, (_key, value: unknown) =>
     typeof value === 'string' ? publicText(value,20000) : value);
 }

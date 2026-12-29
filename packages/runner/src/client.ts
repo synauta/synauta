@@ -115,6 +115,8 @@ export class RunnerClient {
   private readonly inFlight=new Set<string>();
   private recovery=Promise.resolve();
   private advice=false;
+  /** How often a running advice session asks whether it is still wanted. */
+  adviceCheckMs=5000;
   private concurrent=false;
   private reportsReadiness=false;
   private recoversClaims=false;
@@ -359,11 +361,18 @@ export class RunnerClient {
     if (!this.advice || !this.executor.advise) return false;
     const job = AdvisorJob.nullable().parse(await this.request('/v1/runners/advisor/claim',{},this.lifecycle.signal));
     if (!job) return false;
-    const signal = AbortSignal.any([this.lifecycle.signal,AbortSignal.timeout(270000)]);
+    const stopped = new AbortController();
+    const signal = AbortSignal.any([this.lifecycle.signal,AbortSignal.timeout(270000),stopped.signal]);
     this.inFlight.add(job.id);
     const pulse = setInterval(()=>{
       void this.request('/v1/runners/'+this.runnerId+'/heartbeat',{runnerId:this.runnerId,leases:[]},signal).catch(()=>{});
     },15000);
+    // A withdrawn, moved or decided question, or one that yields to work, stops its session. An older server
+    // without this route is never taken for a stop.
+    const check = setInterval(()=>{
+      void this.request('/v1/runners/advisor/status',{id:job.id},signal).then(
+        value=>{if((value as {active?:unknown}|null)?.active===false)stopped.abort('advice_stopped');},()=>{});
+    },this.adviceCheckMs);
     try {
       let result: {text:string} | {failure:FailureReportInput|'timeout'};
       try {
@@ -376,11 +385,13 @@ export class RunnerClient {
       }
       await this.retry('/v1/runners/advisor/reply',{id:job.id,...result},this.lifecycle.signal);
       return true;
-    } finally { clearInterval(pulse); this.inFlight.delete(job.id); }
+    } finally { clearInterval(pulse); clearInterval(check); this.inFlight.delete(job.id); }
   }
 
+  /** Advice is claimed by its own loops, never by a work worker, so a question never takes a place that work could use. */
+  async adviseOnce() { return this.advisorOnce(); }
+
   async once(waitSeconds = 0) {
-    if (await this.advisorOnce()) return true;
     const requestId=randomUUID(),path=join(this.config.stateDirectory,`run-${requestId}.json`);
     this.inFlight.add(path);
     try {
@@ -726,7 +737,18 @@ export class RunnerClient {
         }
       }
     };
-    const outcomes=await Promise.allSettled([...Array.from({length:this.capacity},()=>worker()),maintain()]);
+    // One loop per agent, up to the connector's limit. The server admits at most one question per agent at a time,
+    // beside work only where setup confirmed it, and otherwise only while the agent has no work.
+    const adviser=async()=>{
+      while(!this.stopping&&this.advice&&this.executor.advise){
+        let busy=false;
+        try{busy=await this.advisorOnce();}
+        catch(error){if(error instanceof ProtocolError&&error.unsupported){this.stop();throw error;}}
+        if(!busy&&!this.stopping)await new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);this.lifecycle.signal.removeEventListener('abort',done);resolve();};const timer=setTimeout(done,3000);this.lifecycle.signal.addEventListener('abort',done,{once:true});});
+      }
+    };
+    const advisers=Math.max(1,Math.min(this.config.instances.length,this.config.maximum??6));
+    const outcomes=await Promise.allSettled([...Array.from({length:this.capacity},()=>worker()),...Array.from({length:advisers},()=>adviser()),maintain()]);
     const failed=outcomes.find(r=>r.status==='rejected');if(failed?.status==='rejected')throw failed.reason;
   }
 }

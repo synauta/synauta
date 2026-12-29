@@ -12,7 +12,7 @@ type Pending = z.infer<typeof WorkPending>;
 type Action = Card['options'][number]['action'];
 type Lang = 'en' | 'zh';
 
-export type ItemFacts = {title: string; state: string; playbook: string; finishing: boolean;
+export type ItemFacts = {submitted: boolean; title: string; state: string; playbook: string; finishing: boolean;
   /** Q2: a finish with a target has not reported a valid integration yet, so accepting cannot complete the item. */
   finishRequired?: boolean; pending: Pending | null; finishInstruction: string | null; unmet: number; planner: boolean;
   /** Required external checks that block completion (Q2): accepting waives them, and the card says so first. */
@@ -67,7 +67,7 @@ const T = {
     permission: (t: string, n: number) => ({q: `"${t}" needs your permission for ${n === 1 ? 'a step' : `${n} steps`}. Nobody answered in time, so ${n === 1 ? 'it was' : 'they were'} not done. How should it go on?`,
       again: ['Ask me again', 'The agent tries again, and you see a new request to allow or deny.'], refuse: ['Do not allow', 'The agent is told that you refused. It finds another way or says that it cannot continue.'],
       rec: null}),
-    limit: (t: string) => ({q: `"${t}" reached a limit. How should it go on?`, extend: ['Extend item limits', 'The work continues where it stopped.'], rec: 'Extend if the work is close to done; otherwise accept it as it is or stop it.'}),
+    limit: (t: string) => ({q: `"${t}" reached a limit. How should it go on?`, extend: ['Extend item limits', 'The work continues where it stopped.'], rec: 'Extend if the work is close to done; otherwise stop it.'}),
     turn_failed: (t: string) => ({q: `A turn of "${t}" could not run. How should it go on?`, answer: ['Retry turn', 'The same step starts over.'], rec: 'Check that the agent is connected, then run it again.'}),
     review_proposal: (t: string) => ({q: `The planner proposed the items of "${t}". Are they right?`, accept: ['Accept the proposal', 'Planning ends; select and start the items in the plan.'], back: ['Ask for a revision with a note', 'The planner proposes again.'], rec: 'Accept if the items reach the goal; select the ones to run.'}),
     approve_split: (t: string) => ({q: `The maker proposes to split "${t}" into smaller items.`, accept: ['Split it', 'The parts replace this item in the plan.'], back: ['Keep it whole', 'The maker continues the item as it is.'], rec: 'Split it if the parts are each small enough to review on their own.'}),
@@ -108,7 +108,7 @@ const T = {
     permission: (t: string, n: number) => ({q: `"${t}"有 ${n} 个步骤需要你的许可。没有人及时答复，所以没有执行。接下来怎么办？`,
       again: ['再问我一次', '代理重新尝试这个步骤，你会看到新的请求，可以允许或拒绝。'], refuse: ['不允许', '代理会得知你拒绝了这个步骤，然后另找办法，或者说明无法继续。'],
       rec: null}),
-    limit: (t: string) => ({q: `"${t}"达到了限额。接下来怎么办？`, extend: ['提高限额', '工作从停下的地方继续。'], rec: '如果快做完了就提高限额；否则按现状验收或停止。'}),
+    limit: (t: string) => ({q: `"${t}"达到了限额。接下来怎么办？`, extend: ['提高限额', '工作从停下的地方继续。'], rec: '如果快做完了就提高限额；否则停止。'}),
     turn_failed: (t: string) => ({q: `"${t}"的一个回合没能运行。接下来怎么办？`, answer: ['重新运行', '同一步骤重新开始。'], rec: '先确认代理已连接，再重新运行。'}),
     review_proposal: (t: string) => ({q: `规划者为"${t}"提出了工作项，对吗？`, accept: ['接受提议', '规划结束；在计划里选择并开始工作项。'], back: ['附说明要求修改', '规划者重新提出。'], rec: '这些工作项能达成目标就接受，再选择要运行的项目。'}),
     approve_split: (t: string) => ({q: `制作者提议把"${t}"拆成几个更小的项目。`, accept: ['拆分', '拆出的部分替换计划中的这一项。'], back: ['不拆分', '制作者按原样继续这一项。'], rec: '如果每个部分都小到可以单独评审，就拆分。'}),
@@ -151,6 +151,9 @@ export function withDefault(card: Card | null, action: Action | null, at: Date |
 
 const opt = (action: Action, [label, leadsTo]: readonly [string, string] | readonly string[]) => ({action, label: label!, leadsTo: leadsTo!});
 
+// Approving a plan, split or proposal uses the same action name without accepting the work.
+export const acceptsWork = (kind?: Pending['kind']) => !['approve_plan', 'approve_split', 'review_proposal'].includes(kind ?? '');
+
 /** The decision card for a work item that waits for the owner; null when it does not. */
 export function itemCard(f: ItemFacts, language: string): Card | null {
   if (!f.pending || !['waiting_for_you', 'ready_for_you'].includes(f.state)) return null;
@@ -163,13 +166,13 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
     full.options.unshift(opt('start_all', [lang === 'zh' ? `开始全部 ${f.proposalCount} 项` : `Start all ${f.proposalCount} item${f.proposalCount === 1 ? '' : 's'}`, leads]),
       opt('start_selected', [lang === 'zh' ? '开始所选工作' : 'Start selected', leads]));
   }
-  const required = full && f.finishRequired ? {...full, options: full.options.filter(o => o.action !== 'accept'), byDefault: full.byDefault?.action === 'accept' ? null : full.byDefault} : full;
+  const needsSubmission = !f.submitted && acceptsWork(f.pending.kind);
+  const required = full && (f.finishRequired || needsSubmission) ? {...full, options: full.options.filter(o => o.action !== 'accept'), byDefault: full.byDefault?.action === 'accept' ? null : full.byDefault} : full;
   // A held finish (finish-recovery): whatever stopped the latest attempt, sending back for new work is offered first.
   const held = Boolean(required && f.held && f.finishing && HELD_FINISH_STOPS.includes(f.pending.kind));
   const card = required && held ? {...required, options: [opt('send_back', t.held.back), ...required.options.filter(o => o.action !== 'send_back')], recommendation: t.held.rec} : required;
   const said = card && f.merged ? {...card, notice: mergedNotice(f.merged.branch, f.merged.revision, lang)} : card;
-  // Only where accepting accepts the work: approving a plan, a split or a proposal does not.
-  return said && blocking && !held && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'finish_conflict', 'sign_in', 'permission'].includes(f.pending.kind) ? {...said, recommendation: t.blockingRec(blocking)} : said;
+  return said && blocking && !held && acceptsWork(f.pending.kind) && said.options.some(o => o.action === 'accept') ? {...said, recommendation: t.blockingRec(blocking)} : said;
 }
 type Option = ReturnType<typeof opt>;
 /** The agent's ready answers as the card shows them, numbered in their order. */
