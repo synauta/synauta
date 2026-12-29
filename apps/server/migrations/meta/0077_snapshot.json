@@ -1,5 +1,5 @@
 {
-  "id": "e23cd62d-6982-49ed-a54c-e5ba1c79d633",
+  "id": "633e48e5-679c-415b-8800-f90cd459e7dc",
   "prevId": "d3952b18-0509-456a-9b05-e33875a5dc41",
   "version": "7",
   "dialect": "postgresql",
@@ -259,6 +259,31 @@
           "onUpdate": "no action"
         }
       },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.advice_holds": {
+      "name": "advice_holds",
+      "schema": "",
+      "columns": {
+        "runner_id": {
+          "name": "runner_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "until": {
+          "name": "until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},

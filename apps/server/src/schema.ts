@@ -548,6 +548,11 @@ export const adviceSessions = pgTable('advice_sessions', {
   expiresAt: timestamp('expires_at',{withTimezone:true}).notNull(), endedAt: timestamp('ended_at',{withTimezone:true}),
 }, t => [index('advice_sessions_live').on(t.runnerId).where(sql`${t.endedAt} IS NULL`)]);
 
+/** After advice yields to work, the freed connector place is kept for that work until it starts there or this expires. */
+export const adviceHolds = pgTable('advice_holds', {
+  runnerId: uuid('runner_id').primaryKey(), until: timestamp('until',{withTimezone:true}).notNull(),
+});
+
 /** A pending suggestion uses a future due time until a milestone releases it.
  * Event keys also identify a single turn, plan outcome or room/day checkpoint. */
 export const contitextOutbox = pgTable('contitext_outbox', {

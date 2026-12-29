@@ -15,6 +15,9 @@ export async function admissionLock(c:PoolClient,owner:string) {
 export async function yieldAdvice(c:PoolClient,runnerId:string) {
   const stopped=(await c.query<{job_id:string}>(`SELECT job_id FROM advice_sessions WHERE runner_id=$1 AND parallel AND ended_at IS NULL AND expires_at>now()`,[runnerId])).rows.map(r=>r.job_id);
   if(!stopped.length)return;
+  // Keep the place for work: the stopped question must not take it back before work starts here.
+  await c.query(`INSERT INTO advice_holds(runner_id,until) VALUES ($1,now()+interval '60 seconds')
+    ON CONFLICT (runner_id) DO UPDATE SET until=EXCLUDED.until`,[runnerId]);
   await c.query(`UPDATE advisor_threads SET job_id=gen_random_uuid(),claimed=false,deadline=now()+interval '5 minutes',
     events=events || jsonb_build_array(jsonb_build_object('type','selection','at',$2::text,'participantId',participant_id,
       'text','Paused so that work could start. It starts again when the connector has room.'))
@@ -120,6 +123,7 @@ export class AdmissionStore {
     return null;
   }
   async allocate(c:PoolClient,runId:string,runnerId:string,instanceId:string,room:Row,independent=false) {
+    await c.query('DELETE FROM advice_holds WHERE runner_id=$1',[runnerId]);
     await c.query('INSERT INTO execution_allocations(owner_id,run_id,room_id,runner_id,instance_id,repository_binding_id,parallel,shared_repository,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,coalesce((SELECT separate_copies FROM repository_bindings WHERE id=$6),false),clock_timestamp())',[this.store.ownerId,runId,room.id,runnerId,instanceId,room.repository_binding_id??null,independent]);
   }
   async resolve(runId:string,input:z.infer<typeof ResolveHold>) {
