@@ -43,7 +43,7 @@ it('renders one localized split once in the room panel, plan, item and Inbox, wi
   for (const view of views) {
     const html = render(view);
     expect(html.match(/data-decision="item\/one\/wait"/g)).toHaveLength(1);
-    expect(html).toMatch(/Compared venues.*拆分工作吗？.*Check both venues.*textarea.*Split it.*Run the parts.*Keep it whole.*Write a note first.*Continue the item.*Stop work item.*Keep the results.*More actions.*Pause.*Extend.*Ask advisor.*Advisor history/);
+    expect(html).toMatch(/Compared venues.*拆分工作吗？.*Check both venues.*textarea.*Split it.*Run the parts.*Keep it whole.*Write a note first.*Continue the item.*Stop work item.*Keep the results.*More actions.*Pause.*Extend.*Ask an advisor.*Advisor history/);
     for (const label of ['Split it', 'Keep it whole', 'Stop work item']) expect(html.match(new RegExp(`>${label}<`, 'g'))).toHaveLength(1);
   }
 });
@@ -102,9 +102,9 @@ it('shares history and status without losing approval payload, confirmation or C
   const common = {id: 'request', roomId: 'room', status: 'pending', dissent: [], createdAt: updatedAt};
   const approval = {...common, expiresAt: '2099-01-01', rationale: 'It is due.', action: {name: 'Write report'}} as unknown as Approval;
   const props = {busy: false, decide: async () => {}, openRoom: noop};
-  expect(render(h(ApprovalCard, {...props, approval}))).toMatch(/Write report.*action\/request\/request.*checkbox.*disabled=""[^>]*>Approve this action once.*Reject action.*Ask advisor.*Advisor history/s);
+  expect(render(h(ApprovalCard, {...props, approval}))).toMatch(/Write report.*action\/request\/request.*checkbox.*disabled=""[^>]*>Approve this action once.*Reject action.*Ask an advisor.*Advisor history/s);
   const decision = {...common, classificationInput: {}, rationale: 'It is unclear.', statement: 'Revise the rule'} as unknown as GovernanceDecision;
-  expect(render(h(DecisionCard, {...props, decision}))).toMatch(/Revise the rule.*council\/request\/request.*Approve decision.*Reject.*Ask for more.*Write a question first.*Ask advisor.*Advisor history/);
+  expect(render(h(DecisionCard, {...props, decision}))).toMatch(/Revise the rule.*council\/request\/request.*Approve decision.*Reject.*Ask for more.*Write a question first.*Ask an advisor.*Advisor history/);
 });
 
 it('keeps passive lead work out of the count while preserving item recovery controls', () => {
@@ -115,7 +115,7 @@ it('keeps passive lead work out of the count while preserving item recovery cont
     {enabled: true, id: 'spare'} as Parameters<typeof WorkItemDetail>[0]['participants'][number],
   ]}));
   expect(html).toMatch(/With the lead.*Reassign maker.*Reassign reviewer.*Stop/);
-  expect(html).not.toContain('Ask advisor');
+  expect(html).not.toContain('Ask an advisor');
 });
 
 import { inboxCount, pendingPages } from '../src/inbox.js';

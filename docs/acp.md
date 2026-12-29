@@ -279,6 +279,42 @@ The owner uses `POST /v1/rooms/{id}/advisor` with an `AdvisorRequest`:
   `question`. Read again while pending. Each question carries the card, briefing,
   plan, item history, declared output references and this discussion. Links and
   file references are evidence only. Synauta does not fetch their contents.
+- `ask` with `mode: "explain"` is **Ask this agent**: it goes only to the agent
+  whose work the card is (`source` in the view), even on its own item. It only
+  explains. Its reply is recorded as an `explanation`, never as independent advice,
+  and the item, the owner's decision and the work stay as they are: no turn starts.
+  Without a mode, `ask` is **Ask an advisor**, which never goes to the author.
+- `withdraw` takes the target and decision ID and ends a waiting question. `resend`
+  takes them with a participant ID and a mode and sends the owner's last question
+  again unchanged: to move a waiting question to another agent, or as **Ask again**
+  after a failure or withdrawal.
+
+The view names each candidate's `busy` reason at once (busy with work, with another
+question, or a full connector) and whether setup confirmed `parallel` advice for
+its program. When the chosen agent is busy, `free` names an eligible agent that is
+free. Automatic prefers a free agent among the planner, the reviewers and, without
+a planner, any agent. When every agent is busy, the question waits.
+
+Both kinds of help receive, as Synauta's own fields, their role, what each button of
+the card does and cannot do, and the limits: they never suggest written consent as a
+way to allow a step, and never receive or ask for a sign-in link, page or code.
+
+### Advice beside work
+
+Advice runs in its own fresh, read-only ACP process and session. Where setup
+recorded `parallelAdvice` for the agent's program (see `acp check --reply`), the
+server lets it run beside that agent's work. Then it takes no work place: work
+admission never counts it, and the running turn, its lease and its allocation are
+untouched. It starts only while the connector has fewer sessions (work and advice)
+than its limit, and at most one advice session per agent runs at a time. Where setup
+did not confirm it, or on an older connector, advice waits for the agent's work
+place as before and holds that place while it runs. Room and connector limits are
+unchanged. The connector claims advice in loops of its own, one per agent up to its
+limit, so a question never takes a work worker.
+
+A question that waited five minutes without starting fails with "the agent never
+started"; one that started and did not finish within five minutes fails with "started
+but did not finish". Either way the question stays with **Ask again**.
 
 The authenticated connector polls `/v1/runners/advisor/claim` and posts to
 `/v1/runners/advisor/reply`. Only the selected connection can return the single

@@ -534,6 +534,8 @@ export const advisorThreads = pgTable('advisor_threads', {
   createdAt: timestamp('created_at',{withTimezone:true}).defaultNow().notNull(),
   jobId: uuid('job_id'), runnerId: uuid('runner_id'), participantId: uuid('participant_id'),
   claimed: boolean('claimed').default(false).notNull(), deadline: timestamp('deadline',{withTimezone:true}),
+  // 'explain': the agent that asked explains its own card. 'parallel': claimed in its own session beside work.
+  mode: text('mode').default('advice').notNull(), parallel: boolean('parallel').default(false).notNull(),
 }, t => [index('advisor_target').on(t.roomId,t.kind,t.targetId), uniqueIndex('advisor_job').on(t.jobId),
   index('advisor_queue').on(t.runnerId).where(sql`${t.jobId} IS NOT NULL`)]);
 
