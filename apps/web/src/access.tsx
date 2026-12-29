@@ -7,7 +7,7 @@ import { api, errorText } from './api.js';
 import { quote } from './connect.js';
 import { CopyCommand } from './connector-install.js';
 
-type LoginRequest = {id: string; name: string; code: string; status: 'waiting' | 'approved' | 'delivered' | 'rejected' | 'expired'; scope?: 'assistant'; computer?: string; expiresAt: string};
+type LoginRequest = {redirect?:string; id: string; name: string; code: string; status: 'waiting' | 'approved' | 'delivered' | 'rejected' | 'expired'; scope?: 'assistant'; computer?: string; expiresAt: string};
 type Creation = {agentIds:string[]; projects:string[]};
 type AccessToken = {createRooms?: Creation | null; id: string; name: string; scope: 'manage' | 'assistant'; computer?: string; rooms?: string[]; startPlans?: boolean; acceptWork?: boolean; createdAt: string; lastUsedAt: string | null; expiresAt: string | null; current: boolean};
 const storageKey = 'synauta.pending-login';
@@ -16,9 +16,9 @@ export function rememberLogin(id: string | null) {
 }
 /** A `#login=` link survives signing in first. */
 export function pendingLogin() {
-  const match = /^#login=([a-f0-9-]{36})$/.exec(window.location.hash);
+  const match = /^#login=((?:mcp-)?[a-f0-9-]{36})$/.exec(window.location.hash);
   if (match?.[1]) { rememberLogin(match[1]); return match[1]; }
-  try { const id = sessionStorage.getItem(storageKey); return id && /^[a-f0-9-]{36}$/.test(id) ? id : null; } catch { return null; }
+  try { const id = sessionStorage.getItem(storageKey); return id && /^(?:mcp-)?[a-f0-9-]{36}$/.test(id) ? id : null; } catch { return null; }
 }
 const date = (iso: string | null) => iso ? new Date(iso).toLocaleString() : 'Never';
 
@@ -101,34 +101,48 @@ function LoginApprovalForm({id, done, openAccess}: LoginApprovalProps) {
   const [access, setAccess] = useState<AssistantAccess>({rooms: [], startPlans: false, acceptWork: false});
   const assistant = request?.scope === 'assistant';
   const rooms = useRooms(assistant, setError);
-  useEffect(() => { void api<LoginRequest>(`/v1/login-requests/${id}`).then(setRequest, e => setError(errorText(e))); }, [id]);
+  const mcp=id.startsWith('mcp-');
+  const path=mcp ? '/v1/mcp-consent/'+id.slice(4) : '/v1/login-requests/'+id;
+  useEffect(() => { void api<LoginRequest>(path).then(setRequest, e => setError(errorText(e))); }, [path]);
   // A decided or expired request is not offered again after a reload.
   useEffect(() => { if (request && request.status !== 'waiting') rememberLogin(null); }, [request]);
   const act = async (approve: boolean) => {
     if (!request) return;
     setBusy(true); setError('');
-    try { setRequest(await api<LoginRequest>(`/v1/login-requests/${id}/${approve ? 'approve' : 'reject'}`, 'POST', approve ? {code: request.code, ...assistant ? access : {}} : {})); }
+    try {
+      if (mcp) {
+        const {destination}=await api<{destination:string}>(path,'POST',approve ? {approve,access} : {approve});
+        rememberLogin(null);
+        window.location.replace(destination);
+        return;
+      }
+      setRequest(await api<LoginRequest>(`/v1/login-requests/${id}/${approve ? 'approve' : 'reject'}`, 'POST', approve ? {code: request.code, ...assistant ? access : {}} : {})); }
     catch (e) {
       // It may have expired or been answered elsewhere since the page opened: show that instead.
-      const now = await api<LoginRequest>(`/v1/login-requests/${id}`).catch(() => null);
+      const now = await api<LoginRequest>(path).catch(() => null);
       if (now && now.status !== 'waiting') setRequest(now); else setError(errorText(e));
     } finally { setBusy(false); }
   };
-  if (!request) return <div className="settings-form">{error ? <p className="error" role="alert">This sign-in request was not found or has expired. Run synauta login again.</p> : <p role="status">Loading…</p>}</div>;
-  const missing = assistant && !access.rooms.length && !access.createRooms ? 'Choose a room or turn on Create rooms.' : !confirmed ? 'Compare the code and confirm it.' : '';
+  if (!request) return <div className="settings-form">{error ? <p className="error" role="alert">This sign-in request was not found or has expired. {mcp ? 'Reconnect from your MCP client.' : 'Run synauta login again.'}</p> : <p role="status">Loading…</p>}</div>;
+  const missing = assistant && !access.rooms.length && !access.createRooms ? 'Choose a room or turn on Create rooms.' : !confirmed ? mcp ? 'Check the return address and confirm it.' : 'Compare the code and confirm it.' : '';
   return <div className="settings-form">
     {request.status === 'waiting' ? <>
       {assistant ? <>
         <p>An assistant asks to use Synauta for you, with less access than you have.</p>
-        <p>Assistant: <strong>{request.name}</strong><br/>Computer: <strong>{request.computer ?? 'not given'}</strong></p>
+        {mcp ? <div className="mcp-destination">
+          <p>The client calls itself <strong><bdi>{request.name}</bdi></strong>. Synauta has not verified this name.</p>
+          <p>Allow or decline to return to<br/><strong><bdi dir="ltr">{request.redirect}</bdi></strong></p>
+          <p>This connection renews automatically. It expires after 30 days without renewal.</p>
+        </div> : <p>Assistant: <strong>{request.name}</strong><br/>Computer: <strong>{request.computer ?? 'not given'}</strong></p>}
         <AssistantLimits/>
         {rooms ? <AssistantFields rooms={rooms} value={access} disabled={busy} change={setAccess}/> : <p role="status">Loading your rooms…</p>}
       </> : <>
         <p>A command line asks to sign in to your Synauta as you:</p>
         <p>Computer: <strong>{request.name}</strong></p>
       </>}
+      {mcp ? <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>I started this sign-in and recognize the return address.</label> : <>
       <p>Compare this code with the one in that terminal:</p><p className="pairing-fingerprint mono">{request.code}</p>
-      <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>{assistant ? 'I expected this request, and the code matches the one the assistant or its terminal shows.' : 'I ran synauta login myself, and the code matches the terminal.'}</label>
+      <label className="pairing-confirm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)}/>{assistant ? 'I expected this request, and the code matches the one the assistant or its terminal shows.' : 'I ran synauta login myself, and the code matches the terminal.'}</label></>}
       <p className="small-note">{assistant ? 'You can change this or revoke it at any time under Account → Access.' : 'The command line will be able to read and manage your rooms, work items and agents until you revoke it under Account → Access.'} Never allow a link someone else sent you.</p>
       {assistant && missing && <p className="small-note" id="login-missing" role="status">{missing}</p>}
       <div className="modal-actions"><button className="primary" disabled={busy || Boolean(missing)} aria-describedby={assistant && missing ? 'login-missing' : undefined} onClick={() => void act(true)}>Allow</button><button disabled={busy} onClick={() => void act(false)}>Decline</button></div>
