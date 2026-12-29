@@ -29,6 +29,7 @@ and superseding references; older records are not automatically current guidance
 | ADR-0021 | [Live browser operation](0021-live-browser-operation.md) (see review gate) |
 | ADR-0022 | [Protected browser dispatch](0022-protected-browser-dispatch.md) (draft, pending separate security review) |
 | ADR-0023 | [MCP delegated access](0023-mcp-delegated-access.md) |
+| ADR-0024 | [Reviewed plans, a lead for the work, and one authorization table](0024-reviewed-plans-lead-authorization.md) (planned for v0.4.6) |
 
 ## Planned v0.3 numbering
 
