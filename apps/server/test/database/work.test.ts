@@ -70,6 +70,45 @@ it('alternates maker and reviewer, runs one turn at a time, and stops at Ready f
   expect(await claim(a.executionTarget)).toBeNull();
 });
 
+it('requires a completed submission on this item and keeps it through a later blocker', async () => {
+  const {room, a, b, maker, reviewer} = await setup();
+  const create = () => store.work.create(room.id, brief(maker.id, reviewer.id));
+  const other = await create();
+  await turn((await claim(a.executionTarget))!, ready);
+  await turn((await claim(b.executionTarget))!, approve);
+  expect((await store.work.get(other.id)).item.state).toBe('ready_for_you');
+
+  const {id} = await create();
+  const current = async () => (await store.work.get(id)).item.decision;
+  const reject = async () => {
+    expect((await current())?.options.some(o => o.action === 'accept') ?? false).toBe(false);
+    await expect(store.work.decide(id, 'accept', '')).rejects.toMatchObject({code: 'work_decision_not_allowed'});
+  };
+  await reject();
+  await turn((await claim(a.executionTarget))!, {type: 'question', question: 'Is ready_for_review enough?', options: []});
+  const questionId = (await current())!.decisionId;
+  await reject();
+  await store.work.decide(id, 'answer', 'Continue');
+  const blocked = {type: 'blocked' as const, reason: 'Draft mentioned in text.', needed: 'Confirm the dates.'};
+  await turn((await claim(a.executionTarget))!, blocked);
+  await reject();
+  await store.work.decide(id, 'answer', 'Friday');
+  await turn((await claim(a.executionTarget))!, {...ready, outputs: []});
+  await turn((await claim(b.executionTarget))!, changes());
+  await turn((await claim(a.executionTarget))!, blocked);
+  expect((await current())!.options.map(o => o.action)).toContain('accept');
+  await expect(store.work.decide(id, 'accept', '', [], undefined, questionId)).rejects.toMatchObject({code: 'decision_closed_or_changed'});
+  expect((await store.work.decide(id, 'accept', '')).state).toBe('accepted');
+});
+
+it('does not treat an unanswered review-only assignment as a verdict', async () => {
+  const {room, b, reviewer} = await setup();
+  const {id} = await store.work.create(room.id, WorkItemCreate.parse({title: 'Review', brief: 'Check the dates.', playbook: 'review', reviewerIds: [reviewer.id]}));
+  await turn((await claim(b.executionTarget))!, {type: 'blocked', reason: 'No dates.', needed: 'Dates.'});
+  expect((await store.work.get(id)).item.decision?.options.map(o => o.action)).toEqual(['answer', 'stop']);
+  await expect(store.work.decide(id, 'accept', '')).rejects.toMatchObject({code: 'work_decision_not_allowed'});
+});
+
 it('holds the plan gate until accepted and restarts the plan on send-back', async () => {
   const {room, a, maker, reviewer} = await setup();
   const item = await store.work.create(room.id, brief(maker.id, reviewer.id, {planFirst: true}));

@@ -697,9 +697,9 @@ export function supersedesText(s: NonNullable<CheckRow['supersedes']>): string {
   return `Replaces the ${CHECK_STATUS[s.status].toLowerCase()} report read ${new Date(s.observedAt).toLocaleString()} by the ${s.reportedBy} in round ${s.round}.`;
 }
 /** The owner's acceptance gate lists blocking checks first, before criteria not met (Q2). */
-export function BlockingChecks({checks}: {checks: WorkItem['blockingChecks']}) {
+export function BlockingChecks({checks, canAccept = true}: {checks: WorkItem['blockingChecks']; canAccept?: boolean}) {
   if (!checks?.length) return null;
-  return <div className="work-unmet work-blocking"><strong>{checks.length === 1 ? 'A required check blocks completion' : `${checks.length} required checks block completion`}. If you accept now, you waive {checks.length === 1 ? 'it' : 'them'} with your note:</strong>
+  return <div className="work-unmet work-blocking"><strong>{checks.length === 1 ? 'A required check blocks completion' : `${checks.length} required checks block completion`}.{canAccept && <> If you accept now, you waive {checks.length === 1 ? 'it' : 'them'} with your note:</>}</strong>
     <ul>{checks.map((c, i) => { const url = safeCheckUrl(c.url); return <li key={i}><span className={`check-status ${c.status}`}>{c.current ? CHECK_STATUS[c.status] : 'Stale'}</span> {url ? <a href={url} target="_blank" rel="noopener noreferrer" className="button">Open check Â· {c.name}</a> : c.name} <small className="muted">on {outputText(c.output)}: {c.blockingReason}</small></li>; })}</ul></div>;
 }
 /** When a check's system runs it, as its configuration at the commit says. */
@@ -835,7 +835,10 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
   const open = !['accepted', 'stopped', 'failed'].includes(item.state);
   // Accepting while required checks block waives each of them, with the owner's note (Q2).
   const blocking = item.blockingChecks ?? [];
-  const waives = (decision: string) => decision === 'accept' && blocking.length > 0 && !['approve_plan', 'approve_split', 'review_proposal'].includes(String(item.pending?.kind));
+  const card = item.decision ?? legacyItemCard(item);
+  const resultGate = !['permission', 'approval_pending', 'approve_plan', 'approve_split', 'review_proposal'].includes(String(item.pending?.kind));
+  const canAccept = resultGate && card.options.some(o => o.action === 'accept');
+  const waives = (decision: string) => canAccept && decision === 'accept' && blocking.length > 0;
   const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop' | 'ask_again' | 'refuse_step') => waives(decision) && !note.trim()
     ? setError('Add a note saying why you accept with the blocking checks: it is recorded with each waiver.')
     : answerWait(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision, note, ...waives(decision) ? {waiveChecks: blocking.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {}}));
@@ -866,7 +869,6 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
       <div className="form-actions"><button type="button" onClick={() => setReassign(null)}>Cancel</button><button className="primary" disabled={busy || !reassign.participantId}>Reassign</button></div>
     </form>;
   const sharedDecision = gate && pending?.kind !== 'approval_pending' && pending?.kind !== 'with_lead';
-  const card = item.decision ?? legacyItemCard(item);
   const permission = pending?.kind === 'permission';
   const repeatsQuestion = pending?.detail === card.question ||
     (pending?.kind === 'question' && pending.options?.length && pending.detail.startsWith(card.question));
@@ -888,7 +890,6 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
   const canStart = card.options.some(o => o.action === 'start_selected');
   const chooseItems = (ids: Set<string>) => setChosen([...ids].join(','));
   // The owner's decision for this item: shown on the item page and, alone, in the Inbox.
-  const resultGate = !permission && !['approval_pending', 'approve_plan', 'approve_split', 'review_proposal'].includes(pending?.kind ?? '');
   const missed = item.missedSteps ?? [];
   // What the owner did refuse in the turn that just ended stands beside the steps nobody answered, each with its own outcome.
   const lastTurn = turns.filter(t => t.state !== 'open').at(-1);
@@ -903,7 +904,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
       <small className="muted">Pick an answer to fill it in below. Nothing is sent until you choose Answer.</small>
       {pending.options.map((o, i) => <button key={i} type="button" aria-pressed={note === o} className={note === o ? 'selected' : ''} onClick={() => setNote(o)}>{i + 1}. {o}</button>)}</div> : null}
       <textarea aria-label={question ? 'Your answer' : 'Note for the agents'} value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={question ? 'Your answer' : 'A note for the agents (needed to send back)'}/></>;
-  const unmet = resultGate && unmetCriteria(item).length > 0 && <div className="work-unmet">
+  const unmet = canAccept && unmetCriteria(item).length > 0 && <div className="work-unmet">
             <small><strong>If you accept now, you mark these criteria as met yourself:</strong></small>
             <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>;
   const evidence = <>
@@ -912,7 +913,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
           {gateOnly && item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
           {gateOnly && item.outputs.length > 0 && <Outputs outputs={item.outputs} checks={checks.byOutput} blockingListed={resultGate && blocking.length > 0}/>}
           {(pending?.kind === 'approve_split' || (pending?.kind === 'review_proposal' && !proposal)) && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
-          {resultGate && <BlockingChecks checks={blocking}/>}
+          {resultGate && <BlockingChecks checks={blocking} canAccept={canAccept}/>}
           {rawDetail && !permission && (item.briefing ? <TechnicalDetail>{rawDetail}</TechnicalDetail> : rawDetail)}
   </>;
   // The agent's ready answers: the question first, what explains it folded, and one click to answer.
