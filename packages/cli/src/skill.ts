@@ -91,6 +91,8 @@ the choices, and the link. Leave out routine progress. Report failed or skipped 
 
 - Accept work, send it back or answer a question only as the user told you. If what they
   said already answers it, use that and tell them.
+- Show numbered answers with the text each sends; run the command of the one they choose.
+  The agent's recommendation is not their choice.
 - Read a finished file yourself before you describe it: \`synauta file list --room ID --assistant\`
   lists a room's files, and \`synauta file get --id ID --out FILE --assistant\` saves one.
 - At the end, say what was made, where it is, what was checked and what is open.

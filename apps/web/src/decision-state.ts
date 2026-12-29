@@ -50,8 +50,7 @@ export async function submitDecision(key: string, write: () => Promise<unknown>,
     await write();
     if (settles) settled.set(settles, Date.now() + SETTLED_MS);
     drafts.delete(key);
-    drafts.delete(key + '/selection');
-    drafts.delete(key + '/answer');
+    for (const name of drafts.keys()) if (name.startsWith(key + '/')) drafts.delete(name);
     refreshDecisions();
     return true;
   } catch (e) {

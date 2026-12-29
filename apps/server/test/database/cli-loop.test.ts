@@ -352,3 +352,49 @@ it('lists the files of a room and saves one, without replacing a file or reachin
   expect(await run(['file', 'get', '--id', id, '--assistant'])).toMatchObject({code: 2});
   await expect(readFile(join(home, 'no.md'))).rejects.toThrow();
 });
+
+it('shows the numbered answers of a question and sends the one chosen for that question only', {timeout: 90000}, async () => {
+  const r = await room(), work = await store.work.create(r.id, r.spec('Venue'));
+  for (const a of Object.values(r.agents)) await pool.query("UPDATE runners SET features=features || '[\"ready-answers\"]'::jsonb WHERE id=$1", [a.runner]);
+  const answers = [{label: 'Book the park', text: 'Book the park for Saturday. Do not pay yet.', recommended: true}, {label: 'Book the hall', text: 'Book the hall instead.'}];
+  const asks = (ask: string): TurnResultInput => ({type: 'question', question: 'Both are free.', ask, answers, briefing} as never);
+  await r.turn('maker', asks('Which place shall I book?'));
+  const wait = (await ok('inbox')).waiting[0];
+  expect(wait).toMatchObject({needs: 'question', question: 'Which place shall I book?', exits: [{do: 'Book the park', number: 1, sends: answers[0]!.text, recommended: true}, {do: 'Book the hall', number: 2, sends: answers[1]!.text}, {do: 'Write something else'}, {}, {}]});
+  // An assistant sees the same answers in the same order.
+  await assistant([r.id]);
+  const seen = (await run(['inbox', '--assistant'], 'assistant')).json.waiting[0];
+  expect(seen.exits.slice(0, 2).map((e: Json) => [e.number, e.do, e.sends])).toEqual(wait.exits.slice(0, 2).map((e: Json) => [e.number, e.do, e.sends]));
+  const [, waitId] = /--wait (\S+)/.exec(wait.exits[0].command)!, at = ['work', 'answer', '--item', work.id];
+  for (const bad of [['--choose', '1'], ['--wait', waitId!, '--choose', '4'], ['--wait', waitId!, '--choose', 'one'], ['--wait', waitId!, '--choose', '1', '--text', 'Also pay.']]) expect((await run([...at, ...bad])).code, bad.join(' ')).toBe(2);
+  expect(await run([...at, '--wait', waitId!, '--choose', '3'])).toMatchObject({code: 7, error: {error: 'ready_answer_not_found'}});
+  expect((await run(['work', 'accept', '--item', work.id, '--wait', waitId!, '--choose', '1'])).code).toBe(2);
+  const sent = await run(/ (.*)$/.exec(seen.exits[1].command)![1]!.split(' '), 'assistant');
+  expect(sent.code, JSON.stringify(sent.error)).toBe(0);
+  const next = await r.claim('maker'); expect(next.task?.work?.carry).toContain('Book the hall instead.');
+  // The next question is another wait. The number seen before does not answer it.
+  await r.finish('maker', next, asks('May I pay the deposit?'));
+  expect((await run([...at, '--wait', waitId!, '--choose', '1'])).code).toBe(7);
+  expect((await ok('inbox')).waiting[0]).toMatchObject({question: 'May I pay the deposit?'});
+});
+
+it('never hides the end of an answer it offers to send, however many long ones wait', {timeout: 90000}, async () => {
+  const r = await room(), text = (n: number, i: number) => `Item ${n}, answer ${i}. `.padEnd(1286, 'Go on. ') + 'Do not publish.', all: string[] = [];
+  for (const a of Object.values(r.agents)) await pool.query("UPDATE runners SET features=features || '[\"ready-answers\"]'::jsonb WHERE id=$1", [a.runner]);
+  for (let n = 1; n <= 6; n++) {
+    await store.work.create(r.id, r.spec(`Item ${n}`));
+    const answers = [1, 2, 3].map(i => ({label: `Answer ${i}`, text: text(n, i)})); all.push(...answers.map(a => a.text));
+    await r.turn('maker', {type: 'question', question: 'Which one?', ask: 'Which one shall I take?', answers, briefing} as never);
+  }
+  const first = await ok('inbox'), found: Json[] = [...first.waiting];
+  expect(first).toMatchObject({total: 6, page: 1}); expect(first.pages).toBeGreaterThan(1);
+  for (let page = 2; page <= first.pages; page++) found.push(...(await ok('inbox', '--page', String(page))).waiting);
+  expect(found).toHaveLength(6);
+  const offers = found.flatMap(w => (w.exits as Json[]).filter(e => e.number));
+  expect(offers.map(e => e.sends).sort()).toEqual([...all].sort());
+  const watched = await ok('watch', '--room', r.id, '--minutes', '1');
+  expect(watched.waiting.length + watched.more).toBe(6);
+  for (const e of (watched.waiting as Json[]).flatMap(w => w.exits as Json[]).filter(e => e.number)) expect(all).toContain(e.sends);
+  await offered(offers[0]!.command);
+  expect((await r.claim('maker')).task?.work?.carry).toContain(offers[0]!.sends);
+});

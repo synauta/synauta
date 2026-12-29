@@ -14,26 +14,31 @@ export const NEEDS_NOTE: Action[] = ['send_back', 'revise'];
  * A decision about a work item or a plan. The question comes first, then what belongs to it (`body`, such as the steps
  * nobody answered), what the owner can write (`input`), and every option once, with what it leads to.
  */
-export function DecisionCardView({roomId, card, busy, note, choose, requireAnswer, requireWaiver, secondaryActions, selected, body, input, asked = false}: {
+export function DecisionCardView({roomId, card, busy, note, choose, requireAnswer, requireWaiver, secondaryActions, selected, body, input, asked = false, details, answers}: {
+  /** What explains the question, folded under it. */
+  details?: ReactNode;
+  /** The agent's ready answers. They take the place of the option `answer`. */
+  answers?: ReactNode;
   /** The briefing above already asks the question. */
   asked?: boolean;
   body?: ReactNode; input?: ReactNode;
   roomId?: string; selected?: number; secondaryActions?: ReactNode; requireAnswer?: boolean; requireWaiver?: boolean;
   card: DecisionCard; busy: boolean; note: string; choose: (action: Action, label: string) => void;
 }) {
-  const options = card.options.map((o, i): CardOption => {
+  const options = card.options.filter(o => !answers || o.action !== 'answer').map((o, i): CardOption => {
     const missing = o.action === 'start_selected' && !selected ? 'Select an item first' : !note.trim() && (NEEDS_NOTE.includes(o.action) ? 'Write a note first'
       : o.action === 'answer' && requireAnswer ? 'Write or choose an answer first'
       : o.action === 'accept' && requireWaiver ? 'Explain why you waive the checks first' : '');
-    return {key: String(i), label: o.label, leadsTo: o.leadsTo, ...missing ? {missing} : {}, ...i === 0 ? {tone: 'primary' as const} : o.action === 'stop' ? {tone: 'danger' as const} : {},
+    return {key: String(i), label: o.label, leadsTo: o.leadsTo, ...missing ? {missing} : {}, ...i === 0 && !answers ? {tone: 'primary' as const} : o.action === 'stop' ? {tone: 'danger' as const} : {},
       choose: () => choose(o.action, o.label)};
   });
   return <div className="decision-card">
     {!asked && <div className="decision-question"><LongText text={card.question}/></div>}
+    {details}
     {body}
     {card.recommendation && <p className="decision-recommendation">Recommended: {card.recommendation}</p>}
     {card.byDefault && <p className="decision-default small-note">If you do not answer by {new Date(card.byDefault.at).toLocaleString()}, Synauta chooses "{card.byDefault.label}". {roomId && <button type="button" onClick={() => navigate('#room='+roomId+'&settings')}>Room settings</button>}</p>}
-    {input}
+    {answers ?? input}
     <CardOptions options={options} busy={busy}/>
     {secondaryActions && <details><summary>More actions</summary>{secondaryActions}</details>}
   </div>;
