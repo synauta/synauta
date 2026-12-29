@@ -15,7 +15,7 @@ export function closedText(e: ApiError) {
 }
 
 /** One agent step waiting for the owner. The buttons are the agent's own options. */
-export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item: StepApproval; showRoom?: boolean; openRoom?: (id: string) => void; done: () => void | Promise<void>}) {
+export function StepApprovalCard({item, done}: {item: StepApproval; done: () => void | Promise<void>}) {
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [, refresh] = useState(0);
   useEffect(() => {
@@ -37,7 +37,6 @@ export function StepApprovalCard({item, showRoom = false, openRoom, done}: {item
   const options = [...item.options].sort((a, b) => Number(a.kind.endsWith('_always')) - Number(b.kind.endsWith('_always')))
     .map((option): CardOption => ({key: option.optionId, label: option.name, leadsTo: CHOICE[option.kind], ...option.kind === 'allow_once' ? {tone: 'primary' as const} : {}, choose: () => void choose(option.optionId)}));
   return <section className="step-approval owner-card" aria-label={`Approval for ${item.agentName}`}>
-    {showRoom && <p className="small-note">Room: {item.roomTitle}{openRoom && <> <button className="small-button" onClick={() => openRoom(item.roomId)}>Open room</button></>}</p>}
     <DecisionFrame kind="step" id={item.id} roomId={item.roomId} step="Choose whether to allow this step" busy={busy}>
       <CardPart heading="What happened"><p>{item.agentName} asks for approval before this step{item.itemTitle && <>. For <Code code={item.itemCode}/>“{item.itemTitle}”</>}. The turn is paused and nothing of the step is done yet.</p></CardPart>
       <CardPart heading="The exact step"><PermissionStep title={item.title} detail={item.detail}/></CardPart>
@@ -63,13 +62,13 @@ const CHOICE: Record<StepApproval['options'][number]['kind'], string> = {
 
 /** Every pending agent step, across rooms, refreshed every few seconds. */
 export function usePendingSteps(enabled: boolean, interval = 5000) {
-  const [items, setItems] = useState<StepApproval[]>([]);
+  const [items, setItems] = useState<StepApproval[]>([]), [loaded, setLoaded] = useState(false);
   const revision = useDecisionRevision();
   const [version, setVersion] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    const read = () => void api<StepApproval[]>('/v1/step-approvals').then(value => { if (alive) setItems(value); }, () => {});
+    const read = () => void api<StepApproval[]>('/v1/step-approvals').then(value => { if (alive) { setItems(value); setLoaded(true); } }, () => {});
     read(); const timer = setInterval(read, interval);
     return () => { alive = false; clearInterval(timer); };
   }, [enabled, interval, version, revision]);
@@ -79,13 +78,5 @@ export function usePendingSteps(enabled: boolean, interval = 5000) {
     const timer = window.setTimeout(() => setItems(current => current.filter(item => liveStep(item))), Math.max(0, next - Date.now()));
     return () => window.clearTimeout(timer);
   }, [items]);
-  return [items.filter(item => liveStep(item)), () => setVersion(v => v + 1)] as const;
-}
-
-export function StepApprovalList({items, reload, openRoom}: {items: StepApproval[]; reload: () => void; openRoom: (id: string) => void}) {
-  return <section className="governance-card" aria-label="Agent steps waiting for approval">
-    <h2>Agent steps</h2>
-    <p>Steps your agents asked you to approve while they work. Your choice is passed to the agent; it keeps its own tools and permissions.</p>
-    {items.length ? items.map(item => <StepApprovalCard key={item.id} item={item} showRoom openRoom={openRoom} done={reload}/>) : <p className="small-note">No agent steps are waiting.</p>}
-  </section>;
+  return [items.filter(item => liveStep(item)), () => setVersion(v => v + 1), loaded] as const;
 }

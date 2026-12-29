@@ -75,6 +75,7 @@ export const pages = (origin: string) => ({
   plan: (room: string, id: string) => `${origin}/#room=${room}&plan=${id}`,
   item: (id: string, room?: string) => room ? `${origin}/#room=${room}&item=${id}` : `${origin}/#work=${id}`,
   action: (id: string) => `${origin}/#approval=${id}`,
+  step: (id: string) => `${origin}/#step=${id}`,
   decision: (id: string) => `${origin}/#decision=${id}`,
 });
 export type Pages = ReturnType<typeof pages>;

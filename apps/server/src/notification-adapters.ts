@@ -8,7 +8,7 @@ export interface NotificationAdapter {channel:'email'|'webhook';targetKey:string
 export type NotificationFactory=(ownerId:string)=>NotificationAdapter[];
 export class NotificationError extends Error {constructor(readonly code:string,readonly retryable=true){super(code);}}
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
-const safePath=(path:string)=>/^#(?:room|approval|digest)=[a-f0-9-]{36}$/.test(path);
+const safePath=(path:string)=>/^#(?:room|approval|digest|step)=[a-f0-9-]{36}$/.test(path);
 export function notificationLink(origin:string,payload:NotificationPayload){if(!safePath(payload.path))throw new NotificationError('invalid_notification_link',false);return new URL('/'+payload.path,origin).href;}
 async function deliver(fetcher:typeof fetch,url:string,headers:Record<string,string>,body:string,signal:AbortSignal){
  try{

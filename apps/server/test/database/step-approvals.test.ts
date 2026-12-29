@@ -214,9 +214,10 @@ it('delivers just the agent and room once per enabled approval channel, with sta
   expect(attempts).toHaveLength(3);
   expect(attempts[2]).toBe(attempts[0]);
   expect(sent.size).toBe(2);
+  const open = (await approvals.pending(room.id))[0]!;
   for (const payload of sent.values()) {
-    expect(payload).toEqual({subject:'Synauta: approval request',summary:'Remote needs your approval in Approval room.',path:'#room='+room.id});
-    expect(notificationLink('https://example.com',payload)).toBe('https://example.com/#room='+room.id);
+    expect(payload).toEqual({subject:'Synauta: approval request',summary:'Remote needs your approval in Approval room.',path:'#step='+open.id});
+    expect(notificationLink('https://example.com',payload)).toBe('https://example.com/#step='+open.id);
   }
   await notices.configure({email:false,webhook:true},targets);
   await request(); await notices.approvals();

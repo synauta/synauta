@@ -15,6 +15,8 @@ it('preserves only a short-lived internal approval view across sign-in and consu
 it('preserves a Council card link without accepting a vote in the fragment', () => {
   const values=new Map<string,string>();
   const storage={getItem:(key:string)=>values.get(key)??null,setItem:(key:string,value:string)=>{values.set(key,value);},removeItem:(key:string)=>{values.delete(key);}};
+  const step='#step=11111111-1111-4111-8111-111111111111';
+  rememberApprovalReturn(storage,step,1000);expect(takeApprovalReturn(storage,1001)).toBe(step);
   const id='#decision=11111111-1111-4111-8111-111111111111';
   rememberApprovalReturn(storage,id+'&action=approve');
   expect(takeApprovalReturn(storage)).toBeNull();

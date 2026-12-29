@@ -84,6 +84,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     PATCH /v1/rooms/:id
     POST /v1/rooms/:id/participants
     PATCH /v1/rooms/:id/participants/:participant
+    GET /v1/chains/paused
     POST /v1/rooms/:id/chains/:chain/continue
     POST /v1/rooms/:id/schedule-preview
     POST /v1/rooms/:id/tasks
