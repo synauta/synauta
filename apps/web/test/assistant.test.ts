@@ -17,11 +17,11 @@ it('says what an assistant can and never can do', () => {
   const html = text(renderToStaticMarkup(createElement(AssistantLimits)));
   expect(html).toMatch(/In the rooms you choose, it can.*It can never.*approve a step.*raise a time or cost limit.*publish, deploy, delete, spend/);
 });
-it('offers the rooms with none chosen and both permissions off; an archived room only when it already has it', () => {
+it('offers the rooms with none chosen and all permissions off; an archived room only when it already has it', () => {
   const rooms = [{id: 'a', title: 'Garden', status: 'active' as const}, {id: 'b', title: 'Old', status: 'archived' as const}];
   const show = (value: {rooms: string[]; startPlans: boolean; acceptWork: boolean}, offered = rooms) => renderToStaticMarkup(createElement(AssistantFields, {rooms: offered, value, disabled: false, change: () => {}}));
   const fresh = show({rooms: [], startPlans: false, acceptWork: false});
-  expect(fresh).not.toContain('checked'); expect(fresh.match(/type="checkbox"/g)).toHaveLength(3); expect(fresh).not.toContain('Old');
+  expect(fresh).not.toContain('checked'); expect(fresh.match(/type="checkbox"/g)).toHaveLength(4); expect(fresh).toContain('Create rooms'); expect(fresh).not.toContain('Old');
   expect(show({rooms: ['b'], startPlans: true, acceptWork: false})).toContain('Old (archived)');
   expect(show({rooms: ['b'], startPlans: true, acceptWork: false}).match(/checked/g)).toHaveLength(2);
   expect(show({rooms: [], startPlans: false, acceptWork: false}, [])).toContain('You have no rooms yet');

@@ -533,6 +533,13 @@
       "when": 1798385857085,
       "tag": "0075_decision_waits",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1798515813905,
+      "tag": "0076_assistant_room_creation",
+      "breakpoints": true
     }
   ]
 }
