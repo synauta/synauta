@@ -6,7 +6,7 @@ import { commandName } from '@synauta/runner';
 export const EXIT = {ok: 0, failed: 1, usage: 2, timeLimit: 3, signIn: 4, notAllowed: 5, notFound: 6, conflict: 7, unreachable: 8} as const;
 export type ExitCode = typeof EXIT[keyof typeof EXIT];
 export class CliError extends Error {
-  constructor(message: string, readonly exit: ExitCode = EXIT.failed, readonly code = 'failed', readonly details: {permission?: string; link?: string; next?: string[]} = {}) { super(message); }
+  constructor(message: string, readonly exit: ExitCode = EXIT.failed, readonly code = 'failed', readonly details: {permission?: string; link?: string; next?: string[]; choices?: {id: string; name: string}[]} = {}) { super(message); }
 }
 export const usage = (message: string) => new CliError(message, EXIT.usage, 'usage');
 
@@ -66,7 +66,11 @@ export type Command = ReturnType<typeof commands>;
 /** Pages of the web app. */
 export const pages = (origin: string) => ({
   inbox: `${origin}/#inbox`,
+  rooms: `${origin}/#rooms`,
+  access: `${origin}/#access`,
   room: (room: string) => `${origin}/#room=${room}`,
+  settings: (room: string) => `${origin}/#room=${room}&settings`,
+  message: (room: string, seq: number) => `${origin}/#room=${room}&message=${seq}`,
   roomWork: (room: string) => `${origin}/#room=${room}&work`,
   plan: (room: string, id: string) => `${origin}/#room=${room}&plan=${id}`,
   item: (id: string, room?: string) => room ? `${origin}/#room=${room}&item=${id}` : `${origin}/#work=${id}`,
@@ -120,6 +124,18 @@ const ADVICE: Record<string, string> = {
   approval_expired: 'The request expired before it was decided.',
   step_approval_closed: 'The request ended before the answer arrived, so the agent did not use it.',
   governance_revision_changed: 'The room rules changed since this was asked. Reject it, or have the agent ask again.',
+  recording_disabled: 'Recording to a project is off in this room, so nothing was saved. The owner can turn it on in the room\'s settings.',
+  contitext_project_changed: 'The room has another project now, so nothing was saved. Look at the room again.',
+  contitext_not_linked: 'No Contitext account is linked. The owner can link one under Contitext in the account menu. A room works without a project.',
+  contitext_relink_required: 'Contitext no longer accepts the link. The owner can connect it again under Contitext in the account menu.',
+  contitext_unavailable: 'Contitext could not be reached. Try again, or leave out the project.',
+  message_not_found: 'The room has no such message.',
+  template_not_found: 'There is no such template. List them with: synauta template list',
+  template_archived: 'The template was archived. List the others with: synauta template list',
+  repository_binding_not_found: 'There is no such repository. List them with: synauta room options',
+  model_not_found: 'The agent is no longer available. List the others with: synauta room options',
+  integration_retired: 'This agent\'s connection is no longer supported, so it cannot join a room.',
+  participant_limit: 'The room has the most agents it can have (16), counting those turned off.',
   invalid_request: 'The server did not accept these values. Check the options with --help.',
   unauthorized: 'The server does not accept this sign-in. Run synauta login URL, or check the owner key.',
   internal_error: 'The server had a problem. Look at the current state, then try again.',

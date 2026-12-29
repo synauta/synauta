@@ -44,7 +44,8 @@ const endedItems = (plan: WorkPlan) => plan.items.filter(i => ['failed', 'stoppe
 const key = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 10);
 /** Accepting can waive the blocking checks, so the wait is another one when any of their readings changes. */
 const readings = (item: WorkItem) => item.blockingChecks.map(c => JSON.stringify([c.outputKey, c.name, c.status, c.observedAt, c.revision])).sort();
-export const itemKey = (item: WorkItem) => key('item', item.id, item.decision?.decisionId ?? item.pending ?? item.state, readings(item));
+/** An assistant does not get the card of a sign-in, so the number of the question tells a refreshed one from the one before. */
+export const itemKey = (item: WorkItem) => key('item', item.id, item.decision?.decisionId ?? [item.pending ?? item.state, item.questionCode], readings(item));
 /** The blocking checks by name, and how many are not listed. */
 export const blockingNames = (item: WorkItem, max: number) => [...item.blockingChecks.slice(0, max).map(c => `${c.name}: ${c.status}`), ...item.blockingChecks.length > max ? [`and ${item.blockingChecks.length - max} more: work show --full lists all`] : []];
 export const planKey = (plan: WorkPlan) => key('plan', plan.id, plan.decision?.decisionId ?? [plan.state, plan.waitingFor, endedItems(plan).map(i => i.workItemId)]);
@@ -96,6 +97,7 @@ export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
       default: return to(run('work', 'stop', '--item', item.id));
     }
   })];
+  if (look.access && kind === 'sign_in' && !exits.length) exits.push({do: 'Sign in on the item\'s card', needs: 'the owner', link});
   const room = look.rooms?.get(item.roomId), where = [item.planTitle ?? plan?.title, step(item)].filter(Boolean).join(' · ');
   return {id, kind: 'item', ...item.code ? {code: item.questionCode ?? item.code} : {}, title: item.title, ...room ? {room} : {}, ...where ? {where} : {}, needs: kind, question: [item.decision?.notice, item.decision?.question || item.pending?.detail || item.title].filter(Boolean).join(' '),
     ...asked?.steps.length ? {steps: asked.steps} : {}, ...item.pending?.options?.length ? {choices: item.pending.options} : {}, ...item.decision?.recommendation ? {recommendation: item.decision.recommendation} : {},
