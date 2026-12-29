@@ -8,7 +8,8 @@ import { quote } from './connect.js';
 import { CopyCommand } from './connector-install.js';
 
 type LoginRequest = {id: string; name: string; code: string; status: 'waiting' | 'approved' | 'delivered' | 'rejected' | 'expired'; scope?: 'assistant'; computer?: string; expiresAt: string};
-type AccessToken = {id: string; name: string; scope: 'manage' | 'assistant'; computer?: string; rooms?: string[]; startPlans?: boolean; acceptWork?: boolean; createdAt: string; lastUsedAt: string | null; expiresAt: string | null; current: boolean};
+type Creation = {agentIds:string[]; projects:string[]};
+type AccessToken = {createRooms?: Creation | null; id: string; name: string; scope: 'manage' | 'assistant'; computer?: string; rooms?: string[]; startPlans?: boolean; acceptWork?: boolean; createdAt: string; lastUsedAt: string | null; expiresAt: string | null; current: boolean};
 const storageKey = 'synauta.pending-login';
 export function rememberLogin(id: string | null) {
   try { if (id) sessionStorage.setItem(storageKey, id); else sessionStorage.removeItem(storageKey); } catch { /* Browser storage is optional. */ }
@@ -25,7 +26,7 @@ const date = (iso: string | null) => iso ? new Date(iso).toLocaleString() : 'Nev
 export const loginCommand = (command: string, origin: string) => `${command} login ${quote(origin)} --assistant`;
 
 /** What an assistant may use, as the owner chooses it. */
-export type AssistantAccess = {rooms: string[]; startPlans: boolean; acceptWork: boolean};
+export type AssistantAccess = {createRooms?: Creation | null; rooms: string[]; startPlans: boolean; acceptWork: boolean};
 type RoomChoice = Pick<Room, 'id' | 'title' | 'status'>;
 const useRooms = (wanted: boolean, failed: (message: string) => void) => {
   const [rooms, setRooms] = useState<RoomChoice[] | null>(null);
@@ -35,10 +36,39 @@ const useRooms = (wanted: boolean, failed: (message: string) => void) => {
 export function AssistantLimits() {
   return <div className="assistant-limits">
     <h3>In the rooms you choose, it can</h3>
-    <ul><li>read everything, including files</li><li>write messages and send files</li><li>create and change plans and work items, and add notes and guidance</li><li>answer agents&rsquo; questions, send work back, and pause or stop work</li></ul>
+    <ul><li>read everything, including files</li><li>write messages, send files and save messages to the room’s project</li><li>create and change plans and work items, and add notes and guidance</li><li>answer agents&rsquo; questions, send work back, and pause or stop work</li></ul>
     <h3>It can never</h3>
-    <ul><li>see or use your other rooms</li><li>approve a step an agent asks you to allow, or answer an agent&rsquo;s sign-in</li><li>manage sign-ins, connections, agents, members, room settings or rules</li><li>change standing approvals, delegation or required checks</li><li>raise a time or cost limit</li><li>give your approval to publish, deploy, delete, spend or message other people</li></ul>
+    <ul><li>see or use your other rooms</li><li>approve a step an agent asks you to allow, or answer an agent&rsquo;s sign-in</li><li>manage sign-ins or connections, or change members, settings or rules after creation</li><li>change standing approvals, delegation or required checks</li><li>raise a time or cost limit</li><li>give your approval to publish, deploy, delete, spend or message other people</li></ul>
   </div>;
+}
+function CreationChoices({value, change}: {value:Creation; change:(next:Creation)=>void}) {
+  const [agents,setAgents] = useState<{id:string; name:string}[] | null>(null);
+  const [projects,setProjects] = useState<string[] | null>(null);
+  const [error,setError] = useState('');
+  useEffect(() => {
+    void api<{agents:{id:string; name:string}[]}>('/v1/room-options').then(r => setAgents(r.agents), () => setError('Could not load agents.'));
+    void api<{linked:boolean}>('/v1/integrations/contitext').then(async status =>
+      status.linked ? (await api<{fullName:string}[]>('/v1/integrations/contitext/projects')).map(p => p.fullName) : []
+    ).then(setProjects, () => setError('Could not load Contitext projects.'));
+  },[]);
+  const group = (key:keyof Creation, title:string, choices:{id:string; name:string}[] | null) => {
+    const selected = value[key];
+    const missing = selected.filter(id => !choices?.some(c => c.id === id));
+    const all = [...(choices ?? []),...missing.map(id => ({id,name:id + ' (saved)'}))];
+    return <div role="group" aria-label={title}><strong>{title}</strong>
+      {all.length ? <div className="assistant-rooms">{all.map(({id,name}) => <label key={id}>
+        <input type="checkbox" checked={selected.includes(id)} onChange={e => change({...value,
+          [key]:e.target.checked ? [...selected,id] : selected.filter(item => item !== id)})}/><span>{name}</span>
+      </label>)}</div> : <small>{choices ? 'None available.' : error ? 'Unavailable.' : 'Loading…'}</small>}
+    </div>;
+  };
+  return <>
+    <small>Only selected agents and projects may be added. Leave a list empty to allow none.</small>
+    {group('agentIds','Agents',agents)}
+    {group('projects','Contitext projects',projects?.map(id => ({id,name:id})) ?? null)}
+    <small>New rooms with a project record milestones. People with project access can read them.</small>
+    {error && <p role="alert" className="error">{error}</p>}
+  </>;
 }
 /** The rooms and permissions of an assistant. An archived room is offered only when the assistant already has it. */
 export function AssistantFields({rooms, value, disabled, change}: {rooms: RoomChoice[]; value: AssistantAccess; disabled: boolean; change: (value: AssistantAccess) => void}) {
@@ -48,12 +78,16 @@ export function AssistantFields({rooms, value, disabled, change}: {rooms: RoomCh
     <fieldset className="assistant-fields" disabled={disabled}><legend>Rooms it may use</legend>
       {offered.length ? <div className="assistant-rooms">{offered.map(r => <label key={r.id}><input type="checkbox" checked={value.rooms.includes(r.id)}
         onChange={e => change({...value, rooms: e.target.checked ? [...value.rooms, r.id] : value.rooms.filter(id => id !== r.id)})}/><span>{r.title}{r.status === 'archived' ? ' (archived)' : ''}</span></label>)}</div>
-        : <p>You have no rooms yet. Create a room first, then open this page again.</p>}
+        : <p>You have no rooms yet. You can allow the assistant to create one below.</p>}
     </fieldset>
     <fieldset className="assistant-fields" disabled={disabled}><legend>It may also</legend>
       <label><input type="checkbox" checked={value.startPlans} onChange={e => change({...value, startPlans: e.target.checked})}/><span><strong>Start plans</strong><small>Start and resume plans and work items, and run an item again. When this is off, it prepares them and you start them.</small></span></label>
       <label><input type="checkbox" checked={value.acceptWork} onChange={e => change({...value, acceptWork: e.target.checked})}/><span><strong>Accept work</strong><small>Accept finished work, proposals and plans for you. When this is off, only you accept them.</small></span></label>
       <small>A plan that accepts work by itself, because it asks only at milestones or has a lead, needs both.</small>
+      <label><input type="checkbox" checked={Boolean(value.createRooms)}
+        onChange={e => change({...value,createRooms:e.target.checked ? {agentIds:[],projects:[]} : null})}/>
+        <span><strong>Create rooms</strong><small>Use a site or personal template and choose a repository. The assistant gets access to each room it creates. Turning this off keeps existing room access.</small></span></label>
+      {value.createRooms && <CreationChoices value={value.createRooms} change={createRooms => change({...value,createRooms})}/>}
     </fieldset>
   </>;
 }
@@ -81,7 +115,7 @@ function LoginApprovalForm({id, done, openAccess}: LoginApprovalProps) {
     } finally { setBusy(false); }
   };
   if (!request) return <div className="settings-form">{error ? <p className="error" role="alert">This sign-in request was not found or has expired. Run synauta login again.</p> : <p role="status">Loading…</p>}</div>;
-  const missing = assistant && !access.rooms.length ? 'Choose at least one room.' : !confirmed ? 'Compare the code and confirm it.' : '';
+  const missing = assistant && !access.rooms.length && !access.createRooms ? 'Choose a room or turn on Create rooms.' : !confirmed ? 'Compare the code and confirm it.' : '';
   return <div className="settings-form">
     {request.status === 'waiting' ? <>
       {assistant ? <>
@@ -99,7 +133,7 @@ function LoginApprovalForm({id, done, openAccess}: LoginApprovalProps) {
       {assistant && missing && <p className="small-note" id="login-missing" role="status">{missing}</p>}
       <div className="modal-actions"><button className="primary" disabled={busy || Boolean(missing)} aria-describedby={assistant && missing ? 'login-missing' : undefined} onClick={() => void act(true)}>Allow</button><button disabled={busy} onClick={() => void act(false)}>Decline</button></div>
     </> : request.status === 'approved' || request.status === 'delivered' ? <>
-      <p role="status"><strong>{assistant ? `${request.name} may now use the rooms you chose.` : 'Signed in.'}</strong> The terminal finishes on its own; you can close this.</p>
+      <p role="status"><strong>{assistant ? `${request.name} now has the access you chose.` : 'Signed in.'}</strong> The terminal finishes on its own; you can close this.</p>
       <div className="modal-actions"><button className="primary" onClick={done}>Done</button>{assistant && <button onClick={openAccess}>Open Access</button>}</div>
     </> : <p role="status">This sign-in request is {request.status}. Run synauta login{assistant ? ' --assistant' : ''} again.</p>}
     {error && <p className="error" role="alert">{error}</p>}
@@ -107,7 +141,7 @@ function LoginApprovalForm({id, done, openAccess}: LoginApprovalProps) {
 }
 
 function AssistantRow({token, rooms, busy, act, revoke}: {token: AccessToken; rooms: RoomChoice[]; busy: boolean; act: (fn: () => Promise<void>) => Promise<boolean>; revoke: () => void}) {
-  const saved = {rooms: token.rooms ?? [], startPlans: token.startPlans ?? false, acceptWork: token.acceptWork ?? false};
+  const saved = {createRooms:token.createRooms ?? null, rooms: token.rooms ?? [], startPlans: token.startPlans ?? false, acceptWork: token.acceptWork ?? false};
   const [draft, setDraft] = useState<AssistantAccess | null>(null);
   const titles = rooms.filter(r => saved.rooms.includes(r.id)).map(r => r.title);
   const changeButton = `change-${token.id}`;
@@ -117,13 +151,13 @@ function AssistantRow({token, rooms, busy, act, revoke}: {token: AccessToken; ro
     <div><strong>{token.name}</strong>
       <small>{token.computer ? `On ${token.computer} · ` : ''}last used {date(token.lastUsedAt)} · added {date(token.createdAt)}</small>
       <span>Rooms: {titles.length ? titles.join(', ') : 'none'}</span>
-      <span>Start plans: {saved.startPlans ? 'on' : 'off'} · Accept work: {saved.acceptWork ? 'on' : 'off'}</span></div>
+      <span>Create rooms: {saved.createRooms ? 'on' : 'off'} · Start plans: {saved.startPlans ? 'on' : 'off'} · Accept work: {saved.acceptWork ? 'on' : 'off'}</span></div>
     <div className="assistant-actions"><button id={changeButton} aria-expanded={Boolean(draft)} aria-label={`Change ${token.name}`} onClick={() => setDraft(draft ? null : saved)}>Change</button>
       <button className="danger-outline" disabled={busy} aria-label={`Revoke ${token.name}`} onClick={revoke}>Revoke</button></div>
     {draft && <form aria-label={`Access of ${token.name}`} onSubmit={e => { e.preventDefault(); void act(async () => { await api(`/v1/access-tokens/${token.id}`, 'PATCH', draft); }).then(ok => { if (ok) close(); }); }}>
       <AssistantFields rooms={rooms} value={draft} disabled={busy} change={setDraft}/>
-      {!draft.rooms.length && <p className="small-note" role="status">Choose at least one room, or revoke the assistant.</p>}
-      <div className="modal-actions"><button className="primary" disabled={busy || !draft.rooms.length}>Save</button><button type="button" disabled={busy} onClick={close}>Cancel</button></div>
+      {!draft.rooms.length && !draft.createRooms && <p className="small-note" role="status">Without rooms or Create rooms, this assistant cannot access any room.</p>}
+      <div className="modal-actions"><button className="primary" disabled={busy}>Save</button><button type="button" disabled={busy} onClick={close}>Cancel</button></div>
     </form>}
   </li>;
 }
@@ -143,7 +177,7 @@ export function AccessSettings() {
   const add = <><p>Run this on the computer of your assistant, or ask the assistant to run it. Add <code>--name</code> and a name to tell several apart.</p><CopyCommand command={loginCommand(command, window.location.origin)} label="Copy command"/></>;
   return <div className="settings-form">
     <section className="access-section" aria-label="Assistants"><h3>Assistants</h3>
-      <p>Programs that use Synauta for you, only in the rooms you choose. A change applies from their next request.</p>
+      <p>Programs that use Synauta for you, in rooms you choose or allow them to create. A change applies from their next request.</p>
       {tokens === null || rooms === null ? !error && <p className="muted" role="status">Loading…</p> : assistants.length === 0 ? <><p className="muted">No assistant has access.</p>{add}</> : <>
         <ul className="access-list">{assistants.map(t => <AssistantRow key={t.id} token={t} rooms={rooms} busy={busy} act={act} revoke={() => revoke(t)}/>)}</ul>
         <details><summary>Add an assistant</summary>{add}</details></>}

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {BrowserAuth} from '../../src/browser-auth.js';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {createApp} from '../../src/app.js';
@@ -569,4 +570,31 @@ it('continues after a failed project read and refuses a suggestion with recordin
   await submit(w,result);
   await complete(w);
   expect((await pool.query('SELECT * FROM contitext_outbox WHERE room_id=$1',[f.room.id])).rows).toEqual([]);
+});
+
+it('lists only approved projects and saves only to an accessible room’s exact recording project',async({onTestFinished})=>{
+  const f=await fixture(); onTestFinished(f.close);
+  const auth=new BrowserAuth(f.key,origin,store.ownerId);
+  const app=createApp({ownerToken:f.key,store,contitext:f.integration,browserAuth:auth,ready:async()=>{}});
+  const by={id:randomUUID(),name:'Helper',startPlans:false,acceptWork:false,rooms:[f.room.id],
+    createRooms:{agentIds:[],projects:['team/demo']}};
+  const ask=(path:string,body?:object)=>{
+    const request=new Request(origin+path,body ? {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)} : {});
+    auth.grantToken(request,store.ownerId,by.id,by);
+    return app.fetch(request);
+  };
+  expect(await (await ask('/v1/integrations/contitext/projects')).json()).toMatchObject([{ref:'team/demo'}]);
+  const {message}=await store.postMessage(f.room.id,'Keep the garden.',randomUUID());
+  const save=(project:string)=>ask('/v1/rooms/'+f.room.id+'/contitext/save',{messageId:message.id,kind:'decision',project});
+  by.rooms=[];
+  expect((await save('team/demo')).status).toBe(404);
+  by.rooms=[f.room.id];
+  expect((await save('sample/demo')).status).toBe(409);
+  expect(await (await save('team/demo')).json()).toEqual({queued:true});
+  await f.send();
+  expect(f.calls).toHaveLength(1);
+  expect(f.calls[0]!.path).toBe('/v1/projects/team/demo/events');
+  expect(f.calls[0]!.body.text).toContain('Assistant Helper');
+  await store.updateRoom(f.room.id,{contitextProject:null});
+  expect((await save('team/demo')).status).toBe(409);
 });
