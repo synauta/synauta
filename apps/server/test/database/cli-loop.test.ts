@@ -322,8 +322,14 @@ it('tells an assistant which permission is missing and where the owner can do it
   const inbox = await as('inbox');
   expect(inbox.json).toMatchObject({total: 1, waiting: [{title: 'Book the venue'}]});
   expect(inbox.text).not.toContain('Secret');
-  expect(inbox.json.waiting[0].exits.map((e: Json) => [Boolean(e.command), e.needs ?? null])).toEqual([[false, expect.stringContaining('accept_work')], [true, null], [true, null]]);
-  expect(inbox.json.waiting[0].exits[1].command).toMatch(/ --assistant$/);
+  const exits = inbox.json.waiting[0].exits;
+  expect(exits).toMatchObject([
+    {number: 1, sends: 'Please revise and resubmit', command: expect.stringMatching(/work send-back .* --choose 1 --assistant$/)},
+    {needs: expect.stringContaining('accept_work'), link: expect.stringContaining('#room=')},
+    {command: expect.stringMatching(/work send-back .* --text TEXT --assistant$/)},
+    {command: expect.stringMatching(/work stop .* --assistant$/)},
+  ]);
+  expect(exits[1].command).toBeUndefined();
   const item = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
   expect(await as('work', 'accept', '--item', item)).toMatchObject({code: 5, error: {permission: 'accept_work', link: expect.stringContaining(item)}});
   expect(await as('work', 'extend', '--item', item)).toMatchObject({code: 5, error: {error: 'assistant_not_allowed', link: expect.stringContaining(item)}});
