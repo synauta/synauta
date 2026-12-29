@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { pollVisible } from './visible-poll.js';
 import { Code } from './work-code.js';
 import { DecisionFrame } from './decision-card.js';
 import { CardOptions, CardPart, type CardOption } from './owner-card.js';
@@ -68,9 +69,10 @@ export function usePendingSteps(enabled: boolean, interval = 5000) {
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    const read = () => void api<StepApproval[]>('/v1/step-approvals').then(value => { if (alive) { setItems(value); setLoaded(true); } }, () => {});
-    read(); const timer = setInterval(read, interval);
-    return () => { alive = false; clearInterval(timer); };
+    const stop = pollVisible(() => api<StepApproval[]>('/v1/step-approvals').then(value => {
+      if (alive) { setItems(value); setLoaded(true); }
+    }, () => {}), interval);
+    return () => { alive = false; stop(); };
   }, [enabled, interval, version, revision]);
   useEffect(() => {
     if (!items.length) return;

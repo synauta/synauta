@@ -70,6 +70,7 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     POST /v1/plans/:id/control
     POST /v1/plans/:id/answer`),
   ...list('refuse', `
+    GET /v1/inbox
     GET /v1/templates
     POST /v1/templates
     GET /v1/templates/:id

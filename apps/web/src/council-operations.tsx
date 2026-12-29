@@ -12,7 +12,7 @@ export function CouncilOperations({revision,roomId,mapping,openRoom}:{revision:R
   const [minute,hour]=charter.council.schedule.split(' '),time=`${hour!.padStart(2,'0')}:${minute!.padStart(2,'0')}`;
   useEffect(()=>{setConfirmed(false);},[roomId,signature,revision.id,unavailable]);
   async function refresh(){const [b,s]=await Promise.all([api<CouncilBudgetView>('/v1/council/budget'),api<Schedule|null>('/v1/council/schedule')]);setBudget(b);setSchedule(s);}
-  useEffect(()=>{let active=true;const update=()=>void refresh().catch(e=>{if(active)setError(errorText(e));});update();const timer=setInterval(update,15000);return()=>{active=false;clearInterval(timer);};},[revision.id]);
+  useEffect(()=>{let active=true;const update=()=>void refresh().catch(e=>{if(active)setError(errorText(e));});update();const timer=setInterval(()=>{if(document.visibilityState==='visible')update();},15000);return()=>{active=false;clearInterval(timer);};},[revision.id]);
   async function act(fn:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await fn();await refresh();}catch(e){setError(errorText(e));}finally{setBusy(false);}}
   return <div aria-label="Council schedule and budget">
     <h3>Daily Council</h3><p>Daily at <strong>{time} · {charter.council.timezone}</strong>, from your rules. Enable it explicitly using the room and agents selected above.</p>

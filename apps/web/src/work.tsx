@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4 Dispatch: work items in a room, across the workspace, and their detail.
+import { pollVisible } from './visible-poll.js';
 import { navigate } from './work-navigation.js';
 import { Code } from './work-code.js';
 import { Advisor } from './advisor.js';
@@ -51,20 +52,6 @@ const WORK_LIMIT_DEFAULTS = {rounds: 4, turns: 12, seconds: 3 * 3600} as const;
 export const minutes = (s: number) => s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
 export const ago = (iso: string) => { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 
-function useWork(path: string, every = 5000) {
-  const revisionId = useDecisionRevision();
-  const [items, setItems] = useState<WorkItem[] | null>(null);
-  const load = useCallback(async () => { setItems(await api<WorkItem[]>(path)); }, [path]);
-  useEffect(() => {
-    if (!path) { setItems(null); return; }
-    let alive = true;
-    const read = () => api<WorkItem[]>(path).then(value => { if (alive) setItems(value); }, () => {});
-    void read(); const timer = setInterval(read, every);
-    return () => { alive = false; clearInterval(timer); };
-  }, [path, every, revisionId]);
-  return [items, load] as const;
-}
-
 export function WorkRow({item, names, open}: {item: WorkItem; names: Map<string, string>; open: () => void}) {
   const holder = names.get(item.currentParticipantId ?? item.lastParticipantId ?? '') ?? item.turnAgent;
   return <button className={`work-row ${waits(item) ? 'waiting' : ''}`} onClick={open}>
@@ -74,20 +61,6 @@ export function WorkRow({item, names, open}: {item: WorkItem; names: Map<string,
     <span className="work-row-meta"><span><OutcomeBadge outcome={item.outcome}/> <span className={`work-state ${item.state}`}>{item.pending ? PENDING[item.pending.kind] : itemState(item)}{item.paused ? ' · paused' : ''}</span></span>
       <small>{item.lastResult ?? 'No result yet'} · {minutes(item.used.seconds)}{costText(item.used) ? ` · ${costText(item.used)}` : ''}</small></span>
   </button>;
-}
-
-function useRoomPlans(roomId: string, every = 5000) {
-  const revisionId = useDecisionRevision();
-  const [plans, setPlans] = useState<WorkPlan[] | null>(null);
-  const load = useCallback(async () => setPlans(await api<WorkPlan[]>(`/v1/rooms/${roomId}/plans`)), [roomId]);
-  useEffect(() => {
-    let alive = true;
-    if (!roomId) return;
-    const read = () => api<WorkPlan[]>(`/v1/rooms/${roomId}/plans`).then(value => { if (alive) setPlans(value); }, () => { if (alive) setPlans(p => p ?? []); });
-    void read(); const timer = setInterval(read, every);
-    return () => { alive = false; clearInterval(timer); };
-  }, [roomId, every, revisionId]);
-  return [plans, load] as const;
 }
 
 const WAIT: Record<string, string> = {
@@ -114,13 +87,6 @@ export function PlanRow({plan, items, open}: {plan: WorkPlan; items: readonly Wo
   return <button className={`work-row plan-row ${plan.state === 'paused' || plan.waitingFor ? 'waiting' : ''}`} onClick={open}>
     <span className="work-row-title"><strong><Code code={plan.code}/>{plan.title}</strong><small>Plan · {planProgressText(plan, items)}</small></span>
     <span className="work-row-meta"><span><OutcomeBadge outcome={plan.outcome}/> <span className="work-state">{planNeeds(plan)}</span></span></span></button>;
-}
-
-/** The work items and plans of the room that is open. `loaded` tells an empty room from one not read yet. */
-export function useRoomWork(roomId: string | null) {
-  const [items] = useWork(roomId ? `/v1/rooms/${roomId}/work` : '', 10000);
-  const [plans] = useRoomPlans(roomId ?? '', 10000);
-  return {items: (items ?? []).filter(i => i.roomId === roomId), plans: (plans ?? []).filter(p => p.roomId === roomId), loaded: items !== null && plans !== null};
 }
 
 /** The agents of a room, for choosing who does the work. */
@@ -305,7 +271,10 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
     const value = await api<WorkPlan>(`/v1/plans/${id}`);
     if (version === reading.current) setPlan(value);
   }, [id]);
-  useEffect(() => { void load().catch(e => setError(errorText(e))); const t = setInterval(() => void load().catch(() => {}), 4000); return () => clearInterval(t); }, [load, revisionId]);
+  useEffect(() => {
+    if (gateOnly && initial) { setPlan(initial); return; }
+    return pollVisible(() => load().catch(e => setError(errorText(e))));
+  }, [load, revisionId, gateOnly, initial]);
   useEffect(() => setExtend(null), [decisionId]);
   const act = async (fn: () => Promise<unknown>) => {
     await run(fn, setError);
@@ -375,7 +344,7 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
   return <div className="work-detail">
     <div className="work-detail-head"><button className="text-button" onClick={back}>← Room</button></div>
     <h2>Plan · <Code code={plan.code}/>{plan.title}</h2>
-    <p className="muted"><OutcomeBadge outcome={plan.outcome}/> {PLAN_STATE[plan.state]} · {planProgressText(plan, items)} · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
+    <p className="muted">{(!plan.decision || plan.outcome !== 'needs_you') && <OutcomeBadge outcome={plan.outcome}/>} {PLAN_STATE[plan.state]} · {planProgressText(plan, items)} · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
     <p className="muted plan-measures">{planMeasures(plan)}</p>
     {planGate}{planExtend}{itemGates}
     <strong>Room delegation · applies to all plans in this room</strong>
@@ -758,15 +727,13 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   }, [id, embedded]);
   useEffect(() => {
     let active = true;
-    let timer: number;
-    async function refresh() {
-      try { await load(); }
-      catch (e) { if (active) setRefreshError(errorText(e)); }
-      if (active) timer = window.setTimeout(() => void refresh(), 4000);
-    }
-    void refresh();
-    return () => { active = false; clearTimeout(timer); };
-  }, [load, revisionId]);
+    const read = () => load().catch(e => { if (active) setRefreshError(errorText(e)); });
+    // Expanded waits already get the current item from the Inbox. Read history once per decision.
+    if (gateOnly) { void read(); return () => { active = false; }; }
+    const stop = pollVisible(read);
+    return () => { active = false; stop(); };
+  }, [load, revisionId, gateOnly]);
+  useEffect(() => { if (gateOnly && initial) setDetail(old => old && {...old,item:initial}); }, [gateOnly,initial]);
   const act = async (fn: () => Promise<unknown>) => {
     await run(fn, setError);
   };
@@ -929,7 +896,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     <h2>{item.playbook === 'plan' ? 'Planning turn' : item.playbook === 'lead' ? 'Lead turn' : 'Work item'} · <Code code={item.questionCode ?? item.code}/>{item.title}</h2>
     {steps.filter(step => step.itemId === item.id).map(step => <StepApprovalCard key={step.id} item={step} done={reloadSteps}/>)}
     {item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
-    <p className="muted"><OutcomeBadge outcome={item.outcome}/> {item.stage ? `Turn · ${item.stage} · round ${item.round} · ` : ''}{itemState(item)}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId || item.lastParticipantId ? ` · ${name(item.currentParticipantId ?? item.lastParticipantId!)}` : ''}</p>
+    <p className="muted">{(!sharedDecision || item.outcome !== 'needs_you') && <OutcomeBadge outcome={item.outcome}/>} {item.stage ? `Turn · ${item.stage} · round ${item.round} · ` : ''}{itemState(item)}{item.paused ? ' · paused' : ''} · {PLAYBOOK[item.playbook]}{item.currentParticipantId || item.lastParticipantId ? ` · ${name(item.currentParticipantId ?? item.lastParticipantId!)}` : ''}</p>
     <p className="muted">{item.playbook === 'plan' ? `Planner ${name(item.makerId) || '—'}` : item.playbook === 'lead' ? `Lead ${name(item.makerId)}` : `${item.playbook === 'review' ? '' : 'Maker '+name(item.makerId)+' · '}Reviewer${item.reviewerIds.length > 1 ? 's' : ''} ${item.reviewerIds.map(name).join(', ')}`}{plan && planEntry ? dependencies(plan, planEntry) : ''} · Used {item.used.turns}/{item.limits.turns} turns, {minutes(item.used.seconds)} of {minutes(item.limits.seconds)}{costText(item.used) ? `, ${costText(item.used)}` : ''}{item.limits.costUsd != null ? ` (metered $${item.used.meteredUsd.toFixed(2)} of $${item.limits.costUsd})` : ''}</p>
     {item.turn && <p className="muted">Turn {item.turn.pausedUntil && Date.parse(item.turn.pausedUntil) > Date.now() ? 'paused for approval' : 'running'} · {timeLeft(Date.parse(item.turn.deadlineAt) - Math.max(Date.now(), Date.parse(item.turn.pausedUntil ?? '') || 0))} (up to {minutes(item.limits.turnSeconds)} per turn){item.turn.controls && <button onClick={() => navigate(`#room=${item.roomId}&turn=${item.turn!.runId}`)}>Open running turn</button>}</p>}
     {error && <p className="error" role="alert">{error}</p>}

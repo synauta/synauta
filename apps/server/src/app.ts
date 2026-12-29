@@ -5,6 +5,7 @@ import { GovernanceStore } from './governance-store.js';
 import { registerGovernance } from './governance-routes.js';
 import {versionServices} from './version.js';
 import {VersionInfo} from '@synauta/contracts';
+import { registerInbox } from './inbox.js';
 import { StepApprovals, registerStepApprovals } from './step-approvals.js';
 import { RunnerStore } from './runner-store.js';
 import { PairingStore } from './pairing-store.js';
@@ -91,7 +92,7 @@ export function createApp({bootstrapOwner, contitext, notificationFactory, owner
   registerWeb(app, auth, {store, ownerToken, streams, stepApprovals});
   if (attachments) registerAttachments(app, attachments);
   if (runners) registerRunners(app, runners);
-  if (stepApprovals) registerStepApprovals(app, stepApprovals);
+  if (stepApprovals) { registerStepApprovals(app, stepApprovals); registerInbox(app, stepApprovals); }
   if (runners) registerPairings(app, new PairingStore(runners));
   if (store && contitext) registerContitext(app, store, contitext);
   if (!store && contitext) registerContitextCallback(app, contitext);

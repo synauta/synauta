@@ -10,9 +10,9 @@ import {realpathSync} from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
-import { WORK_LIMIT_DEFAULTS, ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork, type GrantUseInput, type TurnResultInput, type WorkflowFile } from '@synauta/contracts';
+import { WORK_LIMIT_DEFAULTS, ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork, type GrantUseInput, type WorkflowFile } from '@synauta/contracts';
 import { contitextPrompt, continuationPrompt, guidancePrompt, ownershipPrompt, roomRulesPrompt, workTurnPrompt } from './work-prompt.js';
-import { commandName, classifyFailure, ReportedFailure, agentExited, type Executor, type AdapterResult, type StepQuestion, type StepAnswer, type TurnChannel } from '@synauta/runner';
+import { commandName, classifyFailure, ReportedFailure, agentExited, type Executor, type SubmitResult, type AdapterResult, type StepQuestion, type StepAnswer, type TurnChannel } from '@synauta/runner';
 import { NoticeFilter } from './notices.js';
 import { ActivityRelay } from './activity.js';
 import { SessionStore, type SessionStart } from './sessions.js';
@@ -71,6 +71,16 @@ const NATURAL_EXIT_WAIT_MS = 2000;
 const cancelOptions = (signal: AbortSignal) => ({cancellationSignal: signal, stopWaitingOnCancel: true});
 
 const run = promisify(execFile);
+
+/** Compare a lock with its PID's current process, without reading arguments. */
+export async function processStartedAt(pid: number) {
+  if (pid === process.pid) return Date.now() - process.uptime() * 1000;
+  const {stdout} = await run('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+    encoding: 'utf8', env: {LC_ALL: 'C', TZ: 'UTC'}, timeout: 2000,
+  });
+  return Date.parse(stdout.trim() + ' UTC');
+}
+
 const setting = 'approvals.timeout';
 
 // Ask the selected program for one resolved scalar. Do not parse a profile,
@@ -458,7 +468,7 @@ export class AcpExecutor implements Executor {
     } finally {await this.disconnect(key);}
   }
 
-  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false,askOwner?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,submitResult:(result:TurnResultInput)=>Promise<string|null>=async()=>'work_turn_unavailable',channel?:TurnChannel, useGrant?:(grant: GrantUseInput)=>Promise<boolean>): Promise<AdapterResult> {
+  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false,askOwner?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,submitResult:SubmitResult=async()=>'work_turn_unavailable',channel?:TurnChannel, useGrant?:(grant: GrantUseInput)=>Promise<boolean>): Promise<AdapterResult> {
     this.settled.set(work.lease.runId,true);
     const selected = this.config.agents.find(value => value.instanceId === work.instance.id);
     const mapping=selected?.repositoryBindings?.find(b=>b.id===work.repositoryBindingId);

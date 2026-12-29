@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Inbox: what waits for the owner in every room, as one list of the same cards that each room shows.
+import { pollVisible } from './visible-poll.js';
 import { useEffect, useRef, useState } from 'react';
 import { isSettled, refreshDecisions, useDecisionRevision } from './decision-state.js';
 import { api, ApiError, errorText } from './api.js';
 import { actionWaits, DecidedAction, EarlierActions } from './approval-inbox.js';
 import { CouncilDecision, EarlierCouncilDecisions } from './governance.js';
 import { NeedsYou, type WaitLinks } from './needs-you.js';
-import { usePendingSteps } from './step-approvals.js';
-import type { Approval, DecisionRecordView, GovernanceDecision, PausedChain, WorkItem, WorkPlan } from '@synauta/contracts';
+import { liveStep } from './permission-card.js';
+import type { Approval, DecisionRecordView, GovernanceDecision, WorkItem, WorkPlan } from '@synauta/contracts';
 import { linkedWait, ownerWaits, type InboxData, type WaitLink } from './waits.js';
 
 /** Everything waiting for the owner, in one place. `link` names one decision: it opens, or its record says that it is over. */
-export function InboxPanel({data, rooms, link, close, links}: {data: ReturnType<typeof useInbox>; rooms: ReadonlyMap<string, string>; link: WaitLink | null; close: () => void; links: WaitLinks}) {
+export function InboxPanel({data, rooms, link, close, links}: {data: InboxData & {loaded:boolean; error:boolean; reloadSteps:()=>void}; rooms: ReadonlyMap<string, string>; link: WaitLink | null; close: () => void; links: WaitLinks}) {
   const waits = ownerWaits(data), linked = linkedWait(waits, link), [earlier, setEarlier] = useState(false);
   const last = useRef<{link: string; waitId: string} | null>(null);
   useEffect(() => {
@@ -65,53 +66,34 @@ function LinkedRecord({link, openRoom}: {link: WaitLink; openRoom: (id: string) 
 
 export const inboxCount = (data: InboxData) => ownerWaits(data).length;
 
-// Only pending requests are paged through, never the whole history.
-export async function pendingPages<T extends {id: string}>(url: string, read = api) {
-  const rows = new Map<string, T>();
-  let cursor: string | null = null;
-  do {
-    const page: {items: T[]; nextCursor: string | null} = await read(url + (cursor ? '&cursor='+cursor : ''));
-    for (const row of page.items) rows.set(row.id, row);
-    cursor = page.nextCursor;
-  } while (cursor);
-  return [...rows.values()];
-}
+type Snapshot = InboxData & {roomItems: WorkItem[]; roomPlans: WorkPlan[]};
+const empty: Snapshot = {items:[], plans:[], actions:[], decisions:[], limits:[], steps:[], roomItems:[], roomPlans:[]};
 
-/** Everything that waits, for the Inbox, the rooms and the counts. Coming back to the page reads it again at once. */
-export function useInbox(enabled: boolean) {
+/** One visible-page read serves every wait, count and the open room. */
+export function useInbox(enabled: boolean, roomId: string | null) {
   const revision = useDecisionRevision();
-  const [steps, reloadSteps, stepsLoaded] = usePendingSteps(enabled);
-  const [data, setData] = useState<Omit<InboxData,'steps'>>({items:[], plans:[], actions:[], decisions:[], limits:[]});
-  const [error, setError] = useState(false), [loaded, setLoaded] = useState(false);
+  const [data,setData] = useState<Snapshot>(empty);
+  const [loadedRoom,setLoadedRoom] = useState<string|null|undefined>();
+  const [error,setError] = useState(false);
   useEffect(() => {
-    if (!enabled) return;
-    let alive = true, busy = false;
-    const read = async () => {
-      if (busy) return;
-      busy = true;
-      const [items, plans, actions, decisions, limits] = await Promise.allSettled([
-        api<WorkItem[]>('/v1/work'), api<WorkPlan[]>('/v1/plans/waiting'),
-        pendingPages<Approval>('/v1/governance/approvals?history=false'),
-        pendingPages<GovernanceDecision>('/v1/governance/decisions?pending=true'),
-        api<PausedChain[]>('/v1/chains/paused'),
-      ]);
-      busy = false;
-      if (!alive) return;
-      setLoaded(true);
-      setError([items, plans, actions, decisions, limits].some(r => r.status === 'rejected'));
-      setData(old => ({
-        items:items.status === 'fulfilled' ? items.value : old.items,
-        plans:plans.status === 'fulfilled' ? plans.value : old.plans,
-        actions:actions.status === 'fulfilled' ? actions.value.filter(actionWaits) : old.actions,
-        decisions:decisions.status === 'fulfilled' ? decisions.value : old.decisions,
-        limits:limits.status === 'fulfilled' ? limits.value : old.limits,
-      }));
-    };
-    // A page that nobody looks at does not ask again until it is looked at.
-    const seen = () => { if (document.visibilityState === 'visible') void read(); };
-    void read(); const timer = setInterval(seen, 5000);
-    document.addEventListener('visibilitychange', seen);
-    return () => { alive = false; clearInterval(timer); document.removeEventListener('visibilitychange', seen); };
-  }, [enabled, revision]);
-  return {...data, steps, reloadSteps, error, loaded: loaded && stepsLoaded};
+    if (!enabled) { setData(empty); setLoadedRoom(undefined); return; }
+    let alive = true;
+    const stop = pollVisible(async () => {
+      try {
+        const value = await api<Snapshot>('/v1/inbox' + (roomId ? '?roomId='+roomId : ''));
+        if (alive) { setData(value); setLoadedRoom(roomId); setError(false); }
+      } catch { if (alive) setError(true); }
+    });
+    return () => { alive=false; stop(); };
+  },[enabled,roomId,revision]);
+  useEffect(()=>{
+    if (!data.steps.length) return;
+    const next = Math.min(...data.steps.map(s=>Date.parse(s.expiresAt)));
+    const timer = setTimeout(()=>setData(old=>({...old,steps:old.steps.filter(s=>liveStep(s))})),Math.max(0,next-Date.now()));
+    return ()=>clearTimeout(timer);
+  },[data.steps]);
+  const roomLoaded = loadedRoom === roomId;
+  return {...data, steps:data.steps.filter(s=>liveStep(s)), actions:data.actions.filter(actionWaits),
+    roomItems:roomLoaded ? data.roomItems : [], roomPlans:roomLoaded ? data.roomPlans : [], roomLoaded,
+    reloadSteps:refreshDecisions, error, loaded:loadedRoom !== undefined};
 }

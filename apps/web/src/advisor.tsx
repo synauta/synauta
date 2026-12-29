@@ -92,8 +92,10 @@ function AdvisorPanel({roomId, kind, id, history, explain}: Props) {
   const active = view?.conversations.find(t => t.decisionId === view.decisionId && !t.closed);
   useEffect(() => {
     if (saving || error || !view?.decisionId) return;
-    const timer = window.setTimeout(() => void read(), active?.pending ? 2000 : 6000);
-    return () => clearTimeout(timer);
+    const refresh = () => { if (document.visibilityState === 'visible') void read(); };
+    const timer = window.setTimeout(refresh, active?.pending ? 2000 : 6000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', refresh); };
   }, [view, active, saving, error, read]);
 
   const changePage = (page: number) => { setView(undefined); setOffset(page); };

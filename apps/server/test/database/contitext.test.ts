@@ -598,3 +598,17 @@ it('lists only approved projects and saves only to an accessible room’s exact 
   await store.updateRoom(f.room.id,{contitextProject:null});
   expect((await save('team/demo')).status).toBe(409);
 });
+
+it('records three answers once even when the next results paraphrase two of them',async({onTestFinished})=>{
+  const f=await fixture('collaborative'); onTestFinished(f.close);
+  const {maker,submit,complete}=await planFixture(f);
+  for (const [i,note] of ['Library','Friday','Main entrance'].entries()) {
+    const w=await maker.claim();
+    await submit(w,{type:'question',question:['Where?','When?','Which entrance?'][i],options:[],
+      ...(i ? {suggestion:{kind:'decision',text:i===1?'Meet among books.':'Use the last weekday.'}} : {})});
+    await complete(w);
+    await store.work.decide(w.task!.work!.itemId,'answer',note);
+  }
+  const rows=await pool.query("SELECT payload FROM contitext_outbox WHERE room_id=$1 AND kind='decision'",[f.room.id]);
+  expect(rows.rows).toHaveLength(3);
+});

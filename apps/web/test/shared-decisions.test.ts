@@ -119,15 +119,10 @@ it('keeps passive lead work out of the count while preserving item recovery cont
   expect(html).not.toContain('Ask an advisor');
 });
 
-import { inboxCount, pendingPages } from '../src/inbox.js';
+import { inboxCount } from '../src/inbox.js';
 
-it('uses unique live requests across pages and keeps the same title in two rooms separate', async () => {
-  const read = vi.fn()
-    .mockResolvedValueOnce({items:[{id:'a'},{id:'b'}],nextCursor:'b'})
-    .mockResolvedValueOnce({items:[{id:'b'},{id:'c'}],nextCursor:null});
-  const actions = await pendingPages<Approval>('/approvals?history=false', read);
-  expect(read).toHaveBeenLastCalledWith('/approvals?history=false&cursor=b');
-  expect(actions.map(a => a.id)).toEqual(['a','b','c']);
+it('counts live requests and keeps the same title in two rooms separate', async () => {
+  const actions = ['a','b','c'].map(id=>({id} as Approval));
   const items = [split, {...split,id:'two',roomId:'second',planId:null},
     {...split,id:'approval',approvalId:'a',pending:{kind:'approval_pending' as const,detail:''}}];
   expect(inboxCount({items,plans:[plan],actions,steps:[],decisions:[],limits:[]})).toBe(5);
@@ -212,5 +207,12 @@ it('never invents work acceptance or a waiver in the room, plan, item or Inbox',
       const html = render(view);
       expect(html).not.toMatch(/Accept work item|If you accept now|and accept/);
     }
+  }
+});
+
+it('says Needs you only once on an expanded decision',()=>{
+  const item = {...split,outcome:'needs_you' as const};
+  for (const view of [itemCard(item),h(WorkItemDetail,{initial:item,id:item.id,participants:[],back:noop})]) {
+    expect(render(view).match(/Needs you/g)).toHaveLength(1);
   }
 });

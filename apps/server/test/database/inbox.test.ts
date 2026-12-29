@@ -30,8 +30,9 @@ async function call<T>(path: string, body?: object): Promise<T> {
   if (!r.ok) throw new Error(`${path} ${r.status} ${await r.text()}`);
   return await r.json() as T;
 }
-/** What the page reads. */
-const read = async (): Promise<InboxData> => ({
+const read = () => call<InboxData>('/v1/inbox');
+/** Independent comparison with the six original reads. */
+const separate = async (): Promise<InboxData> => ({
   items: await call('/v1/work'), plans: await call('/v1/plans/waiting'), steps: await call('/v1/step-approvals'), limits: await call('/v1/chains/paused'),
   actions: (await call<{items: InboxData['actions']}>('/v1/governance/approvals?history=false')).items, decisions: (await call<{items: InboxData['decisions']}>('/v1/governance/decisions?pending=true')).items,
 });
@@ -111,4 +112,15 @@ it('refuses an outdated answer to a limit when the conversation has paused again
   expect((await read()).limits).toEqual([now]);
   await answer('stop', now!.pauseId);
   expect((await read()).limits).toEqual([]);
+});
+
+it('returns an owner inbox snapshot with the selected room and rejects anonymous requests', async()=>{
+  const r=await waitingRoom(store,'Library');
+  await r.make('question');
+  const path='/v1/inbox?roomId='+r.room.id;
+  expect((await workspaces.app.request(path)).status).toBe(401);
+  const data=await call<InboxData & {roomItems:unknown[];roomPlans:unknown[]}>(path);
+  expect(ownerWaits(data)).toEqual(ownerWaits(await separate()));
+  expect(data.roomItems).toEqual(await call('/v1/rooms/'+r.room.id+'/work'));
+  expect(data.roomPlans).toEqual(await call('/v1/rooms/'+r.room.id+'/plans'));
 });
