@@ -18,7 +18,8 @@ accepted. **Show all items** lists every item in plan order, completed ones
 included; select one to see its details and result. **Open plan** opens the plan
 with its controls and history. Plans that ended are under **Earlier plans and
 work**. A plan's planning and lead turns open from the plan.
-**Open** on a plan in the Inbox opens that plan, with its decision card.
+A plan that needs you has its decision card in the room and in the **Inbox**.
+**Open plan** on the card opens the plan.
 
 ## Create a plan
 

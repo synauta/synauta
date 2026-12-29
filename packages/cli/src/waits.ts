@@ -140,7 +140,7 @@ export function draftWait(plan: WorkPlan, look: Look): Wait {
 const decide = (look: Look, link: string, id: string, choose: string, label: string, text?: string) =>
   exit(look, link, {do: label}, look.run('inbox', 'decide', '--id', id, '--choose', choose, ...text ? ['--text', text] : []), [], true);
 export function stepWait(s: StepApproval, look: Look): Wait {
-  const link = look.page.room(s.roomId);
+  const link = look.page.step(s.id);
   return {id: key('step', s.id), kind: 'step', ...s.itemCode ? {code: s.itemCode} : {}, title: s.title, room: s.roomTitle, where: s.agentName, needs: 'approval of a step', ...look.access ? {} : {read: look.run('inbox', 'show', '--id', s.id)}, question: s.detail ? short(s.detail, 600) : 'The agent waits until the owner allows or refuses this step.',
     // An assistant does not see the agent's options.
     exits: s.options.length ? s.options.map((o, i) => decide(look, link, s.id, String(i + 1), o.name)) : [{do: 'Allow or refuse the step', needs: 'the owner', link}],

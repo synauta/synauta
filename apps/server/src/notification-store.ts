@@ -36,7 +36,7 @@ export class NotificationStore {
    const prefs=(await c.query<Row>('SELECT * FROM notification_preferences WHERE owner_id=$1',[this.store.ownerId])).rows[0];if(!prefs?.email_since&&!prefs?.webhook_since)return;
    const channels=this.factory(this.store.ownerId).filter(a=>prefs[`${a.channel}_target`]===a.targetKey).map(a=>a.channel);if(!channels.length)return;
    const earliest=new Date(Math.min(...[prefs.email_since,prefs.webhook_since].filter(Boolean).map(v=>+new Date(iso(v)))));
-   // Project only public names and the room destination. Each step shares the
+   // Project only public names and the request as destination. Each step shares the
    // approval channel preferences, retry policy and unique delivery key.
    const steps=(await c.query<Row>(`SELECT s.id,s.created_at,s.room_id,r.title AS room,p.display_name AS agent,
      (SELECT work_code(i.room_id,i.ref) FROM task_attempts a JOIN work_turns w ON w.task_id=a.task_id JOIN work_items i ON i.id=w.work_item_id WHERE a.chain_id=q.chain_id LIMIT 1) AS code
@@ -48,7 +48,7 @@ export class NotificationStore {
          AND NOT EXISTS(SELECT 1 FROM notification_deliveries d WHERE d.owner_id=s.owner_id AND d.channel=ch.name AND d.event_key='step_requested:'||s.id::text))
      ORDER BY s.created_at,s.id LIMIT 100`,[this.store.ownerId,earliest,channels])).rows;
    for(const step of steps)await this.enqueue(c,`step_requested:${step.id}`,'approval_requested',new Date(iso(step.created_at)),{
-     subject:'Synauta: approval request',summary:`${step.agent} needs your approval in ${step.room}${step.code ? ` for ${step.code}` : ''}.`,path:`#room=${step.room_id}`,
+     subject:'Synauta: approval request',summary:`${step.agent} needs your approval in ${step.room}${step.code ? ` for ${step.code}` : ''}.`,path:`#step=${step.id}`,
    });
    const rows=(await c.query<Row>(`SELECT a.* FROM approval_requests a WHERE owner_id=$1 AND ((status='pending' AND expires_at>clock_timestamp() AND created_at>=$2) OR (status<>'pending' AND decided_at>=$2))
      AND EXISTS(SELECT 1 FROM notification_preferences p CROSS JOIN LATERAL (VALUES ('email',p.email_since),('webhook',p.webhook_since)) channels(name,since)

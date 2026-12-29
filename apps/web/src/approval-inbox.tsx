@@ -2,61 +2,39 @@
 import { DecisionFrame } from './decision-card.js';
 import { CardOptions, CardPart, LongText } from './owner-card.js';
 import { useDecisionRevision, submitDecision } from './decision-state.js';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Approval } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 type Page={items:Approval[];nextCursor:string|null};
 const base='/v1/governance/approvals';
-export function ApprovalInbox({pending,selectedId,openRoom}:{pending:Approval[];selectedId:string|null;openRoom:(id:string)=>void}) {
+/** Actions that were approved, rejected or withdrawn, or that expired. What still waits is in the list above. */
+export function EarlierActions({openRoom}: {openRoom: (id: string) => void}) {
   const revision = useDecisionRevision();
-  const [page,setPage]=useState<Page>({items:[],nextCursor:null}),[selected,setSelected]=useState<Approval|null>(null);
-  const [history,setHistory]=useState(false),[error,setError]=useState(''),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true);
-  const pages=useRef(1),epoch=useRef(0),working=useRef(false),section=useRef<HTMLElement>(null);
-  async function read() {
-    if (!history) return {items:pending,nextCursor:null};
-    const items:Approval[]=[];let cursor:string|null=null;
-    for(let i=0;i<pages.current;i++){
-      const result:Page=await api(`${base}?history=${history}${cursor?`&cursor=${cursor}`:''}`);items.push(...result.items);cursor=result.nextCursor;if(!cursor)break;
-    }
-    return {items,nextCursor:cursor};
-  }
-  useEffect(()=>{
-    let alive=true,inFlight=false;epoch.current++;
-    setSelected(previous => previous?.id === selectedId ? previous : null);
-    const refresh=async()=>{
-      if(inFlight||working.current)return;inFlight=true;const generation=epoch.current;
-      try{const [next,detail]=await Promise.all([read(),selectedId?api<Approval>(`${base}/${selectedId}`):Promise.resolve(null)]);if(alive&&generation===epoch.current){setPage(next);setSelected(detail);setError('');setLoading(false);}}
-      catch(e){if(alive&&generation===epoch.current){setError(errorText(e));setLoading(false);}}finally{inFlight=false;}
-    };
-    void refresh();const timer=setInterval(()=>void refresh(),5000);
-
-    return()=>{alive=false;clearInterval(timer);};
-  },[history,selectedId,revision,pending]);
+  const [page, setPage] = useState<Page | null>(null), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (selectedId && selected?.id === selectedId) {
-      const card = section.current?.querySelector<HTMLElement>('.approval-card');
-      card?.focus();
-      card?.scrollIntoView({block:'start'});
-    }
-  }, [selectedId,selected?.id]);
-  async function decide(id:string,action:'approve'|'reject',reason:string) {
-    working.current=true;epoch.current++;setBusy(true);setError('');
-    try{
-      const updated=await api<Approval>(`${base}/${id}/actions`,'POST',{action,reason});setSelected(updated);window.location.hash='approval='+id;setPage(await read());
-    }catch(e){setError(errorText(e));throw e;}finally{working.current=false;setBusy(false);}
+    let alive = true;
+    void api<Page>(`${base}?history=true`).then(next => { if (alive) { setPage(next); setError(''); } }, e => { if (alive) setError(errorText(e)); });
+    return () => { alive = false; };
+  }, [revision]);
+  async function more(cursor: string) {
+    setBusy(true);
+    try { const next = await api<Page>(`${base}?history=true&cursor=${cursor}`); setPage(old => ({items: [...old?.items ?? [], ...next.items], nextCursor: next.nextCursor})); }
+    catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
   }
-  async function more(){working.current=true;epoch.current++;setBusy(true);pages.current++;try{setPage(await read());}catch(e){pages.current--;setError(errorText(e));}finally{working.current=false;setBusy(false);}}
-  return <section ref={section} className="governance-card" id="approval-inbox" aria-label="Action approvals">
-    <h2>Action approvals</h2><p>Review specific actions requested by your agents. Approval applies once to the exact parameters below. Your agent keeps its own tools and permissions.</p>
-    <p className="small-note">Waiting tasks release execution capacity. Decided requests resume through the room queue. This does not approve unrelated actions or replace an agent’s terminal permissions.</p>
-    <label className="check"><input type="checkbox" checked={history} onChange={e=>{pages.current=1;setHistory(e.target.checked);}}/> Include decided requests</label>
-    {error&&<p role="alert" className="notice error-notice">{error}</p>}{loading&&<p>Loading approvals…</p>}
-    {!loading&&!page.items.length&&<p>{history?'No approval requests yet.':'No pending approval requests.'}</p>}
-    {selected&&<ApprovalCard key={selected.id} approval={selected} busy={busy} decide={decide} openRoom={openRoom}/>}
-    {page.items.filter(row=>row.id!==selected?.id).map(row=><ApprovalCard key={row.id} approval={row} busy={busy} decide={decide} openRoom={openRoom}/>)}
-    {page.nextCursor&&<button disabled={busy} onClick={()=>void more()}>Load more requests</button>}
+  const decided = page?.items.filter(a => !actionWaits(a)) ?? [];
+  return <section className="governance-card" aria-label="Earlier actions"><h2>Actions</h2>
+    <p className="small-note">An approval applied once, to the exact parameters below. It is no proof that the action succeeded.</p>
+    {error && <p role="alert" className="notice error-notice">{error}</p>}
+    {!page ? !error && <p>Loading…</p> : !decided.length && <p className="small-note">No decided actions here.</p>}
+    {decided.map(a => <DecidedAction key={a.id} approval={a} openRoom={openRoom}/>)}
+    {page?.nextCursor && <button disabled={busy} onClick={() => void more(page.nextCursor!)}>Load more requests</button>}
   </section>;
 }
+export const actionWaits = (a: Approval) => a.status === 'pending' && Date.parse(a.expiresAt) > Date.now();
+/** The record of an action that no longer waits. Nothing on it can be answered. */
+export const DecidedAction = ({approval, openRoom}: {approval: Approval; openRoom: (id: string) => void}) => <ApprovalCard approval={approval} busy={false} decide={async () => {}} openRoom={openRoom}/>;
+
 /** A work turn waits on one exact request. Other steps in the room are unrelated. */
 export function WorkApproval({id, initial}: {id: string; initial?: Approval}) {
   const revision = useDecisionRevision();

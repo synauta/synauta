@@ -9,7 +9,7 @@ import type { Pool, PoolClient } from 'pg';
 import { CODE_RULE, CodeView, parseCode, ROOM_RULES_MAX_LENGTH, StandingGrants, GRANT_LABELS, type GrantSettings, checkNameKey, publicText, DELEGATION_LABELS, RoomDelegation, MessageView, ModelView, ParticipantView, RoomLimits, RoomView, RunView, RunDetail } from '@synauta/contracts';
 import { activityView } from './turns.js';
 import { TemplateStore } from './template-store.js';
-import type { RoomTemplateId, Limits, LimitsInput, Message, Model, Room, RoomParticipant, Run, Chain, Mode, RoomUpdate, SeatUpdate, ReplyRequest, Completion } from '@synauta/contracts';
+import type { RoomTemplateId, Limits, LimitsInput, Message, Model, Room, RoomParticipant, Run, Chain, PausedChain, Mode, RoomUpdate, SeatUpdate, ReplyRequest, Completion } from '@synauta/contracts';
 import { attachmentView, hydrateAttachments } from './attachments.js';
 import { buildContext, markRetriedAttemptNotices } from './context.js';
 import type { FixedContext, PreparedContext } from './context.js';
@@ -400,6 +400,18 @@ export class RoomStore {
       return {id: String(root.chain_id), roomId, status: state.status, reason: state.reason, followups: state.followups, invocations: state.invocations,
         spentUsd: Math.max(0, costs.spent - state.costBase), reservedUsd: costs.reserved, unknownCost: costs.unknown, limits: state.limits, startedAt: state.startedAt};
     }));
+  }
+  /** Conversations at a limit in every active room. An action to approve and a work item's turns have waits of their own. */
+  async pausedChains(): Promise<PausedChain[]> {
+    const roots = (await this.pool.query<Row>(`SELECT r.*,(SELECT max(e.created_at) FROM run_events e WHERE e.run_id=r.id AND e.type='chain_paused') AS paused_at
+      FROM runs r JOIN rooms m ON m.id=r.room_id WHERE m.owner_id=$1 AND m.status='active' AND r.chain_state->>'status'='paused' AND r.chain_state->>'reason' IS DISTINCT FROM 'approval_pending'
+        AND NOT EXISTS (SELECT 1 FROM task_attempts a JOIN work_turns w ON w.task_id=a.task_id WHERE a.chain_id=r.chain_id)
+      ORDER BY paused_at,r.id LIMIT 200`, [this.ownerId])).rows;
+    return roots.map(root => {
+      const state = ChainState.parse(root.chain_state), reason = state.reason ?? 'limit';
+      return {id: String(root.chain_id), roomId: String(root.room_id), reason, explanation: PAUSE_HINT[reason]?.(state.limits) ?? `The conversation stopped at a limit: ${reason.replaceAll('_', ' ')}.`,
+        followups: state.followups, invocations: state.invocations, pausedAt: root.paused_at ? iso(root.paused_at) : state.startedAt};
+    });
   }
   private async pauseChain(client: PoolClient, root: {id: string; state: ChainStateData}, roomId: string, reason: string) {
     if (root.state.status === 'stopped') return;

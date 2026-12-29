@@ -15,7 +15,7 @@ const item = (id: string, since: string, extra: object = {}) => ({id, roomId: 'r
   updatedAt: `2026-01-01T${since}:00Z`, reviewerIds: [], acceptance: [], criteria: [], outputs: [], limits: {turns: 4, seconds: 300}, used: {turns: 1, seconds: 30}, ...extra}) as unknown as WorkItem;
 const step = {id: 'step', roomId: 'r1', itemId: 'd', itemTitle: 'Item d', itemCode: 'd', agentName: 'Maker', title: 'Push the notes', detail: '', status: 'pending', createdAt: '2026-01-01T09:30:00Z', expiresAt: '2099-01-01T00:00:00Z', programExpiresAt: null,
   options: [{optionId: 'yes', name: 'Allow once', kind: 'allow_once'}]} as unknown as StepApproval;
-const data = (extra: Partial<InboxData> = {}): InboxData => ({items: [], plans: [], actions: [], decisions: [], steps: [], ...extra});
+const data = (extra: Partial<InboxData> = {}): InboxData => ({items: [], plans: [], actions: [], decisions: [], steps: [], limits: [], ...extra});
 const links = {openItem: () => {}, openPlan: () => {}, openRoom: () => {}};
 afterEach(() => { vi.useRealTimers(); });
 

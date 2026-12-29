@@ -23,8 +23,9 @@ a change to a codebase. Git is one possible output, not the model.
   its final briefing.
 - **The room conversation**: one message per stop, with the briefing first and a
   pointer to the work item.
-- **The Inbox**: each waiting work item shows its full briefing, above the
-  technical detail. Work plans that need you are listed there too, with theirs.
+- **The card in the room and in the Inbox**: the open card shows the briefing
+  above the technical detail. A long text is shortened, with **Show full text**.
+  Work plans that need you have theirs too.
 - **Several reviewers**: when a review has two reviewers, the briefing shows each
   reviewer's verdict and their four parts under their name. If they disagree, it
   says so first, so a risk one reviewer raised is not hidden by the other's

@@ -4,7 +4,8 @@ import { createElement as h } from 'react';
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import type { WorkItem } from '@synauta/contracts';
-import { WorkInboxItem, WorkItemDetail } from '../src/work.js';
+import { WorkItemDetail } from '../src/work.js';
+import { itemCard } from './inbox-card.js';
 
 const noop = () => {}, updatedAt = '2026-01-01T10:00:00Z';
 const push = {number: 1, label: 'Push it', text: 'Push work/example and open one pull request. Do not merge.', recommended: true}, keep = {number: 2, label: 'Keep it local', text: 'Do not push. Hand in the commit.', recommended: false};
@@ -16,7 +17,7 @@ const asked = (decision: object = {}, over: object = {}) => ({
   outputs: [], acceptance: [], criteria: [], missedSteps: [], blockingChecks: [], reviewerIds: ['reviewer'], makerId: 'maker', limits: {turns: 4, seconds: 300}, used: {turns: 1, seconds: 30}, ...over,
 }) as unknown as WorkItem;
 /** The same card in the room and in the Inbox. */
-const cards = (item: WorkItem) => [h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: []}), h(WorkInboxItem, {item, openWork: noop})].map(v => { const html = render(v); return html.slice(html.indexOf('class="work-gate"')); });
+const cards = (item: WorkItem) => [h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: []}), itemCard(item)].map(v => { const html = render(v); return html.slice(html.indexOf('class="work-gate"')); });
 const count = (html: string, text: string) => html.split(text).length - 1;
 
 it('asks one question first, folds what explains it, and shows each answer once with all of its text', () => {
