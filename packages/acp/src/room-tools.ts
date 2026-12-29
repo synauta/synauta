@@ -6,7 +6,7 @@ import { containsPrivate, redactPrivate } from './environment.js';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { GrantUse, type GrantUseInput, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, notApplicableProblem, pullRequestJob, checkNameKey, GITHUB_ACTIONS, type WorkflowFile, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { GrantUse, READY_ANSWERS_MAX, readyAnswersProblem, withoutAnswers, type GrantUseInput, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, notApplicableProblem, pullRequestJob, checkNameKey, GITHUB_ACTIONS, type WorkflowFile, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 export const COUNCIL_ONLY = 'Only for Council tasks. Do the step; your program asks the owner.';
 
@@ -146,6 +146,9 @@ export class RoomTools {
               return;
             }
           }
+          // Ready answers reach only a server that negotiated them; there a question or blocker needs them.
+          if(!active.work.features.includes('ready-answers'))value.result=withoutAnswers(value.result);
+          const answers=active.work.features.includes('ready-answers')&&(value.result.type==='question'||value.result.type==='blocked')?readyAnswersProblem(value.result,turn.briefingLanguage?.tag??'en'):null;
           // Tell the agent why, within the same turn, so it can correct the result.
           const briefings=active.work.features?.includes('owner-briefing')&&Boolean(turn.briefingLanguage);
           // A result that can stop for the owner needs a briefing (P6). Without the feature the server cannot take one.
@@ -184,6 +187,7 @@ export class RoomTools {
           const signIn=result.type==='sign_in'?signInStageProblem(result.signIn,turn.issueSignIn,Boolean(active.work.features?.includes('sign-in-on-open')))??signInResultProblem(result):null;
           const error=!turn.allowedResults.includes(result.type)?`result_not_allowed_for_stage: use ${turn.allowedResults.join(', ')}`
             :briefings&&!result.briefing&&briefingRequired(turn.stage,result.type)?`briefing_required: add "briefing" with done, problems, decision and next, written for the owner in ${turn.briefingLanguage!.name}, then submit again`
+            :answers?`answers_invalid: ${answers}. Write them for the owner in ${turn.briefingLanguage?.name??'English'}, then submit again`
             :proposal?`proposal_invalid: ${proposal}. Correct the items and submit again`
             :criteria?`criteria_invalid: ${criteria}. Add "criteria" with, for each acceptance criterion by number, a status (met, not_met or not_checked) and a short reason, then submit again`
             :checks?`external_checks_invalid: ${checks}. Correct "externalChecks", then submit again`
@@ -271,6 +275,10 @@ export class RoomTools {
       } catch (error) {
         if (error instanceof z.ZodError && error.message.includes('suggestion')) {
           res.writeHead(400, {'content-type':'application/json'}).end(JSON.stringify({error:'Use at most one suggestion per turn, with kind decision or question and text of 1 to 1000 characters.'}));
+          return;
+        }
+        if (error instanceof z.ZodError && /"(?:answers|ask|steps)"/.test(error.message)) {
+          res.writeHead(400, {'content-type':'application/json'}).end(JSON.stringify({error:`answers_invalid: a question or blocker has "ask" (one line, at most 300 characters), "answers" (one to ${READY_ANSWERS_MAX}, each with "label" of at most 60 characters, "text" of at most 2000 and optional "recommended": true) and optional "steps" (one to six lines). Correct them, then submit again`}));
           return;
         }
         if (!res.headersSent) res.writeHead(400);

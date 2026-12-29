@@ -116,7 +116,8 @@ needed**. The card names the item and each step nobody answered:
 You need not write anything. You can add a note for the agent, but **a note does not
 allow the step**. Only your answer to an open request does, and only for that request.
 If the agent ended with a question instead, the card asks the question first and lists
-the missed steps below it.
+the missed steps below it. Its [ready answers](briefings.md#ready-answers) are text for
+the agent: choosing one neither allows nor refuses those steps.
 
 Steps you refused, with **Deny** on the request or with **Do not allow**, are named to
 each later turn of that role as refused, until you allow the same step.
@@ -734,6 +735,9 @@ synauta work guide --item ID --text "Use the March answers only."
 ```
 
 `work start` takes `--turn-hours` for the time per turn, and `--finish-repository REPOSITORY` with `--finish TEXT` to integrate the accepted branch into `next` of that repository.
+
+Answer a question by the number of one of its answers with `--choose`: see
+[Answering by number](command-line.md#answering-by-number).
 
 These commands answer in short JSON with a link and the next commands;
 `--full` on `work show` and `work list` gives everything. `synauta inbox` lists what

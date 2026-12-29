@@ -73,6 +73,7 @@ const ADVICE: Record<string, string> = {
   work_plan_item_not_found: 'The plan has no such item any more. Look at its items again.',
   work_decision_not_allowed: 'This choice is not possible now. Look at the item again and use one of the commands it lists.',
   decision_closed_or_changed: 'This was decided or changed in the meantime. Nothing was done; look at it again before you decide.',
+  ready_answer_not_found: 'The question has no answer with this number. Nothing was sent; look at it again.',
   work_not_active: 'The work item has ended, so nothing was changed.',
   turn_not_running: 'No turn is running now. To leave text for the next turn, use: synauta work note --item ID --text TEXT',
   connector_upgrade_required: 'The agent\'s connector is too old for this. Its owner can run synauta upgrade on its computer.',

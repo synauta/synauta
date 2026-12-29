@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: `synauta inbox`, `plan`, `watch`, `work` and `file`: the whole loop of a plan from the command line.
 import { readFile, writeFile } from 'node:fs/promises';
-import { CODE_RULE, EntityId, named, parseCode, type CodeTarget, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
+import { answerByNumber, CODE_RULE, readyQuestion, EntityId, named, parseCode, type CodeTarget, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
 import { CliError, commands, EXIT, fitting, pages, short, usage, type ExitCode } from './answer.js';
 import { planRequest, planSummary, seatId } from './plan.js';
 import { turnSeconds, withTimeLeft } from './turns.js';
@@ -255,9 +255,10 @@ export class Loop {
         return {answer: await this.planAnswer(await this.request(`/v1/plans/${plan.id}/start`, {itemIds: [...new Set(chosen.map(i => i.id))], ...decisionId ? {decisionId} : {}}) as WorkPlan)};
       }
       case 'answer': {
-        this.allowed(name, 'plan', 'text', 'wait');
-        const plan = await this.plan(), note = this.text('text');
+        this.allowed(name, 'plan', 'text', 'choose', 'wait');
+        const number = this.chosenAnswer(), plan = await this.plan(), note = number ? '' : this.text('text');
         if (plan.leadQuestionId) {
+          if (number) throw usage('The plan\'s own question has no numbered answers. Answer it with --text');
           this.same(planKey(plan));
           return {answer: await this.planAnswer(await this.request(`/v1/plans/${plan.id}/answer`, {note, questionId: plan.leadQuestionId, ...this.has('wait') && plan.decision?.decisionId ? {decisionId: plan.decision.decisionId} : {}}) as WorkPlan)};
         }
@@ -267,7 +268,7 @@ export class Loop {
         const one = asking.length === 1 ? asking[0]! : asking.find(i => itemKey(i) === this.values.wait);
         if (!one) throw new CliError(asking.length ? 'Several items of the plan have a question. Answer each one.' : 'Nothing in the plan asks a question now.', EXIT.conflict, asking.length ? 'several_questions' : 'work_plan_no_question', {next: asking.length ? asking.map(i => this.run('work', 'answer', '--item', i.id, '--wait', itemKey(i), '--text', 'TEXT')) : [this.run('work', 'show', '--plan', plan.id)]});
         this.same(itemKey(one));
-        await this.decide(one, 'answer', note);
+        await (number ? this.answer(one, number) : this.decide(one, 'answer', note));
         return {answer: await this.planAnswer(await this.plan(plan.id))};
       }
       case 'extend': {
@@ -316,6 +317,18 @@ export class Loop {
 
   private async decide(item: WorkItem, decision: string, note: string, extra: object = {}) {
     return this.request(`/v1/work/${item.id}/decision`, {decision, note, ...item.decision?.decisionId ? {decisionId: item.decision.decisionId} : {}, ...extra}) as Promise<WorkItem>;
+  }
+  /** `--choose N` of an answer. A number means something only for the question the caller saw, so it needs --wait. */
+  private chosenAnswer() {
+    if (!this.has('choose')) return null;
+    if (this.has('text')) throw usage('Give either --choose N or --text TEXT');
+    this.text('wait');
+    return this.number('choose', 1, 3);
+  }
+  private async answer(item: WorkItem, number: number) {
+    const body = answerByNumber(readyQuestion(item), number);
+    if (!body) throw new CliError('The question has no answer with this number. Nothing was sent; look at it again.', EXIT.conflict, 'ready_answer_not_found', {next: [this.run('work', 'show', '--item', item.id)]});
+    return this.request(`/v1/work/${item.id}/decision`, body) as Promise<WorkItem>;
   }
   private async work(action: string): Promise<Answer> {
     const name = `work ${action}`;
@@ -392,11 +405,13 @@ export class Loop {
         return {answer: await this.itemAnswer(await this.decide(item, action.replace('-', '_'), typeof this.values.text === 'string' ? this.values.text : ''))};
       }
       case 'accept': case 'send-back': case 'answer': {
-        this.allowed(name, 'item', 'text', 'wait', ...action === 'accept' ? ['waive-checks'] : []);
+        this.allowed(name, 'item', 'text', 'wait', ...action === 'accept' ? ['waive-checks'] : action === 'answer' ? ['choose'] : []);
+        const number = action === 'answer' ? this.chosenAnswer() : null;
         if (action === 'send-back' || this.values['waive-checks']) this.text('text');
         // Checks are waived only as the owner saw them.
         if (this.values['waive-checks']) this.text('wait');
         const {item} = await this.item(); this.same(itemKey(item));
+        if (number) return {answer: await this.itemAnswer(await this.answer(item, number))};
         const waive = this.values['waive-checks'] ? {waiveChecks: item.blockingChecks.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {};
         return {answer: await this.itemAnswer(await this.decide(item, action.replace('-', '_'), typeof this.values.text === 'string' ? this.values.text : '', waive))};
       }
