@@ -22,15 +22,21 @@
 **Status:** **Fixed** (see fix below).
 
 ### H2: `save_to_project` tool can send room content to external Contitext projects without confirmation
-**Severity:** HIGH
-**Location:** `apps/server/src/mcp-tools.ts` line 58-60, 86; `apps/server/src/contitext-routes.ts` line 49-54
+**Severity:** MEDIUM (downgraded from HIGH)
+**Location:** `apps/server/src/mcp-tools.ts` line 58-60, 86; `apps/server/src/contitext-routes.ts` line 49-54; `apps/server/src/milestones.ts` saveMessage function
 **Steps:**
 1. The `save_to_project` tool takes room, message (text or sequence), and kind (decision/question).
 2. It calls `this.main('contitext','save')` which routes to `POST /v1/rooms/:id/contitext/save`.
 3. The Contitext route validates the project reference but does not require explicit owner confirmation.
-**Problem:** The tool description says "Confirm sharing with the owner first" but the tool schema does not enforce any confirmation step. An agent could programmatically send room messages to a Contitext project without explicit owner confirmation.
-**Fix:** Add a `confirmed` parameter to the `save_to_project` tool that must be `true` for the action to proceed.
-**Status:** **Fixed** (see fix below).
+**Analysis:** The `confirmed` parameter filled by the agent cannot prove owner confirmation. However, the risk is mitigated by the existing design:
+- The owner must explicitly enable milestone recording (`record_milestones`)
+- The owner must set up a Contitext connection with a valid project reference
+- The `saveMessage` function validates that `record_milestones`, `contitext_connection`, and `contitext_project` are all set
+- The project must match what the owner configured
+- The assistant can only access rooms it has been granted access to
+- The route is in the `some` list in `ASSISTANT_ROUTES`, meaning additional checks apply
+**Conclusion:** H2 does not hold as a real vulnerability. The owner's opt-in for project recording and Contitext connection serves as the confirmation mechanism. The `confirmed` parameter was reverted because it cannot prove owner confirmation.
+**Status:** **Downgraded to MEDIUM** — the risk exists but is mitigated by existing design. If the owner wants stronger guarantees, they should add a server-side check (e.g., requiring the room to have a specific flag set by the owner).
 
 ---
 
