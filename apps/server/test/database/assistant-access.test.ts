@@ -51,7 +51,7 @@ const requestLogin = async (scope?: string) => {
   return {id: String(made.json.id), code: String(made.json.code), poll: () => call({authorization: `Bearer ${secret}`}, 'POST', '/v1/login-requests/poll', {id: made.json.id})};
 };
 /** Signs an assistant in the way a person does: request, approval in the browser, then the token once. */
-async function assistant(rooms: string[], permissions: {startPlans?: boolean; acceptWork?: boolean} = {}) {
+async function assistant(rooms: string[], permissions: {createRooms?: {agentIds:string[]; projects:string[]}; startPlans?: boolean; acceptWork?: boolean} = {}) {
   const login = await requestLogin('assistant');
   expect(await call(browser, 'POST', `/v1/login-requests/${login.id}/approve`, {code: login.code, rooms, ...permissions})).toMatchObject({status: 200, json: {scope: 'assistant'}});
   const token = String((await login.poll()).json.token);
@@ -167,7 +167,7 @@ it('refuses what stays with the owner, whatever is turned on', async () => {
   const plan = await store.work.plans.create(a.id, {title: 'Plan', autonomy: 'every_step', items: [a.spec('One'), a.spec('Two')]});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   const item = (await store.work.list(a.id))[0]!;
-  const helper = (await assistant([a.id], {startPlans: true, acceptWork: true})).headers;
+  const helper = (await assistant([a.id], {startPlans: true, acceptWork: true, createRooms:{agentIds:[a.a.id],projects:[]}})).headers;
   const before = await snapshot(a.id);
   const ids: Record<string, string> = {rooms: a.id, plans: plan.id, work: item.id};
   let refused = 0;
@@ -575,7 +575,7 @@ it('signs an assistant in only as one, with rooms of this owner', async () => {
   expect((await login.poll()).json).toEqual({status: 'waiting'});
   // Both permissions are off unless turned on, and an ordinary sign-in takes neither rooms nor permissions.
   const helper = await assistant([a.id]);
-  expect((await call(helper.headers, 'GET', '/v1/me')).json.assistant).toEqual({id: helper.id, name: 'Helper', startPlans: false, acceptWork: false});
+  expect((await call(helper.headers, 'GET', '/v1/me')).json.assistant).toEqual({id: helper.id, name: 'Helper', startPlans: false, acceptWork: false, createRooms:false});
   const plain = await requestLogin();
   expect((await call(browser, 'POST', `/v1/login-requests/${plain.id}/approve`, {code: plain.code, rooms: [a.id]})).json.error).toBe('not_an_assistant');
   expect((await call(browser, 'POST', `/v1/login-requests/${plain.id}/approve`, {code: plain.code})).json).not.toHaveProperty('scope');
@@ -615,6 +615,12 @@ it('upgrades a 0.4.3 database: tokens, a waiting sign-in, messages and plans sta
     const roomId = (await old.query("INSERT INTO rooms(owner_id,title,limits,next_seq) VALUES ($1,'Kept room','{}',1) RETURNING id", [id])).rows[0].id as string;
     await old.query("INSERT INTO messages(room_id,seq,author_kind,author,body) VALUES ($1,1,'human','Owner','Kept message')", [roomId]);
     const plan = (await old.query("INSERT INTO work_plans(owner_id,room_id,title) VALUES ($1,$2,'Kept plan') RETURNING id", [id, roomId])).rows[0].id as string;
+    // Stop just before B6 and issue an assistant token under the previous schema.
+    const b6 = entries.entries.findIndex(e => e.tag === '0076_assistant_room_creation');
+    await writeFile(journal, JSON.stringify({...entries, entries: entries.entries.slice(0,b6)}));
+    await migrate(drizzle(old), {migrationsFolder:folder});
+    const legacy = 'syn_a_' + 'f'.repeat(43);
+    await old.query("INSERT INTO access_tokens(owner_id,name,token_hash,scope,start_plans,accept_work) VALUES ($1,'Legacy',$2,'assistant',true,true)",[id,hash(legacy)]);
     await applyMigrations(old);
     const upgraded = createWorkspaces({pool: old, bootstrapOwner: id, storage: new LocalAttachmentStorage(dir), ownerToken: 'e'.repeat(64), publicOrigin: origin, ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
     const get = async (token: string, path: string) => { const r = await upgraded.app.request(path, {headers: {authorization: `Bearer ${token}`}}); return {status: r.status, json: await r.json() as Json}; };
@@ -626,10 +632,91 @@ it('upgrades a 0.4.3 database: tokens, a waiting sign-in, messages and plans sta
     expect((await get(live, `/v1/plans/${plan}/history`)).json).toEqual([]);
     const session = upgraded.auth.issue(id), headers = {cookie: session.cookie, origin, 'x-synauta-csrf': session.session.csrf, 'content-type': 'application/json'};
     const listed = await (await upgraded.app.request('/v1/access-tokens', {headers})).json() as Json[];
-    expect(listed).toHaveLength(1); expect(Object.keys(listed[0]!).sort()).toEqual(['createdAt', 'current', 'expiresAt', 'id', 'lastUsedAt', 'name', 'scope']);
+    expect(listed).toHaveLength(2);
+    expect(listed.find(t=>t.scope==='assistant')).toMatchObject({createRooms:null});
+    const denied = await upgraded.app.request('/v1/rooms',{method:'POST',headers:{authorization:'Bearer '+legacy,'content-type':'application/json'},body:JSON.stringify({title:'New',rulesTemplate:'general'})});
+    expect(denied.status).toBe(403);
+    expect(Object.keys(listed.find(t=>t.scope==='manage')!).sort()).toEqual(['createdAt', 'current', 'expiresAt', 'id', 'lastUsedAt', 'name', 'scope']);
     expect((await upgraded.app.request(`/v1/login-requests/${login}/approve`, {method: 'POST', headers, body: JSON.stringify({code: hash(secret).slice(0, 8)})})).status).toBe(200);
     const polled = await (await upgraded.app.request('/v1/login-requests/poll', {method: 'POST', headers: {authorization: `Bearer ${secret}`, 'content-type': 'application/json'}, body: JSON.stringify({id: login})})).json() as Json;
     expect((await get(String(polled.token), '/v1/rooms')).json).toMatchObject([{title: 'Kept room'}]);
     // Not forced: the pool's connections may still be closing. PostgreSQL waits for them; forcing would end one with an error.
   } finally { await old.end(); await pool.query(`DROP DATABASE IF EXISTS "${name}"`); }
+});
+
+it('applies Create rooms and both lists on the next request, without disclosing unlisted choices',async()=>{
+  const a=await room('Garden'), hidden=await room('Other');
+  const helper=await assistant([a.id],{startPlans:true,acceptWork:true});
+  const change=(createRooms:unknown)=>call(browser,'PATCH','/v1/access-tokens/'+helper.id,{createRooms});
+  const create=(extra:Json={})=>call(helper.headers,'POST','/v1/rooms',{title:'Report',rulesTemplate:'general',...extra});
+  expect((await create()).json).toMatchObject({permission:'create_rooms'});
+  expect((await call(helper.headers,'GET','/v1/room-options')).status).toBe(403);
+  const grant={agentIds:[a.a.id],projects:['team/demo']};
+  expect((await change(grant)).json).toMatchObject({createRooms:grant});
+  expect((await call(helper.headers,'GET','/v1/room-options')).json.agents).toEqual([{id:a.a.id,name:a.a.name}]);
+  await pool.query("INSERT INTO contitext_links(owner_id,api_url,account,token,default_project) VALUES ($1,'https://example.com','sample','fixture','sample/demo')",[owner]);
+  const before=await store.listRooms();
+  for(const [real,unknown] of [
+    [{agentIds:[a.a.id,a.b.id]},{agentIds:[a.a.id,randomUUID()]}],
+    [{contitextProject:'sample/demo'},{contitextProject:'missing/demo'}],
+  ] as const) {
+    const refused=await create(real);
+    expect(refused.status).toBe(403);
+    expect(await create(unknown)).toEqual(refused);
+  }
+  for(const extra of [{standingGrants:[]},{checksNotRequired:['CI']},{limits:{}},{delegation:{}},{parallelItems:2},
+    {rules:'Custom'},{rulesTemplate:null},{decideAfterMinutes:null}])
+    expect((await create(extra)).status,JSON.stringify(extra)).toBe(403);
+  expect((await create({rulesTemplate:randomUUID()})).status).toBe(404);
+  expect(await store.listRooms()).toEqual(before);
+  const repo=await store.admission.createBinding('Report');
+  const mine=await store.templates.create('mine',{name:'Report',rules:'Review the report.',description:''},false);
+  const settings={rulesTemplate:mine.id,rulesTemplateVersion:1,repositoryBindingId:repo.id,contitextProject:'team/demo'};
+  await change({...grant,agentIds:[a.a.id,a.b.id]});
+  const made=await create({...settings,agentIds:[a.a.id,a.b.id],mode:'collaborative'});
+  expect(made).toMatchObject({status:200,json:{...settings,rules:mine.rules}});
+  const path='/v1/rooms/'+String(made.json.id);
+  const seats=await store.participants(String(made.json.id));
+  expect((await call(helper.headers,'GET',path+'/participants')).json).toMatchObject([{modelId:a.a.id},{modelId:a.b.id}]);
+  const spec=a.spec('Prepare report',{makerId:seats[0]!.id,reviewerIds:[seats[1]!.id]});
+  expect((await call(helper.headers,'GET',path+'/messages')).json.messages).toMatchObject([{body:'Room created by the assistant "Helper" (for the owner).'}]);
+  expect((await call(helper.headers,'POST',path+'/plans',{title:'Report',items:[spec]})).status).toBe(200);
+  expect((await call(helper.headers,'POST',path+'/messages',{body:'Report ready.'})).status).toBe(200);
+  expect((await call(helper.headers,'GET','/v1/rooms/'+hidden.id)).status).toBe(404);
+  for(const target of [path,'/v1/rooms/'+a.id]) {
+    expect((await call(helper.headers,'GET',target)).status).toBe(200);
+    for(const patch of [{rulesTemplate:'blank'},{contitextProject:null},{repositoryBindingId:null},{limits:{}},{standingGrants:[]},{checksNotRequired:[]}])
+      expect((await call(helper.headers,'PATCH',target,patch)).status).toBe(403);
+    for(const action of ['/participants','/template-update']) expect((await call(helper.headers,'POST',target+action,{agentName:a.a.name})).status).toBe(403);
+  }
+  expect((await call(helper.headers,'GET',path)).json).toMatchObject(settings);
+  await change({agentIds:[],projects:[]});
+  expect((await create({agentIds:grant.agentIds})).status).toBe(403);
+  expect((await create({contitextProject:'team/demo'})).status).toBe(403);
+  expect((await create()).json).toMatchObject({rulesTemplate:'general',contitextProject:null,repositoryBindingId:null});
+  await change(null);
+  expect((await create()).status).toBe(403);
+  expect((await call(helper.headers,'GET',path)).status).toBe(200);
+  await call(browser,'DELETE','/v1/access-tokens/'+helper.id);
+  expect((await create()).status).toBe(401);
+});
+
+it('allows creation alone and leaves the owner in control from the command line',async()=>{
+  const a=await room('Garden');
+  const helper=await assistant([],{createRooms:{agentIds:[a.a.id],projects:[]}});
+  expect((await call(helper.headers,'GET','/v1/rooms')).json).toEqual([]);
+  const create={title:'Example',rulesTemplate:'general',agentIds:[a.a.id]};
+  expect((await call(helper.headers,'POST','/v1/rooms',create)).status).toBe(200);
+  const login=await requestLogin();
+  await call(browser,'POST','/v1/login-requests/'+login.id+'/approve',{code:login.code});
+  const cli={authorization:'Bearer '+String((await login.poll()).json.token)};
+  const repo=await store.admission.createBinding('Guide');
+  expect((await call(cli,'GET','/v1/room-options')).json.repositories).toEqual([repo]);
+  const made=await call(cli,'POST','/v1/rooms',{...create,repositoryBindingId:repo.id});
+  const path='/v1/rooms/'+String(made.json.id);
+  expect((await call(cli,'GET',path+'/messages')).json.messages).toEqual([]);
+  expect((await call(cli,'POST',path+'/participants',{agentName:a.b.name})).json).toMatchObject({modelId:a.b.id});
+  const update={rulesTemplate:'blank',repositoryBindingId:null,contitextProject:null};
+  expect((await call(cli,'PATCH',path,update)).status).toBe(200);
+  expect((await call(cli,'GET',path)).json).toMatchObject(update);
 });

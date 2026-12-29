@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type {PoolClient} from 'pg';
-import {assistant, ownerOnly} from './assistant.js';
+import {assistant} from './assistant.js';
 import {checkpoint, enqueueContitext, type Entry} from './contitext-outbox.js';
 import {DomainError} from './errors.js';
 import type {RoomStore} from './store.js';
@@ -115,7 +115,6 @@ export async function itemTransition(c:PoolClient,item:Row,state:string,note='',
 }
 
 export async function saveMessage(store:RoomStore,roomId:string,messageId:string,kind:'decision'|'question',project:string) {
-  ownerOnly('save a message to the project');
   return store.transaction(async c=>{
     const room = await store.room(c,roomId,true);
     const message = (await c.query('SELECT author,assistant,seq,body FROM messages WHERE room_id=$1 AND id=$2',[roomId,messageId])).rows[0];

@@ -14,7 +14,7 @@ import { attachmentView, hydrateAttachments } from './attachments.js';
 import { buildContext, markRetriedAttemptNotices } from './context.js';
 import type { FixedContext, PreparedContext } from './context.js';
 import { DomainError } from './errors.js';
-import { assistant, actorOf, markedRow, stamp, visibleRooms, who } from './assistant.js';
+import { checkRoomCreation, roomChoices, assistant, actorOf, markedRow, stamp, visibleRooms, who } from './assistant.js';
 import { routeHuman } from './routing.js';
 import { ChainState } from './chains.js';
 import { storedFailureReport, keepFailureReport, endSentence } from './failure-reports.js';
@@ -134,7 +134,19 @@ export class RoomStore {
     });
   }
   async listModels(): Promise<Model[]> { return (await this.pool.query<Row>(`SELECT t.*, (t.enabled AND ${supportedSql('t')} AND EXISTS (SELECT 1 FROM runners r WHERE 'runner:'||r.id::text=t.execution_target AND r.status='active' AND r.last_heartbeat>now()-interval '45 seconds' AND r.instances @> jsonb_build_array(jsonb_build_object('id',t.id)))) AS available FROM participant_templates t WHERE owner_id=$1 ORDER BY name,id`, [this.ownerId])).rows.map(modelView); }
-  async createRoom(input: {code?: string | undefined; standingGrants?: GrantSettings[] | undefined; checksNotRequired?: string[] | undefined; delegation?: Room['delegation']; repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode; contitextProject?: string | null | undefined; rules?: string | undefined; rulesTemplateVersion?: number | undefined; rulesTemplate?: RoomTemplateId | null | undefined; briefingLanguage?: string | undefined; decideAfterMinutes?: number | null | undefined; parallelItems?: number | undefined}): Promise<Room> {
+  async roomOptions() {
+    const grant = roomChoices();
+    const agents = (await this.pool.query<{id:string;name:string}>(`
+      SELECT id,name FROM participant_templates t WHERE owner_id=$1 AND enabled AND ${supportedSql('t')}
+        AND ($2::uuid[] IS NULL OR id=ANY($2)) ORDER BY name,id`,[this.ownerId,grant?.agentIds ?? null])).rows;
+    const templates = (await this.templates.list(false)).map(({id,name,scope,version}) => ({id,name,scope,version}));
+    const repositories = (await this.admission.bindings()).map(({id,name}) => ({id,name}));
+    return {agents,templates,repositories};
+  }
+  async createRoom(input: {agentIds?: string[] | undefined; code?: string | undefined; standingGrants?: GrantSettings[] | undefined; checksNotRequired?: string[] | undefined; delegation?: Room['delegation']; repositoryBindingId?: string | null; title: string; limits?: LimitsInput | undefined; mode?: Mode; contitextProject?: string | null | undefined; rules?: string | undefined; rulesTemplateVersion?: number | undefined; rulesTemplate?: RoomTemplateId | null | undefined; briefingLanguage?: string | undefined; decideAfterMinutes?: number | null | undefined; parallelItems?: number | undefined}): Promise<Room> {
+    checkRoomCreation(input);
+    const by = assistant();
+    if (by && input.contitextProject === undefined) input = {...input,contitextProject:null};
     await this.admission.validateBinding(this.pool,input.repositoryBindingId);
     // Without an explicit choice a new room uses the workspace's default Contitext project, if any.
     const room = await this.transaction(async client => {
@@ -155,6 +167,11 @@ export class RoomStore {
       if (input.parallelItems !== undefined) result.rows[0]!.parallel_items = (await client.query<Row>('UPDATE rooms SET parallel_items=$2 WHERE id=$1 RETURNING parallel_items', [result.rows[0]!.id, input.parallelItems])).rows[0]!.parallel_items;
       const created = result.rows[0]!;
       if (input.standingGrants?.length) created.standing_grants = await this.saveGrants(client, created, input.standingGrants);
+      for (const id of input.agentIds ?? []) await this.insertParticipant(client,String(created.id),{modelId:id});
+      if (by) {
+        await client.query('INSERT INTO access_token_rooms(token_id,room_id) VALUES ($1,$2)',[by.id,created.id]);
+        await this.append(client,String(created.id),'system','Room settings',`Room created by ${who()}.`);
+      }
       await this.policyHistory(client, {}, created);
       return roomView(created);
     });
@@ -215,19 +232,37 @@ export class RoomStore {
     return CodeView.parse({...found, kind: 'item', code, title: planned?.title ?? item!.title, planId: planned?.plan_id ?? null, planItemId: planned?.id ?? null, itemId: planned?.work_item_id ?? item?.id ?? null});
   }
   async getRoom(id: string): Promise<Room> { return roomView(await this.room(this.pool, id)); }
-  async addParticipant(roomId: string, input: {modelId: string; handle: string; displayName: string; position: number}): Promise<RoomParticipant> {
+  async addParticipant(roomId: string, input: {agentName: string} | {modelId: string; handle: string; displayName: string; position: number}): Promise<RoomParticipant> {
     return this.transaction(async client => {
       const room = await this.room(client, roomId, true);
       if (room.status !== 'active') throw new DomainError('room_not_active', 409);
-      const model = await client.query<Row>('SELECT adapter FROM participant_templates WHERE id=$1 AND owner_id=$2 AND enabled', [input.modelId, this.ownerId]);
-      if (!model.rowCount) throw new DomainError('model_not_found', 404);
-      if (!isSupportedAdapter(model.rows[0]!.adapter)) throw new DomainError('integration_retired', 409);
-      const existing = await client.query<Row>('SELECT * FROM room_participants WHERE room_id=$1', [roomId]);
-      if (existing.rows.some(p => p.handle === input.handle)) throw new DomainError('handle_exists', 409);
-      if (existing.rows.length >= 16) throw new DomainError('participant_limit', 409);
-      const result = await client.query<Row>('INSERT INTO room_participants(room_id,template_id,handle,display_name,position) VALUES ($1,$2,$3,$4,$5) RETURNING *', [roomId, input.modelId, input.handle, input.displayName, input.position]);
-      return participantView(result.rows[0]!);
+      if ('agentName' in input) {
+        const matches = await client.query<{id:string}>('SELECT id FROM participant_templates WHERE owner_id=$1 AND name=$2 AND enabled FOR SHARE',[this.ownerId,input.agentName]);
+        if (matches.rows.length !== 1) throw new DomainError('agent_name_unavailable',409);
+        return this.insertParticipant(client,roomId,{modelId:matches.rows[0]!.id});
+      }
+      return this.insertParticipant(client,roomId,input);
     });
+  }
+  private async insertParticipant(client: PoolClient, roomId: string, input: {modelId: string; handle?: string; displayName?: string; position?: number}) {
+    const model = (await client.query<{name:string; adapter:string}>(
+      'SELECT name,adapter FROM participant_templates WHERE id=$1 AND owner_id=$2 AND enabled FOR SHARE',
+      [input.modelId,this.ownerId])).rows[0];
+    if (!model) throw new DomainError('model_not_found',404);
+    if (!isSupportedAdapter(model.adapter)) throw new DomainError('integration_retired',409);
+    const seats = (await client.query<{handle:string}>('SELECT handle FROM room_participants WHERE room_id=$1',[roomId])).rows;
+    if (seats.some(p => p.handle === input.handle)) throw new DomainError('handle_exists',409);
+    if (seats.length >= 16) throw new DomainError('participant_limit',409);
+    let handle = input.handle;
+    if (!handle) {
+      const slug = model.name.toLowerCase().replace(/[^a-z0-9_-]+/g,'-').slice(0,28);
+      const base = /^[a-z]/.test(slug) && slug !== 'all' ? slug : 'agent';
+      handle = base;
+      for (let i=2; seats.some(s => s.handle === handle); i++) handle = base + '-' + i;
+    }
+    const result = await client.query<Row>('INSERT INTO room_participants(room_id,template_id,handle,display_name,position) VALUES ($1,$2,$3,$4,$5) RETURNING *',
+      [roomId,input.modelId,handle,input.displayName ?? model.name,input.position ?? seats.length]);
+    return participantView(result.rows[0]!);
   }
   async participants(roomId: string): Promise<RoomParticipant[]> {
     await this.room(this.pool, roomId);

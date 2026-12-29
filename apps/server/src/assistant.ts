@@ -4,12 +4,12 @@
 // What the server does by itself, also as part of such a request, is not recorded as the assistant's.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { z } from '@hono/zod-openapi';
-import { WORK_LIMIT_DEFAULTS, WORK_PLAN_LIMIT_DEFAULTS, WorkLimits, type AssistantPermission, type WorkItemInput } from '@synauta/contracts';
+import { WORK_LIMIT_DEFAULTS, WORK_PLAN_LIMIT_DEFAULTS, WorkLimits, type RoomCreation, type AssistantPermission, type WorkItemInput } from '@synauta/contracts';
 import { DomainError } from './errors.js';
 
 type Row = Record<string, unknown>;
 /** An assistant's token as it stood when the request arrived. */
-export interface Assistant { id: string; name: string; startPlans: boolean; acceptWork: boolean; rooms: string[] }
+export interface Assistant { id: string; name: string; startPlans: boolean; acceptWork: boolean; createRooms?: z.infer<typeof RoomCreation> | null; rooms: string[] }
 /** `text` names the assistant that wrote the record's text; it stays when others change the record later. */
 interface Stamp { id: string; name: string; text?: string }
 /** On a message by someone else that repeats an assistant's text, such as the title of its plan. Not an actor. */
@@ -59,13 +59,35 @@ export const workTextNotice = (name: string | null | undefined) => name ? `The b
 export const says = (owner: string, text: string) => { const a = assistant(); return a ? marked(a.name, `The assistant says:\n${text}`) : owner + text; };
 
 const NEEDS: Record<z.infer<typeof AssistantPermission>, string> = {
+  create_rooms: 'The owner must turn on Create rooms for this assistant.',
   start_plans: 'This assistant may not start or resume work: it does not have the permission start_plans. The owner can do this step, or turn that permission on for the assistant.',
   accept_work: 'This assistant may not accept work, plans or proposals: it does not have the permission accept_work. The owner can do this step, or turn that permission on for the assistant.',
 };
 /** Refuses an assistant without the permission, and names it. The owner always passes. */
 export function needs(permission: z.infer<typeof AssistantPermission>) {
   const a = assistant();
-  if (a && !(permission === 'start_plans' ? a.startPlans : a.acceptWork)) throw new DomainError('assistant_permission_required', 403, {permission, message: NEEDS[permission]});
+  if (!a) return;
+  const granted = {start_plans:a.startPlans, accept_work:a.acceptWork, create_rooms:a.createRooms};
+  if (!granted[permission]) throw new DomainError('assistant_permission_required', 403, {permission, message: NEEDS[permission]});
+}
+// Shared by room creation and the selection lists. Never look up an unlisted value.
+export function roomChoices() {
+  needs('create_rooms');
+  return assistant()?.createRooms;
+}
+export function checkRoomCreation(input: {
+  agentIds?: string[] | undefined; contitextProject?: string | null | undefined;
+  rulesTemplate?: string | null | undefined;
+}) {
+  const grant = roomChoices();
+  if (!grant) return;
+  const allowed = new Set(['title','agentIds','contitextProject','repositoryBindingId','rulesTemplate',
+    'rulesTemplateVersion','briefingLanguage','mode']);
+  if (!input.rulesTemplate || Object.entries(input).some(([key,v]) => v !== undefined && !allowed.has(key)))
+    ownerOnly('create a room with custom rules or protected settings');
+  if (input.agentIds?.some(id => !grant.agentIds.includes(id)) ||
+      (input.contitextProject && !grant.projects.includes(input.contitextProject)))
+    throw new DomainError('room_choice_unavailable',403,{message:'Choose agents and projects from the lists the owner allowed.'});
 }
 /** Refuses every assistant: the step stays with the owner whatever is turned on. */
 export function ownerOnly(what: string) {
