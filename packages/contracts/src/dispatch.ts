@@ -656,6 +656,12 @@ function signInUrlProblem(raw: string): string | null {
   for (const [k, v] of url.searchParams) if (!(/^(?:user_?code)$/i.test(k) ? SIGN_IN_CODE : /^[A-Za-z0-9_-]{1,32}$/).test(v) || tokenText(v)) return `"url" carries a value in "${k}" that is not a short code: give the public sign-in page with the user code only`;
   return null;
 }
+// Check the entire result before negotiating fields away or recording anything.
+export function signInFallbackProblem(result: TurnResultInput): string | null {
+  return result.type !== 'sign_in' && /https?:|www\.|%2f/i.test(JSON.stringify(result))
+    ? 'Remove all web links and submit again. Only signIn.url may carry the sign-in link.'
+    : null;
+}
 // Sign-in requests use options such as token_usage and authuser. Match whole
 // names here, leaving the stricter public-output policy in credentialInUrl.
 const LINK_CREDENTIAL = /^(?:(?:access|refresh|id|auth|bearer)?[-_]?token|password|passwd|pwd|passphrase|(?:client[-_]?)?secret|(?:api|access)[-_]?key|key|authorization|credential|signature|sig|jwt)$/i;
@@ -758,12 +764,6 @@ export function signInResultProblem(result: {suggestion?: {text: string} | undef
     if (asksForSecret(value)) return `"briefing.${part}" must not ask the owner to put a password, code or other secret in the room`;
   }
   return null;
-}
-// Check the entire result before negotiating fields away or recording anything.
-export function signInFallbackProblem(result: TurnResultInput): string | null {
-  return result.type !== 'sign_in' && /https?:|www\.|%2f/i.test(JSON.stringify(result))
-    ? 'Remove all web links and submit again. Only signIn.url may carry the sign-in link.'
-    : null;
 }
 // Only the turn scheduled by the owner may return short-lived material.
 export function signInStageProblem(r: SignInRequestInput, issue: string | undefined, onOpen: boolean) {
