@@ -190,6 +190,14 @@ function itemCardFor(f: ItemFacts & {pending: Pending}, t: typeof T[Lang], accep
     case 'sign_in': {
       if (!f.signIn) return null;
       const c = t.sign_in(f.signIn.tool, f.signIn.computer, f.signIn.flow === 'command', f.signIn.expired);
+      if (f.signIn.flow === 'link' && !f.signIn.deferred) {
+        const zh = t === T.zh;
+        return {question: f.signIn.expired ? c.q : zh ? '您已完成登录吗？' : 'Have you signed in?',
+          options: [...(f.signIn.expired ? [] : [opt('signed_in', [zh ? '我已登录' : 'I have signed in', c.done[1]!])]),
+            opt('renew_sign_in', [zh ? '获取新链接' : 'Get a new link', c.renew[1]!]),
+            opt('decline_sign_in', [zh ? '我无法完成' : 'I cannot do this', c.decline[1]!])],
+          recommendation: null, byDefault: null};
+      }
       if (f.signIn.deferred) return {question: f.pending.detail, options: [opt('renew_sign_in', [t === T.zh ? '打开登录' : 'Open sign-in for ' + f.signIn.tool, c.renew[1]!]), opt('decline_sign_in', c.decline), stop], recommendation: null, byDefault: null};
       return {question: c.q, options: [f.signIn.expired ? opt('renew_sign_in', c.renew) : opt('signed_in', c.done), opt('decline_sign_in', c.decline), stop], recommendation: c.rec, byDefault: null};
     }

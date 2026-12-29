@@ -58,3 +58,11 @@ it('lays the card out in one column with 44px tap targets on a phone (2c)', () =
   expect(css).toContain('.sign-in-copy{min-height:44px;min-width:72px}');
   expect(css).toMatch(/\.sign-in-open\{[^}]*min-height:44px/);
 });
+
+it('shows the full host above the button with directions, no copy or stored href, and hides it on expiry', () => {
+  const signIn = {...device, itemId: 'item', flow: 'link' as const, host: 'accounts.login.example.com', account: 'Work', choice: 'Select Team.', remaining: 2, url: null, code: null};
+  const panel = (time: number) => renderToStaticMarkup(createElement(SignInPanel, {signIn, now: time}));
+  expect(panel(now)).toMatch(/Use Work.*Select Team.*after this one: 2.*accounts\.login\.example\.com.*Open sign-in page/);
+  expect(panel(now)).not.toMatch(/href=|Copy|textarea/);
+  expect(panel(now + 300000)).not.toMatch(/Open sign-in page|accounts\.login/);
+});

@@ -176,3 +176,21 @@ it('shows what an item depends on beside its maker and reviewer, also after that
     expect(render(h(WorkItemDetail, {id: split.id, initial: split, initialPlan, back: noop, participants: []}))).toMatch(/Maker .*Reviewer .* · depends on PR-1 · Used/);
   }
 });
+
+it('keeps the personal sign-in on the same room and Inbox card with no generic or numbered answers', () => {
+  const item = {...split, planId: null, pending: {kind: 'sign_in', detail: 'Sign in.'}, briefing: null,
+    signIn: {tool: 'Example', itemId: split.id, requestId: 'request', flow: 'link', url: null, code: null, command: null,
+      expiresAt: new Date(Date.now() + 600000).toISOString(), expired: false, instructions: '', computer: null,
+      account: 'Work', choice: 'Select Team.', remaining: 1, host: 'accounts.signin.example.com'},
+    decision: {decisionId: 'wait', question: 'Have you signed in?', byDefault: null, recommendation: null,
+      options: [{action: 'signed_in', label: 'I have signed in', leadsTo: 'Check sign-in.'},
+        {action: 'renew_sign_in', label: 'Get a new link', leadsTo: 'Start again.'},
+        {action: 'decline_sign_in', label: 'I cannot do this', leadsTo: 'Continue without it.'}]}} as WorkItem;
+  const waits = ownerWaits({items: [item], plans: [], steps: [], actions: [], decisions: []}, item.roomId);
+  for (const view of [h(NeedsYou, {waits, plans: [], reloadSteps: noop, links: {openItem: noop, openRoom: noop, openPlan: noop}}),
+    h(WorkInboxItem, {item, openWork: noop})]) {
+    const html = render(view);
+    expect(html).toMatch(/Use Work.*Select Team.*accounts\.signin\.example\.com.*Open sign-in page.*I have signed in.*Get a new link.*I cannot do this/);
+    expect(html).not.toMatch(/>Done<|Write something else|<textarea|Copy the code|href="https:/);
+  }
+});

@@ -658,20 +658,49 @@ Items without a target finish as before.
 ## Signing in an agent's own tools
 
 When one of an agent's own tools needs a sign-in, for example the agent harness
-or a command-line tool such as `gh`, the agent starts the tool's own device or
-browser sign-in on its computer and ends its turn with a `sign_in` result. The
-item waits for you with a sign-in card:
+or a command-line tool such as `gh`, the agent submits a `sign_in` result.
+Current connectors wait until you open the card to start remote sign-in.
+Reading the list alone never starts it. The card shows
 
 - the tool and the computer it runs on, as Synauta knows the computer;
 - for a device or browser sign-in, **Open sign-in page** (the tool's own https
   page, in a new tab), the code to enter there with a copy button, and how long
   the code is valid;
+- for a personal link, the full site host above **Open sign-in page**, the account
+  to use, how many sign-ins follow and which option to select;
 - for a tool with no remote sign-in, the exact command to run in a terminal on
   that computer;
 - a reminder never to post passwords or verification codes in the room. The
   card has no note field.
 
-Sign in on the tool's page, on a computer or a phone, then choose:
+### Personal link
+
+Check the host before opening the page. Sign in there on your phone or computer.
+There is no tool output to paste. **I have signed in** asks the agent to check
+and continue. **Get a new link** immediately discards the old request and asks
+the agent to start again, even before expiry. **I cannot do this** asks the
+agent to proceed without it if possible. An expired card offers only the last
+two actions.
+
+The connector defers with `flow: "link"`, `tool` and `deferred: true`. On the
+owner-triggered turn it sends the personal HTTPS URL only in `signIn.url`,
+with `account`, `remaining` (a nonnegative integer), `choice` and `expiresAt`
+(the earlier of provider expiry and one hour from creation). Use plain text
+for directions. Never include the link in a briefing, suggestion or answer.
+The server rejects credentials, IP literals and local names. On a tap it
+also checks that all addresses returned by its resolver are public.
+
+The room and Inbox use the same card and request ID. Only a signed-in owner's
+browser can POST that ID as `requestId` to `/v1/work/{id}/sign-in-link`.
+The uncached response is used for navigation. The URL stays out of item
+responses, history and database rows. The server holds it in memory until
+answer, renewal, cancellation or expiry. After a restart, get a new link.
+Assistants see a pending sign-in. Neither a suggested answer nor an answer
+number can settle it. The sign-in service controls any page already opened.
+
+### Device, browser and command
+
+For these forms, sign in as directed and choose an action on the card.
 
 | Choice | What happens |
 | --- | --- |
@@ -695,7 +724,7 @@ How a request ends:
   (`sign_in_superseded`).
 
 The credential the tool receives stays with the tool on the agent's computer;
-Synauta never receives it. A request carries only what the tool shows in
+Synauta never receives it. A device or browser request carries only what the tool shows in
 public: an https page without credentials in its link (only the user code may be
 in its query), a short code, an expiry at most an hour ahead, and short
 instructions that never ask for a password or code in the room, in English or

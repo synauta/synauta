@@ -5,6 +5,7 @@
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
 import {itemTransition, recordDecision} from './milestones.js';
+import { currentLink, expiredSignIn, forgetLink, keepLink } from './personal-links.js';
 import { randomUUID } from 'node:crypto';
 import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
@@ -875,6 +876,9 @@ export class WorkStore {
       .filter(r => planning || !(PLANNING_RESULTS as readonly string[]).includes((r.result as TurnResultInput).type))
       // Sign-in requests reach only connectors that know them (tool-sign-in), and only after they ended: without the code.
       .filter(r => features.includes('tool-sign-in') || (r.result as TurnResultInput).type !== 'sign_in')
+      // The next turn has the outcome in its carry. Even older connectors
+      // that understand device codes may not parse a personal link result.
+      .filter(r => (r.result as {signIn?: SignInRequestInput}).signIn?.flow !== 'link')
       .filter(r => features.includes('sign-in-on-open') || !(r.result as {signIn?: SignInRequestInput}).signIn?.deferred)
       .map(r => (r.result as TurnResultInput).type === 'sign_in' ? {...r, result: {...r.result as Extract<TurnResultInput, {type: 'sign_in'}>, signIn: endedSignIn((r.result as Extract<TurnResultInput, {type: 'sign_in'}>).signIn)}} : r)
       // Briefings are for the owner, in the owner's language; agents receive results without them.
@@ -931,7 +935,7 @@ export class WorkStore {
       parsed.suggestion.text = cleanProjectText(code ? value.split(code).join('[redacted]') : value).slice(0, 1000) || '[redacted]';
     }
     if (parsed.type === 'sign_in') {
-      // Only what the tool shows in public; nothing that looks like a credential is stored (tool-sign-in).
+      // A personal link has its own private transport. Validate before separating it from the public result.
       // The whole result: the request and the briefing, which the room posts as a message.
       const problem = signInStageProblem(parsed.signIn, turn.issue_sign_in as string | undefined, features.includes('sign-in-on-open')) ?? signInResultProblem(parsed);
       if (problem) throw new DomainError('sign_in_invalid', 409, {problem});
@@ -943,6 +947,10 @@ export class WorkStore {
       const code = parsed.signIn.code;
       if (code && parsed.briefing) parsed.briefing = Object.fromEntries(Object.entries(parsed.briefing).map(([k, v]) => [k, v.split(code).join('[sign-in code]')])) as typeof parsed.briefing;
     }
+    // Never pass the personal URL to PostgreSQL, including in a query parameter.
+    const personal = parsed.type === 'sign_in' && parsed.signIn.flow === 'link' && parsed.signIn.url
+      ? {url: parsed.signIn.url, expiresAt: parsed.signIn.expiresAt!} : null;
+    if (personal && parsed.type === 'sign_in') delete parsed.signIn.url;
     if (parsed.type === 'proposal' || parsed.type === 'split') {
       if (!parsed.briefing || !features.includes('work-planning')) throw new DomainError(parsed.briefing ? 'result_not_allowed_for_stage' : 'briefing_required', 409);
       await this.plans.checkProposal(c, String(turn.work_item_id), parsed);
@@ -1014,7 +1022,7 @@ export class WorkStore {
     if (parsed.briefing && !(run.runner_features as string[] | null)?.includes('owner-briefing')) delete parsed.briefing;
     // A replay compares content, not key order: jsonb does not keep the order the result was sent in.
     if (turn.result) {
-      if (canonical(turn.result) === canonical(parsed)) return;
+      if (canonical(turn.result) === canonical(parsed) && (!personal || currentLink(String(turn.id)) === personal.url)) return;
       throw new DomainError(parsed.suggestion ? 'only_one_suggestion_per_turn' : 'turn_result_already_recorded', 409);
     }
     if (parsed.suggestion) {
@@ -1030,6 +1038,7 @@ export class WorkStore {
         `${agent} suggested a ${parsed.suggestion.kind} for ${context.project}: ${parsed.suggestion.text}`, {destination:target});
     }
     await c.query('UPDATE work_turns SET result=$2 WHERE id=$1', [turn.id, JSON.stringify(parsed)]);
+    if (personal) keepLink(String(turn.id), personal.url, personal.expiresAt);
   }
 
   /** Moves every work item of the room on after its open turn's task changed. Caller holds the room lock. */
@@ -1486,6 +1495,7 @@ export class WorkStore {
     for (const row of open) {
       const request = SignInRequest.parse((row.result as {signIn: unknown}).signIn);
       await c.query(`UPDATE work_turns SET result=jsonb_set(result,'{signIn}',$2::jsonb) WHERE id=$1`, [row.id, JSON.stringify(endedSignIn(request))]);
+      forgetLink(String(row.id));
       await this.event(c, item, 'sign_in_ended', {requestId: String(row.id), tool: request.tool, outcome});
     }
   }
@@ -1504,21 +1514,32 @@ export class WorkStore {
     const ended = await this.signInEnd(c, item, latest.id);
     if (ended === answer.outcome && !['accepted', 'failed', 'stopped'].includes(String(item.state))) return;
     if (ended || item.state !== 'waiting_for_you' || (item.pending as Pending | null)?.kind !== 'sign_in') throw new DomainError('sign_in_ended', 409, {problem: ended ? `the request already ended: ${ended}` : 'the item no longer waits for this sign-in'});
-    const r = latest.request, expired = Boolean(r.expiresAt && Date.parse(r.expiresAt) <= Date.now());
+    const r = latest.request, expired = expiredSignIn(latest.id, r);
     if (answer.outcome === 'completed' && r.deferred) throw new DomainError('sign_in_not_started', 409);
-    if (answer.outcome === 'renew' && !expired && !r.deferred && r.flow !== 'command') return;
+    if (answer.outcome === 'renew' && !expired && !r.deferred && r.flow !== 'command' && r.flow !== 'link') return;
     await closeAdvice(c, item.decision_id, answer.outcome);
     if (answer.outcome === 'completed' && expired) throw new DomainError('sign_in_expired', 409);
     const next = item.next_turn as NextTurn | null;
     if (!next) throw new DomainError('work_decision_not_allowed', 409);
     await this.endSignIn(c, item, answer.outcome);
     const where = r.computer ? ` on ${r.computer}` : '';
-    const carry = r.deferred && answer.outcome === 'renew' ? `The owner opened the sign-in card for ${r.tool}${where}. Start its sign-in now and return its public page and expiry on this card.`
+    const carry = r.deferred && answer.outcome === 'renew' ? `The owner opened the sign-in card for ${r.tool}${where}. Start its sign-in now. Return the page or personal link and expiry only in the sign_in result.`
       : answer.outcome === 'completed' ? `The owner completed the sign-in for ${r.tool}${where}. Check that ${r.tool} is signed in, then continue the work. If it is not, end the turn with a new sign_in request.`
       : answer.outcome === 'declined' ? `The owner could not complete the sign-in for ${r.tool}${where}. Continue without it if you can; otherwise end the turn with "blocked" saying what the sign-in is needed for.`
       : `The owner asked for a new sign-in for ${r.tool}${where}${expired ? ': the earlier code expired' : ''}. Start the tool's sign-in again and end the turn with a new sign_in request, or continue if ${r.tool} is already signed in.`;
     const issue = answer.outcome === 'renew' && r.flow !== 'command';
     await this.start(c, room, item, {...next, ...issue ? {issueSignIn: r.tool} : {}, carry: [next.carry, carry].filter(Boolean).join('\n\n')});
+  }
+  async openLink(id: string, requestId: string) {
+    ownerOnly('open a personal sign-in');
+    return this.store.transaction(async c => {
+      const item = await this.item(c, id);
+      const card = await this.signInView(c, item);
+      if (card?.flow !== 'link' || card.requestId !== requestId) throw new DomainError('sign_in_ended', 409);
+      const url = currentLink(requestId);
+      if (!url || card.expired) throw new DomainError('sign_in_expired', 409);
+      return {url};
+    });
   }
   /** The sign-in the item waits for, as the owner's card shows it (tool-sign-in); null when it waits for none. */
   private async signInView(c: PoolClient, row: Row) {
@@ -1526,8 +1547,10 @@ export class WorkStore {
     const latest = await this.latestSignIn(c, row.id);
     if (!latest || await this.signInEnd(c, row, latest.id)) return null;
     const r = latest.request;
-    const expired = Boolean(r.expiresAt && Date.parse(r.expiresAt) <= Date.now());
-    return {requestId: latest.id, deferred: Boolean(r.deferred), tool: r.tool, flow: r.flow, url: expired ? null : r.url ?? null, code: expired ? null : r.code ?? null, expiresAt: r.expiresAt ?? null, command: r.command ?? null,
+    const expired = expiredSignIn(latest.id, r);
+    const url = r.flow === 'link' && !expired ? currentLink(latest.id) : undefined;
+    return {...url ? {itemId: String(row.id), host: new URL(url).host, account: r.account, remaining: r.remaining, choice: r.choice} : {},
+      requestId: latest.id, deferred: Boolean(r.deferred), tool: r.tool, flow: r.flow, url: expired || r.flow === 'link' ? null : r.url ?? null, code: expired ? null : r.code ?? null, expiresAt: r.expiresAt ?? null, command: r.command ?? null,
       instructions: expired ? '' : r.instructions, computer: r.computer ?? null, expired};
   }
   /**
