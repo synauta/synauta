@@ -2,7 +2,7 @@
 /** Only navigate to known views. Fragments never carry mutations. */
 export function destination(hash: string): {room?: string; id?: string | undefined; kind: string} | null {
   if (!hash || hash === '#rooms') return {kind:'rooms'};
-  if (/^#(inbox|work|goals|rules)$/.test(hash)) return {kind:hash.slice(1)};
+  if (/^#(inbox|work|goals|rules|access)$/.test(hash)) return {kind:hash.slice(1)};
   const page = /^#(approval|digest|decision|work)=([a-f0-9-]{36})$/.exec(hash);
   if (page) return {kind:page[1]!, id:page[2]!};
   const code = /^#code=([A-Za-z0-9-]{2,20})$/.exec(hash);
