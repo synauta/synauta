@@ -82,3 +82,21 @@ it('answers a sign-in with decision "answer", and fits the new feature', () => {
   expect(() => WorkDecision.parse({decision: 'accept', signIn: {requestId: '00000000-0000-4000-8000-000000000000', outcome: 'completed'}})).toThrow();
   expect(WorkFeatures.parse(['dispatch', 'tool-sign-in'])).toContain('tool-sign-in');
 });
+
+it('allows long authorization state only in the dedicated link field, with guidance and a bounded lifetime', () => {
+  const url = 'https://login.example.com/authorize?state=' + 's'.repeat(4096);
+  const link = SignInRequest.parse({tool: 'Example', flow: 'link', url, account: 'Work', choice: 'Choose Team.', remaining: 0, expiresAt: at(60)});
+  expect(signInProblem(link, now)).toBeNull();
+  expect(endedSignIn(link)).toEqual({tool: 'Example', flow: 'link', instructions: ''});
+  for (const over of [{expiresAt: at(61)}, {expiresAt: at(0)}, {remaining: undefined}, {choice: undefined}, {account: undefined},
+    {code: 'ABCD'}, {command: 'test'}, {tool: url}, {instructions: url}, {choice: url}, {account: url}])
+    expect(Boolean(signInProblem({...link, ...over}, now))).toBe(true);
+  expect(Boolean(signInResultProblem({signIn: link, briefing: {done: url}}, now))).toBe(true);
+  expect(Boolean(signInResultProblem({signIn: link, suggestion: {text: url}}, now))).toBe(true);
+  for (const bad of ['http://example.com', 'https://name:pass@example.com', 'https://localhost', 'https://login.local.',
+    'https://intranet', 'https://[::1]', 'https://2130706433', 'https://0x7f000001', 'https://example.com/?password=sample',
+    'https://example.com/?access_token=sample', 'https://example.com/#access_token=sample',
+    'https://example.com/?next=access%255ftoken%253Dsample', 'https://example.com/access_token/sample',
+    'https://example.com/?state=eyJ12345678.abcdefghijk.signature'])
+    expect(Boolean(signInProblem({...link, url: bad}, now))).toBe(true);
+});
