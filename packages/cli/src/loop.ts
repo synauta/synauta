@@ -25,17 +25,17 @@ const FILE_PAGES = 10, MESSAGES_PER_PAGE = 200;
 const OUTPUTS_MAX = 8000;
 
 export class Loop {
-  private readonly run; private readonly page;
+  protected readonly run; protected readonly page;
   /** The page of what the command is about, for errors. */
   link: string;
   /** `assistantFlag`: --assistant was given, so the commands to run next need it too. */
-  constructor(private readonly request: Request, origin: string, private readonly values: Values, private readonly assistant: boolean, assistantFlag: boolean, private readonly interval?: number) {
+  constructor(protected readonly request: Request, origin: string, protected readonly values: Values, protected readonly assistant: boolean, assistantFlag: boolean, private readonly interval?: number) {
     this.run = commands(assistantFlag); this.page = pages(origin); this.link = this.page.inbox;
   }
-  private readonly get: Get = <T>(path: string, timeout?: number) => this.request(path, undefined, timeout ? {timeout} : {}) as Promise<T>;
-  private text(key: string) { const v = this.values[key]; if (typeof v !== 'string' || !v.trim()) throw usage(`Missing --${key}`); return v; }
-  private has(key: string) { return this.values[key] !== undefined; }
-  private allowed(command: string, ...keys: string[]) { const extra = Object.keys(this.values).find(k => !keys.includes(k)); if (extra) throw usage(`${command} does not take --${extra}. See --help.`); }
+  protected readonly get: Get = <T>(path: string, timeout?: number) => this.request(path, undefined, timeout ? {timeout} : {}) as Promise<T>;
+  protected text(key: string) { const v = this.values[key]; if (typeof v !== 'string' || !v.trim()) throw usage(`Missing --${key}`); return v; }
+  protected has(key: string) { return this.values[key] !== undefined; }
+  protected allowed(command: string, ...keys: string[]) { const extra = Object.keys(this.values).find(k => !keys.includes(k)); if (extra) throw usage(`${command} does not take --${extra}. See --help.`); }
   private id(key: string) { const v = this.text(key); if (!EntityId.safeParse(v).success) throw usage(`--${key} must be an id`); return v; }
   /** An id, or a code such as WEB-23 or WEB-P2. */
   private async named(key: 'plan' | 'item') {
@@ -63,7 +63,7 @@ export class Loop {
     return {run: this.run, page: this.page, access: me ? me.assistant ?? {startPlans: false, acceptWork: false} : null, ...list ? {rooms: new Map(list.map(r => [r.id, [r.code, r.title].filter(Boolean).join(' ')]))} : {}};
   }
   /** ROOM is an id, a code or an exact title. */
-  private async room() {
+  protected async room() {
     const value = this.text('room');
     let id = value;
     if (!EntityId.safeParse(value).success) {
