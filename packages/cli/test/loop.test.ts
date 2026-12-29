@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { expect, it } from 'vitest';
-import { OwnerDecisionAction, WorkPending, type WorkItem, type WorkPlan } from '@synauta/contracts';
+import { OwnerDecisionAction, WorkPending, type StepApproval, type WorkItem, type WorkPlan } from '@synauta/contracts';
 import { pendingWork as page } from '../../../apps/web/src/room-work.js';
 import { ANSWER_MAX, commands, pages, printed, serverError } from '../src/answer.js';
-import { itemWait, pendingWork, planWait, type Look } from '../src/waits.js';
+import { itemWait, pendingWork, planWait, stepWait, type Look } from '../src/waits.js';
 import { planSummary } from '../src/plan.js';
 import { PER_PAGE, WITH_ITEMS } from '../src/loop.js';
 import { watch, watchMinutes, type Reading } from '../src/watch.js';
@@ -40,6 +40,18 @@ it('has a command for every way out, and none that an assistant may not use', ()
   const blocked = item({decision: card, pending: {kind: 'ready', detail: ''}, blockingChecks: [{name: 'build', status: 'failing'}]});
   expect(itemWait(blocked, look).exits[0]!.command).toContain('--waive-checks --text WHY');
   expect(itemWait(blocked, {...look, access: {startPlans: true, acceptWork: true}}).exits[0]).toMatchObject({needs: 'the owner'});
+});
+
+it('shows a step\'s own deadline only when it is known, and offers an assistant no way to decide it', () => {
+  const asked = {id: 's1', roomId: 'r1', roomTitle: 'Garden', agentName: 'Maker', title: 'git push', detail: '', options: [], expiresAt: '2026-01-01T02:00:00.000Z', programExpiresAt: null, createdAt: '2026-01-01T00:00:00.000Z'} as unknown as StepApproval;
+  const assistant: Look = {...look, access: {startPlans: true, acceptWork: true}};
+  expect(stepWait(asked, assistant).byDefault).toBe('Answer by 2026-01-01T02:00:00.000Z at the latest. The program may stop waiting earlier.');
+  expect(stepWait({...asked, programExpiresAt: '2026-01-01T00:05:00.000Z'}, assistant).byDefault).toContain('Program deadline: 2026-01-01T00:05:00.000Z');
+  for (const options of [[], [{optionId: 'yes', name: 'Allow', kind: 'allow_once' as const}]]) {
+    const wait = stepWait({...asked, options}, assistant);
+    expect(wait).not.toHaveProperty('read');
+    for (const e of wait.exits) { expect(e.command).toBeUndefined(); expect(e).toMatchObject({needs: 'the owner', link: expect.stringContaining('#room=')}); }
+  }
 });
 
 it('keeps commands whole and safe to paste, and answers bounded', () => {
