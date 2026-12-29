@@ -124,7 +124,8 @@ number in the plan's order.
 
 `synauta inbox` lists what the **Inbox** page lists, for the rooms the sign-in may
 use: work items, plans, steps agents ask permission for, actions to approve and
-Council decisions. Each entry has the question, a short briefing and `exits`: every
+Council decisions. A conversation that reached a limit of its room is on the page only.
+Each entry has the question, a short briefing and `exits`: every
 way out with the `command` for it. There are up to six on a page (`--page 2`), fewer when
 their ready answers are long, and
 `--room ROOM` shows one room.

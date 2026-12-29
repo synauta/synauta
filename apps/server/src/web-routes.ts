@@ -3,7 +3,7 @@
 import { createRoute, z } from '@hono/zod-openapi';
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import { streamSSE } from 'hono/streaming';
-import { ChainView, EntityId, ErrorResponse, IdParam, ParticipantPatch, ParticipantView, RequestHeaders, RoomPatch, RoomView, RunView } from '@synauta/contracts';
+import { ChainView, EntityId, ErrorResponse, IdParam, ParticipantPatch, ParticipantView, PausedChainView, RequestHeaders, RoomPatch, RoomView, RunView } from '@synauta/contracts';
 import type { BrowserAuth } from './browser-auth.js';
 import type { RoomStore } from './store.js';
 import type { RunStreams, Draft } from './live.js';
@@ -40,6 +40,7 @@ export function registerWeb(app: OpenAPIHono, auth: BrowserAuth, deps: {store: R
     const p = c.req.valid('param'); return c.json(await store.updateParticipant(p.id, p.participant, c.req.valid('json')), 200);
   });
   app.openapi(createRoute({method: 'get', path: '/v1/rooms/{id}/chains', security, request: {params: IdParam}, responses: {...errors, 200: json(z.array(ChainView))}}), async c => c.json(await store.listChains(c.req.valid('param').id), 200));
+  app.openapi(createRoute({method: 'get', path: '/v1/chains/paused', security, responses: {...errors, 200: json(z.array(PausedChainView))}}), async c => c.json(await store.pausedChains(), 200));
   app.openapi(createRoute({method: 'post', path: '/v1/rooms/{id}/chains/{chain}/stop', security, request: {params: ChainParam}, responses: {...errors, 200: json(OK)}}), async c => {
     const p = c.req.valid('param'); await store.stopChain(p.id, p.chain); return c.json({ok: true as const}, 200);
   });

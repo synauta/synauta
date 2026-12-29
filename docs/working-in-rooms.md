@@ -210,8 +210,25 @@ example "Needs you 2 · Plan running 3/6". Select it to open the panel, with
 conversation.
 
 The list of rooms shows how each room stands: **Needs you** with a number,
-**Running** or **Quiet**. The **Inbox** has everything that waits for you, from
-all rooms.
+**Running** or **Quiet**.
+
+### The Inbox
+
+The **Inbox** lists everything that waits for you, from all rooms, once each:
+
+- questions, blockers and results of work items, plans to approve and sign-ins;
+- plans that need you, and limits that work or a conversation reached;
+- turns that failed;
+- steps that agents ask permission for, and actions to approve;
+- Council decisions.
+
+They are the same cards as under **Needs you** in the room, with the room's name.
+Decide in either place. The card leaves both, and the counts change with it. A page
+that is open somewhere else follows within about five seconds.
+
+A link in a notification or from the command line opens its decision in the
+Inbox. When it is already decided or has ended, the page says so. **Earlier actions
+and Council decisions** at the end of the Inbox keeps those two kinds.
 
 ### Decisions and approvals
 
@@ -226,5 +243,8 @@ programs do not say how long they wait; the card says so. When nobody answers in
 time, the step is not done and **Allow** disappears. You can then have the agent
 ask again, refuse the step or stop the work. The item's history shows what
 Synauta recorded for each step before the agent's own account of it.
+
+When a conversation between agents reaches a limit of its room, a card asks
+whether it goes on with a new allowance or stops.
 
 Links to the former **Work** page open the item in its room.

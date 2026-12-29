@@ -50,7 +50,7 @@ it('shows a step\'s own deadline only when it is known, and offers an assistant 
   for (const options of [[], [{optionId: 'yes', name: 'Allow', kind: 'allow_once' as const}]]) {
     const wait = stepWait({...asked, options}, assistant);
     expect(wait).not.toHaveProperty('read');
-    for (const e of wait.exits) { expect(e.command).toBeUndefined(); expect(e).toMatchObject({needs: 'the owner', link: expect.stringContaining('#room=')}); }
+    for (const e of wait.exits) { expect(e.command).toBeUndefined(); expect(e).toMatchObject({needs: 'the owner', link: expect.stringContaining('#step=s1')}); }
   }
 });
 

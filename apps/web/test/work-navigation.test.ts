@@ -8,7 +8,7 @@ it('restores exact room destinations without accepting action parameters', () =>
   for (const kind of ['plan','item','turn','task','schedule']) {
     expect(destination(`#room=${room}&${kind}=${id}`)).toEqual({room, kind, id});
   }
-  for (const kind of ['approval','digest','decision','work']) {
+  for (const kind of ['approval','digest','decision','step','work']) {
     expect(destination(`#${kind}=${id}`)).toEqual({kind,id});
   }
   expect(destination('#access')).toEqual({kind:'access'});

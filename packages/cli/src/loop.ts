@@ -160,7 +160,7 @@ export class Loop {
     const id = this.id('id'), step = (await this.get<StepApproval[]>('/v1/step-approvals')).find(s => s.id === id);
     const asked = step ? undefined : (await this.get<{items: WaitingRequestItem[]}>('/v1/governance/waiting')).items.find(r => r.id === id);
     if (!step && !asked) throw new CliError('No step, action or decision with this id waits. It may have been decided or expired.', EXIT.notFound, 'not_waiting');
-    this.link = step ? this.page.room(step.roomId) : asked!.kind === 'action' ? this.page.action(id) : this.page.decision(id);
+    this.link = step ? this.page.step(step.id) : asked!.kind === 'action' ? this.page.action(id) : this.page.decision(id);
     if (this.assistant) throw new CliError('An assistant may not read or decide this. Only the owner can, in Synauta.', EXIT.notAllowed, 'assistant_not_allowed');
     const act = (choose: string, ...more: string[]) => this.run('inbox', 'decide', '--id', id, '--choose', choose, ...more);
     if (action === 'show') {
