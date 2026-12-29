@@ -10,6 +10,8 @@ function secretFile(path: string | undefined): string {
     return value;
   } catch { throw new Error('Secret file unavailable or invalid'); }
 }
+/** The MCP server is on unless the operator turns it off. Any other value than "true" turns it off, so "0" or "off" is never taken for on. */
+export const mcpEnabled = (env: NodeJS.ProcessEnv) => (env.SYNAUTA_MCP_ENABLED?.trim() || 'true') === 'true';
 export function databaseConfig(env: NodeJS.ProcessEnv) {
   if (env.DATABASE_URL) return {connectionString: env.DATABASE_URL, connectionTimeoutMillis: 5000, query_timeout: 5000};
   return {

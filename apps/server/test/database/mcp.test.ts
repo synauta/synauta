@@ -99,7 +99,9 @@ it('runs SDK discovery, registration, PKCE, browser consent, tool listing, call 
   await first.close();
   const client=new Client({name:'Example',version:'1'});
   await client.connect(transport());
-  expect((await client.listTools()).tools.map(t=>t.name)).toEqual(['connection_status','rooms','room_choices','inbox','propose_plan','plans','work','watch','messages','files','save_to_project']);
+  const listed=(await client.listTools()).tools;
+  expect(listed.find(t=>t.name==='save_to_project')?.description).toContain('Confirm sharing with the owner first.');
+  expect(listed.map(t=>t.name)).toEqual(['connection_status','rooms','room_choices','inbox','propose_plan','plans','work','watch','messages','files','save_to_project']);
   expect((await client.callTool({name:'connection_status',arguments:{}})).content).toEqual([{type:'text',text:'Connected to Synauta as an assistant.'}]);
   const old=tokens!.refresh_token;
   await pool.query("UPDATE mcp_grants SET access_until=now() WHERE access_hash=$1",[hash(tokens!.access_token)]);
@@ -224,7 +226,7 @@ it.each(['revoke','expiry','replay'])('closes open SSE on %s before a delayed re
   } finally {release(true);check.mockRestore();}
 });
 
-it('is off by default and bounds registration, authorization and message size',async()=>{
+it('can be turned off and bounds registration, authorization and message size',async()=>{
   ws=setup(ownerId,false);
   for (const path of ['/mcp','/.well-known/oauth-authorization-server','/.well-known/oauth-protected-resource/mcp','/oauth/authorize','/oauth/register','/oauth/token','/v1/mcp-consent/'+randomUUID()])
     expect((await send(path,{method:path.endsWith('register')||path.endsWith('token')?'POST':'GET'})).status).toBeGreaterThanOrEqual(400);
@@ -237,6 +239,25 @@ it('is off by default and bounds registration, authorization and message size',a
   expect((await send(authURL(client))).status).toBe(429);
   for (let i=0;i<13;i++) await register();
   expect((await register()).status).toBe(429);
+});
+
+it('gives a new client the place of the one unused for longest when registrations are full',async()=>{
+  const {refresh}=await connect(), waiting=(await (await register()).json() as Fields).client_id!;
+  await pending(waiting);
+  await pool.query("UPDATE mcp_clients SET touched=now()-interval '20 days' WHERE id=ANY($1::uuid[])",[[refresh.client_id,waiting]]);
+  const count=async()=>Number((await pool.query('SELECT count(*) FROM mcp_clients')).rows[0].count);
+  try {
+    await pool.query(`INSERT INTO mcp_clients(name,redirects,method,resource,touched)
+      SELECT 'Filler '||n,ARRAY['https://filler.example.invalid/'],'none',$1,now()-interval '1 day'+n*interval '1 second'
+      FROM generate_series(1,5000-$2::int) n`,[resource,await count()]);
+    expect(await count()).toBe(5000);
+    expect((await register()).status).toBe(201);
+    expect(await count()).toBe(5000);
+    expect((await pool.query("SELECT FROM mcp_clients WHERE name='Filler 1'")).rowCount).toBe(0);
+    expect((await pool.query("SELECT FROM mcp_clients WHERE name='Filler 2'")).rowCount).toBe(1);
+    expect((await pool.query('SELECT FROM mcp_clients WHERE id=ANY($1::uuid[])',[[refresh.client_id,waiting]])).rowCount).toBe(2);
+    expect((await token(refresh)).status).toBe(200);
+  } finally { await pool.query("DELETE FROM mcp_clients WHERE name LIKE 'Filler %'"); }
 });
 
 it('persists digests only and keeps codes, verifier and tokens out of logging',async()=>{
