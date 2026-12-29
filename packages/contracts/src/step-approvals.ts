@@ -79,3 +79,34 @@ export const StepApprovalDecision = z.strictObject({optionId: z.string().min(1).
 export type StepApprovalOptionInput = z.infer<typeof StepApprovalOption>;
 export type StepApprovalRequestInput = z.infer<typeof StepApprovalRequest>;
 export type StepApproval = z.infer<typeof StepApprovalView>;
+
+const signInField = /"signIn\\*"\s*:|"sign_in\\*"/i;
+const privateField = /("(?:url|code)\\*"\s*:\s*\\*")([^"]*)/gi;
+const link = /https?:(?:\\*\/){2}[^\s"]*/gi;
+
+/**
+ * Older connectors can cut a serialized approval mid-value. Match the fields
+ * even inside JSON strings, retaining the surrounding quotes and backslashes.
+ * Keep ordinary commands and links on review results visible to the owner.
+ */
+export function approvalDisplay(title: string, detail: string) {
+  const submission = /submit_turn_result/i.test(title);
+  const structured = signInField.test(detail) || signInField.test(title);
+  if (!structured && !submission && !/^sign[-_ ]?in\b/i.test(title)) return {title, detail};
+  const codes = new Set<string>();
+  function clean(text: string) {
+    return text.replace(privateField, (_, key: string, raw: string) => {
+      const value = raw.replace(/\\+$/, '');
+      if (/^"code/i.test(key) && /^[A-Za-z0-9-]{4,32}$/.test(value)) codes.add(value);
+      return key + '[private]' + raw.slice(value.length);
+    }).replace(link, '[private]');
+  }
+  if (structured) detail = clean(detail);
+  title = clean(title).replace(/\b((?:user[_ -]?)?code\s*[:=]\s*)[a-z0-9-]+/gi, '$1[private]');
+  // Some programs echo a device code in the title or briefing too.
+  for (const code of codes) {
+    title = title.replaceAll(code, '[private]');
+    detail = detail.replaceAll(code, '[private]');
+  }
+  return {title, detail};
+}

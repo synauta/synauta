@@ -103,14 +103,11 @@ async function handle(message) {
       if(process.argv.includes('--paired')){
         await acquire();
         await record({type:'work-started'});
-        if(input.includes('Count from 1 to 100')){
-          const numbers=Array.from({length:100},(_,i)=>i+1);
-          const size=process.argv.includes('--buffered')?100:20;
-          while(numbers.length){
-            await tick();
-            text(params.sessionId,numbers.splice(0,size).join(' ')+(numbers.length?' ':' ok'));
-          }
-          if(size===100) { await tick(); await tick(); }
+        if(input.includes('check_connection')){
+          if(!process.argv.includes('--fast'))await tick();
+          else text(params.sessionId,'Checking the connection.');
+          const reply=await session.client.callTool({name:'check_connection',arguments:{}});
+          text(params.sessionId,process.argv.includes('--buffered')?'ok':reply.content[0].text);
         } else text(params.sessionId,'ok');
         await record({type:'work-finished'});
         write({id,result:{stopReason:'end_turn'}});
@@ -186,7 +183,9 @@ async function handle(message) {
       text(sessionId,'Went on.');
     } else if(requested.includes('fixture:permission')||requested.includes('fixture:progress-limit')) {
       if(requested.includes('fixture:progress-limit')) {const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];for(let n=0;n<121;n++)await session.client.callTool({name:'report_work_status',arguments:{turnId,state:'working',summary:'Synthetic progress'}});}
-      const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',title:'Synthetic operation'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
+      const signIn={tool:'Example',flow:'device',url:'https://example.com/private-marker',code:'ZXCV-5678'};
+      const call=requested.includes('private-step') ? {title:'submit_turn_result '+signIn.url+' '+signIn.code,rawInput:{args:JSON.stringify({result:{type:'sign_in',signIn}})}} : {title:'Synthetic operation'};
+      const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'permission',...call},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
       await record({type:'permission',decision});
       // Grok Build ends the prompt when a step is declined.
       if(process.argv.includes('--grok')&&decision.outcome.optionId!=='yes'){session.insists=requested.includes('insists');session.prompt=null;write({id,result:{stopReason:'cancelled'}});return;}
