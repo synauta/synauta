@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: the answers of inbox, plan, watch and work: short JSON with the next commands and a link, and errors that
 // say what to do, each kind with its own exit code. Documented in docs/command-line.md.
-import { commandName } from '@synauta/runner';
+
 
 export const EXIT = {ok: 0, failed: 1, usage: 2, timeLimit: 3, signIn: 4, notAllowed: 5, notFound: 6, conflict: 7, unreachable: 8} as const;
 export type ExitCode = typeof EXIT[keyof typeof EXIT];
@@ -60,7 +60,7 @@ export function waitPages<T extends {exits: readonly {sends?: string}[]}>(waits:
 /** One shell word. Placeholders such as TEXT stay as they are. */
 const word = (value: string) => /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 /** Builds commands to run next. They keep --assistant, so a follow-up never uses the owner's access instead. */
-export const commands = (assistant: boolean) => (...parts: (string | number)[]) => [commandName(), ...parts.map(p => word(String(p))), ...assistant ? ['--assistant'] : []].join(' ');
+export const commands = (assistant: boolean, name = 'synauta') => (...parts: (string | number)[]) => [name, ...parts.map(p => word(String(p))), ...assistant ? ['--assistant'] : []].join(' ');
 export type Command = ReturnType<typeof commands>;
 
 /** Pages of the web app. */

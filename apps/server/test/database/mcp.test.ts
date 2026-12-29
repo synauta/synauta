@@ -99,7 +99,7 @@ it('runs SDK discovery, registration, PKCE, browser consent, tool listing, call 
   await first.close();
   const client=new Client({name:'Example',version:'1'});
   await client.connect(transport());
-  expect((await client.listTools()).tools.map(t=>t.name)).toEqual(['connection_status']);
+  expect((await client.listTools()).tools.map(t=>t.name)).toEqual(['connection_status','rooms','room_choices','inbox','propose_plan','plans','work','watch','messages','files','save_to_project']);
   expect((await client.callTool({name:'connection_status',arguments:{}})).content).toEqual([{type:'text',text:'Connected to Synauta as an assistant.'}]);
   const old=tokens!.refresh_token;
   await pool.query("UPDATE mcp_grants SET access_until=now() WHERE access_hash=$1",[hash(tokens!.access_token)]);
