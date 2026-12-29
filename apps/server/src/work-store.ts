@@ -27,7 +27,7 @@ import type { RoomStore } from './store.js';
 import { closeSteps, itemSteps, stepsForAgent, turnSteps } from './step-records.js';
 import { parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
-import { acceptsWork, checkDecision, identifyDecision, mergedNotice, HELD_FINISH_STOPS, itemCard, itemDefault, withDefault } from './decision-card.js';
+import { acceptsWork, checkDecision, identifyDecision, mergedNotice, HELD_FINISH_STOPS, itemCard, waiverHistory, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { askedOf } from './ready-answers.js';
 import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
@@ -260,10 +260,17 @@ export class WorkStore {
           AND i.replaced_by='[]'`, [plan.id])).rows[0]?.count) : 0;
     const missed = row.state === 'waiting_for_you' && (row.pending as Pending | null)?.kind !== 'approval_pending' ? (await itemSteps(db, row.id)).missed : [];
     const submitted = Boolean(row.pending) && await this.submitted(db, row);
+    const finding = row.pending && (row.pending as Pending).kind === 'ready' && (await db.query<{description: string}>(`SELECT result->'findings'->0->>'description' AS description FROM (
+      SELECT DISTINCT ON (participant_id) result FROM work_turns
+      WHERE work_item_id=$1 AND round=$2 AND stage='review' AND state='done' AND result->>'type'='verdict'
+      ORDER BY participant_id,created_at DESC
+    ) latest WHERE result->'findings'->0 IS NOT NULL LIMIT 1`, [row.id, row.round])).rows[0]?.description;
     const decision = withDefault(itemCard({submitted, title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
       ...result?.type === 'question' ? {question: result.question} : {},
       merged: alreadyIntegrated ? {branch: alreadyIntegrated.target.branch, revision: alreadyIntegrated.integratedRevision} : null,
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
+      readings: checks.blockingChecks, notMet: (criteria as {status: string}[]).some(k => k.status === 'not_met'),
+      ...typeof finding === 'string' ? {finding} : {},
       unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, blockers: checks.blockingChecks.map(v => v.name + ': ' + (v.blockingReason ?? v.status)), unresolved, held, signIn, proposalCount, missedSteps: missed.length}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
     const code = await this.code(db, row), asks = ['waiting_for_you','ready_for_you'].includes(String(row.state)) && Number(row.questions) > 0 && !String(row.ref).startsWith('P');
     return WorkItemView.parse({...actorOf(row), code, questionCode: asks ? `${code} Q${row.questions}` : null, id: row.id, ...waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
@@ -1476,7 +1483,7 @@ export class WorkStore {
         if (exceptions.length) await recordDecision(c,item,'item',String(item.decision_id),'Accepted exception: '+exceptions.join(', ').slice(0,800),
           note.trim() || 'No reason supplied.');
       }
-      if (note) await this.postNote(c, item, note);
+      if (note) await this.postNote(c, item, note, decision === 'send_back');
       const carry = note ? says('The owner says:\n', note) : '';
       if (item.state === 'ready_for_you') {
         if (decision === 'accept') { await this.waive(c, item, waivers, note); await this.accept(c, room, item, carry); return; }
@@ -1641,7 +1648,7 @@ export class WorkStore {
     const added = blocking.map(v => ({outputKey: v.outputKey, name: v.name, status: v.status, blockingReason: v.blockingReason ?? v.status, observedAt: v.observedAt, revision: v.revision, note: note.slice(0, 2000), at}));
     await c.query('UPDATE work_items SET check_waivers=check_waivers || $2::jsonb WHERE id=$1', [item.id, JSON.stringify(added)]);
     item.check_waivers = [...(item.check_waivers as object[] | undefined) ?? [], ...added];
-    await this.event(c, item, 'checks_waived', {checks: added.map(({note: _note, ...w}) => w), note});
+    await this.event(c, item, 'checks_waived', {checks: added.map(({note: _note, ...w}) => w), note, explanation: waiverHistory(note)});
   }
   /** The check names the owner does not require for one item (Q2). */
   async setChecksNotRequired(id: string, names: string[]) {
@@ -1928,9 +1935,9 @@ export class WorkStore {
     await this.delegated(c, item, type === 'lead_settled' ? 'planLead' : 'milestones', {description: text, readOnly: true});
     await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item ${await this.named(c, item)}: ${text}.`, {destination: {kind: 'item', id: String(item.id)}});
   }
-  private async postNote(c: PoolClient, item: Row, note: string) {
+  private async postNote(c: PoolClient, item: Row, note: string, sentBack = false) {
     const message = await this.store.append(c, String(item.room_id), 'human', 'Owner', `Note on work item ${await this.named(c, item)}:\n\n${note}`, {about: {kind: 'item', id: String(item.id)}});
-    await this.event(c, item, 'note', {note, messageId: message.id}, stamp());
+    await this.event(c, item, 'note', {note, messageId: message.id, ...sentBack ? {sentBack} : {}}, stamp());
   }
   async locked<T>(id: string, fn: (c: PoolClient, room: Row, item: Row) => Promise<T>) {
     return this.store.transaction(async c => {

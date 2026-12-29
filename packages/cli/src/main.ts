@@ -39,7 +39,8 @@ const help = `Synauta room and runner commands
   work note --item ID --text TEXT
   work accept|send-back|answer --item ID [--text TEXT]
   work answer --item ID --choose N --wait ID   send answer N of the question, with the text that is shown for it
-  work accept --item ID --waive-checks --text WHY --wait ID   accept although required checks block; only with your own sign-in
+  work send-back --item ID --choose N --wait ID
+  work accept --item ID --waive-checks (--text WHY | --choose N) --wait ID   accept although required checks block; only with your own sign-in
   work stop --item ID
   work extend --item ID [--rounds N] [--turns N] [--hours N] [--cost USD]   raise the limits by N; without options by a usual amount
   work extend-turn --item ID --minutes N   give the running turn more time, without stopping it

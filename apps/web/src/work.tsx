@@ -772,9 +772,9 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
   const resultGate = !['permission', 'approval_pending', 'approve_plan', 'approve_split', 'review_proposal'].includes(String(item.pending?.kind));
   const canAccept = resultGate && card.options.some(o => o.action === 'accept');
   const waives = (decision: string) => canAccept && decision === 'accept' && blocking.length > 0;
-  const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop' | 'ask_again' | 'refuse_step') => waives(decision) && !note.trim()
+  const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop' | 'ask_again' | 'refuse_step', text = note) => waives(decision) && !text.trim()
     ? setError('Add a note saying why you accept with the blocking checks: it is recorded with each waiver.')
-    : answerWait(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision, note, ...waives(decision) ? {waiveChecks: blocking.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {}}));
+    : answerWait(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision, note: text, ...waives(decision) ? {waiveChecks: blocking.map(c => ({outputKey: c.outputKey, name: c.name, status: c.status, observedAt: c.observedAt, revision: c.revision}))} : {}}));
   // tool-sign-in: the owner answers the request they saw; a newer or ended request is refused by the server.
   const answerSignIn = (outcome: 'completed' | 'declined') => item.signIn && answerWait(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision: 'answer', signIn: {requestId: item.signIn!.requestId, outcome}}));
   // The owner's decision gate: a question, a limit, a review to accept. Extend opens in it, with the gate's note.
@@ -836,7 +836,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
     : <>{question && pending.options?.length ? <div className="answer-options" role="group" aria-label="Answers the agent offers">
       <small className="muted">Pick an answer to fill it in below. Nothing is sent until you choose Answer.</small>
       {pending.options.map((o, i) => <button key={i} type="button" aria-pressed={note === o} className={note === o ? 'selected' : ''} onClick={() => setNote(o)}>{i + 1}. {o}</button>)}</div> : null}
-      <textarea aria-label={question ? 'Your answer' : 'Note for the agents'} value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={question ? 'Your answer' : 'A note for the agents (needed to send back)'}/></>;
+      <textarea aria-label={question ? 'Your answer' : 'Note for the agents'} value={note} onChange={e => setNote(e.target.value)} rows={3} maxLength={6000} placeholder={question ? 'Your answer' : 'Your own note for the agents'}/></>;
   const unmet = canAccept && unmetCriteria(item).length > 0 && <div className="work-unmet">
             <small><strong>If you accept now, you mark these criteria as met yourself:</strong></small>
             <ul>{unmetCriteria(item).map((c, i) => <li key={i}>{c.criterion} <small className="muted">({CRITERION[c.status].toLowerCase()}: {c.reason})</small></li>)}</ul></div>;
@@ -846,13 +846,23 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
           {gateOnly && item.upgradeConnector && <ConnectorUpgrade name={item.upgradeConnector}/>}
           {gateOnly && item.outputs.length > 0 && <Outputs outputs={item.outputs} checks={checks.byOutput} blockingListed={resultGate && blocking.length > 0}/>}
           {(pending?.kind === 'approve_split' || (pending?.kind === 'review_proposal' && !proposal)) && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
-          {resultGate && <BlockingChecks checks={blocking} canAccept={canAccept}/>}
+          {resultGate && !canAccept && <BlockingChecks checks={blocking} canAccept={false}/>}
           {rawDetail && !permission && (item.briefing ? <TechnicalDetail>{rawDetail}</TechnicalDetail> : rawDetail)}
   </>;
   // The agent's ready answers: the question first, what explains it folded, and one click to answer.
   const ready = card.answers?.length ? card.answers : null, language = item.briefing?.language ?? 'en';
   const answers = ready && <ReadyAnswers answers={ready} steps={card.steps} other={card.options.find(o => o.action === 'answer')} choices={pending?.options} draftKey={key} language={language} busy={busy}
     note={note} setNote={setNote} noteNeeded={waives('accept')} grantsNote={!missed.length} send={text => void answerWait(() => api(`/v1/work/${id}/decision`, 'POST', {decisionId, decision: 'answer', note: text}))}/>;
+  const reasons = card.options.map(({action, reasons, label, leadsTo, finding}) => {
+    if (!reasons?.length || (action !== 'accept' && action !== 'send_back')) return null;
+    const draftKey = key + '/reason/' + JSON.stringify([action, reasons, blocking.map(c => [c.outputKey, c.name, c.observedAt, c.status, c.revision])]);
+    return <section key={draftKey}>
+      <strong>{label}</strong> <small className="muted">{leadsTo}</small>
+      {finding && <blockquote>{finding}</blockquote>}
+      <ReadyAnswers answers={reasons} draftKey={draftKey} language={language} busy={busy} note={note} setNote={setNote}
+        grantsNote={false} send={text => void decide(action, text)}/>
+    </section>;
+  });
   const itemGate = gate && <div className="work-gate">
       {item.decision?.notice && <p className="decision-notice" role="status"><strong>{item.decision.notice}</strong></p>}
       {!sharedDecision && <strong>{pending ? PENDING[pending.kind] : 'Awaiting acceptance'}</strong>}
@@ -873,7 +883,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
           {proposal.state === 'paused' && <small>Select work in the paused plan. It starts when you resume the plan.</small>}
         </>}
         {pending?.kind === 'review_proposal' && !proposal ? <p role="status">Loading proposalâ€¦</p> : extend ? <>{noteField}{extendForm}</> :
-          <DecisionCardView roomId={item.roomId} asked={!ready && Boolean(item.decision) && asksInstead(item.briefing)} body={<><MissedSteps steps={missed} refused={refused} asked={!permission}/>{!ready && unmet}</>} input={noteField} answers={answers} details={ready && <AnswerDetails language={language}>{evidence}{unmet}</AnswerDetails>} secondaryActions={itemActions} selected={selection?.checked.length ?? 0} card={visibleCard} busy={busy} note={note} requireAnswer={question} requireWaiver={waives('accept')} choose={action => {
+          <DecisionCardView roomId={item.roomId} asked={!ready && Boolean(item.decision) && asksInstead(item.briefing)} body={<><MissedSteps steps={missed} refused={refused} asked={!permission}/>{canAccept && <BlockingChecks checks={blocking}/>}{!ready && unmet}{reasons}</>} input={noteField} answers={answers} details={ready && <AnswerDetails language={language}>{evidence}{unmet}</AnswerDetails>} secondaryActions={itemActions} selected={selection?.checked.length ?? 0} card={visibleCard} busy={busy} note={note} requireAnswer={question} requireWaiver={waives('accept')} choose={action => {
           if (action === 'start_all' || action === 'start_selected') {
             if (!proposal || !selection) return;
             const itemIds = (action === 'start_all' ? selection.selectable : selection.checked).map(i => i.id);
@@ -931,9 +941,14 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = 'â
       {decisions.at(-1)?.type === 'delegated' && !decisions.at(-1)?.detail.readOnly && decisions.at(-1)?.detail.rule !== 'standingApproval' && <><button type="button" disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/undo-delegation`, 'POST', {eventId: decisions.at(-1)!.id}))}>Undo latest decision</button>
         <small>Returns the last automatic step and its related rules to your Inbox if work has not moved on. External changes cannot be undone here.</small></>}
     </div>}
+    {events.filter(e => e.type === 'checks_waived').map(e => <div className="work-notes" key={e.id}>
+      <strong>Checks waived</strong>
+      <ul>{(e.detail.checks as {name: string; status: string}[]).map((c, i) => <li key={i}>{c.name} Â· {c.status}</li>)}</ul>
+      <p className="pre">{String(e.detail.note)}{e.detail.explanation ? <><br/><small>{String(e.detail.explanation)}</small></> : null}</p>
+    </div>)}
     <SettledChecks events={events}/>
     <AssistantEvents events={events} name={name}/>
-    {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}{n.actor && <> Â· <ActedBy actor={n.actor}/></>}</small></p>)}</div>}
+    {notes.length > 0 && <div className="work-notes"><strong>Notes</strong>{notes.map(n => <p key={n.id} className="pre">{n.detail.sentBack === true && <strong>Sent back Â· </strong>}{String(n.detail.note ?? '')} <small className="muted">{ago(n.createdAt)}{n.actor && <> Â· <ActedBy actor={n.actor}/></>}</small></p>)}</div>}
     <ol className="work-timeline">{turns.slice().reverse().map(turn => <li key={turn.id} className={turn.state}>
       <div className="work-turn-head"><strong>Turn Â· {turn.stage} Â· round {turn.round}</strong><span>{name(turn.participantId)} ({turn.role})</span><span className="muted">{turn.state === 'open' ? 'in progress' : turn.state}{turn.reason ? `: ${turn.reason.replaceAll('_', ' ')}` : ''}{turn.finishedAt ? ` Â· ${minutes((Date.parse(turn.finishedAt) - Date.parse(turn.createdAt)) / 1000)}` : ''}</span></div>
       {turn.failureReport && <p className="failure-report">{turn.failureReport.reason}</p>}

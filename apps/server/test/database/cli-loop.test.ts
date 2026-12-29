@@ -178,13 +178,42 @@ it('waives only the blocking checks that the owner saw', {timeout: 60000}, async
   await r.turn('maker', {...ready, outputs, externalChecks} as never); await r.turn('reviewer', {...approve, outputs} as never);
   await store.work.setChecksNotRequired(item.id, ['Build']);
   const seen = (await ok('inbox')).waiting[0]; expect(seen.blockingChecks).toEqual(['Lint: pending']);
-  const words = (exitOf(seen, 'Waive').command as string).replace('WHY', 'Lint.').split(' ').slice(1);
+  const choice = exitOf(seen, 'Waive');
+  expect(choice).toMatchObject({number: 1, sends: 'I accept without these checks'});
+  const words = choice.command.split(' ').slice(1);
   // Build is required again: the old command does nothing, and a watch reports the changed list.
   await store.work.setChecksNotRequired(item.id, []);
   expect(await run(words)).toMatchObject({code: 7, error: {error: 'decision_closed_or_changed'}});
   expect((await pool.query('SELECT state,check_waivers FROM work_items WHERE id=$1', [item.id])).rows[0]).toMatchObject({state: 'ready_for_you', check_waivers: []});
   const now = (await ok('watch', '--item', item.id, '--seen', seen.id)).waiting[0]; expect([...now.blockingChecks].sort()).toEqual(['Build: pending', 'Lint: pending']);
-  expect(await ok(...(exitOf(now, 'Waive').command as string).replace('WHY', 'Both.').split(' ').slice(1))).toMatchObject({state: 'accepted'});
+  expect(await offered(exitOf(now, 'Waive').command)).toMatchObject({state: 'accepted'});
+  const history = await store.work.get(item.id);
+  expect(history.events.find(e => e.type === 'checks_waived')?.detail).toMatchObject({
+    note: choice.sends, explanation: 'The owner gave no other reason.', checks: expect.arrayContaining([expect.objectContaining({name: 'Build'}), expect.objectContaining({name: 'Lint'})])});
+});
+
+it('offers identical numbered reasons in the CLI and MCP, with waivers reserved for the owner', async () => {
+  const r = await room(), {call, client} = await chatClient(workspaces, owner, {rooms: [r.id], acceptWork: true});
+  for (const via of ['cli', 'mcp']) {
+    const item = await store.work.create(r.id, r.spec('Site'));
+    const outputs = [{kind: 'commit', repository: 'example/site', commit: 'a'.repeat(40)}];
+    const externalChecks = [{output: 1, name: 'Build', status: 'cancelled', observedAt: new Date().toISOString()}];
+    await r.turn('maker', {...ready, outputs, externalChecks} as never);
+    await r.turn('reviewer', {...approve, outputs} as never);
+    const shown = (await ok('watch', '--item', item.id)).waiting[0];
+    const reasons = (wait: Json) => wait.exits.filter((e: Json) => e.number).map(({number, sends}: Json) => ({number, sends}));
+    const chat = (await call('watch', {item: item.id})).waiting as Json[];
+    expect(reasons(chat[0]!)).toEqual(reasons(shown));
+    expect(exitOf(chat[0]!, 'Waive')).toMatchObject({needs: 'the owner'});
+    expect(exitOf(chat[0]!, 'Waive').command).toBeUndefined();
+    const back = exitOf(shown, 'Send back');
+    expect(back).toMatchObject({number: 1, sends: 'Run the cancelled checks again'});
+    if (via === 'cli') await offered(back.command);
+    else await call('work', {action: 'send-back', item: item.id, wait: shown.id, choose: 1});
+    expect((await store.work.get(item.id)).events.find(e => e.type === 'note')?.detail.note).toBe(back.sends);
+    await store.work.decide(item.id, 'stop', '');
+  }
+  await client.close();
 });
 
 it('keeps watching a room while an item of a stopped plan goes on', {timeout: 60000}, async () => {
