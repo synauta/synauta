@@ -30,7 +30,7 @@ const help = `Synauta room and runner commands
   plan remove --plan ID --item N
   plan start --plan ID [--items 1,2]   start all items, or only these
   plan pause|resume|stop|accept --plan ID
-  plan answer --plan ID --text TEXT   answer the question the plan asks
+  plan answer --plan ID --text TEXT | --choose N --wait ID   answer the question the plan asks
   plan rerun --plan ID --item N [--maker HANDLE] [--reviewer HANDLE]   run a stopped or failed item again
   plan extend --plan ID [--hours N] [--cost USD]   N more hours (default 1), or a new cost limit
   work start --room ROOM --maker HANDLE --reviewer HANDLE --brief FILE [--title TITLE] [--acceptance FILE] [--plan-first] [--finish TEXT [--finish-repository REPOSITORY]] [--turn-hours HOURS]
@@ -38,6 +38,7 @@ const help = `Synauta room and runner commands
   work list [--room ROOM] [--page N] [--full]
   work note --item ID --text TEXT
   work accept|send-back|answer --item ID [--text TEXT]
+  work answer --item ID --choose N --wait ID   send answer N of the question, with the text that is shown for it
   work accept --item ID --waive-checks --text WHY --wait ID   accept although required checks block; only with your own sign-in
   work stop --item ID
   work extend --item ID [--rounds N] [--turns N] [--hours N] [--cost USD]   raise the limits by N; without options by a usual amount
