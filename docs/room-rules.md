@@ -8,8 +8,24 @@ does not enforce them.
 
 ## Templates
 
-When you create a room, choose what its rules start from. The template only
-fills in the text; edit it as you like before or after creating the room.
+Open your account menu and choose **Templates**. **Site** is available to
+everyone on this installation. Only the operator can add, edit, import or
+archive there. **Mine** is private to you. Choose **Copy to Mine** to make
+an independent copy, then **Edit** to change it.
+
+Use **Add template** to give your rules a name and an optional description.
+Saving an edit creates a version. Expand **Earlier versions** to read older
+text. **Archive** removes a template from new room choices. **Show archived**
+lets you read, export or copy it. Archiving cannot be undone.
+
+**Export** downloads the current version as JSON. On another installation,
+choose the destination under **Templates**, then use **Import JSON** and
+confirm. This adds a new template. Review the file before sharing it on
+Site and read its rules before using it with agents.
+
+When creating a room, **Start from** lists active Site and Mine templates.
+You can edit the text before saving. If General is archived, the form starts
+with **No template**. New installations start with these choices:
 
 - **General** (the default for new rooms): a room rules guide for any kind of
   work, with sections for:
@@ -52,13 +68,21 @@ own rules, for example the exact checks to run.
 
 ## Change a room's rules
 
-Open **Room settings**. **Current rules** says what the room's rules are: a
-template as shipped (for example **Software development**), a template you have
-edited since (**Software development (edited)**), **Custom** for text you wrote
-yourself, or **No rules**. The **Room rules** box shows the text; edit it and
-select **Save changes**. To start over from a template, choose it under
-**Replace with** and select **Replace with template**. If you changed the text,
-Synauta asks before replacing it. Empty the box to remove the rules.
+Open **Room settings**. **Current rules** shows the template and version the
+room uses, including whether the text was edited, or **Custom** or **No rules**
+for rooms without a template. Edit **Rules** and choose **Save changes**.
+Emptying the box removes the text. **Save as template** copies the text in
+the box, including unsaved edits, to Mine without changing the room.
+
+To switch templates, choose **Replace with**, select **Replace with template**
+and save. Synauta asks before replacing edited text.
+
+When a newer version is available, compare the saved room rules (−) with the
+new text (+). If you have unsaved changes, save or undo them first. To keep
+local edits separately, use **Save as template** before updating. **Apply**
+and confirmation replace the room rules immediately, leaving other settings
+alone. Cancel to keep the old version. If the room or template changed while
+you were reviewing it, reopen settings and review the new comparison.
 
 Rules are plain text up to 8,000 characters, and Markdown reads well. They take
 effect from the next turn that starts; a turn already running keeps the rules it
