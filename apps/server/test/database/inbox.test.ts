@@ -71,7 +71,7 @@ it('takes a decided wait out of the list, whichever kind it is', async () => {
 
 it('names the limit of a paused conversation, and leaves an action to approve to its own card', async () => {
   const r = await waitingRoom(store, 'Garden'), id = await r.make('conversation');
-  expect((await read()).limits).toEqual([{id, roomId: r.room.id, reason: 'followup_limit', explanation: expect.stringContaining("the room's limit"), followups: 0, invocations: 1, pausedAt: expect.any(String)}]);
+  expect((await read()).limits).toEqual([{id, pauseId: expect.any(String), roomId: r.room.id, reason: 'followup_limit', explanation: expect.stringContaining("the room's limit"), followups: 0, invocations: 1, pausedAt: expect.any(String)}]);
   await r.make('action');
   expect(ownerWaits(await read()).map(w => w.kind)).toEqual(['limit', 'action']);
   // An archived room asks nothing.
@@ -82,4 +82,33 @@ it('names the limit of a paused conversation, and leaves an action to approve to
 it('opens the item that a missed step belongs to from the link of that step', async () => {
   const r = await waitingRoom(store, 'Garden'), id = await r.make('permission'), data = await read(), missed = data.items[0]!.missedSteps[0]!.id;
   expect(linkedWait(ownerWaits(data), {kind: 'step', id: missed})?.key).toBe(`item/${id}`);
+});
+
+/** Two pages show the same pause; the Inbox continues it before the room's page has read the list again. */
+async function continuedElsewhere(maxFollowups: number) {
+  const r = await waitingRoom(store, 'Garden'), id = await r.make('conversation'), [old] = (await read()).limits;
+  await store.updateRoom(r.room.id, {limits: {...r.room.limits, maxFollowups}});
+  const answer = (action: 'stop' | 'continue', pause: string) => call(`/v1/rooms/${r.room.id}/chains/${id}/${action}?pause=${pause}`, {});
+  await answer('continue', old!.pauseId);
+  const chain = async () => (await store.listChains(r.room.id)).find(c => c.id === id)!;
+  return {r, id, old: old!, answer, chain};
+}
+it('refuses an outdated answer to a limit once the conversation goes on, and Stop replies still stops it', async () => {
+  const {r, id, old, answer, chain} = await continuedElsewhere(4), w = await r.claim(1), before = await chain();
+  const run = async () => (await pool.query('SELECT status,cancel_requested,error_code FROM runs WHERE id=$1', [w.lease.runId])).rows[0];
+  for (const action of ['stop', 'continue'] as const) await expect(answer(action, old.pauseId)).rejects.toThrow(/409 .*decision_closed_or_changed/);
+  expect(await chain()).toEqual(before);
+  expect(await run()).toEqual({status: 'running', cancel_requested: false, error_code: null});
+  await call(`/v1/rooms/${r.room.id}/chains/${id}/stop`, {});
+  expect(await run()).toMatchObject({cancel_requested: true, error_code: 'owner_stopped'});
+});
+it('refuses an outdated answer to a limit when the conversation has paused again, and takes the current one', async () => {
+  const {old, answer, chain} = await continuedElsewhere(0), [now] = (await read()).limits, before = await chain();
+  expect(now!.id).toBe(old.id);
+  expect(now!.pauseId).not.toBe(old.pauseId);
+  for (const action of ['stop', 'continue'] as const) await expect(answer(action, old.pauseId)).rejects.toThrow(/409 .*decision_closed_or_changed/);
+  expect(await chain()).toEqual(before);
+  expect((await read()).limits).toEqual([now]);
+  await answer('stop', now!.pauseId);
+  expect((await read()).limits).toEqual([]);
 });

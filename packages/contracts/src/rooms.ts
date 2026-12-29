@@ -178,7 +178,7 @@ export const RunView = z.strictObject({
 /** spentUsd and reservedUsd count metered agents only, as the room's cost limit does (P5); unknownCost: some run reported no cost. */
 export const ChainView = z.strictObject({id: EntityId, roomId: EntityId, status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(), followups: z.number().int(), invocations: z.number().int(), spentUsd: z.number().nonnegative(), reservedUsd: z.number().nonnegative(), unknownCost: z.boolean(), limits: RoomLimits, startedAt: z.iso.datetime()}).openapi('Chain');
 /** A conversation that reached a limit of its room and waits for the owner. `explanation` says which limit in plain words. */
-export const PausedChainView = z.strictObject({id: EntityId, roomId: EntityId, reason: z.string(), explanation: z.string(), followups: z.number().int(), invocations: z.number().int(), pausedAt: z.iso.datetime()}).openapi('PausedChain');
+export const PausedChainView = z.strictObject({id: EntityId, pauseId: EntityId, roomId: EntityId, reason: z.string(), explanation: z.string(), followups: z.number().int(), invocations: z.number().int(), pausedAt: z.iso.datetime()}).openapi('PausedChain');
 export const MessageAccepted = z.strictObject({message: MessageView, runs: z.array(RunView), replayed: z.boolean()}).openapi('MessageAccepted');
 export const HistoryView = z.strictObject({messages: z.array(MessageView), nextAfterSeq: z.number().int().nonnegative(), hasMore: z.boolean()}).openapi('History');
 // `before` pages backwards: the latest messages first, then earlier ones on demand. `hasMore` then means earlier messages exist.

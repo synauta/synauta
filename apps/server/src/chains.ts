@@ -6,6 +6,8 @@ import { ReplyRequest, RoomLimits, RoomMode } from '@synauta/contracts';
 // One authoritative state document lives on the first run of each chain. All
 // changes share the room row lock; no second queue or chain table is needed.
 export const ChainState = z.object({
+  /** Names the current pause at a limit, so an answer to an earlier one cannot reach it. */
+  pauseId: z.uuid().optional(),
   status: z.enum(['active', 'paused', 'stopped', 'completed']), reason: z.string().nullable(),
   mode: RoomMode, limits: RoomLimits, startedAt: z.iso.datetime(),
   followups: z.number().int().nonnegative(), invocations: z.number().int().nonnegative(),
