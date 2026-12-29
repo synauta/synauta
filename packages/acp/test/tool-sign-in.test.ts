@@ -106,7 +106,7 @@ it('accepts one long link only in the owner-triggered result and returns no link
       if (result.type === 'sign_in' && result.signIn.url === url) delivered++;
       return null;
     });
-    const page = page;
+    const page = url.split('?')[0]!;
     const leaks: TurnResultInput[] = [
       {type: 'blocked', reason: 'Failed at ' + page, needed: 'Retry.'},
       {type: 'question', question: 'Open ' + page + '?', options: []},
