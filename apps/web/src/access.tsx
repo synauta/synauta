@@ -130,8 +130,8 @@ function LoginApprovalForm({id, done, openAccess}: LoginApprovalProps) {
       {assistant ? <>
         <p>An assistant asks to use Synauta for you, with less access than you have.</p>
         {mcp ? <div className="mcp-destination">
-          <p>The client calls itself <strong><bdi>{request.name}</bdi></strong>. Synauta has not verified this name.</p>
           <p>Allow or decline to return to<br/><strong><bdi dir="ltr">{request.redirect}</bdi></strong></p>
+          <p>Client name: <strong><bdi>{request.name}</bdi></strong> <span className="unverified-badge">[unverified]</span>. Synauta has not verified this name.</p>
           <p>This connection renews automatically. It expires after 30 days without renewal.</p>
         </div> : <p>Assistant: <strong>{request.name}</strong><br/>Computer: <strong>{request.computer ?? 'not given'}</strong></p>}
         <AssistantLimits/>

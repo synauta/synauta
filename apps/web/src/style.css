@@ -425,3 +425,13 @@ a.button:not(.sign-in-open):hover { background:#edf7f6; }
 @media(max-width:600px){.inbox-page .wait:not(.open) .wait-room{max-width:5.5rem}.inbox-page .wait-head{padding:.55rem .75rem}.inbox-page .wait-body{padding:0 .75rem .85rem}}
 
 .mcp-destination { overflow-wrap: anywhere; min-width: 0; }
+
+.unverified-badge {
+  color: #856404;
+  background: #fff3cd;
+  border: 1px solid #ffc107;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 0.85em;
+  margin-left: 4px;
+}
