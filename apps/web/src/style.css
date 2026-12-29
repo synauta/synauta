@@ -417,3 +417,5 @@ a.button:not(.sign-in-open):hover { background:#edf7f6; }
 .answer-details>summary::before{content:'\25B8';margin-right:.4rem}
 .answer-details[open]>summary::before{content:'\25BE'}
 @media (max-width:600px){.ready-answers .decision-options li>button{align-self:stretch}.answer-sends button{min-height:44px;width:auto}}
+
+.mcp-destination { overflow-wrap: anywhere; min-width: 0; }

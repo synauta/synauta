@@ -594,3 +594,30 @@ export const roomTemplateVersions = pgTable('room_template_versions', {
   rules: text('rules').notNull(),
   createdAt: timestamp('created_at', {withTimezone: true}).defaultNow().notNull(),
 }, t => [primaryKey({columns: [t.templateId, t.version]})]);
+
+// MCP credentials are never API keys. The referenced Access row owns the permissions.
+export const mcpClients = pgTable('mcp_clients', {
+  id: uuid('id').defaultRandom().primaryKey(), name: text('name').notNull(),
+  redirects: text('redirects').array().notNull(), secretHash: text('secret_hash'),
+  method: text('method').notNull(), resource: text('resource').notNull(),
+  touched: timestamp('touched', {withTimezone:true}).defaultNow().notNull(),
+});
+export const mcpRequests = pgTable('mcp_requests', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  clientId: uuid('client_id').notNull().references(() => mcpClients.id),
+  redirect: text('redirect').notNull(), challenge: text('challenge').notNull(), state: text('state'),
+  sessionHash: text('session_hash'), ownerId: uuid('owner_id').references(() => owners.id),
+  choices: jsonb('choices'), codeHash: text('code_hash').unique(),
+  expiresAt: timestamp('expires_at',{withTimezone:true}).notNull(),
+});
+export const mcpGrants = pgTable('mcp_grants', {
+  id: uuid('id').primaryKey().references(() => accessTokens.id,{onDelete:'cascade'}),
+  clientId: uuid('client_id').notNull().references(() => mcpClients.id),
+  accessHash: text('access_hash').notNull().unique(), accessUntil: timestamp('access_until',{withTimezone:true}).notNull(),
+  refreshHash: text('refresh_hash').notNull().unique(),
+});
+export const mcpSpent = pgTable('mcp_spent', {
+  hash: text('hash').primaryKey(), grantId: uuid('grant_id').notNull().references(() => mcpGrants.id,{onDelete:'cascade'}),
+  usedAt: timestamp('used_at',{withTimezone:true}).notNull(),
+  retryHash: text('retry_hash'), salt: text('salt').notNull(),
+}, t => [index('mcp_spent_grant').on(t.grantId)]);
