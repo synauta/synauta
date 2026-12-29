@@ -41,3 +41,13 @@
 !packages/contracts/NOTICE
 !scripts/
 !scripts/build-info.mjs
+!apps/server/assistant-sources.mjs
+!packages/cli/
+!packages/cli/src/
+!packages/cli/src/answer.ts
+!packages/cli/src/loop.ts
+!packages/cli/src/plan.ts
+!packages/cli/src/rooms.ts
+!packages/cli/src/turns.ts
+!packages/cli/src/waits.ts
+!packages/cli/src/watch.ts

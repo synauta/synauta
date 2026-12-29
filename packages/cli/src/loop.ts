@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: `synauta inbox`, `plan`, `watch`, `work` and `file`: the whole loop of a plan from the command line.
-import { readFile, writeFile } from 'node:fs/promises';
+
 import { answerByNumber, CODE_RULE, readyQuestion, EntityId, named, parseCode, type CodeTarget, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
 import { CliError, commands, EXIT, fitting, pages, short, usage, waitPages, type ExitCode } from './answer.js';
 import { planRequest, planSummary, seatId } from './plan.js';
@@ -24,13 +24,20 @@ const FILE_PAGES = 10, MESSAGES_PER_PAGE = 200;
 /** Characters for an item's outputs: their addresses are never cut, so those that do not fit are left out whole. */
 const OUTPUTS_MAX = 8000;
 
+/** Only the local CLI may interpret an argument as a path or wait between reads. */
+export interface LocalFiles {
+  read(path: string): Promise<string>;
+  save(path: string, data: Buffer): Promise<unknown>;
+  command: string;
+}
+
 export class Loop {
   protected readonly run; protected readonly page;
   /** The page of what the command is about, for errors. */
   link: string;
   /** `assistantFlag`: --assistant was given, so the commands to run next need it too. */
-  constructor(protected readonly request: Request, origin: string, protected readonly values: Values, protected readonly assistant: boolean, assistantFlag: boolean, private readonly interval?: number) {
-    this.run = commands(assistantFlag); this.page = pages(origin); this.link = this.page.inbox;
+  constructor(protected readonly request: Request, origin: string, protected readonly values: Values, protected readonly assistant: boolean, assistantFlag: boolean, private readonly local?: LocalFiles) {
+    this.run = commands(assistantFlag, local?.command); this.page = pages(origin); this.link = this.page.inbox;
   }
   protected readonly get: Get = <T>(path: string, timeout?: number) => this.request(path, undefined, timeout ? {timeout} : {}) as Promise<T>;
   protected text(key: string) { const v = this.values[key]; if (typeof v !== 'string' || !v.trim()) throw usage(`Missing --${key}`); return v; }
@@ -51,7 +58,7 @@ export class Loop {
     const path = this.text(key);
     let text: string;
     // The message names the option, never the path.
-    try { text = (await readFile(path, 'utf8')).trim(); } catch { throw usage(`The file of --${key} could not be read`); }
+    try { text = (this.local ? await this.local.read(path) : path).trim(); } catch { throw usage(`The file of --${key} could not be read`); }
     if (!text) throw usage(`The file of --${key} is empty`);
     return text;
   }
@@ -116,9 +123,10 @@ export class Loop {
   private async files(action: string) {
     if (action === 'get') {
       this.allowed('file get', 'id', 'out');
+      if (!this.local) throw usage('Local files are unavailable');
       const id = this.id('id'), out = this.text('out'), data = await this.request(`/v1/attachments/${id}`, undefined, {bytes: true, timeout: 120000}) as Buffer;
       // wx: never replaces a file. The caller names the file, not the room: a name from a room could be one that a program here obeys.
-      try { await writeFile(out, data, {flag: 'wx'}); } catch (e) { throw (e as NodeJS.ErrnoException).code === 'EEXIST' ? new CliError('The file of --out exists already. Nothing was written; choose another name.', EXIT.conflict, 'file_exists') : usage('The file of --out could not be written'); }
+      try { await this.local.save(out, data); } catch (e) { throw (e as NodeJS.ErrnoException).code === 'EEXIST' ? new CliError('The file of --out exists already. Nothing was written; choose another name.', EXIT.conflict, 'file_exists') : usage('The file of --out could not be written'); }
       return {id, saved: out, size: data.length, link: this.link, next: []};
     }
     if (action !== 'list') throw usage('Use file list --room ROOM, or file get --id ID --out FILE');
@@ -185,17 +193,17 @@ export class Loop {
   private async watch(): Promise<Answer> {
     this.allowed('watch', 'plan', 'item', 'room', 'minutes', 'seen');
     if (['plan', 'item', 'room'].filter(k => this.has(k)).length !== 1) throw usage('Use watch with one of --plan ID, --item ID or --room ROOM');
-    const minutes = watchMinutes(this.values.minutes as string | undefined), seen = typeof this.values.seen === 'string' ? this.values.seen.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const minutes = !this.local ? 0 : watchMinutes(this.values.minutes as string | undefined), seen = typeof this.values.seen === 'string' ? this.values.seen.split(',').map(s => s.trim()).filter(Boolean) : [];
     const target: Target = this.has('room') ? {kind: 'room', id: await this.room()} : this.has('plan') ? {kind: 'plan', id: await this.named('plan')} : {kind: 'item', id: await this.named('item')};
     const once = async (before: Reading | undefined, timeout: number) => {
       const get: Get = path => this.get(path, timeout);
       const reading = await read(get, await this.look(target.kind === 'room', get), target, before);
       this.link = reading.link; return reading;
     };
-    const {result, reading, fresh, connectionLost} = await watch(once, {minutes, seen, ...this.interval ? {interval: this.interval} : {}});
+    const {result, reading, fresh, connectionLost} = await watch(once, {minutes, seen});
     const shown = waitPages(fresh, PER_PAGE)[0] ?? [], known = reading.waits.map(w => w.id), what = named(reading.code, reading.title);
     const summary = result === 'needs_person' ? `${what} needs a person: ${fresh[0]!.question}${fresh.length > 1 ? ` And ${fresh.length - 1} more.` : ''}`
-      : result === 'ended' ? target.kind === 'room' ? `${what}: ${reading.ended}.` : `${what} ended: ${reading.ended!.replaceAll('_', ' ')}.` : `${what} did not need anything new within ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+      : result === 'ended' ? target.kind === 'room' ? `${what}: ${reading.ended}.` : `${what} ended: ${reading.ended!.replaceAll('_', ' ')}.` : !this.local ? `${what} has no new decision now.` : `${what} did not need anything new within ${minutes} minute${minutes === 1 ? '' : 's'}.`;
     const again = [`--${target.kind}`, target.id, ...known.length ? ['--seen', known.join(',')] : []];
     return {exit: result === 'time_limit' ? EXIT.timeLimit : EXIT.ok, answer: {result, summary: short(summary, 600), ...reading.code ? {code: reading.code} : {}, [target.kind]: target.id, progress: reading.progress, waiting: shown, ...fresh.length > shown.length ? {more: fresh.length - shown.length} : {},
       ...known.length > fresh.length ? {stillWaiting: known.length - fresh.length} : {}, ...connectionLost ? {connectionLost} : {}, link: reading.link,

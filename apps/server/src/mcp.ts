@@ -47,7 +47,7 @@ function limiter() {
     counts.set(key,count+1);
   };
 }
-export function registerMcp(root:OpenAPIHono,pool:Pool,auth:BrowserAuth,projects?:ContitextIntegration) {
+export function registerMcp(root:OpenAPIHono,pool:Pool,auth:BrowserAuth,workspace:(owner:string)=>OpenAPIHono,projects?:ContitextIntegration) {
   const app=new Hono(), issuer=auth.origin, resource=issuer+'/mcp';
   const limit=limiter(), total=new RateLimit(6000);
   // Coalesce overlapping deliveries even if the second request is still waiting for
@@ -152,6 +152,6 @@ export function registerMcp(root:OpenAPIHono,pool:Pool,auth:BrowserAuth,projects
     try { return c.json(await result); }
     finally { rotating.delete(pendingKey); }
   });
-  app.all('/mcp',mcpTransport(pool,resource,issuer+metadata,limit));
+  app.all('/mcp',mcpTransport(pool,resource,issuer+metadata,limit,auth,workspace));
   root.route('/',app);
 }
