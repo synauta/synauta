@@ -240,6 +240,7 @@ it('shows an assistant only that a personal-link sign-in waits, also after it wa
     const wait = all[0]!.json.waiting[0];
     expect(wait).toMatchObject({needs: 'sign_in'});
     // Only the owner acts on it. The assistant gets the page, and can stop the item as at any time.
+    expect(wait.exits.length).toBeGreaterThan(0);
     for (const e of wait.exits as Json[]) { if (e.command) expect(e.command).toContain('work stop'); else expect(e).toMatchObject({needs: 'the owner', link: expect.stringContaining(item.id)}); }
     return wait.id as string;
   };
