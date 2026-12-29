@@ -1,7 +1,7 @@
 # Connect a chat app to Synauta
 
 The remote MCP server is on by default for an installation with an HTTPS
-address and does nothing until somebody approves a chat app. To turn it off,
+address. A chat app gets no access until you approve it. To turn the server off,
 the operator sets `SYNAUTA_MCP_ENABLED=false`, in `.env` with Compose, and
 starts the server again. Its addresses then return 404 and connected chat apps
 stop working. Revoke them under **Account → Access** too, because they work
