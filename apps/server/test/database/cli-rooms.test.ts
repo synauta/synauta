@@ -30,6 +30,8 @@ let dir: string, home: string, owner: string, key: string, base: string, server:
 let lose: {match: string; before?: boolean} | null = null;
 /** What the synthetic Contitext server was sent. */
 let written: Json[] = [];
+/** Display names of synthetic projects that differ from the name in OWNER/NAME. */
+let titles: Record<string, string>;
 
 beforeAll(async () => {
   await applyMigrations(pool); dir = await mkdtemp(join(tmpdir(), 'synauta-cli-rooms-'));
@@ -41,7 +43,7 @@ beforeAll(async () => {
     if (path === '/register') return say({client_id: 'synthetic-client'});
     if (path === '/token') return say({access_token: 'ct_synthetic', token_type: 'Bearer'});
     if (path === '/v1/me') return say({user: 'sample'});
-    if (path === '/v1/projects') return say(['sample/garden', 'team/garden', 'team/report'].map(full_name => ({full_name, project: full_name, display_name: full_name.split('/')[1], role: 'writer', state: 'active'})));
+    if (path === '/v1/projects') return say(['sample/garden', 'team/garden', 'team/report'].map(full_name => ({full_name, project: full_name, display_name: titles[full_name] ?? full_name.split('/')[1], role: 'writer', state: 'active'})));
     if (req.method === 'POST') { written.push({path, ...JSON.parse(raw) as Json}); return say({id: randomUUID(), created_at: new Date().toISOString(), duplicate: false}); }
     return say({});
   });
@@ -50,7 +52,7 @@ beforeAll(async () => {
 });
 afterAll(async () => { contitext.close(); await pool.end(); await rm(dir, {recursive: true, force: true}); });
 beforeEach(async () => {
-  lose = null; written = [];
+  lose = null; written = []; titles = {};
   owner = (await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES('Synthetic owner',$1) RETURNING id", [randomUUID()])).rows[0]!.id;
   key = randomBytes(32).toString('hex'); home = await mkdtemp(join(dir, 'home-')); await writeFile(join(home, 'key'), key, {mode: 0o600});
   workspaces = createWorkspaces({pool, bootstrapOwner: owner, storage: new LocalAttachmentStorage(dir), ownerToken: key, publicOrigin: ORIGIN, contitextApiUrl: api, ready: async () => {}, loginConfig: {ownerKeyLogin: false}});
@@ -149,6 +151,24 @@ it('names what is missing when an assistant may not do it, and makes nothing', {
   expect(await helper('room', 'show', '--room', randomUUID())).toMatchObject({code: 6});
   expect(await helper('room', 'create', '--title', 'New', '--template', 'general', '--text', 'x')).toMatchObject({code: 2});
   expect(await rooms()).toBe(1);
+});
+
+it('takes OWNER/NAME only as that project, never as the display name of another', {timeout: 90000}, async () => {
+  await linkContitext(); titles = {'team/report': 'sample/garden', 'sample/garden': 'Beds'};
+  await assistant([], {createRooms: {agentIds: [], projects: ['team/report']}});
+  const create = ['room', 'create', '--title', 'Other', '--template', 'general', '--project'];
+  expect(await helper(...create, 'sample/garden')).toMatchObject({code: 5, error: {error: 'room_choice_unavailable', choices: [{id: 'team/report', name: 'sample/garden'}], link: `${base}/#access`}});
+  expect(await rooms()).toBe(0);
+  // The same for the owner, whose choices are all projects: a missing one is not replaced, and an existing one is itself.
+  titles = {'team/report': 'sample/missing', 'team/garden': 'Report'};
+  expect(await mine(...create, 'sample/missing')).toMatchObject({code: 6, error: {error: 'project_not_found'}});
+  expect(await rooms()).toBe(0);
+  const {id} = await ok(mine(...create, 'sample/garden')), before = await store.getRoom(id);
+  expect(before.contitextProject).toBe('sample/garden');
+  expect(await mine('room', 'set', '--room', id, '--template', 'software', '--project', 'sample/missing')).toMatchObject({code: 6, error: {error: 'project_not_found'}});
+  // A short name that is the display name of one and the name of another is not guessed either.
+  expect(await mine('room', 'set', '--room', id, '--project', 'report')).toMatchObject({code: 2, error: {error: 'ambiguous_name', choices: [{id: 'team/garden'}, {id: 'team/report'}]}});
+  expect(await store.getRoom(id)).toEqual(before);
 });
 
 it('lets the owner change a room and add agents by name, once, and lists the choices for an ambiguous name', {timeout: 90000}, async () => {

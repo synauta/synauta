@@ -35,6 +35,9 @@ Each takes a name or an id. If several have the name, the error lists them in `c
 with their ids, and nothing is done. Use the id for a name with a comma. A project and a
 repository are optional.
 
+`OWNER/NAME` means only that project. It is never matched with the display name of another
+one, so a project you may not use is refused and not replaced.
+
 - `room create` makes the room with everything or not at all. Without `--project`, your own
   sign-in uses your default Contitext project if you have one; `--project none` uses none.
   Work items need `--mode collaborative`; without it the room is human-led.
@@ -42,8 +45,9 @@ repository are optional.
   before you run it again: each run makes a room.
 - `room show` prints the mode, template, project, repository and agents. `recording` says
   whether [milestones](contitext.md#what-the-room-records) go to the project.
-- `room set` changes only what you name, and `none` takes it away. A template replaces the
-  room's rules, also when you edited them; `--template none` keeps their text. The agents you
+- `room set` changes only what you name, and `none` takes it away. Another template replaces the
+  room's rules, also when you edited them. Naming the template the room already has changes
+  nothing and keeps your edits, and `--template none` keeps the text of the rules. The agents you
   name become the room's agents: others are turned off, not removed. If it stops part way, the
   error says what was changed.
 - `participant add --agent` adds one agent, or turns it on again. Repeating it adds no second one.
