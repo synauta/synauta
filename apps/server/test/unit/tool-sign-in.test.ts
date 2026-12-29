@@ -4,7 +4,7 @@
 import { expect, it } from 'vitest';
 import { SIGN_IN_WARNING, itemCard, itemDefault } from '../../src/decision-card.js';
 
-const facts = (signIn: {tool: string; computer: string | null; flow: string; expired: boolean}) => ({title: 'Publish the notes', state: 'waiting_for_you', playbook: 'make_and_review', finishing: false,
+const facts = (signIn: {tool: string; computer: string | null; flow: string; expired: boolean}) => ({title: 'Publish the notes', state: 'waiting_for_you', playbook: 'make_and_review', submitted: false, finishing: false,
   pending: {kind: 'sign_in' as const, detail: 'gh needs a sign-in.'}, finishInstruction: null, unmet: 0, planner: false, signIn});
 
 it('shows the tool, the computer and the warning on every sign-in card, in English and Chinese (2a, 5a, 5c)', () => {
