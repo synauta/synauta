@@ -40,6 +40,8 @@ export const AdvisorView = z.strictObject({
     parallel: z.boolean().optional()})),
   /** The agent whose work this card is, for Ask this agent, and why it cannot be asked now. */
   source: choice.optional(), sourceReason: z.string().nullable().optional(),
+  /** Why a question to the agent that asked would wait now, or null. */
+  sourceBusy: z.string().nullable().optional(),
   /** An eligible agent that is free now, when the chosen one is busy. */
   free: choice.optional(),
   conversations: z.array(AdvisorThread),

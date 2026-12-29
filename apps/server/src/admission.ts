@@ -10,6 +10,16 @@ export async function admissionLock(c:PoolClient,owner:string) {
   // This lock is always acquired before room/run locks, never from completion.
   await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`admission:${owner}`]);
 }
+/** Stop advice that runs beside work on this connector and queue its question again, so that work can start.
+ * The session counts until its connector reports that it stopped; its late reply is not recorded. */
+export async function yieldAdvice(c:PoolClient,runnerId:string) {
+  const stopped=(await c.query<{job_id:string}>(`SELECT job_id FROM advice_sessions WHERE runner_id=$1 AND parallel AND ended_at IS NULL AND expires_at>now()`,[runnerId])).rows.map(r=>r.job_id);
+  if(!stopped.length)return;
+  await c.query(`UPDATE advisor_threads SET job_id=gen_random_uuid(),claimed=false,deadline=now()+interval '5 minutes',
+    events=events || jsonb_build_array(jsonb_build_object('type','selection','at',$2::text,'participantId',participant_id,
+      'text','Paused so that work could start. It starts again when the connector has room.'))
+    WHERE job_id=ANY($1::uuid[]) AND NOT closed`,[stopped,new Date().toISOString()]);
+}
 export function effectiveCapacity(r:Row, instance:string) {
   const policy=CapacityPolicy.parse(r.capacity_policy ?? {connector:6,agents:[]});
   const advert=CapacityAdvertisement.safeParse(r.capacity_advertisement);
@@ -91,16 +101,19 @@ export class AdmissionStore {
     if(independent&&held.filter(h=>h.parallel).length>=limit)return 'waiting_for_parallel_place';
     // An agent has one conversation per room, so it never runs two turns in the same room.
     if(held.some(h=>h.instance_id===instanceId))return parallel?'waiting_for_agent':'agent_on_item';
-    return this.capacityBlock(c,runner,instanceId);
+    const block=await this.capacityBlock(c,runner,instanceId);
+    // Work comes first: advice beside work that fills the connector is stopped and its question queued again.
+    if(block==='waiting_for_connector')await yieldAdvice(c,String(runner.id));
+    return block;
   }
   async capacityBlock(c:PoolClient,runner:Row,instanceId:string) {
     const cap=effectiveCapacity(runner,instanceId);
-    // Advice in its own session beside work (parallel) takes no work place; queued advice holds the agent's place as work does.
-    const counts=(await c.query(`SELECT count(*)::int AS connector,count(*) FILTER(WHERE instance_id=$2)::int AS agent FROM (
-      SELECT instance_id FROM execution_allocations WHERE runner_id=$1 AND released_at IS NULL
-      UNION ALL SELECT p.template_id FROM runs q JOIN room_participants p ON p.id=q.participant_id WHERE q.runner_id=$1 AND q.status='running' AND NOT EXISTS (SELECT 1 FROM execution_allocations a WHERE a.run_id=q.id)
-      UNION ALL SELECT p.template_id FROM advisor_threads t JOIN room_participants p ON p.id=t.participant_id
-        WHERE t.runner_id=$1 AND t.job_id IS NOT NULL AND t.claimed AND NOT t.parallel AND t.deadline>now()
+    // A live advice session counts toward the connector's limit in either order. Advice beside work (parallel) takes no
+    // agent work place; queued advice holds the agent's place as work does.
+    const counts=(await c.query(`SELECT count(*)::int AS connector,count(*) FILTER(WHERE instance_id=$2 AND seat)::int AS agent FROM (
+      SELECT instance_id,true AS seat FROM execution_allocations WHERE runner_id=$1 AND released_at IS NULL
+      UNION ALL SELECT p.template_id,true FROM runs q JOIN room_participants p ON p.id=q.participant_id WHERE q.runner_id=$1 AND q.status='running' AND NOT EXISTS (SELECT 1 FROM execution_allocations a WHERE a.run_id=q.id)
+      UNION ALL SELECT template_id,NOT parallel FROM advice_sessions WHERE runner_id=$1 AND ended_at IS NULL AND expires_at>now()
     ) occupied`,[runner.id,instanceId])).rows[0];
     if(counts.agent>=cap.agent)return 'waiting_for_agent';
     if(counts.connector>=cap.connector)return 'waiting_for_connector';

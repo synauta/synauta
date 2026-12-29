@@ -103,7 +103,7 @@ function AdvisorPanel({roomId, kind, id, history, explain}: Props) {
     {view && <>
       {history && !view.conversations.length && <p>No discussion yet.</p>}
       {active && <Discussion thread={active} names={names}/>}
-      {!history && (kind === 'room' || view.decisionId) && <AdvisorControls key={view.decisionId} {...{view, names, active, saving, request, target, explain}}/>}
+      {!history && (kind === 'room' || view.decisionId) && <AdvisorControls key={controlsKey(view, active)} {...{view, names, active, saving, request, target, explain}}/>}
       {!history && target && !view.decisionId && <p>No decision is waiting here.</p>}
       {view.conversations.filter(t => t !== active).map(t => view.decisionId
         ? <details key={t.decisionId}><summary>Earlier discussion · {t.question}</summary><Discussion thread={t} names={names}/></details>
@@ -115,6 +115,12 @@ function AdvisorPanel({roomId, kind, id, history, explain}: Props) {
       </>}
     </>}
   </div>;
+}
+
+/** A failure or withdrawal that arrives while the panel is open starts the controls afresh, so the question is back in
+ * the box with Ask again. While a question waits its box is disabled, so no edit is lost. */
+export function controlsKey(view: Advice, active: Thread | undefined) {
+  return view.decisionId + ':' + (active?.events.filter(e => e.type === 'failure' || e.type === 'withdrawn').length ?? 0);
 }
 
 export function AdvisorControls({view, names, active, saving, request, target, explain = false}: {
@@ -151,7 +157,8 @@ export function AdvisorControls({view, names, active, saving, request, target, e
     return <>
       <p>Ask {source ? name(source) : 'the agent'} what it means. It only explains: its reply is not independent advice and not an answer to the card. The card keeps waiting for you and no work starts.</p>
       {view.sourceReason && <p role="status">{source && name(source) + ' · '}{view.sourceReason}.</p>}
-      {source && !view.sourceReason && busy(source) && <p role="status">{name(source)} is busy now: {busy(source)}. Your question waits until it is free.</p>}
+      {source && !view.sourceReason && view.sourceBusy && <p role="status">{name(source)} is busy now: {view.sourceBusy}. Your question waits until it is free.
+        {view.free && <> For an independent opinion now, {name(view.free)} is free under Ask an advisor.</>}</p>}
       {withdraw}
       {source && !view.sourceReason && box(source, 'Question for ' + name(source))}
     </>;

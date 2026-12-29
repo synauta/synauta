@@ -303,14 +303,26 @@ way to allow a step, and never receive or ask for a sign-in link, page or code.
 
 Advice runs in its own fresh, read-only ACP process and session. Where setup
 recorded `parallelAdvice` for the agent's program (see `acp check --reply`), the
-server lets it run beside that agent's work. Then it takes no work place: work
-admission never counts it, and the running turn, its lease and its allocation are
-untouched. It starts only while the connector has fewer sessions (work and advice)
-than its limit, and at most one advice session per agent runs at a time. Where setup
-did not confirm it, or on an older connector, advice waits for the agent's work
-place as before and holds that place while it runs. Room and connector limits are
-unchanged. The connector claims advice in loops of its own, one per agent up to its
-limit, so a question never takes a work worker.
+server lets it run beside that agent's work and it takes no work place of the agent.
+Every live advice session counts toward the connector's limit, in either order:
+
+- Advice starts only while the connector's work and advice sessions are below its
+  limit, and never takes the last place while work waits for that connector.
+- When work needs a place that advice beside work holds, work goes first: the advice
+  session is told to stop and its question waits again with the same text.
+- At most one advice session per agent runs at a time.
+
+A session counts from its claim until the connector reports that it ended, or for
+six minutes, also after its question was withdrawn, moved, yielded to work or
+decided. While it runs, the connector asks `POST /v1/runners/advisor/status` every
+five seconds and stops when the answer is `active: false`; a reply after that is
+not recorded. Where setup did not confirm parallel advice, or on an older connector,
+advice waits for the agent's work place as before and holds that place while it runs.
+Room and connector limits are unchanged. The connector claims advice in loops of its
+own, one per agent up to its limit, so a question never takes a work worker.
+
+The agent that asked a card is never its independent advisor. A pause, milestone,
+limit or acceptance of a plan has no asker; only a lead's own question has one.
 
 A question that waited five minutes without starting fails with "the agent never
 started"; one that started and did not finish within five minutes fails with "started

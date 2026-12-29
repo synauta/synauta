@@ -1,5 +1,5 @@
 {
-  "id": "61f95b6b-c3a5-4b53-a868-310b4ccee473",
+  "id": "e23cd62d-6982-49ed-a54c-e5ba1c79d633",
   "prevId": "d3952b18-0509-456a-9b05-e33875a5dc41",
   "version": "7",
   "dialect": "postgresql",
@@ -265,6 +265,72 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.advice_sessions": {
+      "name": "advice_sessions",
+      "schema": "",
+      "columns": {
+        "job_id": {
+          "name": "job_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "runner_id": {
+          "name": "runner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "template_id": {
+          "name": "template_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "parallel": {
+          "name": "parallel",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ended_at": {
+          "name": "ended_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "advice_sessions_live": {
+          "name": "advice_sessions_live",
+          "columns": [
+            {
+              "expression": "runner_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"advice_sessions\".\"ended_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.advisor_threads": {
       "name": "advisor_threads",
       "schema": "",
@@ -363,13 +429,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'advice'"
-        },
-        "parallel": {
-          "name": "parallel",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         }
       },
       "indexes": {
