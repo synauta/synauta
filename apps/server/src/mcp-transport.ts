@@ -1,35 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Context } from 'hono';
-import { z } from '@hono/zod-openapi';
+import { z, type OpenAPIHono } from '@hono/zod-openapi';
 import type { Pool } from 'pg';
 import { ROOMS_VERSION } from '@synauta/contracts';
 import { tokenOwner, onRevoked, mcpLive } from './access.js';
-import { asAssistant, assistant } from './assistant.js';
+import type { BrowserAuth } from './browser-auth.js';
+import { tools, callTool, type Route } from './mcp-tools.js';
 
 
 const modern='2026-07-28', legacy='2025-11-25';
 const supported=[modern,legacy];
 const capabilities={tools:{}}, serverInfo={name:'Synauta',version:ROOMS_VERSION};
-const tool={name:'connection_status',description:'Check that this assistant is connected to Synauta.',
-  inputSchema:{type:'object',properties:{},additionalProperties:false}};
 const message=z.strictObject({jsonrpc:z.literal('2.0'),id:z.union([z.string(),z.number().int()]).optional(),
   method:z.string(),params:z.record(z.string(),z.unknown()).optional()});
 const meta=z.object({'io.modelcontextprotocol/protocolVersion':z.string().optional()});
-function dispatch(method:string,p:Record<string,unknown>,version:string) {
+async function dispatch(method:string,p:Record<string,unknown>,version:string,origin:string,route:Route) {
   switch (method) {
     case 'initialize': if (version===legacy) return {result:{protocolVersion:legacy,capabilities,serverInfo}}; break;
     case 'server/discover': return {result:{supportedVersions:supported,_meta:{'io.modelcontextprotocol/serverInfo':serverInfo},capabilities}};
     case 'ping': return {result:{}};
-    case 'tools/list': return {result:{tools:[tool]}};
-    case 'tools/call':
-      if (assistant() && p.name===tool.name && z.strictObject({}).safeParse(p.arguments ?? {}).success)
-        return {result:{content:[{type:'text',text:'Connected to Synauta as an assistant.'}]}};
-      return {error:{code:-32602,message:'Unknown tool or invalid arguments'}};
+    case 'tools/list': return {result:{tools}};
+    case 'tools/call': return callTool(p, origin, route);
   }
   return {error:{code:-32601,message:'Method not found'}};
 }
 
-export function mcpTransport(pool:Pool,resource:string,metadata:string,limit:(key:string,max:number)=>void) {
+export function mcpTransport(pool:Pool,resource:string,metadata:string,limit:(key:string,max:number)=>void,auth:BrowserAuth,workspace:(owner:string)=>OpenAPIHono) {
   const streams=new Map<string,number>();
   return async (c:Context)=>{
     const token=/^Bearer ([\w-]{43})$/i.exec(c.req.header('authorization') ?? '')?.[1];
@@ -54,9 +50,24 @@ export function mcpTransport(pool:Pool,resource:string,metadata:string,limit:(ke
         return c.json({...envelope,error:{code:-32020,message:'Header mismatch'}},400);
     } else if (!version && method!=='initialize') return c.json({...envelope,error:{code:-32020,message:'Missing version'}},400);
     if (id===undefined) return method.startsWith('notifications/') ? c.body(null,202) : c.body(null,400);
-    const reply=asAssistant(grant.assistant,()=>dispatch(method,params,version ?? legacy));
-    const result={...envelope,...version===modern && reply.result ? {result:{resultType:'complete',...reply.result}} : reply};
-    if (method!=='tools/call' || !c.req.header('accept')?.includes('text/event-stream')) return c.json(result);
+    // Only internal requests built by the command adapter enter the workspace.
+    // Re-read the grant between subrequests (including after room creation).
+    const route:Route=async request=>{
+      const current=await tokenOwner(pool,token,resource);
+      if (!current?.assistant || current.tokenId!==key || current.ownerId!==grant.ownerId)
+        return Response.json({error:'unauthorized'},{status:401});
+      auth.grantToken(request,current.ownerId,key,{...current.assistant,mcp:true});
+      return workspace(current.ownerId).fetch(request);
+    };
+    const run=async()=>{
+      const reply=await dispatch(method,params,version ?? legacy,auth.origin,route);
+      return {...envelope,...version===modern && 'result' in reply ? {result:{resultType:'complete',...reply.result}} : reply};
+    };
+    if (method!=='tools/call' || !c.req.header('accept')?.includes('text/event-stream')) {
+      const result=await run();
+      if (method==='tools/call' && !await mcpLive(pool,key,token)) return c.json({error:'invalid_token'},401);
+      return c.json(result);
+    }
     if ((streams.get(key) ?? 0)>=4) return c.json({error:'too_many_streams'},429);
     streams.set(key,(streams.get(key) ?? 0)+1);
     // Request-scoped SSE. Close synchronously on local revocation, check the database
@@ -86,10 +97,10 @@ export function mcpTransport(pool:Pool,resource:string,metadata:string,limit:(ke
         signal.addEventListener('abort',stop,{once:true});
         if (signal.aborted) return stop();
         controller.enqueue(encode(': connected\n\n'));
-        void live().then(ok=>{
-          if (ok && !closed) controller.enqueue(encode('event: message\ndata: '+JSON.stringify(result)+'\n\n'));
+        void run().then(async result=>{
+          if (!closed && await live() && !closed) controller.enqueue(encode('event: message\ndata: '+JSON.stringify(result)+'\n\n'));
           stop();
-        },stop);
+        }).catch(stop);
       },
       cancel(){cancel();}
     });
