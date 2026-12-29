@@ -14,7 +14,7 @@ type Agent = {id:string; template_id:string; runner_id:string; reason:string | n
   runner:Runner | null; busy:string | null};
 type Thread = {
   decision_id:string; question:string; override_id:string | null; events:Event[]; closed:boolean;
-  job_id:string | null; participant_id:string; runner_id:string; deadline:Date; claimed:boolean; mode:Mode; parallel:boolean;
+  job_id:string | null; participant_id:string; runner_id:string; deadline:Date; claimed:boolean; mode:Mode;
 };
 const event = (type: Event['type'], participantId:string | null, text:string, mode?:Mode): Event =>
   ({type,participantId,text,at:new Date().toISOString(),...mode?{mode}:{}});
@@ -26,26 +26,30 @@ export const NOT_FINISHED = 'Timed out: the agent started but did not finish wit
 const BUSY = {
   advising: 'Busy with another question',
   working: 'Busy with work; the question waits until it is free',
-  connector: 'Its connector is at its limit; the question waits',
+  connector: 'Its connector is at its limit or needed for work; the question waits',
 };
 
 /**
  * Advice runs in its own read-only session beside work only where setup confirmed it for the agent's program
- * (`parallelAdvice`, B7 Order 1). Then it takes no work place: work admission never counts it, and it starts only
- * while the connector has fewer sessions than its limit, at most one per agent. Elsewhere it waits for the agent's
- * work place as before, and counts as work while it runs.
+ * (`parallelAdvice`, B7 Order 1). Then it takes no work place of the agent. Every live session, beside work or not,
+ * counts toward the connector's limit in either order: advice starts only below it, never takes the last place
+ * while work waits for this connector, and yields when work needs the place (`yieldAdvice`). At most one session
+ * per agent runs at a time, counted until the connector reports that it ended, also after a withdrawal or a move.
+ * Without the setup result advice waits for the agent's work place as before and holds it while it runs.
  */
-async function adviceBlock(c:PoolClient, runner:Runner, template:string, parallel:boolean) {
-  const counts = (await c.query<{connector:number; advising:number}>(`SELECT
+async function adviceBlock(store:RoomStore, c:PoolClient, runner:Runner, template:string, parallel:boolean) {
+  const counts = (await c.query<{connector:number; advising:number; waiting:boolean}>(`SELECT
       (SELECT count(*) FROM execution_allocations WHERE runner_id=$1 AND released_at IS NULL)::int
       + (SELECT count(*) FROM runs q WHERE q.runner_id=$1 AND q.status='running' AND NOT EXISTS (SELECT 1 FROM execution_allocations a WHERE a.run_id=q.id))::int
-      + (SELECT count(*) FROM advisor_threads t WHERE t.runner_id=$1 AND t.job_id IS NOT NULL AND t.claimed AND t.deadline>now())::int AS connector,
-      (SELECT count(*) FROM advisor_threads t JOIN room_participants p ON p.id=t.participant_id
-        WHERE t.runner_id=$1 AND p.template_id=$2 AND t.job_id IS NOT NULL AND t.claimed AND t.deadline>now())::int AS advising`,
+      + (SELECT count(*) FROM advice_sessions WHERE runner_id=$1 AND ended_at IS NULL AND expires_at>now())::int AS connector,
+      (SELECT count(*) FROM advice_sessions WHERE runner_id=$1 AND template_id=$2 AND ended_at IS NULL AND expires_at>now())::int AS advising,
+      EXISTS (SELECT 1 FROM runs q JOIN room_participants p ON p.id=q.participant_id JOIN participant_templates t ON t.id=p.template_id
+        WHERE q.status='queued' AND t.execution_target='runner:'||$1::text) AS waiting`,
   [runner.id,template])).rows[0]!;
   if (counts.advising > 0) return BUSY.advising;
-  if (!parallel) return null;
-  return counts.connector >= effectiveCapacity(runner,template).connector ? BUSY.connector : null;
+  if (!parallel) return await store.admission.capacityBlock(c,runner as never,template) ? BUSY.working : null;
+  const limit = effectiveCapacity(runner,template).connector;
+  return counts.connector >= limit || (counts.waiting && counts.connector + 1 >= limit) ? BUSY.connector : null;
 }
 
 async function agents(store:RoomStore, c:PoolClient, room:string, card:Card | null) {
@@ -68,10 +72,8 @@ async function agents(store:RoomStore, c:PoolClient, room:string, card:Card | nu
     a.own = a.reason;
     if (authors.has(a.template_id)) a.reason = conflict;
     a.busy = null;
-    if (!a.own && a.runner) {
-      a.busy = await adviceBlock(c,a.runner,a.template_id,a.parallel);
-      if (!a.busy && !a.parallel && await store.admission.capacityBlock(c,a.runner,a.template_id)) a.busy = BUSY.working;
-    }
+    // Also for the author: Ask this agent needs its availability even though it may not advise.
+    if (!a.own && a.runner) a.busy = await adviceBlock(store,c,a.runner,a.template_id,a.parallel);
   }
   return rows;
 }
@@ -147,7 +149,7 @@ export class AdvisorStore {
       if (input.op === 'select' || input.op === 'ask' || input.op === 'withdraw' || input.op === 'resend') {
         if (!card || input.decisionId!==card.decisionId || current?.closed) throw new DomainError('advisor_decision_changed',409);
         const queue = async (agent:Agent, mode:Mode, entries:Event[]) => {
-          await c.query(`UPDATE advisor_threads SET participant_id=$2,runner_id=$3,events=events || $4::jsonb,mode=$5,parallel=false,
+          await c.query(`UPDATE advisor_threads SET participant_id=$2,runner_id=$3,events=events || $4::jsonb,mode=$5,
             job_id=gen_random_uuid(),claimed=false,deadline=now()+interval '5 minutes' WHERE decision_id=$1`,
             [card.decisionId,agent.id,agent.runner_id,JSON.stringify(entries),mode]);
         };
@@ -181,12 +183,15 @@ export class AdvisorStore {
       const choice = threads.find(t=>t.decision_id===card?.decisionId)?.override_id ?? automatic;
       const selected = list.find(a=>a.id===choice);
       const source = card?.source ? list.find(a=>a.id===card.source) : undefined;
-      const free = selected?.busy ? list.find(a=>!a.reason && !a.busy && a.id!==selected.id)?.id ?? null : null;
+      // A free independent agent, when the chosen advisor or the agent that asked is busy.
+      const other = list.find(a=>!a.reason && !a.busy && a.id!==selected?.id)?.id ?? null;
+      const free = selected?.busy ? other : source?.busy ? (selected && !selected.reason && !selected.busy ? selected.id : other) : null;
       return AdvisorView.parse({roomDefault,decisionId:card?.decisionId ?? null,
         selected:card && selected && !selected.reason ? selected.id : null,
         reason:card ? selected ? selected.reason : 'Choose an advisor' : null,
         candidates:list.map(a=>({participantId:a.id,reason:a.reason,busy:a.reason?null:a.busy,parallel:a.parallel})),
-        source:source?.id ?? null, sourceReason:card ? source ? source.own : 'No agent asked here' : null, free,
+        source:source?.id ?? null, sourceReason:card ? source ? source.own : 'No agent asked here' : null,
+        sourceBusy:source && !source.own ? source.busy : null, free,
         conversations:threads.map(t=>({decisionId:t.decision_id,question:t.question,override:t.override_id,
           events:t.events,pending:Boolean(t.job_id),closed:t.closed,
           ...t.job_id ? {participantId:t.participant_id,mode:t.mode,started:t.claimed} : {}}))});
@@ -222,15 +227,25 @@ export class AdvisorStore {
       }
       const connection = (await c.query('SELECT * FROM runners WHERE id=$1 AND owner_id=$2',[runner,this.store.ownerId])).rows[0];
       requireRegisteredSoftware(connection.software);
-      if (await adviceBlock(c,connection,a.template_id,a.parallel)) return null;
-      if (!a.parallel && await this.store.admission.capacityBlock(c,connection,a.template_id)) return null;
-      await c.query("UPDATE advisor_threads SET claimed=true,parallel=$2,deadline=now()+interval '5 minutes' WHERE job_id=$1",[t.job_id,a.parallel]);
+      if (await adviceBlock(this.store,c,connection,a.template_id,a.parallel)) return null;
+      await c.query("UPDATE advisor_threads SET claimed=true,deadline=now()+interval '5 minutes' WHERE job_id=$1",[t.job_id]);
+      // The connector stops by itself after 270 seconds; the session counts a little longer in case its report is late.
+      await c.query("INSERT INTO advice_sessions(job_id,runner_id,template_id,parallel,expires_at) VALUES ($1,$2,$3,$4,now()+interval '6 minutes')",
+        [t.job_id,runner,a.template_id,a.parallel]);
       return {id:next.job_id,instanceId:a.template_id,context:advisorContext(card,t.events,t.mode)};
     });
   }
 
+  /** Whether the connector should go on with a claimed job. A withdrawn, moved, yielded or decided one stops. */
+  async active(runner:string, id:string) {
+    return Boolean((await this.store.pool.query(`SELECT 1 FROM advisor_threads t JOIN rooms r ON r.id=t.room_id
+      WHERE r.owner_id=$1 AND t.runner_id=$2 AND t.job_id=$3 AND t.claimed AND NOT t.closed`,[this.store.ownerId,runner,id])).rowCount);
+  }
+
   reply(runner:string, reply:z.infer<typeof AdvisorReply>) {
     return this.store.transaction(async c=>{
+      // Any report from the connector ends its session, also when the question has moved on and the reply is dropped.
+      await c.query('UPDATE advice_sessions SET ended_at=now() WHERE job_id=$1 AND runner_id=$2 AND ended_at IS NULL',[reply.id,runner]);
       const t = (await c.query<Thread>(`SELECT t.* FROM advisor_threads t JOIN rooms r ON r.id=t.room_id
         WHERE r.owner_id=$1 AND t.runner_id=$2 AND t.job_id=$3 AND claimed AND NOT closed AND deadline>now() FOR UPDATE OF t`,
         [this.store.ownerId,runner,reply.id])).rows[0];

@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import type { Advice, StepApproval } from '@synauta/contracts';
-import { AdvisorControls, Discussion } from '../src/advisor.js';
+import { AdvisorControls, Discussion, controlsKey } from '../src/advisor.js';
 import { StepApprovalCard } from '../src/step-approvals.js';
 
 const names = new Map([['p', 'Planner'], ['r', 'Reviewer']]);
@@ -122,4 +122,21 @@ it('shows both kinds of help on the shared card while a decision waits', async (
   const html = renderToStaticMarkup(createElement(CardHelp, {kind: 'item', id: 'work', roomId: 'room', pending: true}));
   expect(html).toMatch(/Ask this agent.*Ask an advisor.*Advisor history/);
   expect(renderToStaticMarkup(createElement(CardHelp, {kind: 'item', id: 'work', roomId: 'room', pending: false}))).not.toMatch(/Ask this agent|Ask an advisor/);
+});
+
+it('puts the question back with Ask again when a failure arrives while the panel stays open', () => {
+  const asked = {at, type: 'owner' as const, participantId: 'r', text: 'Which hall?'};
+  const pending = {...thread, pending: true, participantId: 'r', started: true, events: [asked]};
+  const failed = {...pending, pending: false, participantId: null, events: [asked,
+    {at, type: 'failure' as const, participantId: 'r', text: 'Timed out: the agent started but did not finish within 5 minutes. Ask again or ask another agent.'}]};
+  // The panel gives the controls this key: a new failure starts them afresh, so the text is restored without reopening.
+  expect(controlsKey({...view, conversations: [pending]}, pending)).not.toBe(controlsKey({...view, conversations: [failed]}, failed));
+  expect(controlsKey({...view, conversations: [pending]}, pending)).toBe(controlsKey({...view, conversations: [pending]}, {...pending, started: false}));
+  expect(controls({...view, conversations: [pending]}, pending)).toMatch(/<textarea[^>]*disabled=""[^>]*><\/textarea>/);
+  expect(controls({...view, conversations: [failed]}, failed)).toMatch(/Which hall\?<\/textarea>.*Ask again/);
+});
+
+it('warns at once on Ask this agent when the agent that asked is busy, and names a free advisor', () => {
+  const html = explain({...view, source: 'p', sourceReason: null, sourceBusy: 'Busy with work; the question waits until it is free', free: 'r', conversations: []});
+  expect(html).toMatch(/Planner is busy now: Busy with work.*waits until it is free.*Reviewer is free under Ask an advisor/);
 });

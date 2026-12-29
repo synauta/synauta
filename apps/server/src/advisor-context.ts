@@ -88,7 +88,8 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
       // Proposal, split and item waits use the underlying item's target.
       if (!plan.decision) return null;
       if (row.lead_ask) exclude(plan.leadId);
-      asked = (row.lead_ask ? plan.leadId : plan.plannerId) ?? null;
+      // A pause, milestone, limit or acceptance of the plan is Synauta's; only the lead's own question has an asker.
+      asked = row.lead_ask ? plan.leadId ?? null : null;
       decisionId = String(row.decision_id);
       question = plan.decision.question;
       decision = {...plan.decision, pending:plan.pending, briefing:plan.briefing};
@@ -99,6 +100,8 @@ export async function cardFor(store: RoomStore, c: PoolClient, room: string, tar
         code,position,title:spec.title,brief:spec.brief,acceptance:spec.acceptance,status,dependsOn,milestone,
       }))};
   }
+  // The agent that asked never gives the independent opinion on its own card.
+  if (asked) excluded.add(asked);
   return {decisionId,question,planner,reviewers,excluded,source:asked,context:{kind,decision,plan:planContext,item:itemContext}};
 }
 
@@ -116,14 +119,23 @@ export const BUTTONS: Record<Target['kind'], string[]> = {
     'A note or ready answer is text for the planner or lead. It never allows a step that an agent\'s program asks permission for.',
   ],
   step: [
-    'This card is a step approval from the agent\'s own program. Its buttons are in decision.options: an allow option lets the program do this one step in the current turn, a reject option refuses it. Only the owner presses them.',
-    'This is the only way to allow the step. Written consent in the room, a note or an answer on another card never allows it, and there is no way to allow it after the program stopped waiting; then the item card offers Ask me again.',
+    'This card is a step approval from the agent\'s own program. Its buttons are in decision.options, each with the program\'s kind. Only the owner presses them, and the program enforces the choice.',
+    'allow_once: this one step is done and the turn goes on.',
+    'allow_always: this step is done, and the agent\'s program may do steps like it later without asking the owner again.',
+    'reject_once: this step is not done, and the agent is told that the owner refused it.',
+    'reject_always: this step is not done, and the agent\'s program refuses steps like it later without asking the owner.',
+    'Pressing a button on this card is the only way to allow the step. Written consent in the room, a note or an answer on another card never allows it.',
+    'If the program stops waiting before the owner answers, the step is not done and this card can no longer allow it. A later turn may ask again; there is no way to allow it afterwards from text.',
   ],
   action: [
-    'This card asks the owner to approve one recorded action once, or reject it. Only the owner presses the buttons. Text in the room never approves the action.',
+    'This card asks the owner to approve one exact recorded action once, or to reject it. Only the owner presses the buttons.',
+    'Approve this action once needs the owner to confirm first that they reviewed the exact action and its parameters. It lets the agent do exactly that action, one time; it does not do the action itself and is no proof that it succeeded.',
+    'Reject action: the action is not done and the agent is told. Text in the room never approves the action.',
   ],
   council: [
-    'This card asks the owner to approve, reject or ask for more on a Council decision. Only the owner presses the buttons. Text in the room never approves it.',
+    'This card asks the owner about a Council decision. Only the owner presses the buttons.',
+    'Approve decision records it as approved and does not run anything. Reject records it as rejected. Ask for more sends the owner\'s question to the Council and keeps the decision open for its answer.',
+    'Text in the room never approves it.',
   ],
 };
 const ROLE = {

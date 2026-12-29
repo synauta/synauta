@@ -24,7 +24,7 @@ async function setup({parallel = [] as string[], connector = 2} = {}) {
     const p = await store.addParticipant(room.id,{modelId:m.id,handle,displayName:handle,position});
     const runner = m.executionTarget.slice(7);
     const register = (supported: boolean) => runners.register(runner,{protocol:'v1',software:testSoftware,
-      features:['task-handoff','execution-timing','dispatch','advisor','concurrent-execution','program-checks'],
+      features:['task-handoff','execution-timing','dispatch','advisor','concurrent-execution','program-checks','step-approvals'],
       instances:[{id:m.id,capabilities:{...chatCapabilities,permissionWaitSeconds:300,parallelAdvice:supported}}],repositoryBindings:[],
       capacity:{mappingRevision:randomUUID(),connector,agents:[{id:m.id,maximum:1,verified:1,repositoryBindingIds:[]}]}});
     await register(parallel.includes(handle));
@@ -225,4 +225,118 @@ it('explains every applicable button and its limits on a step card and never off
     expect(context.decision.options.length).toBeGreaterThan(0);
     for (const option of context.decision.options) expect(option.leadsTo).toBeTruthy();
   }
+});
+
+it('keeps the connector limit in both orders and lets work go first by stopping advice beside it', async () => {
+  const f = await setup({parallel:['planner'], connector:1});
+  const {room,maker,planner,target,advice,read} = f;
+  await turn(maker.runner,question);
+  // Advice first: it starts in the free place, then yields when work for the same connector needs it.
+  let view = await read();
+  await advice.request(room.id,{op:'ask',target,decisionId:view.decisionId!,participantId:planner.id,question:'First?'});
+  const job = (await advice.claim(planner.runner))!;
+  expect(job).toBeTruthy();
+  const other = await store.createRoom({title:'Other room',mode:'collaborative',limits:{}});
+  const p = await store.addParticipant(other.id,{modelId:planner.instance,handle:'worker',displayName:'worker',position:0});
+  await store.work.create(other.id,{...f.spec,title:'Other work',makerId:p.id,reviewerIds:[]});
+  const live = async () => (await pool.query<{work:number; advice:number}>(`SELECT
+    (SELECT count(*) FROM execution_allocations WHERE runner_id=$1 AND released_at IS NULL)::int AS work,
+    (SELECT count(*) FROM advice_sessions WHERE runner_id=$1 AND ended_at IS NULL AND expires_at>now())::int AS advice`,[planner.runner])).rows[0]!;
+  expect((await runners.claim(planner.runner,randomUUID())).work).toBeNull();
+  expect(await live()).toEqual({work:0,advice:1});
+  // The connector is told to stop; the question waits again with its text, and a late reply is dropped.
+  expect(await advice.active(planner.runner,job.id)).toBe(false);
+  view = await read();
+  expect(view.conversations[0]).toMatchObject({pending:true,started:false});
+  expect(view.conversations[0]!.events.at(-1)!.text).toMatch(/Paused so that work could start/);
+  expect(await advice.reply(planner.runner,{id:job.id,failure:'timeout'})).toBe(false);
+  const work = (await runners.claim(planner.runner,randomUUID())).work!;
+  expect(work).toBeTruthy();
+  expect(await live()).toEqual({work:1,advice:0});
+  // Work first: advice does not start beside it while the connector is full.
+  expect(await advice.claim(planner.runner)).toBeNull();
+  expect(await live()).toEqual({work:1,advice:0});
+  await runners.complete(planner.runner,CompletePost.parse({runId:work.lease.runId,fencingToken:work.lease.fencingToken,status:'succeeded',text:'done'}));
+  const again = (await advice.claim(planner.runner))!;
+  expect(JSON.parse(again.context).conversation.at(-1).text).toBe('First?');
+});
+
+it('counts a withdrawn or moved session until its connector reports the end, so one agent never runs two', async () => {
+  const {room,maker,planner,target,advice,read} = await setup({parallel:['planner']});
+  await turn(maker.runner,question);
+  const {decisionId} = await read();
+  await advice.request(room.id,{op:'ask',target,decisionId:decisionId!,participantId:planner.id,question:'Hold?'});
+  const first = (await advice.claim(planner.runner))!;
+  expect(await advice.active(planner.runner,first.id)).toBe(true);
+  await advice.request(room.id,{op:'withdraw',target,decisionId:decisionId!});
+  await advice.request(room.id,{op:'resend',target,decisionId:decisionId!,participantId:planner.id,mode:'advice'});
+  expect(await advice.active(planner.runner,first.id)).toBe(false);
+  expect((await read()).candidates.find(a=>a.participantId===planner.id)?.busy).toMatch(/another question/);
+  expect(await advice.claim(planner.runner)).toBeNull();
+  expect(await advice.reply(planner.runner,{id:first.id,failure:'timeout'})).toBe(false);
+  const second = (await advice.claim(planner.runner))!;
+  expect(second.id).not.toBe(first.id);
+  expect(await advice.reply(planner.runner,{id:second.id,text:'Answer'})).toBe(true);
+});
+
+it('never lets the agent that asked give the independent opinion, and a plan pause has no asker', async () => {
+  const {room,maker,planner,target,advice,read} = await setup();
+  await turn(maker.runner,question);
+  const {decisionId} = await read();
+  await expect(advice.request(room.id,{op:'resend',target,decisionId:decisionId!,participantId:maker.id,mode:'advice'}))
+    .rejects.toMatchObject({code:'advisor_no_question'});
+  await advice.request(room.id,{op:'ask',target,decisionId:decisionId!,participantId:maker.id,question:'Mean?',mode:'explain'});
+  await advice.request(room.id,{op:'withdraw',target,decisionId:decisionId!});
+  await expect(advice.request(room.id,{op:'resend',target,decisionId:decisionId!,participantId:maker.id,mode:'advice'}))
+    .rejects.toMatchObject({code:'advisor_unavailable'});
+  expect((await read()).candidates.find(a=>a.participantId===maker.id)?.reason).toMatch(/own proposal/);
+  // A pause of the plan is Synauta's: nobody asked, and the planner may advise.
+  const planId = (await pool.query<{id:string}>('SELECT id FROM work_plans WHERE room_id=$1',[room.id])).rows[0]!.id;
+  await store.work.decide(target.id,'answer','A');
+  await store.work.plans.control(planId,'pause');
+  const plan = {kind:'plan' as const,id:planId};
+  const paused = await advice.request(room.id,{op:'read',target:plan});
+  expect(paused).toMatchObject({source:null,sourceReason:'No agent asked here',selected:planner.id});
+  await expect(advice.request(room.id,{op:'ask',target:plan,decisionId:paused.decisionId!,participantId:planner.id,question:'Why?',mode:'explain'}))
+    .rejects.toMatchObject({code:'advisor_unavailable'});
+});
+
+it('warns at once when the agent that asked is busy and names a free independent advisor', async () => {
+  const f = await setup();
+  const {maker,reviewer,read} = f;
+  await turn(maker.runner,question);
+  await busyWith(f,maker);
+  const view = await read();
+  expect(view).toMatchObject({source:maker.id,sourceReason:null,sourceBusy:expect.stringMatching(/Busy with work/)});
+  expect(view.free).toBe(view.selected);
+  expect([reviewer.id,f.planner.id]).toContain(view.free);
+});
+
+it('explains every kind of step option to both kinds of help from a real step, without its private details', async () => {
+  const {StepApprovals} = await import('../../src/step-approvals.js');
+  // The maker's program runs advice beside its turn, so it can explain the step that turn waits on.
+  const {room,maker,planner,advice} = await setup({parallel:['maker']});
+  const work = (await runners.claim(maker.runner,randomUUID())).work!;
+  const step = await new StepApprovals(runners).request(maker.runner,work.lease.runId,{fencingToken:work.lease.fencingToken,requestKey:randomUUID(),
+    title:'Write report',detail:'PRIVATE_ARGUMENTS',options:(['allow_once','allow_always','reject_once','reject_always'] as const).map(kind=>({optionId:kind,name:kind,kind}))});
+  const target = {kind:'step' as const,id:step.id};
+  for (const mode of ['advice','explain'] as const) {
+    const view = await advice.request(room.id,{op:'read',target});
+    const to = mode === 'explain' ? view.source! : planner.id;
+    expect(to).toBe(mode === 'explain' ? maker.id : planner.id);
+    await advice.request(room.id,{op:'ask',target,decisionId:step.id,participantId:to,question:'What does always mean?',mode});
+    const job = (await advice.claim(mode === 'explain' ? maker.runner : planner.runner))!;
+    const context = JSON.parse(job.context) as {buttons:string[]; limits:string; decision:{options:{kind:string}[]}};
+    expect(context.decision.options.map(o=>o.kind)).toEqual(['allow_once','allow_always','reject_once','reject_always']);
+    const text = context.buttons.join(' ');
+    expect(text).toMatch(/allow_always: .*later without asking/);
+    expect(text).toMatch(/reject_always: .*refuses steps like it later/);
+    expect(text).not.toMatch(/offers Ask me again/);
+    expect(context.limits).toMatch(/Never suggest that the owner write consent/);
+    expect(job.context).not.toContain('PRIVATE_ARGUMENTS');
+    await advice.reply(mode === 'explain' ? maker.runner : planner.runner,{id:job.id,text:'Explained.'});
+  }
+  const {BUTTONS} = await import('../../src/advisor-context.js');
+  expect(BUTTONS.action.join(' ')).toMatch(/confirm first that they reviewed.*does not do the action itself/);
+  expect(BUTTONS.council.join(' ')).toMatch(/does not run anything.*Ask for more .*keeps the decision open/);
 });

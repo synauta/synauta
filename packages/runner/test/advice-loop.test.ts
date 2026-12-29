@@ -36,3 +36,33 @@ it('claims advice only in its own loop, never in a work claim, and sends the rep
     expect(paths.filter(p=>p.includes('/runs/claim'))).toHaveLength(1);
   }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+it('stops a held advice session when the server says it is no longer wanted, and reports its end',async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'synauta-advice-')),credential=join(directory,'credential');
+  await writeFile(credential,'a'.repeat(64),{mode:0o600});
+  try {
+    const replies:unknown[]=[],jobId=randomUUID(),instance=randomUUID();
+    let active=true,aborted=false;
+    const fetcher:typeof fetch=async(url,init)=>{
+      const path=String(url),body=init?.body?JSON.parse(String(init.body)) as Record<string,unknown>:{};
+      if(path.endsWith('/register'))return Response.json({features:body.features,runner:{id:randomUUID(),name:'Fixture',status:'active',online:true,lastHeartbeat:null,rotatedAt:new Date().toISOString()},instances:[]});
+      if(path.endsWith('/advisor/claim'))return Response.json({id:jobId,instanceId:instance,context:'{}'});
+      if(path.endsWith('/advisor/status'))return Response.json({active});
+      if(path.endsWith('/advisor/reply')){replies.push(body);return Response.json({accepted:false});}
+      return Response.json({cancellations:[],leases:[]});
+    };
+    const executor:Executor={features:()=>['task-handoff','advisor'],capabilities:()=>capabilities,execute:async()=>{throw new Error('Must not execute');},
+      // Held until its signal stops it, as a slow agent would be.
+      advise:(_id,_context,signal)=>new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>{aborted=true;reject(new Error('stopped'));},{once:true}))};
+    const client=new RunnerClient({server:'http://127.0.0.1:1',credentialFile:credential,stateDirectory:directory,instances:[{id:instance}]},executor,fetcher);
+    client.adviceCheckMs=20;
+    await client.register();
+    const running=client.adviseOnce();
+    await new Promise(resolve=>setTimeout(resolve,60));
+    expect(aborted).toBe(false);
+    active=false;
+    expect(await running).toBe(true);
+    expect(aborted).toBe(true);
+    expect(replies).toEqual([{id:jobId,failure:'timeout'}]);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});
