@@ -71,6 +71,16 @@ const NATURAL_EXIT_WAIT_MS = 2000;
 const cancelOptions = (signal: AbortSignal) => ({cancellationSignal: signal, stopWaitingOnCancel: true});
 
 const run = promisify(execFile);
+
+/** Compare a lock with its PID's current process, without reading arguments. */
+export async function processStartedAt(pid: number) {
+  if (pid === process.pid) return Date.now() - process.uptime() * 1000;
+  const {stdout} = await run('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+    encoding: 'utf8', env: {LC_ALL: 'C', TZ: 'UTC'}, timeout: 2000,
+  });
+  return Date.parse(stdout.trim() + ' UTC');
+}
+
 const setting = 'approvals.timeout';
 
 // Ask the selected program for one resolved scalar. Do not parse a profile,

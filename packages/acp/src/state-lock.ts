@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {execFileSync} from 'node:child_process';
+import { processStartedAt } from './adapter.js';
 import {lstat, mkdir, readFile, rename, unlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
-function exited(record: string) {
+async function exited(record: string) {
   const {pid, startedAt} = JSON.parse(record);
   if (!Number.isSafeInteger(pid) || pid < 1 || typeof startedAt !== 'string') return false;
   const time = Date.parse(startedAt);
@@ -13,10 +13,7 @@ function exited(record: string) {
 
   // A reused PID can be live, including after a reboot. Inspect only its start time.
   // Allow for whole-second timestamps. If the OS cannot tell us, keep the lock.
-  const start = pid === process.pid ? Date.now() - process.uptime() * 1000 :
-    Date.parse(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
-      encoding:'utf8', env:{LC_ALL:'C',TZ:'UTC'}, timeout:2000, stdio:['ignore','pipe','ignore'],
-    }).trim() + ' UTC');
+  const start = await processStartedAt(pid);
   return start > time + 1000;
 }
 
@@ -31,7 +28,7 @@ export async function lockState(root: string) {
     try {
       if (!(await lstat(path)).isDirectory() || !(await lstat(owner)).isFile()) throw locked;
       const previous = await readFile(owner,'utf8');
-      if (!exited(previous)) throw locked;
+      if (!await exited(previous)) throw locked;
       // Only one contender can stage a replacement. Recheck after gaining that
       // exclusive slot, then publish the new owner without an unlocked interval.
       const next = join(path,'restart.json');
