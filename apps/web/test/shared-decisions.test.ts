@@ -194,3 +194,22 @@ it('keeps the personal sign-in on the same room and Inbox card with no generic o
     expect(html).not.toMatch(/>Done<|Write something else|<textarea|Copy the code|href="https:/);
   }
 });
+
+it('never invents work acceptance or a waiver in the room, plan, item or Inbox', () => {
+  for (const kind of ['blocked', 'question', 'turn_failed', 'limit', 'permission', 'ready'] as const) {
+    const item = {...split, pending: {kind, detail: 'Waiting'}, decision: null,
+      criteria: [{criterion: 'Venue', status: 'not_checked', reason: 'Waiting', by: 'synauta'}],
+      outputs: [{kind: 'file', path: '/workspace/draft.md'}]} as WorkItem;
+    const waits = ownerWaits({items: [item], plans: [plan], actions: [], steps: [], decisions: []}, 'room');
+    const detail = {participants: [], back: noop};
+    for (const view of [
+      h(NeedsYou, {waits, plans: [plan], reloadSteps: noop, links: {openItem: noop, openPlan: noop, openRoom: noop}}),
+      h(PlanDetail, {...detail, initial: plan, id: plan.id, items: [item], openItem: noop}),
+      h(WorkItemDetail, {...detail, initial: item, id: item.id}),
+      h(WorkInboxItem, {item, openWork: noop}),
+    ]) {
+      const html = render(view);
+      expect(html).not.toMatch(/Accept work item|If you accept now|and accept/);
+    }
+  }
+});
