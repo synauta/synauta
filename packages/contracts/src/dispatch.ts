@@ -1116,6 +1116,7 @@ export const WorkPending = z.strictObject({
   ask: z.string().optional(), steps: z.array(z.string()).optional(), answers: z.array(ReadyAnswer).optional(),
 });
 export const WorkTurnView = z.strictObject({
+  holdResolution: z.strictObject({actor: z.string(), reason: z.string()}).optional(),
   failureReport: FailureReportView.optional(),
   id: EntityId, round: z.number().int(), stage: WorkStage, role: WorkRole, participantId: EntityId, taskId: EntityId,
   state: z.enum(['open', 'done', 'failed', 'cancelled']), result: TurnResult.nullable(), reason: z.string().nullable(),
@@ -1236,6 +1237,10 @@ export const WorkItemView = z.strictObject({
   upgradeConnector: z.string().optional(),
   /** v0.4.4: why a queued item's turn has not started, such as `waiting_for_parallel_place` or `waiting_for_agent`. */
   waitReason: z.string().optional(),
+  executionHold: z.strictObject({
+    id: EntityId, runId: EntityId, computer: z.string(), language: z.string(),
+    resource: z.enum(['room', 'agent', 'connector', 'repository']),
+  }).optional(),
   approvalId: EntityId.optional(),
   currentParticipantId: EntityId.nullable(), lastParticipantId: EntityId.optional(), turnAgent: z.string().optional(), planTitle: z.string().optional(), lastResult: z.string().nullable(),
   /** What the owner is asked to decide, as a decision card (P10); null when nothing. */

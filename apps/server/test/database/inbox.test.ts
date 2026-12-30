@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Inbox and each room read one list: every kind of wait in two rooms, once each, through the API the page uses.
+import { WorkItemCreate } from '@synauta/contracts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -41,7 +42,7 @@ it('lists every kind of wait in two rooms exactly once, and each room lists its 
   const rooms = [await waitingRoom(store, 'Garden'), await waitingRoom(store, 'Library')], made: {kind: Kind; id: string; roomId: string}[] = [];
   for (const kind of KINDS) for (const r of rooms) made.push({kind, id: await r.make(kind), roomId: r.room.id});
   const data = await read(), waits = ownerWaits(data);
-  const subject = (w: typeof waits[number]) => w.kind === 'item' ? w.item.id : w.kind === 'plan' ? w.plan.id : w.kind === 'step' ? w.step.id : w.kind === 'action' ? w.action.id : w.kind === 'council' ? w.decision.id : w.limit.id;
+  const subject = (w: typeof waits[number]) => w.kind === 'item' ? w.item.id : w.kind === 'plan' ? w.plan.id : w.kind === 'step' ? w.step.id : w.kind === 'action' ? w.action.id : w.kind === 'council' ? w.decision.id : w.kind === 'hold' ? w.hold.id : w.limit.id;
   for (const {kind, id, roomId} of made) {
     const found = waits.filter(w => subject(w) === id);
     expect(found, kind).toHaveLength(1);
@@ -123,4 +124,71 @@ it('returns an owner inbox snapshot with the selected room and rejects anonymous
   expect(ownerWaits(data)).toEqual(ownerWaits(await separate()));
   expect(data.roomItems).toEqual(await call('/v1/rooms/'+r.room.id+'/work'));
   expect(data.roomPlans).toEqual(await call('/v1/rooms/'+r.room.id+'/plans'));
+});
+
+it('shows one execution hold only while a crashed connector blocks queued work', async () => {
+  const r = await waitingRoom(store, 'Garden');
+  const first = await r.item('Draft the invitation'), w = await r.claim();
+  const {runId} = w.lease, path = `/v1/runs/${runId}/resolve-hold`;
+  const hold = (await store.admission.holds())[0]!;
+  const release = {holdId: hold.id, confirmedStopped: true, resolution: 'I checked the computer and confirmed the work stopped.'};
+  const cards = (data: InboxData, room?: string) => ownerWaits(data, room).filter(v => v.kind === 'hold');
+  await expect(call(path, release)).rejects.toThrow(/409 .*run_still_active/);
+  // Lose the connector without a completion, then register again with the same identity.
+  await pool.query("UPDATE runs SET lease_expires_at=now()-interval '1 second' WHERE id=$1", [runId]);
+  await store.recoverExpired();
+  await r.connect();
+  expect(cards(await read())).toHaveLength(0);
+  const second = await r.item('Check the date');
+  await r.item('Check the venue');
+  expect((await r.runners.claim(r.machines[0]!, randomUUID())).work).toBeNull();
+  const data = await read(), failed = data.items.find(i => i.id === first.id)!;
+  expect(failed.briefing?.decision).toContain(runId);
+  expect(failed.decision?.byDefault).toBeNull();
+  expect(data.items.find(i => i.id === second.id)?.waitReason).toBe('execution_hold');
+  expect(cards(data)).toHaveLength(1);
+  expect(cards(data, r.room.id)).toHaveLength(1);
+  expect(data.items.find(i => i.id === second.id)?.executionHold).toMatchObject({id: hold.id, runId, computer: 'Synthetic external connection', resource: 'room'});
+  await expect(call(`/v1/work/${first.id}/decision`, {decision: 'answer', decisionId: failed.decision!.decisionId, note: ''})).rejects.toThrow(/409 .*execution_hold/);
+  await expect(call(path, {...release, confirmedStopped: false})).rejects.toThrow(/400/);
+  const machine = await r.runners.rotate(r.machines[0]!);
+  const denied = await workspaces.app.request(path, {method: 'POST', headers: {authorization: 'Bearer ' + machine.credential, 'content-type': 'application/json'}, body: JSON.stringify(release)});
+  expect([401, 403]).toContain(denied.status);
+  await call(path, release);
+  await expect(call(path, release)).rejects.toThrow(/409 .*hold_already_resolved/);
+  const after = await read();
+  expect(cards(after)).toHaveLength(0);
+  expect(cards(after, r.room.id)).toHaveLength(0);
+  expect((await r.claim()).task?.title).toContain(second.title);
+  expect((await store.work.get(first.id)).turns[0]?.holdResolution).toMatchObject({actor: 'Inbox', reason: release.resolution});
+});
+
+it('keeps the normal busy reason while a turn is really running', async () => {
+  const r = await waitingRoom(store, 'Garden');
+  await r.item('First');
+  await r.claim();
+  const next = await r.item('Next'), data = await read();
+  expect(data.items.find(i => i.id === next.id)?.waitReason).toBe('room_busy');
+  expect(ownerWaits(data)).toEqual([]);
+});
+
+it('shows an agent hold in the other room it blocks and only once across rooms', async () => {
+  const r = await waitingRoom(store, 'Garden');
+  const other = await store.createRoom({title: 'Library', mode: 'collaborative', limits: {}, briefingLanguage: 'zh-CN'});
+  const seats = [];
+  for (const [position, seat] of r.seats.entries()) {
+    const {template_id} = (await pool.query('SELECT template_id FROM room_participants WHERE id=$1', [seat])).rows[0];
+    seats.push(await store.addParticipant(other.id, {modelId: template_id, handle: 'agent' + position, displayName: 'Agent ' + position, position}));
+  }
+  await r.item('Draft');
+  const w = await r.claim();
+  await pool.query("UPDATE runs SET lease_expires_at=now()-interval '1 second' WHERE id=$1", [w.lease.runId]);
+  await store.recoverExpired();
+  await r.connect();
+  await r.item('Garden visit');
+  await store.work.create(other.id, WorkItemCreate.parse({title: 'Library visit', brief: 'Check the date.', makerId: seats[0]!.id, reviewerIds: [seats[1]!.id]}));
+  expect((await r.runners.claim(r.machines[0]!, randomUUID())).work).toBeNull();
+  const data = await read();
+  expect(ownerWaits(data, other.id)).toMatchObject([{kind: 'hold', hold: {runId: w.lease.runId, resource: 'agent', language: 'zh-CN'}}]);
+  expect(ownerWaits(data).filter(v => v.kind === 'hold')).toHaveLength(1);
 });
