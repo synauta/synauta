@@ -21,13 +21,18 @@ function calledTool(kind: string | undefined, call: RequestPermissionRequest['to
     const input = record(call.rawInput);
     return input.variant === 'MCPTool' ? {name: input.tool_name, prefix: `${ROOM_SERVER}__`} : null;
   }
-  if (kind === 'claude') return {name: record(record(call._meta).claudeCode).toolName, prefix: `mcp__${ROOM_SERVER}__`};
+  if (kind === 'claude') {
+    // Claude Code writes a server called "synauta.room" as "synauta_room" in the tool name, so the name alone proves
+    // nothing. Servers from the session itself are "dynamic"; those from a project's or user's settings are not.
+    const said = record(record(call._meta).claudeCode), server = record(said.mcpServer);
+    return server.name === ROOM_SERVER && server.source === 'dynamic' ? {name: said.toolName, prefix: `mcp__${ROOM_SERVER}__`} : null;
+  }
   return null;
 }
 
 /**
- * Allows one call of Synauta's own room tool, or returns null to ask as usual. The program names only the server,
- * so a server that the computer's owner configured under this same name cannot be told apart.
+ * Allows one call of Synauta's own room tool, or returns null to ask as usual. Grok Build names only the server,
+ * so there a server that the computer's owner configured under this same name cannot be told apart.
  */
 export function allowOwnTool(agent: AgentConfig, params: RequestPermissionRequest): RequestPermissionResponse | null {
   const tool = calledTool(agent.setup?.kind, params.toolCall);
