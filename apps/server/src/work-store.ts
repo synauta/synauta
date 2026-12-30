@@ -25,12 +25,12 @@ import { storedFailureReport } from './failure-reports.js';
 import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, reviewedChecks, unevaluated, type AcceptedWork, type GateOptions, type ReportedTurn, type ReviewedCheck } from './external-checks.js';
 import type { RoomStore } from './store.js';
 import { closeSteps, itemSteps, stepsForAgent, turnSteps } from './step-records.js';
-import { parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
+import { taskWorkItemSql, parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
 import { WorkPlanStore, planStop } from './work-plan-store.js';
 import { acceptsWork, checkDecision, identifyDecision, mergedNotice, HELD_FINISH_STOPS, itemCard, waiverHistory, itemDefault, withDefault } from './decision-card.js';
 import { acceptedCriteria, itemOutcome, recheckCriteria, uncheckedCriteria, verdictCriteria } from './outcome.js';
 import { askedOf } from './ready-answers.js';
-import { agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
+import { builtInLanguage, agentBriefing, briefingMessage, reviewsBriefing, systemBriefing, type StoredBriefingValue, type SystemStop } from './briefing.js';
 
 type Row = Record<string, unknown>;
 /** A result as a connector can read it: recovery fields and integrations each reach only connectors that negotiated them. */
@@ -111,6 +111,9 @@ const delegates = (room: Row, item: Row, rule: DelegationRule) => {
 // An earlier failed attempt cannot explain a later silent exit.
 const turnReportSql = `SELECT q.failure_report,q.failure_reported_at FROM runs q
   JOIN task_attempts a ON a.chain_id=q.chain_id WHERE a.task_id=w.task_id ORDER BY q.queue_seq DESC LIMIT 1`;
+const failedHoldSql = (item: string) => `SELECT e.run_id,m.name FROM work_turns failed JOIN task_attempts a ON a.task_id=failed.task_id
+  JOIN runs q ON q.chain_id=a.chain_id JOIN execution_allocations e ON e.run_id=q.id JOIN runners m ON m.id=e.runner_id
+  WHERE failed.work_item_id=${item} AND e.released_at IS NULL AND failed.state='failed'`;
 const ACTIVE = ['queued', 'working', 'waiting_for_agent', 'finishing'];
 const OPEN = [...ACTIVE, 'waiting_for_you', 'ready_for_you'];
 /**
@@ -122,6 +125,7 @@ export const DEFAULTABLE = `w.state='waiting_for_you' AND NOT w.paused AND r.sta
   AND NOT EXISTS (SELECT 1 FROM work_plans p WHERE p.autonomy<>'milestones' AND (p.planning_item_id=w.id
     OR p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=w.id) OR p.id::text=w."references"->'lead'->>'planId'))
   AND (w.pending->>'kind'='approve_plan' OR (w.pending->>'kind'='turn_failed' AND w.next_turn->>'stage' IN ('plan','make','review','planning')
+    AND NOT EXISTS (${failedHoldSql('w.id')})
     AND NOT EXISTS (SELECT 1 FROM work_events e WHERE e.work_item_id=w.id AND e.type='default_taken' AND e.detail->>'decision'='answer')
     AND NOT EXISTS (SELECT 1 FROM work_turns t WHERE t.work_item_id=w.id AND t.created_at=(SELECT max(created_at) FROM work_turns WHERE work_item_id=w.id)
       AND (t.reason LIKE '%cancel%' OR t.reason LIKE '%governance%' OR t.reason LIKE '%stop%'))))`;
@@ -225,6 +229,47 @@ export class WorkStore {
       AND stage=$2 AND result->>'type'=$3 LIMIT 1`, [item.id, review ? 'review' : 'make', review ? 'verdict' : 'ready_for_review'])).rowCount === 1;
   }
 
+  /** Only a hold on a resource this turn needs can ask the owner to intervene.
+   * Check capacity again: the last claim's reason can outlive the hold or a limit change. */
+  private async blockingHold(db: Pool | PoolClient, taskId: unknown, reason: string) {
+    if (assistant() || !['waiting_for_room', 'waiting_for_agent_claim', 'waiting_for_agent', 'agent_on_item',
+      'waiting_for_connector', 'waiting_for_repository', 'waiting_for_item', 'waiting_for_parallel_place'].includes(reason)) return;
+    const rows = (await db.query<Row & {hold_id: string; runId: string; computer: string; template_id: string}>(`SELECT e.id AS hold_id,e.runner_id=target.id AS same_connector,e.run_id AS "runId",machine.name AS computer,
+        e.room_id=r.id AS same_room, e.instance_id=p.template_id AS same_agent,
+        NOT ${parallelTaskSql('task.id')} AND (NOT e.parallel OR r.parallel_items=1) AS serial,
+        e.parallel, e.repository_binding_id=r.repository_binding_id AND NOT (e.shared_repository AND b.separate_copies) AS repository,
+        target.id,target.capacity_policy,target.capacity_advertisement,target.features,p.template_id,
+        EXISTS (SELECT 1 FROM task_attempts a WHERE a.chain_id=q.chain_id
+          AND ${taskWorkItemSql('a.task_id')}=${taskWorkItemSql('task.id')}) AS same_item
+      FROM tasks task JOIN rooms r ON r.id=task.room_id JOIN room_participants p ON p.id=task.participant_id
+      JOIN participant_templates t ON t.id=p.template_id JOIN runners target ON t.execution_target='runner:'||target.id::text
+      JOIN execution_allocations e ON e.owner_id=task.owner_id AND e.released_at IS NULL
+        AND (e.room_id=r.id OR e.runner_id=target.id OR e.repository_binding_id=r.repository_binding_id)
+      JOIN runners machine ON machine.id=e.runner_id JOIN runs q ON q.id=e.run_id
+      LEFT JOIN repository_bindings b ON b.id=r.repository_binding_id
+      WHERE task.id=$1 AND task.owner_id=$2 AND task.active AND r.status='active'
+        AND (q.status<>'running' OR q.lease_expires_at IS NULL OR q.lease_expires_at<=now())
+      ORDER BY e.created_at,e.id`, [taskId, this.store.ownerId])).rows;
+    const target = rows[0];
+    if (!target) return;
+    const blocker = (h: typeof rows[number], resource: string) => ({id: h.hold_id, runId: h.runId, computer: h.computer, resource});
+    for (const h of rows) {
+      if (reason === 'waiting_for_repository' && h.repository) return blocker(h, 'repository');
+      if (!h.same_room) continue;
+      if (h.serial || h.same_item || (reason === 'waiting_for_parallel_place' && h.parallel)) return blocker(h, 'room');
+      if (h.same_agent) return blocker(h, 'agent');
+    }
+    const capacity = await this.store.admission.capacityBlock(db, target, target.template_id);
+    for (const h of rows) {
+      if (capacity === 'waiting_for_agent' && h.same_agent) return blocker(h, 'agent');
+      if (capacity === 'waiting_for_connector' && h.same_connector) return blocker(h, 'connector');
+    }
+  }
+
+  private async failedHold(db: Pool | PoolClient, id: unknown) {
+    return (await db.query<{run_id: string; name: string}>(`${failedHoldSql('$1')} AND e.owner_id=$2 LIMIT 1`, [id, this.store.ownerId])).rows[0];
+  }
+
   async view(c: PoolClient | null, row: Row) {
     const db = c ?? this.store.pool;
     const used = await this.usage(db as PoolClient, row.id);
@@ -265,19 +310,35 @@ export class WorkStore {
       WHERE work_item_id=$1 AND round=$2 AND stage='review' AND state='done' AND result->>'type'='verdict'
       ORDER BY participant_id,created_at DESC
     ) latest WHERE result->'findings'->0 IS NOT NULL LIMIT 1`, [row.id, row.round])).rows[0]?.description;
+    const language = await this.language(db as PoolClient, row.room_id);
+    const executionHold = waitReason && !row.paused ? await this.blockingHold(db, open?.task_id, waitReason) : undefined;
     const decision = withDefault(itemCard({submitted, title: String(row.title), state: String(row.state), playbook: String(row.playbook), finishing: row.stage === 'finish',
       ...result?.type === 'question' ? {question: result.question} : {},
       merged: alreadyIntegrated ? {branch: alreadyIntegrated.target.branch, revision: alreadyIntegrated.integratedRevision} : null,
       finishRequired: row.stage === 'finish' && Boolean(finish?.problem), pending: (row.pending as Pending | null) ?? null, finishInstruction: (row.finish_instruction as string | null) ?? null,
       readings: checks.blockingChecks, notMet: (criteria as {status: string}[]).some(k => k.status === 'not_met'),
       ...typeof finding === 'string' ? {finding} : {},
-      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, blockers: checks.blockingChecks.map(v => v.name + ': ' + (v.blockingReason ?? v.status)), unresolved, held, signIn, proposalCount, missedSteps: missed.length}, await this.language(db as PoolClient, row.room_id)), byDefault?.action ?? null, byDefault?.at ?? null);
+      unmet: (criteria as {status: string}[]).filter(k => k.status !== 'met').length, planner: false, blocking: checks.blockingChecks.length, blockers: checks.blockingChecks.map(v => v.name + ': ' + (v.blockingReason ?? v.status)), unresolved, held, signIn, proposalCount, missedSteps: missed.length}, language), byDefault?.action ?? null, byDefault?.at ?? null);
+    const briefing = row.briefing ? StoredBriefing.parse(row.briefing) : null;
+    if (decision && !assistant() && (row.pending as Pending | null)?.kind === 'turn_failed') {
+      const heldRun = await this.failedHold(db, row.id);
+      if (heldRun) {
+        const zh = builtInLanguage(language).lang === 'zh';
+        const explanation = zh
+          ? `运行 ${heldRun.run_id} 的结果未知。请先在 ${heldRun.name} 上确认工作已停止，再从“需要你处理”或“代理与连接”的运行详情解除占用，然后重试。`
+          : `Run ${heldRun.run_id} has an unknown outcome. Check that work stopped on ${heldRun.name}, then resolve the hold in Needs you or Agents & connections → Run details before retrying.`;
+        if (briefing?.source === 'system') briefing.decision = explanation;
+        decision.recommendation = briefing?.source === 'system' ? null : explanation;
+        const retry = decision.options.find(o => o.action === 'answer');
+        if (retry) retry.leadsTo = zh ? '请先解除占用，否则无法重试。' : 'Retry is unavailable until you resolve the hold.';
+      }
+    }
     const code = await this.code(db, row), asks = ['waiting_for_you','ready_for_you'].includes(String(row.state)) && Number(row.questions) > 0 && !String(row.ref).startsWith('P');
-    return WorkItemView.parse({...actorOf(row), code, questionCode: asks ? `${code} Q${row.questions}` : null, id: row.id, ...waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
+    return WorkItemView.parse({...actorOf(row), code, questionCode: asks ? `${code} Q${row.questions}` : null, id: row.id, ...executionHold ? {waitReason: 'execution_hold', executionHold: {...executionHold, language}} : waitReason ? {waitReason} : {}, roomId: row.room_id, title: row.title, brief: row.brief, acceptance: row.acceptance,
       playbook: row.playbook, playbookVersion: (row.playbook_snapshot as {version: number}).version, makerId: row.maker_id ?? null, reviewerIds: row.reviewer_ids,
       planFirst: row.plan_first, finishInstruction: row.finish_instruction ?? null, finishTarget: row.finish_target ?? null, acceptedRevision: row.accepted_revision ?? null,
       integration, finishStatus: status ? finishStatus : null, alreadyIntegrated, limits: row.limits, state: row.state, stage: row.stage ?? null,
-      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? shownPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, lastParticipantId: last?.participant_id, turnAgent: last?.display_name, planTitle: plan?.title, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision: identifyDecision(decision, row.decision_id, row.waiting_since), ...checks, briefing: row.briefing ? StoredBriefing.parse(row.briefing) : null,
+      round: row.round, paused: row.paused, ...upgradeConnector ? {upgradeConnector} : {}, pending: row.pending ? shownPending(row.pending as Pending) : null, used, currentParticipantId: open?.participant_id ?? null, lastParticipantId: last?.participant_id, turnAgent: last?.display_name, planTitle: plan?.title, planId: plan?.id ?? null, planPosition: plan?.position ?? null, outcome: row.outcome ?? itemOutcome(String(row.state), row.pending as Pending | null), criteria, decision: identifyDecision(decision, row.decision_id, row.waiting_since), ...checks, briefing,
       ...open?.task_state === 'awaiting_approval' && open.approval_id ? {approvalId: open.approval_id} : {},
       turn: runningTurnView(await runningTurn(db as PoolClient, row.id)), signIn, missedSteps: missed.map(({participantId: _p, ...step}) => { void _p; return step; }), ...preparingSignIn && !row.pending ? {preparingSignIn} : {},
       lastResult: result ? result.type === 'verdict' ? `verdict: ${result.verdict}` : result.type : null, createdAt: iso(row.created_at), updatedAt: iso(row.updated_at)});
@@ -1462,6 +1523,7 @@ export class WorkStore {
       if (decision === 'stop') { await this.stop(c, room, item, note); return; }
       if (signIn || (item.pending as Pending | null)?.kind === 'sign_in') { await this.answerSignIn(c, room, item, decision, signIn); return; }
       const pending = item.pending as Pending | null;
+      if (decision === 'answer' && pending?.kind === 'turn_failed' && await this.failedHold(c, item.id)) throw new DomainError('execution_hold', 409);
       const answersStep = decision === 'ask_again' || decision === 'refuse_step';
       // A missed step is never answered with text or by accepting: neither could allow it.
       if (answersStep !== (pending?.kind === 'permission') && !(pending?.kind === 'permission' && decision === 'send_back')) throw new DomainError('work_decision_not_allowed', 409);
@@ -2143,8 +2205,12 @@ export class WorkStore {
     const row = (await c.query<Row>('SELECT * FROM work_items WHERE id=$1 AND owner_id=$2', [id, this.store.ownerId])).rows[0];
     if (!row) throw new DomainError('work_item_not_found', 404);
     const asked = await turnSteps(c, id);
-    const turns = (await c.query<Row>(`SELECT w.*,report.* FROM work_turns w LEFT JOIN LATERAL (${turnReportSql}) report
-      ON w.state='failed' WHERE w.work_item_id=$1 ORDER BY w.created_at`, [id])).rows.map(t => WorkTurnView.parse({failureReport: storedFailureReport(t) ?? undefined, id: t.id, round: t.round, stage: t.stage, role: t.role, participantId: t.participant_id, taskId: t.task_id, state: t.state, result: historyResult(t.result as TurnResultInput | null), reason: t.reason ?? null, createdAt: iso(t.created_at), finishedAt: t.finished_at ? iso(t.finished_at) : null, stepRequests: asked.get(String(t.id)) ?? []}));
+    const turns = (await c.query<Row>(`SELECT w.*,report.*,release.* FROM work_turns w
+      LEFT JOIN LATERAL (SELECT o.display_name AS actor,e.resolution AS reason_text FROM task_attempts a
+        JOIN runs q ON q.chain_id=a.chain_id JOIN execution_allocations e ON e.run_id=q.id JOIN owners o ON o.id=e.resolved_by
+        WHERE a.task_id=w.task_id ORDER BY e.released_at DESC LIMIT 1) release ON true
+      LEFT JOIN LATERAL (${turnReportSql}) report
+      ON w.state='failed' WHERE w.work_item_id=$1 ORDER BY w.created_at`, [id])).rows.map(t => WorkTurnView.parse({...t.actor && !assistant() ? {holdResolution: {actor: t.actor, reason: t.reason_text}} : {}, failureReport: storedFailureReport(t) ?? undefined, id: t.id, round: t.round, stage: t.stage, role: t.role, participantId: t.participant_id, taskId: t.task_id, state: t.state, result: historyResult(t.result as TurnResultInput | null), reason: t.reason ?? null, createdAt: iso(t.created_at), finishedAt: t.finished_at ? iso(t.finished_at) : null, stepRequests: asked.get(String(t.id)) ?? []}));
     const events = (await c.query<Row>(`SELECT * FROM (
       (SELECT * FROM work_events WHERE work_item_id=$1 AND type NOT IN ('delegated','delegation_undone') ORDER BY created_at,id LIMIT 500)
       UNION ALL SELECT * FROM work_events WHERE work_item_id=$1 AND type IN ('delegated','delegation_undone')

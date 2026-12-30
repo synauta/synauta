@@ -3,6 +3,7 @@
 // A room's panel and the Inbox show the same cards for the same waits.
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { WorkItem, WorkPlan } from '@synauta/contracts';
+import { ResolveHold, holdMessage } from './concurrency.js';
 import { WorkApproval } from './approval-inbox.js';
 import { isSettled, refreshDecisions } from './decision-state.js';
 import { CouncilDecision } from './governance.js';
@@ -16,6 +17,7 @@ import { ago, OutcomeBadge, PlanDetail, planNeeds, useParticipants, WorkItemDeta
 /** A wait in words: whether it asks for a decision or an approval, what about, and until when. */
 export function waitLabel(wait: Wait): {type: 'Approval' | 'Decision'; code: string | null; title: string; deadline: string | null; /** The program can stop waiting earlier; it does not say when. */ unsure?: boolean} {
   switch (wait.kind) {
+    case 'hold': return {type: 'Decision', code: null, title: holdMessage(wait.hold).title, deadline: null};
     case 'step': return {type: 'Approval', code: wait.step.itemCode ?? null, title: wait.step.title, deadline: wait.step.programExpiresAt ?? wait.step.expiresAt, unsure: !wait.step.programExpiresAt};
     case 'action': return {type: 'Approval', code: null, title: wait.action.summary, deadline: wait.action.expiresAt};
     case 'item': return {type: wait.item.pending?.kind === 'permission' ? 'Approval' : 'Decision', code: wait.item.questionCode ?? wait.item.code, title: wait.item.title, deadline: null};
@@ -37,6 +39,7 @@ export interface WaitLinks {
 function WaitBody({wait, plans, reloadSteps, links}: {wait: Wait; plans: readonly WorkPlan[]; reloadSteps: () => void; links: WaitLinks}) {
   const participants = useParticipants(wait.kind === 'item' || wait.kind === 'plan' ? wait.roomId : undefined);
   switch (wait.kind) {
+    case 'hold': return <ResolveHold key={wait.hold.id} hold={wait.hold}/>;
     case 'step': return <StepApprovalCard item={wait.step} done={reloadSteps}/>;
     case 'action': return <WorkApproval id={wait.action.id} initial={wait.action}/>;
     case 'council': return <CouncilDecision decision={wait.decision}/>;
