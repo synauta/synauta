@@ -20,20 +20,21 @@ export function AnswerDetails({language, children}: {language: string; children:
   return <details className="answer-details"><summary>{answerText(language).details}</summary>{children}</details>;
 }
 
-function ReadyAnswer({answer, draft, language, busy, send}: {answer: Answer; draft: string; language: string; busy: boolean; send: (text: string) => void}) {
+function ReadyAnswer({answer, draft, language, busy, send, maxLength}: {maxLength: number; answer: Answer; draft: string; language: string; busy: boolean; send: (text: string) => void}) {
   const t = answerText(language), id = useId(), [stored, setStored] = useDecisionDraft(draft), [editing, setEditing] = useState(false);
   // Marked, so that a text the owner emptied is not the agent's again.
   const text = stored ? stored.slice(1) : answer.text;
   return <li>
     <button type="button" className={answer.recommended ? 'primary' : ''} disabled={busy || !text.trim()} title={text.trim() ? undefined : t.empty} aria-describedby={id} onClick={() => send(text)}>{answer.label}{answer.recommended && <span className="answer-recommended"> ({t.recommended})</span>}</button>
     <div className="answer-sends"><small className="muted" lang={t.lang}>{t.sends}:</small>
-      {editing || stored ? <textarea id={id} aria-label={`${t.sends}: ${answer.label}`} value={text} onChange={e => setStored('=' + e.target.value)} rows={3} maxLength={6000}/>
+      {editing || stored ? <textarea id={id} aria-label={`${t.sends}: ${answer.label}`} value={text} onChange={e => setStored('=' + e.target.value)} rows={3} maxLength={maxLength}/>
         : <><p className="pre" id={id}>{text}</p><button type="button" className="text-button" aria-label={`${t.edit}: ${answer.label}`} disabled={busy} onClick={() => setEditing(true)}>{t.edit}</button></>}</div>
   </li>;
 }
 
 /** The agent's answers in order, then the owner's own words. `draftKey` is the decision's, so the room and the Inbox share what is typed. */
-export function ReadyAnswers({answers, steps = [], other, choices = [], draftKey, language, busy, note, setNote, noteNeeded = false, grantsNote = true, send}: {
+export function ReadyAnswers({answers, steps = [], other, choices = [], draftKey, language, busy, note, setNote, noteNeeded = false, grantsNote = true, send, maxLength = 6000}: {
+  maxLength?: number;
   answers: readonly Answer[]; steps?: readonly string[] | undefined; /** The option for the owner's own words. */ other?: {label: string; leadsTo: string} | undefined;
   /** Plain answers of an older connector, to fill the field with. */ choices?: readonly string[] | undefined;
   draftKey: string; language: string; busy: boolean; note: string; setNote: (text: string) => void; /** Another option of the card needs a note. */ noteNeeded?: boolean; grantsNote?: boolean; send: (text: string) => void;
@@ -41,7 +42,7 @@ export function ReadyAnswers({answers, steps = [], other, choices = [], draftKey
   const t = answerText(language), id = useId(), [opened, setOpened] = useState(false), open = opened || Boolean(note) || noteNeeded || choices.length > 0;
   return <div className="ready-answers" lang={language}>
     {steps.length > 0 && <div className="answer-steps"><strong lang={t.lang}>{t.first}</strong><ol>{steps.map((step, i) => <li key={i}>{step}</li>)}</ol></div>}
-    <ul className="decision-options">{answers.map(a => <ReadyAnswer key={a.number} answer={a} draft={`${draftKey}/answer/${a.number}`} language={language} busy={busy} send={send}/>)}
+    <ul className="decision-options">{answers.map(a => <ReadyAnswer key={a.number} maxLength={maxLength} answer={a} draft={`${draftKey}/answer/${a.number}`} language={language} busy={busy} send={send}/>)}
       {other && <li>
         <button type="button" lang={t.lang} aria-expanded={open} aria-controls={id} disabled={busy || open} onClick={() => setOpened(true)}>{other.label}</button>
         {open ? <div className="answer-sends" id={id}>

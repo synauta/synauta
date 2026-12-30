@@ -15,7 +15,7 @@ export type Wait = {
   key: string;
   /** The wait itself. Another wait of the same item has another id. */
   waitId: string; roomId: string; since: string;
-} & ({kind: 'step'; step: StepApproval} | {kind: 'item'; item: WorkItem} | {kind: 'plan'; plan: WorkPlan} | {kind: 'action'; action: Approval} | {kind: 'council'; decision: GovernanceDecision} | {kind: 'limit'; limit: PausedChain});
+} & ({kind: 'hold'; hold: NonNullable<WorkItem['executionHold']>} | {kind: 'step'; step: StepApproval} | {kind: 'item'; item: WorkItem} | {kind: 'plan'; plan: WorkPlan} | {kind: 'action'; action: Approval} | {kind: 'council'; decision: GovernanceDecision} | {kind: 'limit'; limit: PausedChain});
 
 /** When a decision began to wait, as the server says. An older server does not say it: then the last change stands in. */
 export function waitingSince(of: {decision?: WorkItem['decision'] | undefined; updatedAt: string}): string {
@@ -26,7 +26,16 @@ export function waitingSince(of: {decision?: WorkItem['decision'] | undefined; u
 /** What waits for the owner, the longest wait first; of one room when `roomId` is given. */
 export function ownerWaits(data: InboxData, roomId?: string | null): Wait[] {
   const {waitingItems, waitingPlans} = pendingWork(data.items, data.plans);
+  // A single run can block several items, even in different rooms. Scope before deduplicating.
+  const holds = new Map<string, Wait>();
+  for (const item of data.items) {
+    const hold = item.executionHold;
+    if (!hold || (roomId != null && item.roomId !== roomId)) continue;
+    const since = item.updatedAt, prior = holds.get(hold.id);
+    if (!prior || since < prior.since) holds.set(hold.id, {kind: 'hold', hold, key: `hold/${hold.id}`, waitId: hold.id, roomId: item.roomId, since});
+  }
   const all: Wait[] = [
+    ...holds.values(),
     ...data.steps.map((step): Wait => ({kind: 'step', step, key: step.itemId ? `item/${step.itemId}` : `step/${step.id}`, waitId: step.id, roomId: step.roomId, since: step.createdAt})),
     ...waitingItems.map((item): Wait => ({kind: 'item', item, key: `item/${item.id}`, waitId: item.decision?.decisionId ?? item.id, roomId: item.roomId, since: waitingSince(item)})),
     ...waitingPlans.map((plan): Wait => ({kind: 'plan', plan, key: `plan/${plan.id}`, waitId: plan.decision?.decisionId ?? plan.id, roomId: plan.roomId, since: waitingSince(plan)})),

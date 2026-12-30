@@ -139,10 +139,20 @@ uncertain. Its agent/connection capacity, room occupancy and repository hold rem
 reserved until a confirmed terminal acknowledgement or explicit owner resolution.
 Lease expiry alone is not evidence that a process stopped.
 
-**Connections** shows each held run, room and hold start time, with **Run details**.
+When an uncertain run blocks a queued work item, the item names the run,
+computer and resource it holds. Open **Needs you** in the waiting room or
+**Inbox**. One card covers all items waiting on that hold. Only the owner
+can release it. Check the computer, stop any remaining work and reconcile
+its changes. Tick the confirmation, review or edit the suggested reason,
+then choose **Confirm release**. The card disappears and queued work can
+start as capacity becomes available. The failed turn's history shows who
+released the hold and why. **Retry turn** cannot bypass the hold.
+
+If nothing is waiting, there is no hold card. **Agents & connections**
+shows each held run, room and hold start time, with **Run details**.
 If the outcome is uncertain, Run details offers **Resolve repository hold** (or
 **Resolve execution hold** for an unbound run). Check the agent computer, stop or
-reconcile outstanding work, enter resolution notes and confirm before releasing.
+reconcile outstanding work, then use the same confirmation and editable reason.
 The audit records the owner, exact hold, time and notes. Repeating an old resolution
 cannot release a newer hold. Resolving a hold does not publish a late result, undo
 work, restart a task or stop an external process.

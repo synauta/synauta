@@ -32,4 +32,8 @@ export async function request(path: string, method = 'GET', body?: unknown, key?
   return response;
 }
 export async function api<T>(path: string, method = 'GET', body?: unknown, key?: string): Promise<T> { return (await request(path, method, body, key)).json() as Promise<T>; }
-export const errorText = (error: unknown) => error instanceof ApiError ? error.message : 'Connection unavailable. Please try again.';
+export function errorText(error: unknown) {
+  if (!(error instanceof ApiError)) return 'Connection unavailable. Please try again.';
+  if (error.code === 'execution_hold') return 'The previous run may still be active. Confirm it stopped and resolve the execution hold in Needs you or Agents & connections → Run details before retrying.';
+  return error.message;
+}
