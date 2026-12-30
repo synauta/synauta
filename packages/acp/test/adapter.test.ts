@@ -595,6 +595,29 @@ it.each(['yes','no'])('simulates a rules-allowed review push without a standing 
   expect((await events()).filter(e=>e.type==='push')).toEqual([{type:'push',pushed:optionId==='yes'}]);
 });
 
+it.each([false,true])('checks a plain reply after a declined setup tool (silent: %s)', async silent => {
+  await executor.close();
+  config.connection.maximum = 2;
+  config.agents[0]!.args.push('ask-first');
+  if (silent) config.agents[0]!.args.push('--silent');
+  executor = new AcpExecutor(config,deny);
+  await executor.start();
+  const lines:string[] = [], reports:string[] = [];
+  const failed = await checkReplies(config,executor,AbortSignal.timeout(20000),{
+    print:line=>lines.push(line), report:async (_,result)=>{reports.push(result);}
+  });
+  expect(lines.join(' ')).toContain(silent?'did not reply: The agent replied with no text':' replied.');
+  expect(failed).toBe(silent?1:0);
+  expect(reports).toEqual([silent?'failed':'replied']);
+  expect(lines.join(' ')).toContain('parallel advice unverified, advice stays queued');
+  const log = await events();
+  const probes = log.filter(e=>e.type==='probe');
+  expect(probes.map(e=>e.paired)).toEqual([true,false]);
+  expect(probes[0]!.sessionId).not.toBe(probes[1]!.sessionId);
+  expect(log.filter(e=>e.type==='permission').map(e=>e.decision)).toEqual(
+    Array(3).fill({outcome:{outcome:'cancelled'}}));
+});
+
 it.each([['paired',2,true],['fast',2,true],['serial',2,false],['buffered',2,false],['no-advice',2,false],['limited',1,false]] as const)(
   'records advice beside the probe without changing work capacity (%s)', async (mode, maximum, supported) => {
     await executor.close();

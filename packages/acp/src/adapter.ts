@@ -382,12 +382,23 @@ export class AcpExecutor implements Executor {
    * outdated agent, a missing sign-in, an unavailable model) before a room does.
    */
   async probe(instanceId: string, signal: AbortSignal, onAdvice?: (supported: boolean) => void): Promise<string> {
+    const paired = !!onAdvice && (this.config.connection.maximum ?? 6) >= 2;
+    const result = await this.probeOnce(instanceId, signal, paired).catch(error => {
+      if (!paired || signal.aborted) throw error;
+      // Some programs end the turn when setup declines a tool. Check the
+      // reply alone in a fresh session, still within the original deadline.
+      return this.probeOnce(instanceId, signal, false);
+    });
+    onAdvice?.(result.supported);
+    return result.reply;
+  }
+
+  private async probeOnce(instanceId: string, signal: AbortSignal, paired: boolean) {
     const agent = this.config.agents.find(value => value.instanceId === instanceId);
     if (!agent) throw new Error('Unknown agent');
     const key = `probe:${instanceId}`;
     try {
       const state = await this.connect(agent, key);
-      const paired = !!onAdvice && (this.config.connection.maximum ?? 6) >= 2;
       const session = await this.session(state, agent, {roomId: 'probe', participantId: instanceId, features: []} as unknown as RemoteWork, signal, paired);
       const turn: Turn = {advisor:true, identity: {agent: instanceId, room: 'setup check', runId: 'probe'}, report: async () => {}, sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit: async () => {}, filter: new NoticeFilter(), steps: new Set()};
       state.active = turn;
@@ -419,8 +430,10 @@ export class AcpExecutor implements Executor {
         if (!turn.text.trim()) throw new Error('The agent replied with no text');
         // ACP can combine a progress sentence with the final reply. Only the
         // tool knows the fresh word until the advisor has finished.
-        onAdvice?.(expected !== undefined && turn.text.includes(expected));
-        return redactPrivate(privateValues(agent), turn.text.trim()).slice(0, 80);
+        return {
+          supported: expected !== undefined && turn.text.includes(expected),
+          reply: redactPrivate(privateValues(agent), turn.text.trim()).slice(0, 80)
+        };
       } finally { delete state.active; session.tools.end(); }
     } finally { await this.disconnect(key); }
   }

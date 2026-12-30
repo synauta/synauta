@@ -100,6 +100,21 @@ async function handle(message) {
     // A setup check has no room context: answer as the third argument says.
     if(!input.includes('Shared room context follows as JSON:')){
       const mode=process.argv[3]??'ok';
+      if(mode==='ask-first'){
+        const paired=input.includes('check_connection');
+        await record({type:'probe',paired,sessionId:params.sessionId});
+        if(paired){
+          for(const title of ['synauta_room.check_connection_extra','other.check_connection','synauta_room.check_connection']){
+            const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:title,title},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'}]});
+            await record({type:'permission',decision});
+            if(decision.outcome.outcome==='cancelled' && title==='synauta_room.check_connection'){
+              write({id,result:{stopReason:'cancelled'}});return;
+            }
+          }
+        }
+        if(!process.argv.includes('--silent'))text(params.sessionId,'ok');
+        write({id,result:{stopReason:'end_turn'}});return;
+      }
       if(process.argv.includes('--paired')){
         await acquire();
         await record({type:'work-started'});
