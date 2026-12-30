@@ -14,6 +14,9 @@
 
 ### Agents and assistants
 
+- Claude Code and Grok Build no longer ask the owner before they use
+  Synauta's own room tools, such as reporting progress or submitting a
+  result. Commands, file changes and other tools still ask.
 - Step approvals hide personal sign-in links and one-time codes, including
   requests from older connectors. The server also cleans up earlier sign-in
   approvals when it upgrades.
