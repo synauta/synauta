@@ -109,7 +109,7 @@ export class AdmissionStore {
     if(block==='waiting_for_connector')await yieldAdvice(c,String(runner.id));
     return block;
   }
-  async capacityBlock(c:PoolClient,runner:Row,instanceId:string) {
+  async capacityBlock(c:PoolClient|Pool,runner:Row,instanceId:string) {
     const cap=effectiveCapacity(runner,instanceId);
     // A live advice session counts toward the connector's limit in either order. Advice beside work (parallel) takes no
     // agent work place; queued advice holds the agent's place as work does.
@@ -133,7 +133,7 @@ export class AdmissionStore {
       if(!allocation)throw new DomainError('hold_not_found',404);
       await this.store.room(c,allocation.room_id,true);
       const run=(await c.query('SELECT * FROM runs WHERE id=$1 FOR UPDATE',[runId])).rows[0];
-      if(allocation.released_at)return;
+      if(allocation.released_at)throw new DomainError('hold_already_resolved',409);
       if(run.status==='running' && run.lease_expires_at?.getTime()>Date.now())throw new DomainError('run_still_active',409);
       // Preserve the terminal result; this action only reconciles resource ownership.
       await c.query('UPDATE execution_allocations SET released_at=now(),resolved_by=$2,resolution=$3 WHERE id=$1 AND released_at IS NULL',[allocation.id,this.store.ownerId,input.resolution]);

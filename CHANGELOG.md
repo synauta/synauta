@@ -4,6 +4,10 @@
 
 ### Work items
 
+- When a run with an unknown outcome blocks queued work, the room and Inbox
+  show one hold per run. The owner can confirm the work stopped and release
+  the hold with an editable reason. Retrying the failed turn explains the hold.
+
 - Choose an editable reason to send work back or waive the listed checks
   from the room or Inbox. The CLI and MCP show the same numbered choices.
   Only the owner can waive checks.

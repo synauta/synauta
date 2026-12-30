@@ -7,6 +7,7 @@ import { Advisor } from './advisor.js';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AttachmentList, KnownFiles } from './attachments.js';
 import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
+import { holdMessage } from './concurrency.js';
 import { api, errorText } from './api.js';
 import { DelegationField, delegationLabel, decisionDetail } from './delegation.js';
 import { NumberInput } from './number-input.js';
@@ -71,8 +72,8 @@ const WAIT: Record<string, string> = {
   room_busy: 'another turn runs in this room', waiting_for_room: 'another turn runs in this room', room_paused: 'the room is paused',
 };
 /** An item's state, and for a queued one what it waits for when that is known. */
-export const itemState = (item: Pick<WorkItem, 'state' | 'waitReason'>) =>
-  STATE[item.state] + (item.state === 'queued' && item.waitReason && WAIT[item.waitReason] ? `: ${WAIT[item.waitReason]}` : '');
+export const itemState = (item: Pick<WorkItem, 'state' | 'waitReason' | 'executionHold'>) =>
+  item.executionHold ? `Queued: ${holdMessage(item.executionHold).reason}` : STATE[item.state] + (item.state === 'queued' && item.waitReason && WAIT[item.waitReason] ? `: ${WAIT[item.waitReason]}` : '');
 /**
  * How far a plan is, in one line: items accepted, what is under way with its step, what is queued, the next milestone.
  * `items` are the room's work items, for the step each item under way is at.
@@ -953,6 +954,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       <div className="work-turn-head"><strong>Turn · {turn.stage} · round {turn.round}</strong><span>{name(turn.participantId)} ({turn.role})</span><span className="muted">{turn.state === 'open' ? 'in progress' : turn.state}{turn.reason ? `: ${turn.reason.replaceAll('_', ' ')}` : ''}{turn.finishedAt ? ` · ${minutes((Date.parse(turn.finishedAt) - Date.parse(turn.createdAt)) / 1000)}` : ''}</span></div>
       {turn.failureReport && <p className="failure-report">{turn.failureReport.reason}</p>}
       <RecordedSteps steps={turn.stepRequests ?? []}/>
+      {turn.holdResolution && <p className="pre"><strong>Execution hold released by {turn.holdResolution.actor}</strong> · {turn.holdResolution.reason}</p>}
       {turn.result && (turn.stepRequests?.length ?? 0) > 0 && <AgentAccount name={name(turn.participantId) || 'The agent'} missed={unanswered(turn.stepRequests).length}/>}
       {turn.result && <ResultView result={turn.result} plan={plan} acceptance={item.acceptance}/>}
     </li>)}</ol>

@@ -54,3 +54,15 @@ it('says that a linked step has ended and offers no button for it', () => {
   expect(html).toContain('has ended and can no longer be answered');
   expect(html).not.toContain('Allow once');
 });
+
+it('shows an uncertain run once with a disabled release and an editable reason in the briefing language', () => {
+  const executionHold = {id: id(7), runId: id(8), computer: 'Garden laptop', resource: 'agent' as const, language: 'zh-CN'};
+  const queued: WorkItem = {...missed, state: 'queued', pending: null, decision: null, executionHold};
+  const html = page({...noWaits, items: [queued, {...queued, id: id(9)}]});
+  expect(html).toContain('代理仍被占用 · Garden laptop');
+  expect(html).toContain(executionHold.runId);
+  expect(html).toContain('type="checkbox"');
+  expect(html).toMatch(/<button[^>]*disabled[^>]*>确认解除<\/button>/);
+  expect(html).toContain('修改');
+  expect(html.match(/data-key="hold\//g)).toHaveLength(1);
+});

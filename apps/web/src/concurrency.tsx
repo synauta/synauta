@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {useEffect,useState} from 'react';
 
-import type {CapacityPolicy,ExecutionHold,OwnedRepositoryBinding,Room,RunnerInfo} from '@synauta/contracts';
+import type {WorkItem,CapacityPolicy,ExecutionHold,OwnedRepositoryBinding,Room,RunnerInfo} from '@synauta/contracts';
+import {DecisionCardView} from './decision-card.js';
+import {useDecision} from './decision-state.js';
+import {answerText, ReadyAnswers} from './ready-answers.js';
 import {CopyCommand} from './connector-install.js';
 import {api,errorText} from './api.js';
 type Hold=typeof ExecutionHold._output;
@@ -9,14 +12,56 @@ type Binding=typeof OwnedRepositoryBinding._output;
 export function HoldSummary({hold,openRun}:{hold:Hold;openRun?:(id:string)=>void}) {
   return <div className="execution-hold"><strong>{hold.repositoryName??'Execution capacity'} · {hold.uncertain?'Outcome uncertain':'In use'}</strong><p>{hold.roomTitle} · Since {new Date(hold.since).toLocaleString()}</p><p className="mono">Run {hold.runId}</p>{openRun&&<button onClick={()=>openRun(hold.runId)}>Run details</button>}</div>;
 }
+type Blocker = NonNullable<WorkItem['executionHold']>;
+export function holdMessage(hold: Blocker) {
+  const {language, resource, runId, computer} = hold;
+  if (answerText(language).lang === 'zh') {
+    const name = {room: '房间', agent: '代理', connector: '连接', repository: '仓库'}[resource];
+    return {title: `${name}仍被占用 · ${computer}`, reason: `${computer} 上的运行 ${runId} 结果未知，仍占用${name}。`};
+  }
+  return {title: `Execution hold · ${computer}`, reason: `Run ${runId} on ${computer} ended with an unknown outcome and still holds the ${resource}.`};
+}
+
+/** The same explicit confirmation in Run details and on a blocking hold's card. */
+export function ResolveHold({hold, changed}: {hold: Blocker | Pick<Hold,'id'|'runId'>; changed?: () => Promise<void>}) {
+  const [confirmed,setConfirmed] = useState(false), [error,setError] = useState('');
+  const key = 'hold/' + hold.id, {busy,run,note,setNote} = useDecision(key);
+  const language = 'language' in hold ? hold.language : 'en', zh = answerText(language).lang === 'zh';
+  const message = 'language' in hold ? holdMessage(hold).reason : '';
+  const question = !message ? 'Release this hold?' : zh ? '解除占用，让排队的工作继续吗？' : 'Release the hold so queued work can continue?';
+  const label = zh ? '确认解除' : 'Confirm release';
+  const text = zh ? '已在代理的电脑上确认工作停止，并核对了相关改动。' : 'I verified the work stopped and reviewed its changes.';
+  const send = async (resolution: string) => {
+    if (!confirmed) return;
+    if (await run(() => api(`/v1/runs/${hold.runId}/resolve-hold`, 'POST', {holdId:hold.id, confirmedStopped:confirmed, resolution}), setError, hold.id)) await changed?.();
+  };
+  return <div lang={language}>
+    <DecisionCardView card={{question, options:[], recommendation:null, byDefault:null}} busy={busy} note={note} choose={()=>{}}
+      body={<>
+        {message && <p className="pre">{message}</p>}
+        <p>{zh ? '请先检查代理的电脑。解除占用不会停止外部进程，也不会撤销改动。' : 'Check the agent computer first. Releasing the hold does not stop an external process or undo its work.'}</p>
+        <label className="concurrency-confirm"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>
+          {zh ? '我已确认外部工作已停止，并核对了相关改动。' : 'I confirm the external work has stopped and its changes are reconciled.'}</label>
+      </>}
+      answers={<ReadyAnswers answers={[{number:1, label, text, recommended:false}]} draftKey={key} language={language} note={note} setNote={setNote}
+        busy={busy || !confirmed} grantsNote={false} send={resolution=>void send(resolution)} maxLength={1000}/>}/>
+    {error && <p className="error" role="alert">{error}</p>}
+  </div>;
+}
 export function RunHolds({runId,changed}:{runId:string;changed:()=>Promise<void>}) {
-  const [holds,setHolds]=useState<Hold[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[selected,setSelected]=useState<string|null>(null),[confirmed,setConfirmed]=useState(false),[resolution,setResolution]=useState('');
+  const [holds,setHolds]=useState<Hold[]>([]),[error,setError]=useState(''),[selected,setSelected]=useState<string|null>(null);
   useEffect(()=>{
     let live=true,pending=false;
     const load=async()=>{if(pending)return;pending=true;try{const next=await api<Hold[]>(`/v1/runs/${runId}/holds`);if(live)setHolds(next);}catch(e){if(live)setError(errorText(e));}finally{pending=false;}};
     void load();const timer=setInterval(()=>{if(document.visibilityState==='visible')void load();},5000);return()=>{live=false;clearInterval(timer);};
   },[runId]);
-  return <section aria-label="Execution resources">{holds.map(hold=><div key={hold.id}><HoldSummary hold={hold}/>{hold.uncertain&&selected!==hold.id&&<button onClick={()=>{setSelected(hold.id);setConfirmed(false);setResolution('');}}>{hold.repositoryBindingId?'Resolve repository hold':'Resolve execution hold'}</button>}{selected===hold.id&&<form className="settings-form" onSubmit={e=>{e.preventDefault();setBusy(true);setError('');void api(`/v1/runs/${runId}/resolve-hold`,'POST',{holdId:hold.id,confirmedStopped:true,resolution}).then(async()=>{setHolds(await api<Hold[]>(`/v1/runs/${runId}/holds`));setSelected(null);await changed();}).catch(e=>setError(errorText(e))).finally(()=>setBusy(false));}}><p>Check the agent computer before releasing this hold. Releasing it does not stop an external process or undo its work.</p><label>Resolution notes<textarea required maxLength={1000} value={resolution} onChange={e=>setResolution(e.target.value)}/></label><label className="concurrency-confirm"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>I have confirmed that the external work has stopped and reconciled its changes.</label><button disabled={busy||!confirmed||!resolution.trim()}>Confirm release</button><button type="button" onClick={()=>setSelected(null)}>Cancel</button></form>}</div>)}{error&&<p className="error" role="alert">{error}</p>}</section>;
+  return <section aria-label="Execution resources">{holds.map(hold=><div key={hold.id}>
+    <HoldSummary hold={hold}/>
+    {hold.uncertain && (selected !== hold.id
+      ? <button onClick={()=>setSelected(hold.id)}>{hold.repositoryBindingId?'Resolve repository hold':'Resolve execution hold'}</button>
+      : <><ResolveHold hold={hold} changed={async()=>{setHolds(old=>old.filter(h=>h.id!==hold.id));setSelected(null);await changed();}}/>
+        <button type="button" onClick={()=>setSelected(null)}>Cancel</button></>)}
+  </div>)}{error&&<p className="error" role="alert">{error}</p>}</section>;
 }
 export function CapacitySettings({connection,save}:{connection:RunnerInfo;save:(policy:typeof CapacityPolicy._output)=>Promise<void>}) {
   const cap=connection.capacity;
