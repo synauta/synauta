@@ -23,6 +23,7 @@ import type { AcpConfig, AgentConfig } from './config.js';
 import { containsPrivate, launchEnvironment, privateValues, redactPrivate, stateEnvironment } from './environment.js';
 import { parallelAdvice, recordAdvice } from './advice-checks.js';
 import { RoomTools } from './room-tools.js';
+import { allowOwnTool, ROOM_SERVER } from './own-tools.js';
 import { APPROVAL_DETAIL_LIMIT, permissionDisplay, printable, type PermissionHandler } from './permissions.js';
 import { wentOn, type WaitingStep } from './waiting-steps.js';
 import { GROK_PLAN_METHODS, MAX_DECLINES, declinedPrompt, planAnswer, planPermission, planRequest } from './grok.js';
@@ -204,6 +205,8 @@ export class AcpExecutor implements Executor {
         if (!active || active.advisor || active.sessionId !== params.sessionId || active.signal.aborted) return {outcome: {outcome: 'cancelled'}};
         // Decline rather than showing an incomplete or misleading approval.
         if (containsPrivate(values, params)) return {outcome: {outcome: 'cancelled'}};
+        const own = allowOwnTool(agent, params);
+        if (own) return own;
         if (this.config.approvals === 'synauta') return this.askOwner(active, params, step, () => state?.active === active);
         // A background service has no terminal to ask in: say so plainly instead of
         // pointing to a terminal that does not exist. Tool details stay private.
@@ -334,7 +337,7 @@ export class AcpExecutor implements Executor {
     catch (cause) { await tools.close(); throw new ReportedFailure({code: 'room_tools_start_failed'}, {cause}); }
     // A work turn cannot submit without the room tool. Wait for the actual MCP handshake before prompting.
     const startup = item ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : signal;
-    const mcpServers: acp.McpServer[] = [{name: 'synauta_room', command: process.execPath, args: [fileURLToPath(new URL('./mcp.js', import.meta.url))], env: [
+    const mcpServers: acp.McpServer[] = [{name: ROOM_SERVER, command: process.execPath, args: [fileURLToPath(new URL('./mcp.js', import.meta.url))], env: [
       ...probe ? [{name:'SYNAUTA_CHECK',value:'1'}] : [],
       {name:'SYNAUTA_ROOM_FEATURES',value:JSON.stringify(features)},
       {name: 'SYNAUTA_ROOM_TOOL_URL', value: tools.url}, {name: 'SYNAUTA_ROOM_TOOL_TOKEN', value: tools.token}]}];
