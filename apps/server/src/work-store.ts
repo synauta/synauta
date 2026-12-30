@@ -325,8 +325,8 @@ export class WorkStore {
       if (heldRun) {
         const zh = builtInLanguage(language).lang === 'zh';
         const explanation = zh
-          ? `运行 ${heldRun.run_id} 的结果未知。请先在 ${heldRun.name} 上确认工作已停止，再从“需要你处理”或“代理与连接”的运行详情解除占用，然后重试。`
-          : `Run ${heldRun.run_id} has an unknown outcome. Check that work stopped on ${heldRun.name}, then resolve the hold in Needs you or Agents & connections → Run details before retrying.`;
+          ? `运行 ${heldRun.run_id} 的结果未知。请先在 ${heldRun.name} 上确认工作已停止，再从“需要你处理”或“代理与连接”的运行详情解除占用。确认连接器正在运行后再重试。`
+          : `Run ${heldRun.run_id} has an unknown outcome. Check that work stopped on ${heldRun.name}, then resolve the hold in Needs you or Agents & connections → Run details. Check the connector is running before retrying.`;
         if (briefing?.source === 'system') briefing.decision = explanation;
         decision.recommendation = briefing?.source === 'system' ? null : explanation;
         const retry = decision.options.find(o => o.action === 'answer');
