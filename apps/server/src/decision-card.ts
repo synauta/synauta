@@ -3,7 +3,7 @@
 // each leads to, and a recommendation. Built from what the item or plan waits for, in the room's
 // briefing language where Synauta has text for it.
 import type { z } from '@hono/zod-openapi';
-import type { DecisionCard, WorkPending } from '@synauta/contracts';
+import type { DecisionCard, WorkItem, WorkPending } from '@synauta/contracts';
 import { DomainError } from './errors.js';
 import { builtInLanguage } from './briefing.js';
 
@@ -18,6 +18,9 @@ export type ItemFacts = {submitted: boolean; title: string; state: string; playb
   /** Required external checks that block completion (Q2): accepting waives them, and the card says so first. */
   blocking?: number;
   blockers?: string[];
+  readings?: Pick<WorkItem['blockingChecks'][number], 'status' | 'current' | 'revision' | 'supersedes'>[];
+  notMet?: boolean;
+  finding?: string;
   proposalCount?: number;
   /** How many steps of the last turn nobody answered. */
   missedSteps?: number;
@@ -154,6 +157,35 @@ const opt = (action: Action, [label, leadsTo]: readonly [string, string] | reado
 // Approving a plan, split or proposal uses the same action name without accepting the work.
 export const acceptsWork = (kind?: Pending['kind']) => !['approve_plan', 'approve_split', 'review_proposal'].includes(kind ?? '');
 
+const fallback = {en: 'I accept without these checks', zh: '我接受这项工作，豁免这些检查'};
+export function waiverHistory(note: string) {
+  return note === fallback.en ? 'The owner gave no other reason.' : note === fallback.zh ? '主人没有提供其他理由。' : null;
+}
+
+/** Never turn reviewer text into an owner instruction. Keep the excerpt separate from the note. */
+function decisionReasons(f: ItemFacts, action: Action, lang: Lang) {
+  const zh = lang === 'zh', checks = f.readings ?? [], texts: string[] = [];
+  let finding: string | undefined;
+  if (action === 'accept' && checks.length && acceptsWork(f.pending?.kind)) {
+    if (checks.every(c => c.current && c.status === 'cancelled'))
+      texts.push(zh ? '这些检查都在完成前被取消了，我仍然接受。' : 'All these checks were cancelled before completion. I accept anyway.');
+    if (checks.every(c => c.revision && c.supersedes?.status === 'passing' && c.supersedes.revision === c.revision))
+      texts.push(zh ? '这些检查之前在各自的同一提交上通过了。' : 'Each check previously passed on the same commit as its listed result.');
+    texts.push(fallback[lang]);
+  } else if (action === 'send_back') {
+    if (checks.some(c => c.current && c.status === 'cancelled')) texts.push(zh ? '重新运行已取消的检查' : 'Run the cancelled checks again');
+    if (checks.some(c => c.current && c.status === 'failing')) texts.push(zh ? '修复失败的检查' : 'Fix the failing checks');
+    if (f.notMet) texts.push(zh ? '满足尚未达到的验收标准' : 'Meet the criteria that are not met');
+    if (texts.length < 3 && f.finding) {
+      finding = Array.from(f.finding.replace(/[\p{C}\s]+/gu, ' ').trim()).slice(0, 120).join('');
+      texts.push(zh ? '处理审查者指出的问题' : 'Address the reviewer’s findings');
+    }
+    if (!texts.length) texts.push(zh ? '请修改后重新提交' : 'Please revise and resubmit');
+  }
+  const verb = action === 'accept' ? (zh ? '豁免并验收' : 'Waive and accept') : (zh ? '退回' : 'Send back');
+  return texts.length ? {reasons: texts.map((text, i) => ({number: i + 1, label: verb + ' · ' + (i + 1), text, recommended: false})), ...finding ? {finding} : {}} : {};
+}
+
 /** The decision card for a work item that waits for the owner; null when it does not. */
 export function itemCard(f: ItemFacts, language: string): Card | null {
   if (!f.pending || !['waiting_for_you', 'ready_for_you'].includes(f.state)) return null;
@@ -171,6 +203,7 @@ export function itemCard(f: ItemFacts, language: string): Card | null {
   // A held finish (finish-recovery): whatever stopped the latest attempt, sending back for new work is offered first.
   const held = Boolean(required && f.held && f.finishing && HELD_FINISH_STOPS.includes(f.pending.kind));
   const card = required && held ? {...required, options: [opt('send_back', t.held.back), ...required.options.filter(o => o.action !== 'send_back')], recommendation: t.held.rec} : required;
+  if (card) card.options = card.options.map(o => ({...o, ...decisionReasons(f, o.action, lang)}));
   const said = card && f.merged ? {...card, notice: mergedNotice(f.merged.branch, f.merged.revision, lang)} : card;
   return said && blocking && !held && acceptsWork(f.pending.kind) && said.options.some(o => o.action === 'accept') ? {...said, recommendation: t.blockingRec(blocking)} : said;
 }

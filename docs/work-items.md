@@ -374,6 +374,17 @@ the owner saw: a later report of the same check, for example a failure after
 the finish, blocks again and needs a new decision. Sending the work back starts another round, as
 before: the maker reruns or fixes the checks and reports them again.
 
+In the room or Inbox, read the note beside each numbered button. Choose one
+to act immediately, use **Edit** to change it first, or write your own note.
+Sending back offers up to three reasons based on open checks, unmet criteria
+and reviewer findings. A quoted finding is context only. If nothing specific
+is open, you can simply ask for a revision.
+
+Before accepting, read every check listed for waiver. Synauta suggests a
+specific reason only when its records support it for every listed check.
+Otherwise you can choose **I accept without these checks**. The history lists
+the waived checks and says you gave no other reason.
+
 **Finish.** One decision lists the remaining blockers together. Passing,
 settled and optional checks need no action. The owner can request a retry,
 waive all listed readings together with a note, or stop. If the work is

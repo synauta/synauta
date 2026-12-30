@@ -14,7 +14,7 @@ export const usage = (message: string) => new CliError(message, EXIT.usage, 'usa
 export const ANSWER_MAX = 24000;
 const CAPS = [2000, 800, 400, 200, 100, 60];
 /** Never shortened: a cut command, link or id would be wrong rather than short, and what an answer sends is read before it is chosen. */
-const WHOLE = new Set(['id', 'command', 'read', 'link', 'next', 'seen', 'permission', 'error', 'result', 'url', 'commit', 'sends']);
+const WHOLE = new Set(['id', 'command', 'read', 'link', 'next', 'seen', 'permission', 'error', 'result', 'url', 'commit', 'sends', 'blockingChecks']);
 const EXTRAS = new Set(['leadsTo', 'briefing', 'choices', 'recommendation', 'byDefault', 'blockedBy', 'origin']);
 export const short = (text: string, max: number) => text.length <= max ? text : `${text.slice(0, max).trimEnd()}…${max > 60 ? ` [${text.length - max} more characters]` : ''}`;
 function capped(value: unknown, max: number): unknown {

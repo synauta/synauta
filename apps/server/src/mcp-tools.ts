@@ -16,7 +16,7 @@ const spec = {
   'finish-repository': optional, 'plan-first': z.literal(true).optional()
 };
 const answer = {wait: text.describe('Exact waiting[].id seen by the owner').optional(),
-  choose: z.int().min(1).max(3).describe('Answer number. Requires wait. Omit text.').optional(), text: optional};
+  choose: z.int().min(1).max(3).describe('Answer or send-back reason number. Requires wait. Omit text.').optional(), text: optional};
 const fileLimit = 256 * 1024;
 
 function tool(name: string, description: string, shape: z.ZodRawShape) {
@@ -42,7 +42,7 @@ const definitions = [
     plan: text, item: optional, items: optional, ...spec, ...answer, asks: optional, after: optional,
     independent: optional, milestone: optional, selected: optional
   }),
-  tool('work', 'List or show work by id or code, start from inline brief, guide, note, stop or decide as instructed. Starting needs Start plans. Accept only submitted work with Accept work. Ask again retries a missed request without allowing it.', {
+  tool('work', 'List or show work by id or code, start from inline brief, guide, note, stop or decide as instructed. Starting needs Start plans. Accept only submitted work with Accept work. Show waiver reasons to the owner, who alone can waive in Synauta. Ask again retries a missed request without allowing it.', {
     action: z.enum(['list','show','start','answer','accept','send-back','guide','note','stop','ask-again']),
     room: room.optional(), item: optional, page: number, playbook: optional, ...spec, ...answer
   }),
