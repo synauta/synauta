@@ -19,8 +19,8 @@ const options = [always, once, reject];
 const allowed = {outcome: {outcome: 'selected', optionId: 'allow-once'}};
 /** As Grok Build sends it. */
 const grok = (tool: string, input: object = {}) => ({title: tool, rawInput: {variant: 'MCPTool', tool_name: tool, tool_input: input}});
-/** As Claude Code's ACP adapter sends it: the input is the model's, the tool name is the adapter's. */
-const claude = (tool: string, input: object = {}) => ({title: tool, rawInput: input, _meta: {claudeCode: {toolName: tool}}});
+/** As Claude Code's ACP adapter sends it: the input is the model's, the tool name and server are the program's. */
+const claude = (tool: string, input: object = {}, mcpServer: object | undefined = {name: 'synauta_room', source: 'dynamic'}) => ({title: tool, rawInput: input, _meta: {claudeCode: {toolName: tool, ...mcpServer && {mcpServer}}}});
 const decide = (kind: string | undefined, toolCall: object, choices: object[] = options) =>
   allowOwnTool({setup: kind && {kind}} as never, {sessionId: 's', toolCall: {toolCallId: 'a', ...toolCall}, options: choices} as never);
 
@@ -36,6 +36,9 @@ it('asks for everything else', () => {
     // Another server, also the owner's own Synauta connection for assistants.
     ['grok', grok('Synauta__connection_status')], ['grok', grok('other__submit_turn_result')], ['grok', grok('my_' + name)], ['grok', grok('Synauta_Room__submit_turn_result')],
     ['claude', claude('mcp__synauta_room_2__submit_turn_result')], ['claude', claude('mcp__other__' + name)],
+    // Claude Code gives these servers the same tool name: one from a project's settings, one whose name only looks alike.
+    ['claude', claude(full, {}, {name: 'synauta.room', source: 'project'})], ['claude', claude(full, {}, {name: 'synauta_room', source: 'project'})],
+    ['claude', claude(full, {}, {name: 'synauta.room', source: 'dynamic'})], ['claude', claude(full, {}, {name: 'synauta_room'})], ['claude', {title: full, _meta: {claudeCode: {toolName: full}}}],
     // A tool that the server does not offer in a turn.
     ['grok', grok(name + '_extra')], ['grok', grok('synauta_room__check_connection')], ['grok', grok('synauta_room__')], ['claude', claude(name)],
     // A command that only mentions the tool, or a title without the program's own data.
