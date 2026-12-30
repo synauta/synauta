@@ -9,7 +9,7 @@ export type Access = {startPlans: boolean; acceptWork: boolean} | null;
 export interface Look {run: Command; page: Pages; access: Access; rooms?: Map<string, string>}
 type Permission = 'start_plans' | 'accept_work';
 /** One way out. Without a command, `needs` says which permission is missing or that only the owner can do it. */
-export interface Exit {do: string; /** A ready answer: its number for --choose, and the whole text it sends. */ number?: number; sends?: string; recommended?: true; leadsTo?: string; command?: string; needs?: string; link?: string}
+export interface Exit {do: string; /** A ready answer: its number for --choose, and the whole text it sends. */ number?: number; sends?: string; finding?: string; recommended?: true; leadsTo?: string; command?: string; needs?: string; link?: string}
 /** The steps of an item that nobody answered, with their details: several can have the same title. They were not done, and nothing here can allow them. */
 const missed = (item: WorkItem) => item.missedSteps?.length ? {missedSteps: item.missedSteps.slice(0, 10).map(s => short(s.detail ? `${s.title}: ${s.detail}` : s.title, 300))} : {};
 export interface Wait {
@@ -45,7 +45,7 @@ const key = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(
 /** Accepting can waive the blocking checks, so the wait is another one when any of their readings changes. */
 const readings = (item: WorkItem) => item.blockingChecks.map(c => JSON.stringify([c.outputKey, c.name, c.status, c.observedAt, c.revision])).sort();
 /** An assistant does not get the card of a sign-in, so the number of the question tells a refreshed one from the one before. */
-export const itemKey = (item: WorkItem) => key('item', item.id, item.decision?.decisionId ?? [item.pending ?? item.state, item.questionCode], readings(item));
+export const itemKey = (item: WorkItem) => key('item', item.id, item.decision?.decisionId ?? [item.pending ?? item.state, item.questionCode], readings(item), item.decision?.options.flatMap(o => o.reasons ?? []));
 /** The blocking checks by name, and how many are not listed. */
 export const blockingNames = (item: WorkItem, max: number) => [...item.blockingChecks.slice(0, max).map(c => `${c.name}: ${c.status}`), ...item.blockingChecks.length > max ? [`and ${item.blockingChecks.length - max} more: work show --full lists all`] : []];
 export const planKey = (plan: WorkPlan) => key('plan', plan.id, plan.decision?.decisionId ?? [plan.state, plan.waitingFor, endedItems(plan).map(i => i.workItemId)]);
@@ -80,7 +80,13 @@ export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
   const asked = readyQuestion(item);
   // The agent's answers in their order, then every other way out.
   const ready = (asked?.answers ?? []).map((a): Exit => ({do: a.label, number: a.number, sends: a.text, ...a.recommended ? {recommended: true} : {}, command: run('work', 'answer', ...at, '--choose', a.number)}));
-  const exits = [...ready, ...(item.decision?.options ?? []).map((o): Exit => {
+  const reasons = (item.decision?.options ?? []).flatMap(o => (o.reasons ?? []).map((r): Exit => {
+    const waiver = o.action === 'accept';
+    const command = run('work', waiver ? 'accept' : 'send-back', ...at, ...waiver ? ['--waive-checks'] : [], '--choose', r.number);
+    return {...exit(look, link, {do: r.label, leadsTo: o.leadsTo}, command, [], waiver), number: r.number, sends: r.text,
+      ...o.finding && r === o.reasons?.at(-1) ? {finding: o.finding} : {}};
+  }));
+  const exits = [...ready, ...reasons, ...(item.decision?.options ?? []).map((o): Exit => {
     const text = {do: o.label, leadsTo: o.leadsTo}, to = (command: string, needs?: Permission[], ownerOnly?: boolean) => exit(look, link, text, command, needs, ownerOnly);
     switch (o.action) {
       case 'accept': return blocking ? to(run('work', 'accept', ...at, '--waive-checks', '--text', 'WHY'), [], true) : to(run('work', 'accept', ...at), ['accept_work']);
@@ -102,7 +108,7 @@ export function itemWait(item: WorkItem, look: Look, plan?: WorkPlan): Wait {
   return {id, kind: 'item', ...item.code ? {code: item.questionCode ?? item.code} : {}, title: item.title, ...room ? {room} : {}, ...where ? {where} : {}, needs: kind, question: [item.decision?.notice, item.decision?.question || item.pending?.detail || item.title].filter(Boolean).join(' '),
     ...asked?.steps.length ? {steps: asked.steps} : {}, ...item.pending?.options?.length ? {choices: item.pending.options} : {}, ...item.decision?.recommendation ? {recommendation: item.decision.recommendation} : {},
     ...item.decision?.byDefault ? {byDefault: `${item.decision.byDefault.label} at ${item.decision.byDefault.at}`} : {},
-    ...blocking ? {blockingChecks: blockingNames(item, 10)} : {}, ...missed(item),
+    ...blocking ? {blockingChecks: blockingNames(item, item.decision?.options.some(o => o.action === 'accept') ? blocking : 10)} : {}, ...missed(item),
     ...item.briefing ? {briefing: shortBriefing(item.briefing)!} : {}, exits, link, since: item.updatedAt};
 }
 

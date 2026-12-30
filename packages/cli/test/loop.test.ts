@@ -75,7 +75,10 @@ it('names a wait after the blocking checks it shows', () => {
   const id = (...blockingChecks: object[]) => itemWait(item({blockingChecks}), look).id, one = id(check('Lint'));
   expect(id(check('Lint'))).toBe(one); expect(id(check('Lint'), check('Build'))).toBe(id(check('Build'), check('Lint')));
   for (const other of [id(), id(check('Lint'), check('Build')), id(check('Lint', {status: 'failing'})), id(check('Lint', {observedAt: '2026-01-02T00:00:00.000Z'})), id(check('Lint', {revision: 'a'})), id(check('Lint', {outputKey: 'p'}))]) expect(other).not.toBe(one);
-  // More than are listed are counted, never left unsaid.
+  // A waiver lists every check. A summary without acceptance still counts the rest.
+  const checks = Array.from({length: 12}, (_, i) => check('Gate ' + i));
+  expect(itemWait(item({blockingChecks: checks, decision: {options: [{action: 'accept', label: 'Waive'}]}}), look))
+    .toMatchObject({blockingChecks: checks.map(c => c.name + ': pending')});
   expect(itemWait(item({blockingChecks: Array.from({length: 12}, (_, i) => check(`Check ${i}`))}), look)).toMatchObject({blockingChecks: expect.arrayContaining([expect.stringContaining('2 more')])});
 });
 

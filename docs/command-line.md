@@ -202,6 +202,19 @@ decided or changed meanwhile, the command does nothing and ends with exit code 7
 change of the blocking checks counts too, so accepting with `--waive-checks` waives
 only the checks as you saw them.
 
+Read the numbered exits for each action in `inbox`, including the full note
+in `sends`. Use the number for that action and the wait id shown with it.
+
+```sh
+synauta work send-back --item ITEM --wait ID --choose 1
+synauta work accept --item ITEM --wait ID --waive-checks --choose 1
+```
+
+Use `--text "Your note"` instead of `--choose 1` to change the note. The MCP
+`work` tool takes `action: "send-back"`, `item`, `wait` and either `choose` or
+`text`. Assistants can show the same waiver reasons. Only the owner can waive
+checks, in the room, Inbox or CLI.
+
 ## Errors and exit codes
 
 An error of these commands is JSON on stderr: `error` (a code), `message` (what to

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Work items
+
+- Choose an editable reason to send work back or waive the listed checks
+  from the room or Inbox. The CLI and MCP show the same numbered choices.
+  Only the owner can waive checks.
+
 ### Agents and assistants
 
 - Step approvals hide personal sign-in links and one-time codes, including

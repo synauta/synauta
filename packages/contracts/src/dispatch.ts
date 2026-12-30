@@ -1091,7 +1091,8 @@ export const DecisionCard = z.strictObject({
   /** Version of the wait, also used for advisor history and conditional owner actions. */
   decisionId: EntityId.optional(),
   question: z.string(),
-  options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string()})).max(5),
+  options: z.array(z.strictObject({action: OwnerDecisionAction, label: z.string(), leadsTo: z.string(),
+    reasons: z.array(NumberedAnswer).max(3).optional(), finding: z.string().optional()})).max(5),
   recommendation: z.string().nullable(),
   /** What the owner does before answering, as a short list. */
   steps: z.array(z.string()).optional(),
