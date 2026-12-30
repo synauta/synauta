@@ -8,6 +8,9 @@
   show one hold per run. The owner can confirm the work stopped and release
   the hold with an editable reason. Retrying the failed turn explains the hold.
 
+- On a phone, the **Status** column of the acceptance criteria no longer
+  breaks its words into single letters.
+
 - Choose an editable reason to send work back or waive the listed checks
   from the room or Inbox. The CLI and MCP show the same numbered choices.
   Only the owner can waive checks.
