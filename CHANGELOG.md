@@ -8,12 +8,18 @@
   show one hold per run. The owner can confirm the work stopped and release
   the hold with an editable reason. Retrying the failed turn explains the hold.
 
+- On a phone, the **Status** column of the acceptance criteria no longer
+  breaks its words into single letters.
+
 - Choose an editable reason to send work back or waive the listed checks
   from the room or Inbox. The CLI and MCP show the same numbered choices.
   Only the owner can waive checks.
 
 ### Agents and assistants
 
+- Claude Code and Grok Build no longer ask the owner before they use
+  Synauta's own room tools, such as reporting progress or submitting a
+  result. Commands, file changes and other tools still ask.
 - Step approvals hide personal sign-in links and one-time codes, including
   requests from older connectors. The server also cleans up earlier sign-in
   approvals when it upgrades.
