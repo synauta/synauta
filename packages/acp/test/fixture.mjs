@@ -3,8 +3,8 @@
 // A deterministic ACP harness. It has no model client or external credentials.
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {lstat,open,writeFile} from 'node:fs/promises';
-import {randomUUID,createHash} from 'node:crypto';
+import {writeFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline';
 import {readFile, appendFile, access, mkdir, rmdir} from 'node:fs/promises';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
@@ -41,7 +41,7 @@ async function handle(message) {
     if(process.argv[3]==='echo-local'){
       write({id,result:{protocolVersion:1,agentInfo:{name:process.env.LOCAL_MARKER,version:'1'},agentCapabilities:{}}});return;
     }
-    write({id,result:{protocolVersion:1,agentInfo:{name:'synthetic-harness',version:process.argv.includes('--next-version')?'2':'1'},agentCapabilities:{...process.argv.includes('--bound-steps')?{_meta:{synautaSteps:1}}:{},promptCapabilities:{image:true,embeddedContext:true},...(process.argv.includes('--resume')?{sessionCapabilities:{resume:{}}}:{}),...(process.argv.includes('--load')?{loadSession:true}:{})}}});
+    write({id,result:{protocolVersion:1,agentInfo:{name:'synthetic-harness',version:process.argv.includes('--next-version')?'2':'1'},agentCapabilities:{promptCapabilities:{image:true,embeddedContext:true},...(process.argv.includes('--resume')?{sessionCapabilities:{resume:{}}}:{}),...(process.argv.includes('--load')?{loadSession:true}:{})}}});
   } else if(method==='session/new'||method==='session/resume'||method==='session/load') {
     // Like Grok Build: signed out, it starts and initializes, then refuses a session. A marker file stands in for a sign-in.
     if(process.argv.includes('--grok')) {
@@ -198,40 +198,22 @@ async function handle(message) {
       if(mode==='end'){text(sessionId,'Went on.');write({id,result:{stopReason:'end_turn'}});await decided;session.prompt=null;return;}
       const decision=await decided;await record({type:'unanswered',decision:decision??null});
       text(sessionId,'Went on.');
-    } else if(requested==='fixture:bound' && process.argv.includes('--bound-steps')) {
-      // A fixed synthetic program, no shell or model-provided arguments. Hold its open
-      // file across approval and reject a changed directory entry or link count.
-      const cwd=process.cwd();
-      const ask=async(kind,rawInput,execution,extra={})=>{
-        const answer=await request('session/request_permission',{sessionId:params.sessionId,
-          toolCall:{toolCallId:randomUUID(),kind,rawInput,title:'Synthetic step'},
-          _meta:{synautaSteps:{cwd,network:false,background:false,environment:'fixed',protectedData:'excluded',boundThroughUse:true,execution,...extra}},
-          options:[{optionId:'once',name:'Allow once',kind:'allow_once'}]});
-        return answer?.outcome.optionId==='once';
-      };
-      const effects=[];
-      for(const path of ['note.txt','link.txt','hard.txt','folder/note.txt']){
-        const file=await open(path,'r+');
-        try {
-          const original=await file.stat();
-          if(path==='note.txt' && await ask('read',{path},'file'))effects.push(await file.readFile('utf8'));
-          if(await ask('edit',{path,content:'edited'},'file')){
-            const now=await lstat(path);
-            if(now.isFile() && now.ino===original.ino && now.dev===original.dev && now.nlink===1){
-              await file.write('edited',0);
-              effects.push(path);
-            }
-          }
-        } finally {await file.close();}
-      }
-      if(await ask('edit',{path:'created.txt',content:'created'},'file'))await writeFile('created.txt','created',{flag:'wx'});
-      if(await ask('execute',{command:'pwd'},'offline'))effects.push(execFileSync('/bin/pwd',{encoding:'utf8'}).trim()===cwd);
-      const pkg=await readFile('package.json','utf8');
-      const manifest=createHash('sha256').update(pkg).digest('hex');
-      if(await ask('execute',{command:'npm test'},'project',{manifest}) &&
-          pkg==='{"scripts":{"test":"node --version"}}' && await readFile('package.json','utf8')===pkg)
-        effects.push(execFileSync('npm',['test'],{encoding:'utf8',env:{PATH:process.env.PATH,HOME:cwd,npm_config_offline:'true'}}).includes(process.version));
-      await record({type:'effects',effects,cwd});
+    } else if(requested.startsWith('fixture:bound-')) {
+      const cwd=process.cwd(),path=join(cwd,'note.txt'),toolCallId=randomUUID();
+      const ask=async toolCall=>(await request('session/request_permission',{sessionId:params.sessionId,toolCall,
+        options:[{optionId:'once',name:'Allow once',kind:'allow_once'}]})).outcome.optionId==='once';
+      const edit={toolCallId,title:'Edit files',kind:'edit',status:'pending',locations:[{path}]};
+      const content=[{type:'diff',path,oldText:'before',newText:'edited'}];
+      const codex=requested==='fixture:bound-codex';
+      if(codex)update(params.sessionId,{...edit,sessionUpdate:'tool_call',status:'in_progress',
+        content:[{...content[0],_meta:{kind:'update'}}]});
+      const call=codex?edit:requested==='fixture:bound-claude'
+        ?{...edit,name:'Edit',content,rawInput:{file_path:path,old_string:'before',new_string:'edited'}}
+        :{toolCallId,kind:'edit',status:'pending',content,rawInput:{tool:'write_file',arguments:{path,content:'edited'}}};
+      if(await ask(call))await writeFile(path,'edited');
+      const passed=codex && await ask({toolCallId:randomUUID(),kind:'execute',rawInput:{command:'npm test',cwd}}) &&
+        execFileSync('npm',['test'],{encoding:'utf8',env:{PATH:process.env.PATH,HOME:cwd,npm_config_offline:'true'}}).includes(process.version);
+      await record({type:'effects',cwd,passed});
       text(params.sessionId,'Checked.');
     } else if(requested.includes('fixture:asks ')) {
       // Sends the given permission requests one after another and records the answers.

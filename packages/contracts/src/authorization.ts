@@ -58,15 +58,15 @@ export type ExceptionRow = z.infer<typeof ExceptionRow>;
 const plain = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{Cc}]+$/u);
 /** The connector recognizes this exact subset of repository commands. */
 export const ProjectCommand = z.string().regex(/^(?:(?:pnpm|npm|yarn) (?:test|run (?:test|build))|(?:pnpm|yarn) build)$/);
-export const commandTarget = (binding: string, command: string, manifest: string) =>
-  `command:${binding}:${manifest}:${command}`;
+export const commandTarget = (binding: string, command: string) =>
+  `command:${binding}:${command}`;
 export const ExceptionCreate = z.strictObject({
   row: ExceptionRow, target: plain(300),
   /** The version of a release. Without it the target is a test environment: deployments to try work, never a release. */
   version: plain(100).optional(),
 }).refine(v => !v.version || v.row === 'release', 'Only a release names a version').or(z.strictObject({
   row:z.literal('own_work'), binding:z.uuid(), target:ProjectCommand,
-  manifest:z.string().regex(/^[a-f0-9]{64}$/), itemId:z.uuid().optional(),
+  itemId:z.uuid().optional(),
 }));
 export const ExceptionView = z.strictObject({
   id: z.uuid(), row: AuthorizationRow, /** In words. */ target: z.string(), version: z.string().nullable(), itemId: z.uuid().nullable(),
@@ -81,7 +81,7 @@ export const approachTarget = (id: string) => `approach:${id}`;
 export const repositoryTarget = (repository: string, branch: string) => `repository:${repository}:${branch}`;
 export const destinationTarget = (name: string) => `destination:${name}`;
 export const exceptionTarget = (input: z.infer<typeof ExceptionCreate>) => {
-  if (input.row==='own_work') return commandTarget(input.binding,input.target,input.manifest);
+  if (input.row==='own_work') return commandTarget(input.binding,input.target);
   const {row:key,target,version}=input;
   return key === 'share' ? repositoryTarget(target, 'next') : key === 'release' ? version ? destinationTarget(target) : `test:${target}` : `named:${target}`;
 }

@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { Readable, Writable } from 'node:stream';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, realpath, lstat, readFile, writeFile, rename } from 'node:fs/promises';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import {realpathSync} from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,7 @@ import { containsPrivate, launchEnvironment, privateValues, redactPrivate, state
 import { parallelAdvice, recordAdvice } from './advice-checks.js';
 import { RoomTools } from './room-tools.js';
 import {current, directory, type Copy} from './item-copy.js';
-import { allowOwnTool, inspectStep, STEP_SUPPORT, supportsSteps, ROOM_SERVER } from './own-tools.js';
+import { allowOwnTool, inspectStep, codexStart, STEP_SUPPORT, program, ROOM_SERVER } from './own-tools.js';
 import { APPROVAL_DETAIL_LIMIT, permissionDisplay, printable, type PermissionHandler } from './permissions.js';
 import { wentOn, type WaitingStep } from './waiting-steps.js';
 import { GROK_PLAN_METHODS, MAX_DECLINES, declinedPrompt, planAnswer, planPermission, planRequest } from './grok.js';
@@ -80,7 +80,7 @@ type Session = {id: string; delivered: number; tools: RoomTools;
   start: SessionStart; turns: number; used: number;
   /** Where a work item's session is saved, so it can be reopened after a restart (P6). */
   saved?: string};
-type Turn = {rules?:boolean;copy?:Copy;advisor?:boolean;ask?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>;identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>; redact?: (text: string, final: boolean) => string;
+type Turn = {rules?:boolean;copy?:Copy;source?:string;starts?:Map<string,string>;advisor?:boolean;ask?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>;identity:{agent:string;room:string;runId:string};report:(report:WorkReportInput)=>Promise<void>; sessionId: string; signal: AbortSignal; text: string; queue: Promise<void>; failed: boolean; emit: (text: string) => Promise<void>; redact?: (text: string, final: boolean) => string;
   /** Keeps agent-internal notices out of the reply (P3). */
   filter: NoticeFilter;
   /** Relays steps and tool use to the room, with `long-turns` (P6). */
@@ -154,14 +154,15 @@ export class AcpExecutor implements Executor {
       return cancelled;
     }
     const detail = display.detail.slice(0, APPROVAL_DETAIL_LIMIT);
-    const facts = active.rules ? await inspectStep(params,active.copy) : undefined;
+    const inspect = () => inspectStep(params,active.copy,active.source,active.starts?.get(params.toolCall.toolCallId));
+    const facts = active.rules ? await inspect() : undefined;
     const waiting = async () => {
       await active.report({state: 'awaiting_permission', summary: 'Waiting for your approval in Synauta.'});
       if (process.stderr.isTTY) console.error(`Approval requested in Synauta: ${printable(active.identity.agent)} · ${printable(active.identity.room)} · ${title}`);
     };
     if (!facts) await waiting();
     const answer = await active.ask({requestedAt: new Date(step.since).toISOString(), requestKey: randomUUID(), title, detail, options,
-      ...facts ? {facts, waiting, recheck: async () => current() && JSON.stringify(await inspectStep(params,active.copy)) === JSON.stringify(facts)} : {}}, AbortSignal.any([active.signal, step.gone.signal]));
+      ...facts ? {facts, waiting, recheck: async () => current() && JSON.stringify(await inspect()) === JSON.stringify(facts)} : {}}, AbortSignal.any([active.signal, step.gone.signal]));
     if (active.signal.aborted || !current() || (step.gone.signal.aborted && answer.status==='selected')) return cancelled;
     if (answer.refusal) {
       await active.report({state:'blocked',summary:answer.refusal});
@@ -212,9 +213,7 @@ export class AcpExecutor implements Executor {
   reports() {
     return [...this.processes.entries()].map(([instanceId, process]) => {
       const id=instanceId.split(':')[0]!, agent=this.config.agents.find(a=>a.instanceId===id)!;
-      const stepPermissions=this.config.approvals==='synauta' && supportsSteps(agent,process.info)
-        ? 'Reports protected item files, offline commands and exact project commands. Each request is checked.'
-        : STEP_SUPPORT[agent.setup?.kind ?? 'custom'];
+      const stepPermissions=STEP_SUPPORT[program(agent)];
       return {instanceId,stepPermissions,agent:process.info.agentInfo ?? null,protocolVersion:process.info.protocolVersion,
         verifiedParallelRuns:this.concurrency(id),capabilities:this.capabilities(id)};
     });
@@ -292,6 +291,8 @@ export class AcpExecutor implements Executor {
         // Not every program says that it stopped waiting for an answer: going on without one shows it.
         const wait = this.advertised.get(agent.instanceId)?.permissionWaitSeconds;
         for (const step of active.steps) if (wentOn(update, step, wait)) step.gone.abort();
+        if (active.starts && update.sessionUpdate==='tool_call')
+          active.starts.set(update.toolCallId,codexStart(update,agent.cwd));
         // Steps go to the room by kind, title and status only (P6).
         if (active.activity && ['tool_call','tool_call_update','plan'].includes(update.sessionUpdate) && containsPrivate(values, update)) return;
         if (active.activity?.update(update)) return;
@@ -531,7 +532,7 @@ export class AcpExecutor implements Executor {
     const rules = work.features?.includes('step-rules') && this.config.approvals === 'synauta';
     const workItem = work.task?.work;
     // An unavailable copy leaves the original binding usable without automatic step proofs.
-    const copy = rules && mapping && workItem && !workItem.issueSignIn && supportsSteps(agent,this.processes.get(agent.instanceId)?.info)
+    const copy = rules && mapping && workItem && !workItem.issueSignIn && isAbsolute(agent.command) && ['claude','codex','hermes'].includes(program(agent))
       ? await itemCopy(this.config.connection.stateDirectory,mapping.cwd,work.roomId,mapping.id,workItem.itemId).catch(()=>undefined) : undefined;
     if (copy) agent.cwd = copy.root;
     const key=`${agent.instanceId}:${work.roomId}:${work.participantId}:${work.repositoryBindingId??'unbound'}` + (copy ? ':' + copy.identity : '');
@@ -549,7 +550,7 @@ export class AcpExecutor implements Executor {
     });
     const item = work.task?.work && work.features?.includes('dispatch') ? work.task.work : undefined;
     const activity = channel && !item?.issueSignIn ? new ActivityRelay(update => channel.activity(update), agent.cwd) : undefined;
-    const turn: Turn = {...rules ? {rules:true} : {}, ...copy && supportsSteps(agent,state.info) ? {copy} : {}, ...!item?.issueSignIn && work.features?.includes('artifacts')?{capture:[]}:{},...askOwner?{ask:askOwner}:{},...activity?{activity}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit, filter: new NoticeFilter(), steps: new Set(), redact: (text, final) => session.tools.redactReply(text, final)};
+    const turn: Turn = {...rules ? {rules:true} : {}, ...copy ? {copy,source:program(agent),...program(agent)==='codex'?{starts:new Map<string,string>()}:{}} : {}, ...!item?.issueSignIn && work.features?.includes('artifacts')?{capture:[]}:{},...askOwner?{ask:askOwner}:{},...activity?{activity}:{},identity:{agent:work.instance.name,room:work.context.roomTitle,runId:work.lease.runId},report:async()=>{},sessionId: session.id, signal, text: '', queue: Promise.resolve(), failed: false, emit, filter: new NoticeFilter(), steps: new Set(), redact: (text, final) => session.tools.redactReply(text, final)};
     turn.report=async value=>{if(work.features?.includes('work-status')&&state.active===turn&&!signal.aborted)await session.tools.reportProgress(value);};
     // Owner guidance reaches the agent with its next room tool response (P6).
     const takeGuidance = (take = true) => { const pending = channel?.guidance() ?? []; if (take && pending.length) void channel!.delivered(pending.map(g => g.id)); return pending.map(g => g.text); };
