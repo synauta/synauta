@@ -11,7 +11,7 @@ import { CliError, EXIT } from '../src/answer.js';
 
 const look: Look = {run: commands(false), page: pages('https://rooms.example.invalid'), access: null};
 const item = (extra: object = {}) => ({id: 'w1', roomId: 'r1', title: 'Venue', state: 'waiting_for_you', playbook: 'make_and_review', planId: 'p1', planPosition: 1, stage: 'make', round: 1, pending: {kind: 'question', detail: 'Which day?'}, decision: null, briefing: null, blockingChecks: [], updatedAt: '2026-01-01T00:00:00.000Z', ...extra}) as unknown as WorkItem;
-const plan = (extra: object = {}) => ({id: 'p1', roomId: 'r1', title: 'Offsite', state: 'running', waitingFor: null, pending: null, decision: null, briefing: null, planningItemId: 'w1', leadItems: [], autonomy: 'every_step', leadId: null, updatedAt: '2026-01-01T00:00:00.000Z', items: [], ...extra}) as unknown as WorkPlan;
+const plan = (extra: object = {}) => ({id: 'p1', roomId: 'r1', title: 'Offsite', state: 'running', waitingFor: null, pending: null, decision: null, briefing: null, planningItemId: 'w1', leadItems: [], leadId: null, updatedAt: '2026-01-01T00:00:00.000Z', items: [], ...extra}) as unknown as WorkPlan;
 
 it('lists the same work items and plans as the Inbox page', () => {
   const kinds = [null, ...WorkPending.shape.kind.options], states = ['queued', 'waiting_for_you', 'ready_for_you', 'waiting_for_agent', 'accepted'];

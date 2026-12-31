@@ -10,7 +10,7 @@ import {realpathSync} from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import * as acp from '@agentclientprotocol/sdk';
-import { WORK_LIMIT_DEFAULTS, ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork, type GrantUseInput, type WorkflowFile } from '@synauta/contracts';
+import { WORK_LIMIT_DEFAULTS, ROOMS_VERSION, type WorkReportInput, type Feature, type RemoteWork, type WorkflowFile } from '@synauta/contracts';
 import { contitextPrompt, continuationPrompt, guidancePrompt, ownershipPrompt, roomRulesPrompt, workTurnPrompt } from './work-prompt.js';
 import { commandName, classifyFailure, ReportedFailure, agentExited, type Executor, type SubmitResult, type AdapterResult, type StepQuestion, type StepAnswer, type TurnChannel } from '@synauta/runner';
 import { NoticeFilter } from './notices.js';
@@ -142,7 +142,7 @@ export class AcpExecutor implements Executor {
     void active.report({state: 'working', summary: chosen.kind.startsWith('allow') ? 'Approved in Synauta; agent turn resumed.' : 'Declined in Synauta; agent turn resumed.'}).catch(() => {});
     return {outcome: {outcome: 'selected', optionId: chosen.optionId}};
   }
-  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','contitext-recording','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','standing-grants','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','sign-in-on-open','work-failures','advisor','check-applicability','program-checks','ready-answers',...this.config.approvals==='synauta'?['step-approvals' as const,'step-clock' as const]:[]];}
+  features():Feature[] {return ['task-handoff','work-status','artifacts','governance-decisions','action-approvals','contitext-project','contitext-recording','dispatch','room-rules','owner-briefing','work-planning','criteria-status','plan-lead','long-turns','browser-tools','failure-reports','external-checks','release-restore','room-checks','check-gates','finish-integration','finish-recovery','tool-sign-in','sign-in-on-open','work-failures','advisor','check-applicability','program-checks','ready-answers',...this.config.approvals==='synauta'?['step-approvals' as const,'step-clock' as const]:[]];}
   concurrency(id:string){return this.verified.get(id)??1;}
   repositoryMappingRevision(){return this.mappingRevision;}
   repositoryBindings(){return [...new Map(this.config.agents.flatMap(a=>a.repositoryBindings??[]).map(b=>[b.id,{id:b.id,name:b.name}])).values()];}
@@ -472,7 +472,7 @@ export class AcpExecutor implements Executor {
     } finally {await this.disconnect(key);}
   }
 
-  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false,askOwner?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,submitResult:SubmitResult=async()=>'work_turn_unavailable',channel?:TurnChannel, useGrant?:(grant: GrantUseInput)=>Promise<boolean>): Promise<AdapterResult> {
+  async execute(work: RemoteWork, signal: AbortSignal, emit: (text: string) => Promise<void>, download: (id: string) => Promise<Uint8Array>, report:(report:WorkReportInput)=>Promise<void>=async()=>{},consumeApproval:(id:string,hash:string)=>Promise<boolean>=async()=>false,askOwner?:(question:StepQuestion,signal:AbortSignal)=>Promise<StepAnswer>,submitResult:SubmitResult=async()=>'work_turn_unavailable',channel?:TurnChannel): Promise<AdapterResult> {
     this.settled.set(work.lease.runId,true);
     const selected = this.config.agents.find(value => value.instanceId === work.instance.id);
     const mapping=selected?.repositoryBindings?.find(b=>b.id===work.repositoryBindingId);
@@ -515,7 +515,7 @@ export class AcpExecutor implements Executor {
       if (classifyFailure(new Error(chunk.toString()))?.code === 'unsupported_model') unsupportedModel = true;
     };
     state.child.stderr.on('data', diagnostic);
-    state.active = turn; session.tools.begin(work,report,consumeApproval,submitResult,channel?takeGuidance:undefined,useGrant);
+    state.active = turn; session.tools.begin(work,report,consumeApproval,submitResult,channel?takeGuidance:undefined);
     activity?.started(session.turns++ ? 'continued' : session.start);
     const cancel = () => {
       session.tools.end();

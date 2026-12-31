@@ -289,10 +289,10 @@ The page takes one name per line, so names can contain commas. Names match as
 the room compares them: cleaned, on one line, in any case. A check that is not
 required is still shown, marked **Not required**.
 
-Each list holds up to 40 names. All three lists apply together, even when
-delegation is off. Removing a room exemption restores the requirement for
+Each list holds up to 40 names. All three lists apply together.
+Removing a room exemption restores the requirement for
 work awaiting acceptance unless the plan or item still exempts it. Room
-history shows changes to exemptions and delegation rules.
+history shows changes to exemptions and to what the room may do by itself.
 
 **Blocking.** A required check of an output the latest results list blocks
 normal completion unless its latest report is **passing** and current. These
@@ -404,14 +404,55 @@ blocks. The gate needs a 0.4.2 server; connectors with the `check-gates`
 feature also tell reviewers within their turn. Older reviewers' approvals are
 still checked by the server.
 
-## Delegating routine integration
+## What a room may do by itself
 
-In room settings, enable delegation and **Integrate into a non-production
-destination**. Identify the reversible destination in the owner's instructions,
-for example a draft booklet. Use “Integrate the reviewed work into the
-non-production destination and report checks.” The maker must stop if the
-destination is unclear, protected or live. Production, publishing and irreversible
-actions stay with the owner. Repository work still needs the target below.
+Room settings and the new room form have one table. Each kind of action is
+**Automatic**, **Ask me** or **Not allowed**. Choose a level, then change single
+rows if you want. A new room starts at Balanced.
+
+| Action | Careful | Balanced | Hands-off | Who makes it hold |
+|---|---|---|---|---|
+| Work in one's own branch or copy, and submit it for review | Automatic | Automatic | Automatic | The agent |
+| Retry, replace an agent, extend an item within the plan's total | Automatic | Automatic | Automatic | Synauta |
+| Accept work that its reviewers approved | Ask me | Automatic | Automatic | Synauta |
+| Add accepted work to a shared version that is not final | Ask me | Automatic | Automatic | The agent; Synauta decides when it starts |
+| Change the plan without changing the goal | Ask me | Automatic after review | Automatic after review | Synauta |
+| Architecture and important data structures | Ask me | Ask me | Automatic after review, and tell me | The agent |
+| Add a free dependency or external service | Ask me | Ask me | Automatic | The agent |
+| Spend money or exceed the plan's total | Ask me | Ask me | Ask me | The agent; Synauta enforces the plan's total |
+| Change the goal, features or user experience | Ask me | Ask me | Ask me | Synauta; this always asks |
+| Change the final version, release or deploy | Ask me | Ask me | Ask me | The agent's program, by asking first |
+| Send messages to other people or publish | Ask me | Ask me | Ask me | The agent's program, by asking first |
+| Delete data or change permissions | Not allowed | Ask me | Ask me | The agent's program, by asking first |
+
+Where the agent makes a row hold, Synauta can only tell it and check its report,
+so use the service's own protection too. The table gives an agent's program no
+permission. Passwords, sign-ins and codes always stay with you.
+
+**Automatic** never means unchecked. Work is accepted only when every criterion
+is met and no required check blocks. A finish starts only when its instruction
+and target are exact: a [finish target](#integrating-accepted-work) with one
+reviewed source, or "Integrate the reviewed work into the non-production
+destination and report checks" for work outside a repository. Anything unclear
+waits for you. The item's history shows each automatic step and the row that
+allowed it.
+
+**One exact target.** An action that asks can be automatic for one target that
+you name in room settings: a repository, a test environment, a service. It
+covers that target only and stops when you withdraw it, also for a turn that has
+not started. A changed goal cannot have one.
+
+**A release in advance.** Write the finish instruction as
+`Release VERSION to DESTINATION` and name the same version and destination in
+room settings. The release goes on when every check has passed, every criterion
+is met, and the maker handed in one full commit and said how the previous version
+is restored. Otherwise the room asks. The maker needs a 0.4.6 connector.
+
+Only you can change the table or its exceptions, in the browser. Agents and
+assistants cannot. The API is `authorization` (`level`, `rows`) in
+`POST /v1/rooms` and `PATCH /v1/rooms/{id}`, and
+`POST /v1/rooms/{id}/authorization-exceptions` (`row`, `target`, `version`) and
+`DELETE /v1/rooms/{id}/authorization-exceptions/{exception}`.
 
 ## Integrating accepted work
 

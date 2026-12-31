@@ -173,8 +173,8 @@ async function handle(message) {
     }
     if(requested.includes('fixture:push')) {
       const turnId=/Current turn ID: ([a-f0-9-]+)/.exec(input)[1];
-      const allowed=input.includes('Room rule: push work/example only.')&&input.includes('This turn lists no standing approval, and none is needed')&&input.includes('Never ask for permission in free text.');
-      if(!allowed)throw new Error('Missing scope or no-grant instructions');
+      const allowed=input.includes('Room rule: push work/example only.')&&input.includes('Never ask for permission in free text.');
+      if(!allowed)throw new Error('Missing scope instructions');
       const decision=await request('session/request_permission',{sessionId:params.sessionId,toolCall:{toolCallId:'push',title:'git push origin work/example'},options:[{optionId:'yes',name:'Allow once',kind:'allow_once'},{optionId:'no',name:'Reject',kind:'reject_once'}]});
       const pushed=decision.outcome.outcome==='selected'&&decision.outcome.optionId==='yes';
       await record({type:'push',pushed});

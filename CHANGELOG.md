@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Back up the database before this upgrade: going back to 0.4.5 needs that backup.
+
+- Room settings and the new room form have one table of what a room may do by
+  itself: Automatic, Ask me or Not allowed for 12 kinds of action, with the
+  levels Careful, Balanced and Hands-off. It replaces the delegation switches,
+  standing approvals and a plan's **Ask me** setting. Each row says what Synauta
+  can enforce. New rooms start at Balanced.
+- An action that asks can be automatic for one exact target, and a release can
+  be authorized in advance for one version and destination *(0.4.6 connectors)*.
+- The upgrade allows nothing new. Rooms keep what was automatic where the table
+  can say it exactly, and otherwise ask: approved reviews outside a plan that ran
+  at milestones, plans before the work starts, splits, and retries in rooms where
+  delegation was off. Choose a level in room settings to change this.
+- `--asks` is gone from `synauta work plan` and `synauta plan edit`. 0.4.5
+  connectors keep working and use no standing approvals.
+
 ## 0.4.5 — 2026-12-30
 
 Upgrade the server first, then the connectors. 0.4.x connectors keep working
@@ -537,7 +555,7 @@ lacks one. 0.3 connectors are warned, and 0.1 and 0.2 connectors are refused
   its finish, and a repeated finding goes back to the maker until the rounds run
   out. The room says each such step. **At every step** keeps every gate with the
   owner. See
-  [work plans](docs/work-plans.md#how-much-the-plan-asks-you).
+  [work plans](docs/work-plans.md#what-goes-on-without-you).
 - A plan item can be a **milestone**, with what the owner can try once it is
   accepted; the plan pauses there. The planner proposes milestones.
 - Every stop for the owner shows a **decision card**: the question, the options
@@ -552,7 +570,7 @@ lacks one. 0.3 connectors are warned, and 0.1 and 0.2 connectors are refused
   again once, a maker's plan is approved, and a plan continues after a
   milestone. The decision card says when and what. **Room settings → When I do
   not answer** changes the time or makes every decision wait for the owner. See
-  [work plans](docs/work-plans.md#how-much-the-plan-asks-you).
+  [work plans](docs/work-plans.md#what-goes-on-without-you).
 - Experimental, off unless the owner chooses one: a plan can have a **lead**,
   an agent that integrates each accepted item as the plan says, turns review
   findings into new items, settles an item that runs out of rounds once, and

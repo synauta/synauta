@@ -107,7 +107,7 @@ async function assistant(rooms: string[], permissions: object = {}) {
 
 it('takes a goal to an accepted plan with only the command line', {timeout: 90000}, async () => {
   const r = await room();
-  const made = await ok('work', 'plan', '--room', r.title, '--planner', 'planner', '--goal', await file('# Clean-up day\n\nA clean park by spring.'), '--asks', 'every-step');
+  const made = await ok('work', 'plan', '--room', r.title, '--planner', 'planner', '--goal', await file('# Clean-up day\n\nA clean park by spring.'));
   expect(made).toMatchObject({title: 'Clean-up day', state: 'draft', waiting: [], items: []});
   const plan = String(made.id), watching = run(['watch', '--plan', plan, '--minutes', '1']);
   await r.turn('planner', proposal(proposed('park', 'Book the park'), proposed('poster', 'Print posters'), proposed('band', 'Hire a band')));
@@ -145,7 +145,7 @@ it('takes a goal to an accepted plan with only the command line', {timeout: 9000
 
 it('pauses, resumes, runs again and stops a plan, and answers its lead', {timeout: 90000}, async () => {
   const r = await room(), plans = store.work.plans;
-  const plan = await plans.create(r.id, {title: 'Offsite', autonomy: 'every_step', items: [r.spec('Venue'), r.spec('Food')]});
+  const plan = await plans.create(r.id, {title: 'Offsite', items: [r.spec('Venue'), r.spec('Food')]});
   expect((await ok('watch', '--plan', plan.id)).waiting[0]).toMatchObject({needs: 'start', exits: [{command: expect.stringContaining('plan start --plan')}]});
   await ok('plan', 'start', '--plan', plan.id);
   expect(await ok('plan', 'pause', '--plan', plan.id)).toMatchObject({state: 'paused', waiting: [{kind: 'plan', needs: 'paused'}]});
@@ -309,7 +309,7 @@ async function governance(r: Awaited<ReturnType<typeof room>>) {
 }
 
 it('tells an assistant which permission is missing and where the owner can do it', {timeout: 90000}, async () => {
-  const mine = await room(), other = await room(), plan = await store.work.plans.create(mine.id, {title: 'Offsite', autonomy: 'every_step', items: [mine.spec('Venue')]});
+  const mine = await room(), other = await room(), plan = await store.work.plans.create(mine.id, {title: 'Offsite', items: [mine.spec('Venue')]});
   await assistant([mine.id]);
   const as = (...args: string[]) => run([...args, '--assistant'], 'assistant'), link = `http://127.0.0.1:${port}/#room=${mine.id}&plan=${plan.id}`;
   const start = await as('plan', 'start', '--plan', plan.id);
@@ -493,7 +493,7 @@ it('records the SDK path from room creation through a proposal, current answers 
   const id = String(made.id);
   await assistant([id],{startPlans:true,acceptWork:true});
   const cli = (...args:string[])=>run([...args,'--assistant'],'assistant');
-  const plan = (await call('propose_plan',{room:id,goal:'Plan a picnic',planner:'planner',asks:'every-step'})).id;
+  const plan = (await call('propose_plan',{room:id,goal:'Plan a picnic',planner:'planner'})).id;
   expect(await call('watch',{plan})).toHaveProperty('poll');
   await turn(2,proposal(proposed('park','Book the park')));
   await call('plans',{action:'edit',plan,item:'1',title:'Choose a park'});
@@ -519,11 +519,11 @@ it('records the SDK path from room creation through a proposal, current answers 
     previous = wait;
   }
   await turn(0,ready,answers[1]!.text); await turn(1,approve);
-  expect(await call('work',{action:'accept',item})).toMatchObject({state:'accepted'});
+  // A room an assistant makes is Balanced: the reviewed item is accepted without the owner.
   expect(await call('plans',{action:'show',plan})).toMatchObject({outcome:'completed'});
   expect(calls.slice(0,5)).toEqual(['rooms create','propose_plan','watch','plans edit','plans start']);
   expect(calls.filter(s=>s==='plans answer')).toHaveLength(2);
-  expect(calls.slice(-2)).toEqual(['work accept','plans show']);
+  expect(calls.at(-1)).toBe('plans show');
   await client.close();
 });
 
@@ -573,12 +573,12 @@ it.each([0,1,2,3,4,5,6,7])('matches the CLI with Start, Accept and Create mask %
   for (const [name,args] of [
     ['work',{action:'signed-in'}],['work',{action:'refuse-step'}],['work',{action:'extend'}],
     ['work',{action:'accept','waive-checks':true}],['plans',{action:'edit',plan:randomUUID(),limits:{}}],
-    ['rooms',{action:'create',title:'Unsafe',template:'general',standingGrants:[]}],
+    ['rooms',{action:'create',title:'Unsafe',template:'general',authorization:{level:'hands_off'}}],
     ['inbox',{action:'decide'}],['request_approval',{}],['consume_approval',{}]
   ] as const) await expect(raw(name,args)).rejects.toMatchObject({code:-32602});
-  const plan = await store.work.plans.create(a.id,{title:'Venue',autonomy:'every_step',items:[a.spec('Map')]});
+  const plan = await store.work.plans.create(a.id,{title:'Venue',items:[a.spec('Map')]});
   await compare(['plan','edit','--plan',plan.id,'--item','1','--title','Map'],'plans',{action:'edit',plan:plan.id,item:'1',title:'Map'});
-  const other = await store.work.plans.create(b.id,{title:'Venue',autonomy:'every_step',items:[b.spec('Map')]});
+  const other = await store.work.plans.create(b.id,{title:'Venue',items:[b.spec('Map')]});
   await compare(['work','show','--plan',plan.id],'plans',{action:'show',plan:plan.id});
   await compare(['watch','--plan',plan.id],'watch',{plan:plan.id});
   await compare(['plan','item','--plan',plan.id,'--item','1'],'plans',{action:'item',plan:plan.id,item:'1'});

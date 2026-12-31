@@ -101,7 +101,7 @@ card of the open request does, and only you can use it. When a turn ends as bloc
 after a step that nobody answered, the card keeps the choices of that step and does
 not show the agent's answers. See
 [Steps nobody answered](work-items.md#steps-nobody-answered). An answer also does not
-replace an action approval, a standing approval or the owner's acceptance.
+replace an action approval, an exception in room settings or the owner's acceptance.
 
 A sign-in is not a question with answers. It has its own card with its own choices,
 and no sign-in page, code or personal link may stand in an answer. See

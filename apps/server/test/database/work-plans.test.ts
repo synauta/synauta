@@ -47,7 +47,7 @@ it('proposes items without starting anything, and lets the owner edit, add and r
   const {room, a, maker, reviewer} = await setup();
   await recording(room.id);
   onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Team offsite', goal: 'Plan the spring offsite.', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});
+  const plan = await store.work.plans.create(room.id, {title: 'Team offsite', goal: 'Plan the spring offsite.', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});
   expect(plan).toMatchObject({state: 'draft', pending: null});
   expect(plan.items.map(i => [i.position, i.spec.title, i.status])).toEqual([[1, 'Choose a venue', 'proposed'], [2, 'Draft the agenda', 'proposed']]);
   expect(await claim(a.executionTarget)).toBeNull();
@@ -64,7 +64,7 @@ it('proposes items without starting anything, and lets the owner edit, add and r
 
 it('runs selected items one at a time, starting the next when the owner accepts the previous, and skips unselected ones', async () => {
   const {room, a, b, maker, reviewer} = await setup();
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Team offsite', items: ['Choose a venue', 'Draft the agenda', 'Book travel'].map(t => spec(maker.id, reviewer.id, t))});
+  const plan = await store.work.plans.create(room.id, {title: 'Team offsite', items: ['Choose a venue', 'Draft the agenda', 'Book travel'].map(t => spec(maker.id, reviewer.id, t))});
   const [first, second, third] = plan.items;
   const running = await store.work.plans.start(plan.id, [first!.id, third!.id]);
   expect(running.state).toBe('running');
@@ -85,7 +85,7 @@ it('runs selected items one at a time, starting the next when the owner accepts 
 
 it('starts every item chosen with Select all at most once, in plan order and after its dependencies', async () => {
   const {room, a, b, maker, reviewer} = await setup();
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Offsite', items: ['Choose a venue', 'Draft the agenda', 'Book travel'].map(t => spec(maker.id, reviewer.id, t))});
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: ['Choose a venue', 'Draft the agenda', 'Book travel'].map(t => spec(maker.id, reviewer.id, t))});
   const [first, second, third] = plan.items;
   // "Book travel" waits for "Choose a venue" and may run beside the order once it is accepted.
   await store.work.plans.updateItem(plan.id, third!.id, {dependsOn: [first!.id], independent: true});
@@ -105,7 +105,7 @@ it('starts every item chosen with Select all at most once, in plan order and aft
 
 it('finishes when every selected item has ended, and continues when more items are selected', async () => {
   const {room, a, b, maker, reviewer} = await setup();
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await toReady(a, b);
   await store.work.decide((await store.work.plans.get(plan.id)).items[0]!.workItemId!, 'accept', '');
@@ -117,7 +117,7 @@ it('finishes when every selected item has ended, and continues when more items a
 
 it('pauses for the owner when an item is stopped, and resumes with the next item', async () => {
   const {room, a, maker, reviewer} = await setup();
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});
   const started = await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await store.work.decide(started.items[0]!.workItemId!, 'stop', 'Venue is decided elsewhere.');
   const paused = await store.work.plans.get(plan.id);
@@ -134,7 +134,7 @@ it('pauses for the owner when an item is stopped, and resumes with the next item
 
 it('pauses when an item cannot start, without leaving a partial work item, and refuses changes to started items', async () => {
   const {room, maker, reviewer} = await setup();
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue')]});
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue')]});
   await store.updateParticipant(room.id, reviewer.id, {enabled: false});
   const paused = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   expect(paused).toMatchObject({state: 'paused'});
@@ -150,7 +150,7 @@ it('pauses when an item cannot start, without leaving a partial work item, and r
 
 it('pauses with no linked item when the first turn of an item cannot start', async () => {
   const {room, a, maker, reviewer} = await setup();
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue')]});
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue')]});
   // The maker's connection is revoked after the item was proposed: the role exists, its target does not.
   await pool.query("UPDATE runners SET status='revoked' WHERE id=$1", [a.executionTarget.slice(7)]);
   const paused = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
@@ -164,7 +164,7 @@ it('pauses with no linked item when an item has no allowance to start', async ()
   const {room, a, maker, reviewer} = await setup();
   // A cost limit holds only a metered agent (P5).
   await store.updateModel(a.id, {billing: 'metered'});
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Offsite', items: [WorkItemCreate.parse({...spec(maker.id, reviewer.id, 'Choose a venue'), limits: {costUsd: 0}})]});
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [WorkItemCreate.parse({...spec(maker.id, reviewer.id, 'Choose a venue'), limits: {costUsd: 0}})]});
   const paused = await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   expect(paused).toMatchObject({state: 'paused'});
   expect(paused.items[0]).toMatchObject({workItemId: null, status: 'selected'});
@@ -172,7 +172,7 @@ it('pauses with no linked item when an item has no allowance to start', async ()
 
 it('stops a plan: no further items start, and a stopped plan takes no changes', async () => {
   const {room, a, b, maker, reviewer} = await setup();
-  const plan = await store.work.plans.create(room.id, {autonomy: 'every_step', title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});
+  const plan = await store.work.plans.create(room.id, {title: 'Offsite', items: [spec(maker.id, reviewer.id, 'Choose a venue'), spec(maker.id, reviewer.id, 'Draft the agenda')]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await store.work.plans.control(plan.id, 'stop');
   await toReady(a, b);
@@ -195,7 +195,7 @@ it('records three accepted items as one plan handoff, with distinct decisions an
   await recording(room.id);
   onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
   const plans = store.work.plans;
-  const plan = await plans.create(room.id,{autonomy:'every_step',title:'Spring',items:['Venue','Travel','Agenda'].map(t=>spec(maker.id,reviewer.id,t))});
+  const plan = await plans.create(room.id,{title:'Spring',items:['Venue','Travel','Agenda'].map(t=>spec(maker.id,reviewer.id,t))});
   const running = await plans.start(plan.id,plan.items.map(i=>i.id),undefined,true);
   await plans.updateItem(plan.id,plan.items[2]!.id,{spec:spec(maker.id,reviewer.id,'Short agenda')});
   const first = running.items[0]!.workItemId!;
@@ -250,7 +250,7 @@ it('includes queued and unstarted selected items when a plan stops',async ({onTe
   await recording(room.id);
   onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
   const plans=store.work.plans;
-  const plan=await plans.create(room.id,{title:'Spring',autonomy:'every_step',items:['Venue','Travel','Agenda'].map(t=>spec(maker.id,reviewer.id,t))});
+  const plan=await plans.create(room.id,{title:'Spring',items:['Venue','Travel','Agenda'].map(t=>spec(maker.id,reviewer.id,t))});
   const running=await plans.start(plan.id,plan.items.map(i=>i.id));
   await toReady(a,b);
   await store.work.decide(running.items[0]!.workItemId!,'accept','');
@@ -277,7 +277,7 @@ it('cancels the same-day checkpoint on stop, even if an active child later finis
   await recording(room.id);
   onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
   const plans=store.work.plans;
-  const p=await plans.create(room.id,{title:'Spring',autonomy:'every_step',items:[spec(maker.id,reviewer.id,'Venue')]});
+  const p=await plans.create(room.id,{title:'Spring',items:[spec(maker.id,reviewer.id,'Venue')]});
   const run=await plans.start(p.id,[p.items[0]!.id]);
   await toReady(a,b);
   expect((await entries(room.id)).map(r=>r.kind)).toEqual(['checkpoint']);
@@ -420,7 +420,7 @@ it('closes once with one automatic handoff and no second acceptance', async ({on
   await recording(room.id);
   onTestFinished(async()=>{await pool.query('UPDATE rooms SET record_milestones=false WHERE id=$1',[room.id]);});
   const plans = store.work.plans;
-  const plan = await plans.create(room.id,{autonomy:'every_step',title:'Offsite',items:[spec(maker.id,reviewer.id,'Venue')]});
+  const plan = await plans.create(room.id,{title:'Offsite',items:[spec(maker.id,reviewer.id,'Venue')]});
   const ids = plan.items.map(i=>i.id);
   const running = await plans.start(plan.id,ids);
   await toReady(a,b);

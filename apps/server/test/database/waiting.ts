@@ -60,7 +60,7 @@ export async function waitingRoom(store: ProtocolRoomStore, title: string) {
       case 'turn_failed': { const {id} = await item(name, extra); await end(await claim()); return id; }
       case 'approve_plan': { const {id} = await item(name, {planFirst: true, ...extra}); await turn(await claim(), {type: 'plan', plan: 'Write, check, publish.', briefing}); return id; }
       case 'plan': {
-        const plan = await plans.create(room.id, {title: name, autonomy: 'every_step', items: [spec('First part'), spec('Second part')]} as never);
+        const plan = await plans.create(room.id, {title: name, items: [spec('First part'), spec('Second part')]} as never);
         const started = await plans.start(plan.id, plan.items.map(i => i.id));
         // Its first item ends unfinished, so the plan asks what to do with the other.
         await store.work.decide(started.items.find(i => i.workItemId)!.workItemId!, 'stop', ''); return plan.id;

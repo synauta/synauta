@@ -6,10 +6,10 @@ import { Code } from './work-code.js';
 import { Advisor } from './advisor.js';
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AttachmentList, KnownFiles } from './attachments.js';
-import { FINISH_BRANCHES, checkCommit, credentialInUrl, outputIdentity, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
+import { FINISH_BRANCHES, checkCommit, credentialInUrl, LEVEL_LABELS, outputIdentity, publicText, type FinishIntegrationInput, type FinishTargetInput, type Room, type RoomParticipant, type TurnResultInput, type WorkItem, type WorkItemInput, type WorkPlan, type WorkTurn } from '@synauta/contracts';
 import { holdMessage } from './concurrency.js';
 import { api, errorText } from './api.js';
-import { DelegationField, delegationLabel, decisionDetail } from './delegation.js';
+import { automaticDetail } from './authorization.js';
 import { NumberInput } from './number-input.js';
 import { asksInstead, BriefingCard, TechnicalDetail } from './briefing.js';
 import { ActedBy, type Actor } from './acted-by.js';
@@ -196,11 +196,6 @@ export function planMeasures(plan: WorkPlan) {
   const m = plan.measures;
   return `Asked you ${m.decisions} decision${m.decisions === 1 ? '' : 's'} · waited ${minutes(m.waitedSeconds)} for you · agents worked ${minutes(m.workedSeconds)}`;
 }
-function AutonomyField({value, change, disabled = false}: {value: WorkPlan['autonomy']; change: (v: WorkPlan['autonomy']) => void; disabled?: boolean}) {
-  return <label>Ask me<select value={value} disabled={disabled} onChange={e => change(e.target.value as WorkPlan['autonomy'])}>
-    <option value="milestones">At milestones: approved reviews accept items; I decide at milestones and on what only I can decide</option>
-    <option value="every_step">At every step: plans, approved reviews and repeated findings come to me</option></select></label>;
-}
 /** The plan's lead (P10, experimental and off unless the owner chooses one): an agent that integrates accepted work, turns findings into items and settles items out of rounds. */
 function LeadField({plan, participants, busy, save}: {plan: WorkPlan; participants: RoomParticipant[]; busy: boolean; save: (lead: {participantId: string; integration: string} | null) => Promise<void>}) {
   const [lead, setLead] = useState(plan.leadId ?? ''), [integration, setIntegration] = useState(plan.integration);
@@ -235,16 +230,15 @@ function MilestoneField({item, busy, save}: {item: WorkPlan['items'][number]; bu
 
 export function NewPlan({room, participants, cancel, created}: {room: Room; participants: RoomParticipant[]; cancel: () => void; created: (id: string) => void}) {
   const [title, setTitle] = useState(''), [goal, setGoal] = useState(''), [planner, setPlanner] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const [autonomy, setAutonomy] = useState<WorkPlan['autonomy']>('milestones');
   const agents = participants.filter(p => p.enabled);
-  return <form className="settings-form work-form" onSubmit={e => { e.preventDefault(); setBusy(true); setError(''); void api<WorkPlan>(`/v1/rooms/${room.id}/plans`, 'POST', {title, goal, autonomy, ...planner ? {planner: {participantId: planner}} : {}}).then(p => created(p.id), x => setError(errorText(x))).finally(() => setBusy(false)); }}>
+  return <form className="settings-form work-form" onSubmit={e => { e.preventDefault(); setBusy(true); setError(''); void api<WorkPlan>(`/v1/rooms/${room.id}/plans`, 'POST', {title, goal, ...planner ? {planner: {participantId: planner}} : {}}).then(p => created(p.id), x => setError(errorText(x))).finally(() => setBusy(false)); }}>
     <label>Title<input value={title} onChange={e => setTitle(e.target.value)} maxLength={200} required placeholder="What this plan achieves"/></label>
     <label>Goal or plan document<textarea value={goal} onChange={e => setGoal(e.target.value)} maxLength={20000} rows={8} required={Boolean(planner)} placeholder="The goal in your words, or paste the plan document"/></label>
     <label>Load a plan document from a text file<input type="file" accept=".md,.txt,text/plain,text/markdown" onChange={e => { const file = e.target.files?.[0]; if (file) void file.text().then(text => setGoal(text.slice(0, 20000))); }}/></label>
     <label>Planner<select value={planner} onChange={e => setPlanner(e.target.value)}>
       <option value="">No planner: I add the items myself</option>
       {agents.map(p => <option key={p.id} value={p.id}>{p.displayName} (@{p.handle})</option>)}</select></label>
-    {room.delegation?.enabled ? <p>Room delegation applies. <button type="button" onClick={() => navigate('#room='+room.id+'&settings')}>Room settings</button></p> : <AutonomyField value={autonomy} change={setAutonomy}/>}
+    <p className="small-note">Room settings say what this plan may do by itself: {LEVEL_LABELS[room.authorization.level]}{Object.keys(room.authorization.rows).length ? ', with changes' : ''}.</p>
     <p className="muted">{planner ? 'The planner reads the goal and proposes the work items, with a briefing for you. You then edit, select and start them, or ask for a revision. Planning is a turn with the same limits as other work.' : 'Add work items to the plan next.'} Nothing starts until you select items and start them.</p>
     {error && <p className="error" role="alert">{error}</p>}
     <div className="form-actions"><button type="button" onClick={cancel}>Cancel</button><button className="primary" disabled={busy}>Create plan</button></div>
@@ -348,11 +342,9 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
     <p className="muted">{(!plan.decision || plan.outcome !== 'needs_you') && <OutcomeBadge outcome={plan.outcome}/>} {PLAN_STATE[plan.state]} · {planProgressText(plan, items)} · {plan.items.length} in total · Used {planTotals(plan)}{plan.plannerId ? ` · Planner ${name(plan.plannerId)}` : ''}</p>
     <p className="muted plan-measures">{planMeasures(plan)}</p>
     {planGate}{planExtend}{itemGates}
-    <strong>Room delegation · applies to all plans in this room</strong>
-    <DelegationField value={plan.delegation} disabled={busy} change={delegation => void act(() => api(`/v1/rooms/${plan.roomId}`, 'PATCH', {delegation}))}/>
+    <p>{plan.acceptsReviewed ? 'Work that its reviewers approve is accepted without you.' : 'Every finished item waits for you to accept it.'} <button type="button" className="small-button" onClick={() => navigate('#room='+plan.roomId+'&settings')}>What this room may do by itself</button></p>
     {editable && <label className="check"><input type="checkbox" checked={Boolean(plan.finalApproval)} disabled={busy}
       onChange={e => { const finalApproval = e.target.checked; void act(() => api(`/v1/plans/${id}`, 'PATCH', {finalApproval})); }}/> Ask me for final approval after every selected item is completed</label>}
-    {editable && !plan.delegation?.enabled && <AutonomyField value={plan.autonomy} disabled={busy} change={autonomy => void act(() => api(`/v1/plans/${id}`, 'PATCH', {autonomy}))}/>}
     {Boolean(plan.roomChecksNotRequired?.length) && <p className="muted">Room checks not required: {plan.roomChecksNotRequired?.join(', ')}.</p>}
     {editable && <NotRequiredField key={plan.checksNotRequired.join('\n')} names={plan.checksNotRequired} busy={busy} scope="this plan's items" save={checksNotRequired => act(() => api(`/v1/plans/${id}`, 'PATCH', {checksNotRequired}))}/>}
     {editable && <details className="work-brief" open={Boolean(plan.leadId)}><summary>Experimental: a lead for this plan</summary>
@@ -789,7 +781,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       <div className="form-actions"><button type="button" onClick={() => setExtend(null)}>Cancel</button><button className="primary" disabled={busy}>Save limits</button></div>
     </form>;
   const pending = item.pending;
-  const decisions = events.filter(e => e.type === 'delegated' || e.type === 'delegation_undone');
+  const decisions = events.filter(e => e.type === 'automatic');
   const notes = events.filter(e => e.type === 'note');
   // Reassigning needs an enabled agent in the room that holds no role yet.
   const free = participants.some(p => p.enabled && p.id !== item.makerId && !item.reviewerIds.includes(p.id));
@@ -936,11 +928,9 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
       {checks.earlier.outputs.length > 0 && <><small className="muted">Checks of outputs reported earlier:</small><Outputs outputs={checks.earlier.outputs} checks={checks.earlier.checks}/></>}
       {(item.externalChecksHidden ?? 0) > 0 && <p className="muted">{hiddenChecksText(item.externalChecksHidden, item.externalChecksHiddenCurrent ?? 0)}</p>}</div>}
     {decisions.length > 0 && <div className="work-notes"><strong>Automatic decisions</strong>
-      {decisions.map(e => <p key={e.id}>{e.type === 'delegated' ? delegationLabel(e.detail.rule) : 'Undone by owner'} · {ago(e.createdAt)}
+      {decisions.map(e => <p key={e.id}>{publicText(String(e.detail.description ?? 'Undone by the owner.'), 600)} · {ago(e.createdAt)}
         {e.detail.round != null && <> · round {String(e.detail.round)}</>}
-        <small className="muted">{decisionDetail(e.detail)}</small></p>)}
-      {decisions.at(-1)?.type === 'delegated' && !decisions.at(-1)?.detail.readOnly && decisions.at(-1)?.detail.rule !== 'standingApproval' && <><button type="button" disabled={busy} onClick={() => void act(() => api(`/v1/work/${id}/undo-delegation`, 'POST', {eventId: decisions.at(-1)!.id}))}>Undo latest decision</button>
-        <small>Returns the last automatic step and its related rules to your Inbox if work has not moved on. External changes cannot be undone here.</small></>}
+        <small className="muted">{automaticDetail(e.detail)}</small></p>)}
     </div>}
     {events.filter(e => e.type === 'checks_waived').map(e => <div className="work-notes" key={e.id}>
       <strong>Checks waived</strong>

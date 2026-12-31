@@ -35,11 +35,11 @@ const definitions = [
   }),
   tool('inbox', 'Read pending decisions. Show the owner the full text of each choice before sending it.', {room: room.optional(), page: number}),
   tool('propose_plan', 'Ask a room planner by handle to propose items from inline goal text. Wait for the owner before starting.', {
-    room, planner: text, goal: text, title: optional, asks: z.enum(['every-step','milestones']).optional()
+    room, planner: text, goal: text, title: optional
   }),
-  tool('plans', 'Show a plan or item, revise with text, edit items, or control a plan. Start or resume only on owner instruction with Start plans. Accept work is needed for proposals, delegated plans and acceptance. Answer only as directed.', {
+  tool('plans', 'Show a plan or item, revise with text, edit items, or control a plan. Start or resume only on owner instruction with Start plans. Accept work is needed for proposals, plans whose room accepts reviewed work, and acceptance. Answer only as directed.', {
     action: z.enum(['show','item','revise','add','edit','remove','rerun','start','answer','accept','pause','resume','stop']),
-    plan: text, item: optional, items: optional, ...spec, ...answer, asks: optional, after: optional,
+    plan: text, item: optional, items: optional, ...spec, ...answer, after: optional,
     independent: optional, milestone: optional, selected: optional
   }),
   tool('work', 'List or show work by id or code, start from inline brief, guide, note, stop or decide as instructed. Starting needs Start plans. Accept only submitted work with Accept work. Show waiver reasons to the owner, who alone can waive in Synauta. Ask again retries a missed request without allowing it.', {
