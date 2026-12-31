@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
 import type { WorkDecision } from '@synauta/contracts';
-import { readyAnswersProblem, withoutAnswers, named, onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, CHECKS_NOT_REQUIRED_MAX, publicText, type AuthorizationRow, releaseOf, destinationTarget, planTarget, repositoryTarget, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
+import { fullCommitId, readyAnswersProblem, withoutAnswers, named, onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, CHECKS_NOT_REQUIRED_MAX, publicText, type AuthorizationRow, releaseOf, destinationTarget, planTarget, repositoryTarget, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import { cleanProjectText, enqueueSuggestion } from './contitext-outbox.js';
 import type { PreparedContext } from './context.js';
 import type { TaskInput, TurnResultInput, WorkItemInput } from '@synauta/contracts';
@@ -23,7 +23,7 @@ import { GUIDANCE_LIMIT, hasLongTurns, runningTurn, runningTurnView } from './tu
 import { costColumns, costColumnsSql, executionSecondsSql } from './execution.js';
 import { upgradesFor } from './runner-policy.js';
 import { storedFailureReport } from './failure-reports.js';
-import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, reviewedChecks, unevaluated, type AcceptedWork, type GateOptions, type ReportedTurn, type ReviewedCheck } from './external-checks.js';
+import { blockingLines, checkLines, externalCheckViews, knownFailing, publicChecks, reviewedChecks, unevaluated, type RequiredCheck, type AcceptedWork, type GateOptions, type ReportedTurn, type ReviewedCheck } from './external-checks.js';
 import type { RoomStore } from './store.js';
 import { closeSteps, itemSteps, stepsForAgent, turnSteps } from './step-records.js';
 import { taskWorkItemSql, parallelTaskSql, SIDE_BY_SIDE } from './task-store.js';
@@ -900,10 +900,10 @@ export class WorkStore {
    */
   private async authorizedNow(c: PoolClient, room: Row, item: Row, features: string[]) {
     const target = FinishTarget.safeParse(item.finish_target).data, release = item.finish_target ? null : releaseOf(item.finish_instruction as string | null);
+    if (item.stage === 'plan') return [];
     if (item.stage !== 'finish') return [
       ...target && await this.may(c, room, item, 'own_work') ? [`Authorized now: push this item’s own work branch in ${target.repository} and open its review into ${target.branch}.`] : [],
       ...release ? [`This item’s finish is a release of version ${release.version} to ${release.destination}. ${features.includes('release-restore') ? 'In "ready_for_review" say in "restore" how the previous version is restored' : 'This connector cannot report how the previous version is restored, so the owner decides about the release'}.`] : [],
-      ...await this.may(c, room, item, 'change_plan') ? ['A split is approved without the owner only if it copies the brief and the roles, divides the exact acceptance criteria among the parts, and keeps the finish on the last part.'] : [],
     ];
     const row = release ? 'release' : 'share', commit = item.accepted_revision ? ` at commit ${String(item.accepted_revision)}` : '';
     const what = release ? `release version ${release.version} to ${release.destination}` : target ? `integrate the accepted work${item.finish_source_branch ? ` from ${String(item.finish_source_branch)}` : ''}${commit} into ${target.repository}, branch ${target.branch}` : 'carry out the finish instruction';
@@ -947,8 +947,9 @@ export class WorkStore {
     // The room's table, on every try of a turn that carries out work (C1).
     const client = db as unknown as PoolClient;
     const room = (await db.query<Row>('SELECT * FROM rooms r WHERE id=(SELECT room_id FROM work_items WHERE id=$1)', [turn.work_item_id])).rows[0]!;
+    const working = {...await this.item(client, String(turn.work_item_id), false), stage: turn.stage, round: turn.round};
     const guard = ['plan', 'make', 'finish'].includes(String(turn.stage))
-      ? await authorizationText(db, room, await this.authorizedNow(client, room, {...await this.item(client, String(turn.work_item_id), false), stage: turn.stage, round: turn.round}, features)) : '';
+      ? await authorizationText(db, room, working, await this.authorizedNow(client, room, working, features)) : '';
     // A maker of a plan item may propose a split, through a connector that knows splits (P1).
     const splits = planning && turn.stage === 'make' && await this.plans.planOf(db as unknown as PoolClient, turn.work_item_id);
     const leading = turn.stage === 'lead' && features.includes('plan-lead');
@@ -1332,20 +1333,13 @@ export class WorkStore {
       return;
     }
     if (result.type === 'split') {
-      const added = await this.may(c, room, item, 'change_plan') && await this.plans.scopedSplit(c, item, result);
-      if (added) {
-        await this.automatic(c, item, 'change_plan', 'split', 'Approved a split within the original brief and criteria.', {items: added});
-        await this.event(c, item, 'split', {items: added});
-        await this.set(c, item, {state: 'stopped', stage: null, pending: null, next_turn: null});
-        return;
-      }
+      // Nobody reviews a split or an item's plan yet, and a change of the plan is automatic only after review (C1).
       await this.wait(c, item, {kind: 'approve_split', detail: [`The maker proposes to split this item into ${result.items.length}: ${result.reason}`, ...result.items.map((i, n) => `${n + 1}. ${i.title}`), 'Accept to replace this item with them in the plan, or send it back with a note to continue the item as it is.'].join('\n').slice(0, 4000)},
         {stage: 'make', role: 'maker', participantId: String(item.maker_id), round, carry: ''}, await this.resultBriefing(c, item, turn, result, 'plan'));
       return;
     }
     if (result.type === 'plan') {
       const make: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: 1, carry: `Approved plan:\n${result.plan}`.slice(0, 3000)};
-      if (await this.may(c, room, item, 'change_plan')) { await this.auto(c, item, 'change_plan', 'plan_approved', 'its plan is approved without the owner, as the room allows'); await this.start(c, room, item, make); return; }
       await this.wait(c, item, {kind: 'approve_plan', detail: 'Approve the plan, or send it back with a note.'}, make, await this.resultBriefing(c, item, turn, result, 'plan')); return;
     }
     if (result.type === 'ready_for_review') {
@@ -1665,7 +1659,7 @@ export class WorkStore {
     const candidates = new Map<string, string | null>();
     for (const o of hand && hand.type === 'ready_for_review' ? hand.outputs : []) {
       if (o.kind !== 'commit' || !o.branch || !same(o.repository) || o.branch === target.branch) continue;
-      const revision = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(o.commit) ? o.commit.toLowerCase() : null;
+      const revision = fullCommitId(o.commit);
       candidates.set(o.branch, candidates.has(o.branch) && candidates.get(o.branch) !== revision ? null : revision);
     }
     return candidates;
@@ -1675,7 +1669,7 @@ export class WorkStore {
     const rows = (await c.query<Row>(`SELECT stage,result FROM work_turns WHERE work_item_id=$1 AND state='done'
       AND stage='make' AND result->>'type'='ready_for_review' ORDER BY created_at DESC,id DESC LIMIT 1`, [item.id])).rows;
     const candidates = this.sourceCandidates(rows, target);
-    return candidates.size === 1 && Boolean([...candidates.values()][0]);
+    return candidates.size === 1 ? [...candidates.values()][0]! : null;
   }
 
   /**
@@ -1867,7 +1861,7 @@ export class WorkStore {
     if (!this.allMet(item) || !await this.may(c, room, item, 'accept')) return false;
     const gate = await this.checkGate(c, item);
     if (gate.blocking.length || approvals.some(a => unevaluated(gate.requiredChecks, a).length)) return false;
-    const finish = item.finish_instruction ? await this.finishAllowed(c, room, item) : null;
+    const finish = item.finish_instruction ? await this.finishAllowed(c, room, item, gate.requiredChecks) : null;
     if (item.finish_instruction && !finish) return false;
     const excluded = this.usedExemptions(gate);
     if (excluded.length) await this.automatic(c, item, null, 'checks_exempted', EXEMPTED, {names: excluded});
@@ -1876,18 +1870,22 @@ export class WorkStore {
     await this.accept(c, room, item, '', false);
     return true;
   }
-  /** Whether approved work may start its finish without the owner (C1), and what that finish is. Anything unclear asks. */
-  private async finishAllowed(c: PoolClient, room: Row, item: Row): Promise<{row: AuthorizationRow; text: string} | null> {
+  /**
+   * Whether approved work may start its finish without the owner (C1), and what that finish is. Anything unclear asks: also
+   * a required check that ran on another commit than the one source the finish would use.
+   */
+  private async finishAllowed(c: PoolClient, room: Row, item: Row, required: RequiredCheck[]): Promise<{row: AuthorizationRow; text: string} | null> {
     const instruction = String(item.finish_instruction), target = FinishTarget.safeParse(item.finish_target), targets = this.finishTargets(item);
     const release = item.finish_target ? null : releaseOf(instruction);
+    const checked = (source: string | null) => Boolean(source) && required.every(r => !r.revisionUnknown && r.revision === source);
     if (release) {
       const handIn = (await c.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND state='done' AND stage='make' AND result->>'type'='ready_for_review' ORDER BY created_at DESC,id DESC LIMIT 1", [item.id])).rows[0]?.result as Extract<TurnResultInput, {type: 'ready_for_review'}> | undefined;
-      const commits = new Set((handIn?.outputs ?? []).flatMap(o => o.kind === 'commit' && o.commit.length >= 40 ? [o.commit.toLowerCase()] : []));
-      if (!handIn?.restore || commits.size !== 1 || !await this.may(c, room, item, 'release', targets)) return null;
+      const commits = new Set((handIn?.outputs ?? []).flatMap(o => o.kind === 'commit' ? [fullCommitId(o.commit)] : []));
+      if (!handIn?.restore || commits.size !== 1 || !checked([...commits][0]!) || !await this.may(c, room, item, 'release', targets)) return null;
       return {row: 'release', text: `Started the release of version ${publicText(release.version, 100)} to ${publicText(release.destination, 300)}, authorized in advance.`};
     }
     // An opaque link cannot establish that a finish is safe without a pinned source.
-    if (target.success ? !await this.verifiableSource(c, item, target.data)
+    if (target.success ? !checked(await this.verifiableSource(c, item, target.data))
       : item.finish_target || (await this.outputs(c, item.id)).some(o => ['commit', 'branch', 'pull_request', 'link'].includes(o.kind))) return null;
     if (!routineIntegration.test(instruction) && !(target.success && repositoryIntegration.test(instruction))) return null;
     if (!await this.may(c, room, item, 'share', targets)) return null;

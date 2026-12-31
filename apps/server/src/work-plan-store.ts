@@ -1264,52 +1264,13 @@ export class WorkPlanStore {
     const kept = rows.length - remove.length;
     await this.say(c, plan, `the planner proposed ${out.length} item${out.length === 1 ? '' : 's'}${kept ? `; ${kept} existing item${kept === 1 ? ' is' : 's are'} kept` : ''}.${skipped.length ? ` Left out because their roles are no longer available, the plan is full or they no longer fit its dependencies: ${skipped.map(t => `"${t}"`).join(', ')}.` : ''} Review them, then select and start the ones to run.`);
   }
-  /** Retain the proposed parts and their history but restore the original dependencies and selection. */
-  async undoSplit(c: PoolClient, plan: Row, parts: string[]) {
-    for (const part of parts) await this.rewire(c, plan, part, [String(plan.original)]);
-    await c.query("UPDATE work_plan_items SET selected=false,depends_on='[]',edited=true WHERE plan_id=$1 AND id=ANY($2::uuid[])", [plan.id, parts]);
-    await c.query("UPDATE work_plan_items SET waived=false,replaced_by='[]' WHERE id=$1", [plan.original]);
-    await this.checkCycle(c, plan);
-  }
-
-  /** Never infer scope from an agent's description. Allow only a partition of the owner's criteria. */
-  async scopedSplit(c: PoolClient, workItem: Row, result: Extract<TurnResultInput, {type: 'split'}>) {
-    const original = (await c.query<Row>(`SELECT i.*,p.state FROM work_plan_items i JOIN work_plans p ON p.id=i.plan_id WHERE i.work_item_id=$1`, [workItem.id])).rows[0];
-    if (!original || original.state !== 'running' || original.origin === 'split') return null;
-    const parts = result.items;
-    const target = workItem.finish_target as WorkItemInput['finishTarget'];
-    const criteria = [...workItem.acceptance as string[]].sort();
-    if (!parts.every(p => p.acceptance.length) || JSON.stringify(parts.flatMap(p => p.acceptance).sort()) !== JSON.stringify(criteria)) return null;
-    const {out} = await this.specs(c, workItem.room_id, parts);
-    if (out.length !== parts.length || out.some(({item, spec}, index) => {
-      const last = index === parts.length - 1;
-      return spec.makerId !== workItem.maker_id || JSON.stringify(spec.reviewerIds) !== JSON.stringify(workItem.reviewer_ids)
-        || item.brief !== workItem.brief || (workItem.plan_first && !item.planFirst) || item.independent || item.milestone
-        || item.dependsOn.some(d => !parts.slice(0, index).some(p => p.key === d))
-        || item.finishInstruction !== (last ? workItem.finish_instruction : null)
-        || (item.finishTarget?.branch ?? null) !== (last ? target?.branch ?? null : null)
-        || (item.finishTarget?.repository ?? null) !== (last ? target?.repository ?? null : null);
-    })) return null;
-    // A fresh item cannot silently lose owner guidance or reference material.
-    const refs = workItem.references as {attachmentIds?: string[]; messageIds?: string[]};
-    if (refs.attachmentIds?.length || refs.messageIds?.length || (await c.query("SELECT 1 FROM work_events WHERE work_item_id=$1 AND type='note'", [workItem.id])).rowCount) return null;
-    const items = parts.map((p, i) => ({...p, title: `${String(workItem.title).slice(0, 175)} (part ${i + 1} of ${parts.length})`}));
-    await c.query('SAVEPOINT scoped_split');
-    try {
-      return await this.applySplit(c, workItem, {...result, items}, true);
-    } catch (error) {
-      if (!(error instanceof DomainError)) throw error;
-      await c.query('ROLLBACK TO SAVEPOINT scoped_split');
-      return null;
-    } finally { await c.query('RELEASE SAVEPOINT scoped_split'); }
-  }
 
   /**
    * Replaces a plan item with the items of an approved split. They take its place in the order and its
    * dependencies; the original stands for all of them, so items that waited for it wait for every selected part.
    * Caller holds the room lock.
    */
-  async applySplit(c: PoolClient, workItem: Row, result: Extract<TurnResultInput, {type: 'split'}>, automatic = false) {
+  async applySplit(c: PoolClient, workItem: Row, result: Extract<TurnResultInput, {type: 'split'}>) {
     const original = (await c.query<Row>('SELECT * FROM work_plan_items WHERE work_item_id=$1 FOR UPDATE', [workItem.id])).rows[0];
     if (!original) throw new DomainError('not_a_work_plan_turn', 409);
     const plan = (await c.query<Row>('SELECT * FROM work_plans WHERE id=$1 FOR UPDATE', [original.plan_id])).rows[0]!;
@@ -1330,7 +1291,7 @@ export class WorkPlanStore {
     // The parts' dependencies may have changed since the maker proposed them.
     await this.checkCycle(c, plan);
     const parts = (await this.items(c, plan.id)).filter(i => added.includes(String(i.id))).map(i => quoted(itemLabel(i)));
-    await this.say(c, plan, `${automatic ? 'Synauta, as the room allows, approved splitting' : `${who()} approved splitting`} ${named(await this.work.code(c, workItem), String(workItem.title))} into ${out.length} items: ${parts.join(', ')}.`);
+    await this.say(c, plan, `${who()} approved splitting ${named(await this.work.code(c, workItem), String(workItem.title))} into ${out.length} items: ${parts.join(', ')}.`);
     return added;
   }
 }

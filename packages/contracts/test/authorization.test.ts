@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect, it } from 'vitest';
-import { AUTHORIZATION_ROWS, AuthorizationLevel, AuthorizationRow, authorizationValue, ExceptionCreate, releaseOf, RoomAuthorization } from '../src/index.js';
+import { AUTHORIZATION_ROWS, AuthorizationLevel, AuthorizationRow, authorizationValue, ExceptionCreate, exceptionTarget, releaseOf, RoomAuthorization } from '../src/index.js';
 
 it('gives each level exactly its value for all 12 actions', () => {
   const values = (level: AuthorizationLevel) => AuthorizationRow.options.map(row => authorizationValue({level, rows: {}}, row)[1] === 'u' ? 'A' : authorizationValue({level, rows: {}}, row) === 'ask' ? 'M' : 'N').join('');
@@ -12,11 +12,12 @@ it('gives each level exactly its value for all 12 actions', () => {
 
 it('takes only values that an action can have', () => {
   expect(authorizationValue(RoomAuthorization.parse({level: 'careful', rows: {accept: 'automatic'}}), 'accept')).toBe('automatic');
-  for (const rows of [{change_goal: 'automatic'}, {change_goal: 'never'}, {accept: 'never'}, {unknown: 'ask'}, {spend: 'always'}]) expect(RoomAuthorization.safeParse({rows}).success, JSON.stringify(rows)).toBe(false);
+  for (const rows of [{change_goal: 'automatic'}, {change_goal: 'never'}, {release: 'automatic'}, {accept: 'never'}, {unknown: 'ask'}, {spend: 'always'}]) expect(RoomAuthorization.safeParse({rows}).success, JSON.stringify(rows)).toBe(false);
 });
 
 it('names an exception by its action, target and, for a release, version', () => {
   expect(ExceptionCreate.safeParse({row: 'release', target: 'example.com', version: '1.2.0'}).success).toBe(true);
+  expect([{version: '1.2.0'}, {}].map(more => exceptionTarget({row: 'release', target: 'example.com', ...more}))).toEqual(['destination:example.com', 'test:example.com']);
   for (const input of [{row: 'change_goal', target: 'x'}, {row: 'accept', target: 'x'}, {row: 'share', target: 'example/app', version: '1'}, {row: 'release', target: ' '}, {row: 'release', target: 'a\nb'}]) expect(ExceptionCreate.safeParse(input).success, JSON.stringify(input)).toBe(false);
 });
 

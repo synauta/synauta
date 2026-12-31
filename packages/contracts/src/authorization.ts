@@ -27,7 +27,7 @@ export const AUTHORIZATION_ROWS: Record<AuthorizationRow, RowInfo> = {
   run: row('Retry, replace an agent, extend an item within the plan’s total', [A, A, A], 'synauta'),
   accept: row('Accept work that its reviewers approved', [M, A, A], 'synauta'),
   share: row('Add accepted work to a shared version that is not final, such as an integration branch or a shared draft', [M, A, A], 'told', {note: 'Synauta decides when it starts.'}),
-  change_plan: row('Change the plan without changing the goal', [M, A, A], 'synauta', {automatic: 'Automatic after review'}),
+  change_plan: row('Change the plan without changing the goal', [M, A, A], 'synauta', {automatic: 'Automatic after review', note: 'Nobody reviews an item’s plan or a split yet, so these wait for you.'}),
   architecture: row('Architecture and important data structures', [M, M, A], 'told', {automatic: 'Automatic after review, and tell me'}),
   dependency: row('Add a free dependency or external service', [M, M, A], 'told'),
   spend: row('Spend money or exceed the plan’s total', [M, M, M], 'told', {note: 'Synauta enforces the plan’s total.'}),
@@ -36,9 +36,10 @@ export const AUTHORIZATION_ROWS: Record<AuthorizationRow, RowInfo> = {
   publish: row('Send messages to other people or publish', [M, M, M], 'asks'),
   delete: row('Delete data or change permissions', [N, M, M], 'asks'),
 };
-/** The values the owner may choose: a changed goal always asks, and what only Synauta does is automatic or asks. */
+/** The values the owner may choose: a changed goal always asks, a release is automatic only as a named exception, and what only Synauta does is automatic or asks. */
 export function rowChoices(key: AuthorizationRow): readonly AuthorizationValue[] {
   if (key === 'change_goal') return ['ask'];
+  if (key === 'release') return ['ask', 'never'];
   return ['run', 'accept', 'share', 'change_plan'].includes(key) ? ['automatic', 'ask'] : AuthorizationValue.options;
 }
 
@@ -58,7 +59,7 @@ const plain = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{Cc
 /** One target of an Ask me row that is automatic: a repository for `share`, a destination for `release`, otherwise its name. */
 export const ExceptionCreate = z.strictObject({
   row: ExceptionRow, target: plain(300),
-  /** The only version it covers; without it, every version for this target. */
+  /** The version of a release. Without it the target is a test environment: deployments to try work, never a release. */
   version: plain(100).optional(),
 }).refine(v => !v.version || v.row === 'release', 'Only a release names a version');
 export const ExceptionView = z.strictObject({
@@ -71,8 +72,8 @@ export type ExceptionView = z.infer<typeof ExceptionView>;
 export const planTarget = (id: string) => `plan:${id}`;
 export const repositoryTarget = (repository: string, branch: string) => `repository:${repository}:${branch}`;
 export const destinationTarget = (name: string) => `destination:${name}`;
-export const exceptionTarget = ({row: key, target}: z.infer<typeof ExceptionCreate>) =>
-  key === 'share' ? repositoryTarget(target, 'next') : key === 'release' ? destinationTarget(target) : `named:${target}`;
+export const exceptionTarget = ({row: key, target, version}: z.infer<typeof ExceptionCreate>) =>
+  key === 'share' ? repositoryTarget(target, 'next') : key === 'release' ? version ? destinationTarget(target) : `test:${target}` : `named:${target}`;
 /** A finish that is a release, named exactly: `Release 1.2.0 to example.com`. Any other wording asks the owner. */
 export function releaseOf(instruction: string | null | undefined) {
   const found = /^(?:release|deploy) (\S{1,100}) to ([^\n]{1,300}?)\.?$/i.exec((instruction ?? '').trim());

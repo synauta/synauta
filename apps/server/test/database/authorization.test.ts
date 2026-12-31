@@ -51,6 +51,8 @@ const A = 'a'.repeat(40), B = 'b'.repeat(40), START = Date.now() - 60 * 60000;
 const check = (name: string, status: string, minute: number, revision = A) => ({output: 1, name, status, observedAt: new Date(START + minute * 60000).toISOString(), revision, ...status === 'failing' ? {summary: 'Two tests failed.'} : {}});
 const PR = {kind: 'pull_request', url: 'https://example.com/fair/pull/7'}, ON_A = {kind: 'commit', repository: REPO, branch: 'work/fair', commit: A};
 const outputs = [PR, {kind: 'branch', repository: REPO, branch: 'work/fair'}, ON_A];
+/** The same branch handed in at B, while the pull request's checks ran on A. */
+const ON_B = [PR, {...ON_A, commit: B}];
 const ready = {type: 'ready_for_review', summary: 'Built.', checks: 'All tests pass locally.', outputs, externalChecks: [check('CI / test', 'passing', 1)]};
 const approve = {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs, criteria: [{criterion: 1, status: 'met', reason: 'Built.'}], externalChecks: [check('CI / test', 'passing', 2)]};
 const merged = {type: 'ready_for_review', summary: 'Integrated.', checks: 'Passed.', outputs: [{kind: 'commit', repository: REPO, branch: 'next', commit: B}], externalChecks: [check('CI / test', 'passing', 10, B)],
@@ -91,6 +93,7 @@ it.each<[string, object, object, object]>([
   ['a check that the reviewer did not report', MERGE, {}, {externalChecks: []}],
   ['an unmet criterion', MERGE, {}, {criteria: [{criterion: 1, status: 'not_checked', reason: 'No build.'}]}],
   ['two possible sources', MERGE, {outputs: [...outputs, {...ON_A, branch: 'work/other', commit: B}]}, {outputs: [...outputs, {...ON_A, branch: 'work/other', commit: B}]}],
+  ['checks that ran on another commit than the source', MERGE, {outputs: ON_B}, {outputs: ON_B}],
   ['work from another repository', MERGE, {outputs: [{...ON_A, repository: 'example/other'}]}, {outputs: [{...ON_A, repository: 'example/other'}]}],
   ['a deployment besides the merge', {...MERGE, finishInstruction: 'Merge into next and deploy to production.'}, {}, {}],
   ['a final destination', {finishInstruction: 'Integrate into production.'}, draft, draft],
@@ -149,12 +152,15 @@ it.each<[string, RoomAuthorization, number, string[]]>([['extends', BALANCED, 2,
   expect((await store.work.plans.get(s.plan.id)).limits.costUsd).toBe(costUsd);
 });
 
-it.each(['allowed', 'asks', 'expanded', 'resource'])('approves a split only within the original scope (%s)', async scenario => {
-  const s = await start(scenario === 'asks' ? ASKS : BALANCED, {acceptance: ['Build', 'Test']});
-  const items = ['Build', 'Test'].map((title, i) => ({title, key: title, maker: 'builder', reviewers: ['checker'], brief: i && scenario === 'expanded' ? 'Create a new account.' : 'A page for the fair.', acceptance: [title], ...i && scenario === 'resource' ? MERGE : {}}));
-  await turn(await s.make(), {type: 'split', reason: 'Separate criteria.', briefing: {done: 'Proposed parts.', problems: 'None.', decision: 'Approve?', next: 'Start parts.'}, items});
-  expect(await s.did()).toEqual(scenario === 'allowed' ? ['split'] : []);
-  expect(await s.item()).toMatchObject(scenario === 'allowed' ? {state: 'stopped'} : {pending: {kind: 'approve_split'}});
+it('leaves an item’s plan and a split to the owner at any level, because nobody reviews them', async () => {
+  const planned = await start({level: 'hands_off', rows: {}}, {planFirst: true});
+  await turn(await planned.make(), {type: 'plan', plan: 'Build the page.'});
+  expect(await planned.item()).toMatchObject({pending: {kind: 'approve_plan'}});
+  const s = await start({level: 'hands_off', rows: {}}, {acceptance: ['Build', 'Test']});
+  await turn(await s.make(), {type: 'split', reason: 'Separate criteria.', briefing: {done: 'Proposed parts.', problems: 'None.', decision: 'Approve?', next: 'Start parts.'},
+    items: ['Build', 'Test'].map(title => ({title, key: title, maker: 'builder', reviewers: ['checker'], brief: 'A page for the fair.', acceptance: [title]}))});
+  expect(await s.item()).toMatchObject({pending: {kind: 'approve_split'}});
+  expect([...await planned.did(), ...await s.did()]).toEqual([]);
 });
 
 it.each([{type: 'sign_in', signIn: {tool: 'example-cli', flow: 'command', command: 'example-cli login'}}, {type: 'question', question: 'Which design?', options: []}, {type: 'blocked', reason: 'Production change', needed: 'Owner permission'}])('leaves $type to the owner at any level', async result => {
@@ -168,9 +174,7 @@ it('makes an exception count for its exact target in its room, until it is withd
   const reviewed = async (target: string | null, withdraw = false) => {
     const s = await start({level: 'balanced', rows: {share: 'ask'}}, MERGE);
     if (target) await store.changeException(s.room.id, {add: {row: 'share', target}});
-    const maker = await s.make();
-    if (target) expect(maker.task!.work!.carry).toContain(`${target} → next`);
-    await turn(maker, ready);
+    await turn(await s.make(), ready);
     const reviewer = await s.review();
     if (withdraw) await store.changeException(s.room.id, {withdraw: (await store.getRoom(s.room.id)).exceptions[0]!.id});
     await turn(reviewer, approve);
@@ -189,12 +193,36 @@ it('makes an exception count for its exact target in its room, until it is withd
 });
 
 it('keeps an exception of one work item to that item', async () => {
-  const s = await start({level: 'balanced', rows: {share: 'ask'}}, MERGE);
-  await turn(await s.make(), ready);
-  const reviewer = await s.review(), other = await store.work.create(s.room.id, s.spec(MERGE));
-  await pool.query("INSERT INTO authorization_exceptions(room_id,work_item_id,row,target,allowed_by) VALUES ($1,$2,'share',$3,'Owner')", [s.room.id, other.id, `repository:${REPO}:next`]);
-  await turn(reviewer, approve);
+  const s = await start({level: 'balanced', rows: {share: 'ask'}}, MERGE), other = await store.work.create(s.room.id, s.spec(MERGE));
+  for (const [row, target] of [['share', `repository:${REPO}:next`], ['spend', 'named:Hosting of the other item']]) await pool.query("INSERT INTO authorization_exceptions(room_id,work_item_id,row,target,allowed_by) VALUES ($1,$2,$3,$4,'Owner')", [s.room.id, other.id, row, target]);
+  await store.work.control(other.id, true);
+  const maker = await s.make();
+  expect(maker.task!.work!).toMatchObject({itemId: s.id, carry: expect.not.stringContaining('Hosting of the other item')});
+  await turn(maker, ready);
+  await turn(await s.review(), approve);
   expect((await s.item()).state).toBe('ready_for_you');
+});
+
+it('tells an agent only what it can use in its turn', async () => {
+  const s = await start({level: 'hands_off', rows: {}}, {...RELEASE, planFirst: true});
+  for (const add of [{row: 'publish', target: 'Newsletter'}, {row: 'spend', target: 'Hosting'}, {row: 'release', target: 'example.com', version: '1.2.0'}, {row: 'release', target: 'test.example.com'}] as const) await store.changeException(s.room.id, {add});
+  await store.updateRoom(s.room.id, {authorization: {level: 'hands_off', rows: {publish: 'never'}}});
+  const plan = await s.make();
+  expect(plan.task!.work!.carry).not.toMatch(/Automatic|Authorized now:/);
+  await turn(plan, {type: 'plan', plan: 'Build the page.'});
+  await store.work.decide(s.id, 'accept', '');
+  const make = await s.make(), said = make.task!.work!.carry;
+  const automatic = said.slice(said.indexOf('Automatic, inside'), said.indexOf('Not yours to start'));
+  expect(automatic).toContain('Architecture and important data structures (after review: keep it in your own copy until the reviewer approves, and tell the owner about it in your result)');
+  expect(automatic).not.toMatch(/Accept work|Add accepted work|Change the plan|release/);
+  const named = said.slice(said.indexOf('Automatic for these exact targets only'), said.indexOf('This item’s finish is a release'));
+  expect(named).toContain('Hosting'); expect(named).toContain('test.example.com (test environment, not a release)');
+  expect(named).not.toMatch(/Newsletter|1\.2\.0|: example\.com/);
+  await turn(make, {...ready, restore: 'Deploy 1.1.0 again from its tag.'});
+  await turn(await s.review(), approve);
+  const finish = (await s.make()).task!.work!.carry;
+  expect(finish).toContain('Authorized now: release version 1.2.0 to example.com, and nothing else.');
+  expect(finish).not.toMatch(/Automatic|Hosting/);
 });
 
 it('cannot make an exception for a changed goal, or for a row that does not ask', async () => {
@@ -206,10 +234,14 @@ it('cannot make an exception for a changed goal, or for a row that does not ask'
 });
 
 const restore = {restore: 'Deploy 1.1.0 again from its tag.'};
-it.each<[string, {version?: string; target?: string; made?: object; verdict?: object; features?: Feature[]; withdraw?: boolean}, boolean]>([
+it.each<[string, {version?: string | null; target?: string | null; made?: object; verdict?: object; features?: Feature[]; withdraw?: boolean}, boolean]>([
   ['with every condition met', {}, true],
   ['with another version authorized', {version: '1.2.1'}, false],
   ['with another destination authorized', {target: 'staging.example.com'}, false],
+  ['with no version authorized', {version: null}, false],
+  ['with nothing authorized', {target: null}, false],
+  ['with checks that ran on another commit', {made: {outputs: ON_B}, verdict: {outputs: ON_B}}, false],
+  ['with a commit id of 41 characters', {made: {outputs: [PR, {...ON_A, commit: `${A}a`}]}, verdict: {outputs: [PR]}}, false],
   ['with a check that was not evaluated', {verdict: {externalChecks: []}}, false],
   ['with an unmet criterion', {verdict: {criteria: [{criterion: 1, status: 'not_checked', reason: 'Not tried.'}]}}, false],
   ['without a way to restore the previous version', {made: {restore: undefined}}, false],
@@ -217,11 +249,11 @@ it.each<[string, {version?: string; target?: string; made?: object; verdict?: ob
   ['from a 0.4.5 connector', {features: FEATURES_045, made: {restore: undefined}}, false],
 ])('goes on with a release authorized in advance only %s', async (_name, {version = '1.2.0', target = 'example.com', made, verdict, features, withdraw}, goes) => {
   const s = await start(BALANCED, RELEASE, features ? {features} : {});
-  const room = await store.changeException(s.room.id, {add: {row: 'release', target, version}});
+  const room = target ? await store.changeException(s.room.id, {add: {row: 'release', target, ...version ? {version} : {}}}) : null;
   await turn(await s.make(), {...ready, ...restore, ...made});
   const reviewer = await s.review();
   if (goes) expect(reviewer.task!.work!.carry).toContain(restore.restore);
-  if (withdraw) await store.changeException(s.room.id, {withdraw: room.exceptions[0]!.id});
+  if (withdraw) await store.changeException(s.room.id, {withdraw: room!.exceptions[0]!.id});
   await turn(reviewer, {...approve, ...verdict});
   expect((await s.item()).state).toBe(goes ? 'finishing' : 'ready_for_you');
   expect(await s.did()).toEqual(goes ? ['accepted', 'finish_started'] : []);
