@@ -153,16 +153,6 @@ it('pauses, resumes, runs again and stops a plan, and answers its lead', {timeou
   const ended = (await ok('work', 'show', '--plan', plan.id)).waiting[0];
   await offered(exitOf(ended, '-1 again').command);
   expect((await plans.get(plan.id)).items[0]!).toMatchObject({status: 'queued'});
-  // A lead that asks: the option itself is the command.
-  await plans.update(plan.id, {lead: {participantId: r.agents.planner!.id, integration: ''}});
-  await r.turn('maker', ready); await r.turn('reviewer', approve);
-  await ok('work', 'accept', '--item', (await plans.get(plan.id)).items[0]!.workItemId!);
-  await r.turn('planner', {type: 'lead', summary: 'Merged.', outputs: [], items: [], guidance: null, ask: {question: 'It\'s 80 euros. Pay?', options: ['Yes, it\'s fine', 'No'], recommendation: 'Yes.'}, briefing} as never);
-  const lead = (await ok('watch', '--plan', plan.id)).waiting[0];
-  expect(lead).toMatchObject({kind: 'plan', question: 'It\'s 80 euros. Pay?'});
-  const old = exitOf(lead, 'it\'s fine').command as string;
-  expect(await offered(old)).toMatchObject({state: 'running'});
-  expect((await r.claim('planner')).task?.work?.carry).toContain('Yes, it\'s fine');
   // The same command again names a wait that is over.
   const late = await run(['plan', 'pause', '--plan', plan.id, '--wait', 'aaaaaaaaaa']);
   expect(late).toMatchObject({code: 7, error: {error: 'decision_closed_or_changed'}});

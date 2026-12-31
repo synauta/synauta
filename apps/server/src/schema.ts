@@ -435,8 +435,8 @@ export const workPlans = pgTable('work_plans', {
   // (pauses the owner made are not counted).
   pausedAt: timestamp('paused_at', {withTimezone: true}),
   pauses: integer('pauses').default(0).notNull(), pausedSeconds: doublePrecision('paused_seconds').default(0).notNull(),
-  // P10: the lead that owns the plan's result, how it integrates accepted work, and its open question for the owner.
-  leadId: uuid('lead_id').references(() => roomParticipants.id), integration: text('integration').default('').notNull(), leadAsk: jsonb('lead_ask'),
+  // C5: the agent that keeps the plan moving when rules do not settle a stop.
+  leadId: uuid('lead_id').references(() => roomParticipants.id),
   // Q2: names of external checks the owner does not require for the plan's items.
   checksNotRequired: jsonb('checks_not_required').default([]).notNull(),
   // P5: the plan's allowance across its items (execution seconds, and an optional cost limit for metered agents).

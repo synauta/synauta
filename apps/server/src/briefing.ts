@@ -32,10 +32,6 @@ export type SystemStop =
   | {reason: 'plan_limit'; limit: 'time' | 'cost'; value: string}
   /** A milestone item was accepted: the owner tries the result (P10). */
   | {reason: 'plan_milestone'; item: string; tryout: string; next: string[]}
-  /** The plan's lead asks what only the owner can decide (P10). */
-  | {reason: 'plan_lead_ask'; question: string; options: string[]; recommendation: string}
-  /** The plan's lead cannot take a turn, so the plan waits rather than go on without it (P10). */
-  | {reason: 'plan_lead_cannot_start'; code: string}
   /** Nothing can start: items ended without being accepted, and the items that depend on them wait. */
   | {reason: 'plan_blocked'; ended: {title: string; state: string}[]; blocked: string[]; circle?: boolean}
   /** Where a plan stands, when nothing else waits for the owner. */
@@ -147,12 +143,6 @@ function en(stop: SystemStop, title: string): Parts {
       decision: 'Resume the plan to continue with the next selected item, or stop the plan.',
       next: 'If you resume, the next selected item starts. If you stop, nothing else starts.',
     };
-    case 'plan_lead_cannot_start': return {
-      done: `The plan's lead could not take a turn (${stop.code}), so the plan paused rather than go on without it.`,
-      problems: 'Accepted work is not integrated yet. The lead\'s agent may be missing, disabled or need an update.',
-      decision: 'Check the lead\'s agent, then resume the plan. Or choose another lead, or none, on the plan page.',
-      next: 'When you resume, the lead is called again.',
-    };
     case 'plan_item_cannot_start': return {
       done: `${quoted(stop.item)} could not start (${stop.code}), so the plan paused.`,
       problems: 'No work was done on this item. An agent may be missing, disabled or need an update.',
@@ -164,12 +154,6 @@ function en(stop: SystemStop, title: string): Parts {
       problems: 'None reported. Trying it is how you find what the reviews did not.',
       decision: `Try this: ${unstopped(stop.tryout)}. Then continue the plan, or ask for changes with a note.`,
       next: stop.next.length ? `If you continue, next: ${list(stop.next.map(quoted), 'en')}.` : 'If you continue, the plan ends when its running items end.',
-    };
-    case 'plan_lead_ask': return {
-      done: 'The plan\'s lead paused the plan for a decision only you can make. Running items go on.',
-      problems: stop.question,
-      decision: `Choose: ${list(stop.options.map(o => `"${o}"`), 'en')}, or answer in your own words. The lead recommends: ${stop.recommendation}`,
-      next: 'The plan continues and the lead goes on with your answer.',
     };
     case 'plan_limit': return {
       done: `The plan used up its ${stop.limit === 'time' ? 'execution time allowance' : 'cost limit for metered agents'} (${stop.value}), so it paused. What was done so far is kept.`,
@@ -296,18 +280,6 @@ function zh(stop: SystemStop, title: string): Parts {
       problems: '没有报告问题。试用正是为了发现评审没发现的问题。',
       decision: `请试用：${unstopped(stop.tryout)}。然后继续计划，或者附上说明要求修改。`,
       next: stop.next.length ? `继续后，接下来是：${list(stop.next.map(quoted), 'zh')}。` : '继续后，正在运行的项目结束时计划也就结束了。',
-    };
-    case 'plan_lead_cannot_start': return {
-      done: `计划的负责人无法接手回合（${stop.code}），所以计划暂停，没有跳过它继续。`,
-      problems: '已验收的工作还没有整合。负责人的代理可能不存在、已停用或需要更新。',
-      decision: '请检查负责人的代理，然后恢复计划。也可以在计划页面换一个负责人，或者不设负责人。',
-      next: '恢复后会再次叫负责人。',
-    };
-    case 'plan_lead_ask': return {
-      done: '计划的负责人暂停了计划，有一个只有你能做的决定。正在运行的项目会继续。',
-      problems: stop.question,
-      decision: `请选择：${list(stop.options.map(o => `"${o}"`), 'zh')}，或者用你自己的话回答。负责人建议：${stop.recommendation}`,
-      next: '计划会继续，负责人按你的回答往下做。',
     };
     case 'plan_limit': return {
       done: `计划用完了${stop.limit === 'time' ? '执行时间额度' : '按量计费代理的费用上限'}（${stop.value}），所以暂停了。目前完成的工作都保留着。`,

@@ -266,11 +266,6 @@ export class Loop {
       case 'answer': {
         this.allowed(name, 'plan', 'text', 'choose', 'wait');
         const number = this.chosenAnswer(), plan = await this.plan(), note = number ? '' : this.text('text');
-        if (plan.leadQuestionId) {
-          if (number) throw usage('The plan\'s own question has no numbered answers. Answer it with --text');
-          this.same(planKey(plan));
-          return {answer: await this.planAnswer(await this.request(`/v1/plans/${plan.id}/answer`, {note, questionId: plan.leadQuestionId, ...this.has('wait') && plan.decision?.decisionId ? {decisionId: plan.decision.decisionId} : {}}) as WorkPlan)};
-        }
         // The planner's question, the lead's own work or an item's question: whatever asks inside the plan.
         const ids = [...plan.planningWait ? [plan.planningWait] : [], ...plan.leadItems.filter(l => l.state === 'waiting_for_you').map(l => l.id), ...plan.items.filter(i => i.status === 'waiting_for_you' && i.workItemId).map(i => i.workItemId!)];
         const asking = (await Promise.all(ids.map(async id => (await this.get<{item: WorkItem}>(`/v1/work/${id}`)).item))).filter(i => i.decision?.options.some(o => o.action === 'answer'));

@@ -91,9 +91,16 @@ beforeAll(async () => {
       work_item_id: state === 'running' ? item : await insert('work_items', {...accepted, ref: 3})});
     oldPlans.push(id);
   }
+  // C5: a plan paused for the experimental lead's question, an item parked for the lead, and an open lead turn.
+  const leadRoom = rooms['a plan with a lead']!.id;
+  const leadSeat = await insert('room_participants', {room_id: leadRoom, template_id: agent, handle: 'old-lead', display_name: 'Old lead', position: 7});
+  leadPlan = await insert('work_plans', {owner_id: owner, room_id: leadRoom, ref: 9, title: 'Asked plan', state: 'paused', lead_id: leadSeat, integration: 'Merge it.',
+    lead_ask: JSON.stringify({question: 'Which park?', options: ['North', 'South'], recommendation: 'North'}), briefing: JSON.stringify({reason: 'plan_lead_ask', question: 'Which park?', options: ['North', 'South'], recommendation: 'North'}), paused_at: new Date()});
+  parked = await insert('work_items', {...accepted, room_id: leadRoom, ref: 20, maker_id: leadSeat, reviewer_ids: '[]', state: 'waiting_for_agent', stage: 'make', outcome: null, pending: JSON.stringify({kind: 'with_lead', detail: 'Settling.'})});
+  leadTurn = await insert('work_items', {...accepted, room_id: leadRoom, ref: 21, maker_id: leadSeat, reviewer_ids: '[]', playbook: 'lead', state: 'working', stage: 'lead', outcome: null});
   await applyMigrations(pool);
 }, 120_000);
-let oldItem: string;
+let oldItem: string, leadPlan: string, parked: string, leadTurn: string;
 const oldPlans: string[] = [];
 
 it('keeps running and waiting plans without retroactive review and preserves their milestone stops', async () => {
@@ -105,6 +112,17 @@ it('keeps running and waiting plans without retroactive review and preserves the
   await store.work.plans.control(running!, 'pause');
   expect(await store.work.plans.control(running!, 'resume')).toMatchObject({state: 'paused', pending: 'Read the map'});
   for (const id of oldPlans) expect(await store.work.plans.control(id, 'resume')).toMatchObject({state: 'completed', planningItemId: null});
+});
+it('keeps the lead of an experimental plan, and gives what waited for it to the owner', async () => {
+  const columns = (await pool.query<{column_name: string}>("SELECT column_name FROM information_schema.columns WHERE table_name='work_plans'")).rows.map(r => r.column_name);
+  expect(columns).toContain('lead_id');
+  expect(columns).not.toEqual(expect.arrayContaining(['integration']));
+  expect(columns).not.toContain('lead_ask');
+  expect((await store.work.get(parked)).item).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
+  expect((await store.work.get(leadTurn)).item.state).toBe('stopped');
+  const plan = await store.work.plans.get(leadPlan);
+  expect(plan).toMatchObject({state: 'paused', leadId: expect.any(String)});
+  expect(plan.decision?.options.map(o => o.action)).toContain('resume');
 });
 afterAll(async () => { await pool.end(); await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`); await admin.end(); await rm(folder, {recursive: true, force: true}); });
 

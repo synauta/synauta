@@ -11,7 +11,7 @@ import { currentLink, expiredSignIn, forgetLink, keepLink } from './personal-lin
 import { randomUUID } from 'node:crypto';
 import { closeAdvice } from './advisor-history.js';
 import type { Pool, PoolClient } from 'pg';
-import type { WorkDecision } from '@synauta/contracts';
+import type { WorkDecision , LeadAdjust, LeadReason} from '@synauta/contracts';
 import { fullCommitId, readyAnswersProblem, withoutAnswers, named, onTarget, NOT_A_RUN, notApplicableProblem, withoutApplicability, CHECKS_NOT_REQUIRED_MAX, publicText, type AuthorizationRow, releaseOf, destinationTarget, approachTarget, planTarget, repositoryTarget, WORK_LIMIT_MAXIMUMS, PLANNING_RESULTS, FinishIntegration, withoutFinishRecovery, type FinishProblemInput, FinishTarget, type FinishAttempt, type FinishIssue, type FinishStatusView, finishResultProblem, finishProblemIssue, partialSource, readingCommit, retryReadings, FINISH_EXTERNAL_CHECKS_MAX, EXTERNAL_CHECKS_MAX, type FinishIntegrationInput, outputsCredentialProblem, withoutIntegration, type FinishSpec, type FinishTargetInput, type CheckWaiver, endedSignIn, signInStageProblem, signInResultProblem, SignInRequest, type SignInRequestInput, type OutputReference, approvalChecksProblem, checkNameKey, criteriaProblem, externalChecksProblem, withoutExternalChecks, withoutOutcomes, RoomLimits, STAGE_RESULTS, TurnResult, briefingRequired, briefingLanguageName, withoutBriefing, StoredBriefing, WorkItemView, WorkLimits, WorkTurnContext, WorkTurnView, WorkEventView, GuidanceView, TURN_SECONDS_MAXIMUM, type Guidance, type WorkExtend, type WorkPending, type WorkTurnContextInput } from '@synauta/contracts';
 import { cleanProjectText, enqueueSuggestion } from './contitext-outbox.js';
 import type { PreparedContext } from './context.js';
@@ -141,12 +141,12 @@ export const PLAYBOOKS = {
   review: {version: 1, label: 'Review', stages: ['review']},
   // The plan maker and reviewer use the work item's ordinary review rounds.
   plan: {version: 2, label: 'Plan', stages: ['planning', 'review']},
-  // P10: a work plan's lead integrates accepted work, turns findings into items and settles items out of rounds.
+  // C5: a work plan's lead keeps the plan moving when rules do not settle a stop.
   lead: {version: 1, label: 'Lead', stages: ['lead']},
 } as const;
 
 const STAGE_GUIDE: Record<Stage, string> = {
-  lead: 'You are the lead of a work plan: you own its result. Do what the brief below asks: integrate accepted work as the plan says, turn findings that still need work into new items, settle an item that ran out of rounds with guidance for its maker, and ask the owner only what only the owner can decide. End with submit_turn_result type "lead".',
+  lead: 'You are the lead of a work plan. You do not own the plan and you are not a maker or reviewer of it. Do one of three things for what the brief below names: adjust how the work runs, ask for a plan change, or ask the owner with a recommendation and ready answers. End with submit_turn_result type "lead", or "question" for the owner.',
   plan: 'Propose a plan for the brief. Do not start the work yet. End with submit_turn_result type "plan".',
   make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is: list every output in "outputs" (a file or document by path, an attached file, a link, or a branch, commit or pull request).',
   review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round). Give every acceptance criterion, by number, a status (met, not_met or not_checked) and a short reason in "criteria". Approve only when no criterion is not met.',
@@ -634,10 +634,10 @@ export class WorkStore {
     return row;
   }
   /**
-   * Starts a lead turn for a plan (P10): a work item of its own, so it has the same limits, visibility and
-   * briefings as other work. `lead` says why the lead is called. Caller holds the room lock.
+   * Starts a lead turn for a plan (C5): a work item of its own, so it has the same limits, visibility and
+   * briefings as other work. `lead` says why the lead is woken. Caller holds the room lock.
    */
-  async createLead(c: PoolClient, room: Row, input: {ref: string; title: string; brief: string; leadId: string; carry: string; textBy?: string | null; lead: {reason: 'accepted' | 'out_of_rounds' | 'owner_answered'; itemId: string | null; itemTitle: string; planId: string}}) {
+  async createLead(c: PoolClient, room: Row, input: {ref: string; title: string; brief: string; leadId: string; textBy?: string | null; lead: {reason: z.infer<typeof LeadReason>; items: {id: string; title: string; waiting: string}[]; planId: string}}) {
     const roomId = String(room.id);
     await this.participant(c, roomId, input.leadId, 'lead');
     const playbook = PLAYBOOKS.lead;
@@ -648,30 +648,36 @@ export class WorkStore {
       JSON.stringify({briefMessageId: brief.id, messageIds: [], attachmentIds: [], lead: input.lead, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({rounds: 1})), itemId, input.ref])).rows[0]!;
     await this.event(c, row, 'created', {playbook: 'lead', version: playbook.version});
     row.plan_id = input.lead.planId;
-    await this.start(c, room, row, {stage: 'lead', role: 'lead', participantId: input.leadId, round: 1, carry: input.carry});
+    await this.start(c, room, row, {stage: 'lead', role: 'lead', participantId: input.leadId, round: 1, carry: ''});
     return row;
   }
   /**
-   * The lead settled an item that ran out of rounds (P10): two more rounds, and the maker continues with the
-   * lead's guidance. Once per item; the next time the rounds run out, the owner decides.
+   * One adjustment of a plan's lead to how an item runs (C5), within what the owner or a rule could do: another
+   * maker or reviewer, a waiting turn run again, or more time within the plan's total. Returns what it did.
    */
-  async settleByLead(c: PoolClient, room: Row, itemId: string, guidance: string) {
-    const item = await this.item(c, itemId);
+  async adjustByLead(c: PoolClient, room: Row, a: Exclude<z.infer<typeof LeadAdjust>, {kind: 'beside'}>) {
+    const item = await this.item(c, a.itemId);
     const next = item.next_turn as NextTurn | null;
-    if (item.state !== 'waiting_for_agent' || (item.pending as Pending | null)?.kind !== 'with_lead' || !next) return false;
-    const limits = WorkLimits.parse(item.limits);
-    await this.set(c, item, {limits: {...item.limits as object, rounds: Math.min(limits.rounds + 2, 12)}});
-    await this.auto(c, item, 'run', 'lead_settled', 'the plan\'s lead settled the finding and gave the maker two more rounds');
-    await this.start(c, room, item, {...next, carry: `The plan's lead settles the finding:\n${guidance}\n\n${next.carry}`.slice(0, 3000)});
-    return true;
-  }
-  /** The lead could not settle an item out of rounds: the owner decides, as without a lead (P10). */
-  async escalateFromLead(c: PoolClient, itemId: string) {
-    const item = await this.item(c, itemId);
-    if (item.state !== 'waiting_for_agent' || (item.pending as Pending | null)?.kind !== 'with_lead') return;
-    const limits = WorkLimits.parse(item.limits);
-    await this.wait(c, item, {kind: 'limit', detail: `The round limit (${limits.rounds}) is reached and the plan's lead could not settle it. Extend the limits to continue or stop the work.`}, item.next_turn as NextTurn | null,
-      await this.system(c, item, {reason: 'limit', limit: 'rounds', value: String(limits.rounds)}));
+    if (!OPEN.includes(String(item.state))) return 'not applied: the item is not open';
+    if (a.kind === 'assign') {
+      const seat = async (handle?: string) => handle ? (await c.query<{id: string}>('SELECT id FROM room_participants WHERE room_id=$1 AND handle=$2', [room.id, handle])).rows[0]?.id ?? randomUUID() : undefined;
+      try { await this.reassignIn(c, room, item, a.role, (await seat(a.handle))!, await seat(a.previous)); } catch (error) { if (error instanceof DomainError) return `not applied (${error.code})`; throw error; }
+      return `made another agent its ${a.role}`;
+    }
+    if (a.kind === 'more_time') {
+      const plan = await this.plans.allowanceFor(c, item.id);
+      if (!plan || plan.secondsLeft < a.minutes * 60) return 'not applied: the plan has not that much time left';
+      const before = WorkLimits.parse(item.limits), after = {...before, seconds: Math.min(WORK_LIMIT_MAXIMUMS.seconds, before.seconds + a.minutes * 60)};
+      await this.set(c, item, {limits: after});
+      await this.event(c, item, 'extended', {by: 'lead', before, after});
+    }
+    // A stop that waits for the owner goes on; the owner's card closes.
+    if (item.state === 'waiting_for_you' && next && !['ready', 'question', 'sign_in', 'permission'].includes(String((item.pending as Pending | null)?.kind))) {
+      await closeAdvice(c, item.decision_id, 'lead');
+      await this.start(c, room, item, next);
+      return a.kind === 'retry' ? 'ran its waiting turn again' : `gave it ${a.minutes} more minutes and ran its waiting turn`;
+    }
+    return a.kind === 'retry' ? 'not applied: no turn waits' : `gave it ${a.minutes} more minutes`;
   }
   /** Checks that referenced messages and files belong to the room. */
   private async references(c: PoolClient, roomId: string, messageIds: string[], attachmentIds: string[]) {
@@ -756,13 +762,6 @@ export class WorkStore {
     if (over && strict) throw new DomainError('work_allowance_used_up', 409);
     if (over && await this.rules.extendWithinPlan(c, room, item, next)) {
       await this.start(c, room, item, next);
-      return;
-    }
-    // An item of a plan with a lead that runs out of rounds goes to the lead first, once (P10).
-    const leadPlan = over && stop?.limit === 'rounds' && next.role === 'maker' && !strict && await this.may(c, room, item, 'run') ? await this.plans.leadSettles(c, item) : null;
-    if (leadPlan) {
-      await this.set(c, item, {state: 'waiting_for_agent', pending: {kind: 'with_lead', detail: 'The round limit is reached; the plan\'s lead is settling the finding.'}, next_turn: next});
-      await this.plans.nextLead(c, room, leadPlan);
       return;
     }
     if (over) { await this.wait(c, item, {kind: 'limit', detail: over + ' Extend the limits to continue or stop the work.'}, next, await this.system(c, item, stop!)); return; }
@@ -1110,7 +1109,7 @@ export class WorkStore {
       }
     }
     // Outputs carry no credentials, in any result (Q2).
-    const secret = parsed.type === 'ready_for_review' || parsed.type === 'verdict' || parsed.type === 'lead' ? outputsCredentialProblem(parsed.outputs) : null;
+    const secret = parsed.type === 'ready_for_review' || parsed.type === 'verdict' ? outputsCredentialProblem(parsed.outputs) : null;
     if (secret) throw new DomainError('outputs_invalid', 409, {problem: secret});
     // A finish with a target reports what it integrated where; only a connector that knows the feature can (Q2).
     if (parsed.type === 'ready_for_review') {
@@ -1226,7 +1225,6 @@ export class WorkStore {
       const reason = report && ['no_result', 'adapter_failed', 'execution_stopped'].includes(String(end)) ? report.code : end;
       await c.query('UPDATE work_turns SET state=$2,reason=$3,finished_at=now() WHERE id=$1', [turn.id, result ? 'done' : 'failed', reason]);
       await this.event(c, item, result ? 'turn_result' : 'turn_failed', {turnId: turn.id, stage: turn.stage, round: turn.round, ...(result ? {result: result.type} : {reason})});
-      // A lead turn run again keeps what it was handed, such as the owner's answer (P10).
       let participantId = String(item.maker_id);
       if (turn.role === 'reviewer') {
         // The reviewer slot survives reassignment. Keep the original participant on the historical turn.
@@ -1238,7 +1236,7 @@ export class WorkStore {
           participantId = reviewers[slot ?? 0]!;
         }
       }
-      const again: NextTurn = {stage: turn.stage as Stage, role: turn.role as Role, participantId, round: Number(turn.round), carry: turn.stage === 'lead' ? String(turn.carry ?? '') : '',
+      const again: NextTurn = {stage: turn.stage as Stage, role: turn.role as Role, participantId, round: Number(turn.round), carry: '',
         ...!result && turn.issue_sign_in ? {issueSignIn: String(turn.issue_sign_in)} : {}};
       const asked = result ? await this.plans.changes.take(c, room, item, turn, result) : false;
       // The plan changed for this item while the turn ran: its result stays in the history and the item goes on from there.
@@ -2173,10 +2171,17 @@ export class WorkStore {
   }
   async reassign(id: string, role: Role, participantId: string, previousId?: string, decisionId?: string) {
     return this.locked(id, async (c, room, item) => {
-      // A new holder of a lead turn becomes the plan's lead, which settles and adds work without the owner.
-      if (role === 'lead') needs('accept_work');
       checkDecision(item, decisionId);
+      await this.reassignIn(c, room, item, role, participantId, previousId);
+    });
+  }
+  /** Gives a role of an open item to another agent. Caller holds the room lock. */
+  async reassignIn(c: PoolClient, room: Row, item: Row, role: Role, participantId: string, previousId?: string) {
+    {
+      const id = String(item.id);
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
+      // The plan's lead is never a maker or reviewer of the plan or its items (C5).
+      if (role !== 'lead' && await this.plans.leads(c, item.id, participantId)) throw new DomainError('work_lead_is_author', 409);
       const reviewers = item.reviewer_ids as string[];
       if (item.playbook === 'plan' && reviewers.length) {
         await this.planParticipant(c, String(item.room_id), participantId, await this.plans.changes.of(c, item.id) ? 'plan-changes' : undefined);
@@ -2195,7 +2200,7 @@ export class WorkStore {
       }
       if (role === 'reviewer' && item.playbook === 'plan') await c.query('UPDATE work_plans SET reviewer_id=$2 WHERE planning_item_id=$1', [item.id, participantId]);
       if (role === 'planner') await c.query('UPDATE work_plans SET planner_id=$2 WHERE planning_item_id=$1', [item.id, participantId]);
-      // A lead turn's new holder becomes the plan's lead (P10).
+      // A lead turn's new holder becomes the plan's lead (C5).
       if (role === 'lead') await c.query(`UPDATE work_plans SET lead_id=$2 WHERE id=($1::jsonb->'lead'->>'planId')::uuid`, [JSON.stringify(item.references), participantId]);
       await this.event(c, item, 'reassigned', {role, participantId}, stamp());
       // A waiting next turn goes to the new holder.
@@ -2208,7 +2213,7 @@ export class WorkStore {
         const again = await this.rules.withdrawUnstarted(c, room, item);
         if (again) await this.start(c, room, await this.item(c, id), {...again, participantId});
       }
-    });
+    }
   }
   async get(id: string) {
     const c = this.store.pool;

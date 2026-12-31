@@ -352,12 +352,6 @@ it('waits with a blocked item for the change it needs, and turns a split and a l
   expect(await s.plan()).toMatchObject({changes: [{step: 'writing'}, {step: 'applied'}, {step: 'refused'}]});
   await s.plans.control(s.id, 'stop');
   expect((await s.last()).step).toBe('declined');
-
-  const other = await running();
-  await other.plans.update(other.id, {lead: {participantId: other.seats.critic!.id, integration: 'Read it.'}});
-  await other.accepted();
-  await other.turn('critic', {type: 'lead', summary: 'A permit is missing.', items: [item('permit')], briefing});
-  expect(await other.plan()).toMatchObject({items: [{}, {}, {}, {}, {}], changes: [{step: 'writing', requestedBy: other.seats.critic!.id}]});
 });
 
 it('offers no change through older connectors, and the owner can still edit what has not started', async () => {

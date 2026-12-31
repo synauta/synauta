@@ -599,8 +599,6 @@ export const ProposedItem = z.strictObject({
   /** Whether the item may run beside others instead of waiting its turn in order. */
   independent: z.boolean().default(false),
 });
-/** How many new items a lead can add in one turn (P10). */
-export const LEAD_MAX_ITEMS = 10;
 /** How far ahead a sign-in request may expire (tool-sign-in): device and browser codes are short-lived. */
 export const SIGN_IN_MAX_SECONDS = 3600;
 /**
@@ -879,6 +877,22 @@ export const PlanChangeRequest = z.strictObject({
   evidence: text(4000).optional(), affectsGoal: z.boolean().optional(),
 });
 const planChange = PlanChangeRequest.optional();
+/**
+ * Why a plan's lead is woken (C5): an item stopped and no rule applies, it stopped again after a rule, several
+ * items wait at once, or the plan has used LEAD_BUDGET_SHARE of its time or cost.
+ */
+export const LeadReason = z.enum(['stopped', 'stopped_again', 'items_together', 'budget']);
+export const LEAD_BUDGET_SHARE = 0.8;
+/**
+ * What a lead may change about how the work runs (C5): who takes a role of an item, a waiting turn run again,
+ * more time for an item within the plan's total, or an item that runs beside the others.
+ */
+export const LeadAdjust = z.discriminatedUnion('kind', [
+  z.strictObject({kind: z.literal('assign'), itemId: EntityId, role: z.enum(['maker', 'reviewer']), handle: Handle, previous: Handle.optional()}),
+  z.strictObject({kind: z.literal('retry'), itemId: EntityId}),
+  z.strictObject({kind: z.literal('more_time'), itemId: EntityId, minutes: z.number().int().min(1).max(600)}),
+  z.strictObject({kind: z.literal('beside'), itemId: EntityId}),
+]);
 /** What a change of a running plan does. Fields left out stay as they are. */
 export const PlanChange = z.strictObject({
   /** The version of the plan the change was written for. */
@@ -927,17 +941,10 @@ export const TurnResult = z.discriminatedUnion('type', [
   /** A maker's proposal to replace its plan item with smaller items (P1). */
   z.strictObject({type: z.literal('split'), reason: text(4000), items: z.array(ProposedItem).min(2).max(SPLIT_MAX_ITEMS), briefing, suggestion}),
   /**
-   * A plan lead's turn (P10): what it integrated and found, new items for the plan, guidance that settles
-   * an item out of rounds, and a question only the owner can answer.
+   * A plan lead's turn (C5): what it found, and how the work runs from now. A plan change is asked for with
+   * planChange, a decision of the owner with a question result.
    */
-  z.strictObject({type: z.literal('lead'), summary: text(8000), outputs: z.array(OutputReference).max(8).default([]),
-    /** New work, for example from review findings: added to the plan and selected. */
-    items: z.array(ProposedItem).max(LEAD_MAX_ITEMS).default([]),
-    /** For an item out of rounds: how the maker should settle the finding; the item gets two more rounds. */
-    guidance: z.string().trim().max(4000).nullable().default(null),
-    /** A decision only the owner can make: the plan pauses with it. */
-    ask: z.strictObject({question: text(2000), options: z.array(text(300)).min(2).max(3), recommendation: text(1000)}).nullable().default(null),
-    planChange, briefing, suggestion}),
+  z.strictObject({type: z.literal('lead'), summary: text(8000), adjust: z.array(LeadAdjust).max(10).default([]), planChange, briefing, suggestion}),
 ]);
 /**
  * Result types that only connectors with the `work-planning` feature know. They always need a briefing:
@@ -1119,10 +1126,9 @@ export const WorkTurnContext = z.strictObject({
   /** Through connectors with `plan-changes`: the plan's version, and whether this turn may ask for a change of it, writes one or reviews one. */
   planChange: z.strictObject({use: z.enum(['ask', 'write', 'review']), version: z.number().int()}).optional(),
   /**
-   * For a plan lead, through connectors that negotiated `plan-lead` (P10): how the plan integrates accepted
-   * work, and why the lead is called: an item was accepted, or an item ran out of rounds.
+   * For a plan lead, through connectors that negotiated `plan-lead` (C5): why it is woken, and the items that wait.
    */
-  lead: z.strictObject({integration: z.string().max(4000), reason: z.enum(['accepted', 'out_of_rounds', 'owner_answered']), itemTitle: z.string().max(200)}).optional(),
+  lead: z.strictObject({reason: LeadReason, items: z.array(z.strictObject({id: EntityId, title: z.string().max(200), waiting: z.string().max(1000)})).max(20)}).optional(),
   /**
    * For connectors that negotiated `check-gates` (Q2): the check names the owner does not require, and the
    * required checks reported failing on the item's outputs, which an approval must report again.
@@ -1184,7 +1190,7 @@ export const DecisionCard = z.strictObject({
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'confirm_goal', 'approve_split', 'plan_change', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in', 'permission']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'confirm_goal', 'approve_split', 'plan_change', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in', 'permission']),
   detail: z.string().max(4000).default(''),
   /** Distinct answers an agent offers, separate from the question text. */
   options: z.array(z.string().max(500)).max(8).optional(),
