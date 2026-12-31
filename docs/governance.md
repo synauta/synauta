@@ -181,15 +181,17 @@ In-app digests need no outbound provider. Optional email and signed Webhook
 notifications cover digests and every decision that waits for the owner: work
 items and plans of every kind (questions, sign-ins, blocked and ready work,
 plan approvals, paused plans), action approvals and agent steps. Each decision
-is sent once, by its decision identity, when it has waited 30 seconds; the
-decisions that wait within those 30 seconds come in one message. For each
+is sent once per enabled channel, by its decision identity, when it has waited
+30 seconds; the decisions that wait within those 30 seconds come in one message.
+A channel gets only the decisions that wait since it was enabled. For each
 decision the message says what to decide, what is recommended, what happens
 without an answer and by when (a default that can be undone gives its time; a
 decision that cannot be undone waits), and which work goes on, with a link to
 its card. A step names only the agent, room and item, never the command.
-Sentences with a link, local path, credential, code or command are left out.
-Nothing is sent for a decision that was answered or withdrawn before it went
-out, and there are no outcome notifications.
+Sentences with a link, path or file name, credential, code or command are left
+out; a question or recommendation is sent whole or not at all. Before the first
+attempt, decisions answered or withdrawn since queuing are left out, and a
+message with none left is cancelled. There are no outcome notifications.
 These channels do not yet
 notify platform trial-access approvals. Destinations are configured privately by
 the operator; the workspace owner must then enable each channel. The UI displays

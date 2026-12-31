@@ -16,13 +16,14 @@ import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 const url = process.env.TEST_DATABASE_URL;
 if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
 const pool = new pg.Pool({connectionString: url, max: 10});
-let store: ProtocolRoomStore, runners: RunnerStore, steps: StepApprovals, notices: NotificationStore, sent: NotificationPayload[];
+let store: ProtocolRoomStore, runners: RunnerStore, steps: StepApprovals, notices: NotificationStore, sent: NotificationPayload[], hooked: NotificationPayload[];
 beforeAll(() => applyMigrations(pool)); afterAll(() => pool.end());
 beforeEach(async () => {
   const owner = (await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Decision notices',$1) RETURNING id", [randomUUID()])).rows[0]!.id;
-  store = new ProtocolRoomStore(pool, owner); runners = new RunnerStore(store); steps = new StepApprovals(runners); sent = [];
-  const adapter: NotificationAdapter = {channel: 'email', targetKey: 'owner-mail', label: 'owner@example.invalid', async send(_id, payload) { sent.push(payload); }};
-  notices = new NotificationStore(store, () => [adapter]);
+  store = new ProtocolRoomStore(pool, owner); runners = new RunnerStore(store); steps = new StepApprovals(runners); sent = []; hooked = [];
+  const adapters: NotificationAdapter[] = [{channel: 'email', targetKey: 'owner-mail', label: 'owner@example.invalid', async send(_id, payload) { sent.push(payload); }},
+    {channel: 'webhook', targetKey: 'owner-hook', label: 'https://example.com', async send(_id, payload) { hooked.push(payload); }}];
+  notices = new NotificationStore(store, () => adapters);
   await notices.configure({email: true, webhook: false}, {email: 'owner-mail', webhook: null});
 });
 
@@ -43,8 +44,8 @@ async function setup(title: string) {
   return {room, machine, spec, claim, end, ask, item: (over: object = {}) => store.work.create(room.id, spec(over))};
 }
 // Planted where agents write for the owner: none of it may leave Synauta.
-const PLANTED = ['ghp_abcdefghij1234567890', '/var/fixture/private.env', 'pnpm deploy --prod', 'https://github.com/login/device', 'WXYZ-1234'];
-const briefing = {done: 'The branch is ready.', problems: 'None.', decision: 'Whether to push.', next: 'The reviewer checks the pull request. Then run `pnpm deploy --prod`. The key is in /var/fixture/private.env and token: ghp_abcdefghij1234567890.'};
+const PLANTED = ['ghp_abcdefghij1234567890', '/var/fixture/private.env', 'pnpm deploy --prod', 'https://github.com/login/device', 'WXYZ-1234', 'report.py', '/workspace/report.md'];
+const briefing = {done: 'The branch is ready.', problems: 'None.', decision: 'Whether to push.', next: 'The reviewer checks the pull request. Then run `pnpm deploy --prod`. The key is in /var/fixture/private.env and token: ghp_abcdefghij1234567890. Run python3 report.py. Read /workspace/report.md.'};
 const question = {type: 'question', question: 'May I push the branch?', briefing, ask: 'May I push the branch?', answers: [{label: 'Push it', text: 'Push work/example and open one pull request. Do not merge.', recommended: true}, {label: 'Keep it local', text: 'Do not push.'}]} as TurnResultInput;
 const signIn = {type: 'sign_in', signIn: {tool: 'gh', flow: 'device', url: 'https://github.com/login/device', code: 'WXYZ-1234', expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(), instructions: 'Approve the GitHub CLI.'}, briefing: {...briefing, next: 'The agent continues.'}} as TurnResultInput;
 const later = () => new Date(Date.now() + (NOTICE_WAIT_SECONDS + 1) * 1000);
@@ -69,7 +70,8 @@ it('sends one message at once for each waiting item, paused plan, question, sign
   const second = only(sent[1]!);
   expect(second.path).toBe(`#room=${b.room.id}&item=${asked.id}`);
   expect(second.summary).toContain('Decide: May I push the branch?');
-  expect(second.summary).toContain('Recommended: Push work/example and open one pull request. Do not merge.');
+  // The ready answer names a branch, so only its label is sent.
+  expect(second.summary).toContain('Recommended: Push it\n');
   expect(second.summary).toContain('Without an answer: It waits for your answer. Nothing is decided without you.');
   expect(second.summary).toContain('After your answer: The reviewer checks the pull request.');
 
@@ -80,13 +82,14 @@ it('sends one message at once for each waiting item, paused plan, question, sign
   await store.work.plans.start(plan.id, plan.items.map(i => i.id)); await store.work.plans.control(plan.id, 'pause');
   await run(); expect(sent).toHaveLength(4);
   const fourth = only(sent[3]!); expect(fourth.path).toBe(`#room=${d.room.id}&plan=${plan.id}`); expect(fourth.summary).toContain('Decide: The plan is paused. Should it go on?');
+  expect(fourth.summary).toContain('Goes on: You paused the plan. The current item continues; no further items start.');
 
   // An agent's step names the agent, room and item, never the command.
   const e = await setup('Step room'), stepped = await e.item(), w = await e.claim(), step = await e.ask(w, 'Run rm -rf /workspace/build');
   await run(); expect(sent).toHaveLength(5);
   const fifth = only(sent[4]!), code = (await store.work.get(stepped.id)).item.code;
   expect(fifth.path).toBe(`#step=${step.id}`);
-  expect(fifth.summary).toContain(`maker in Step room for ${code}`);
+  expect(fifth.summary).toContain(`maker for ${code} · Step room`);
   expect(fifth.summary).toMatch(/Without an answer: It waits for your answer until .* UTC; without one the step is not done\./);
   for (const p of sent) for (const line of lines) expect(only(p).summary).toContain(line);
   const text = JSON.stringify(sent);
@@ -122,4 +125,39 @@ it('sends nothing on a disabled channel', async () => {
   await notices.configure({email: false, webhook: false}, {email: null, webhook: null});
   const s = await setup('Off room'); await s.item(); await s.end(await s.claim(), question);
   await run(); expect(sent).toHaveLength(0); expect((await notices.list()).items).toHaveLength(0);
+});
+
+it('leaves out decisions answered after they were queued, and cancels a message with none left', async () => {
+  const s = await setup('Late room'), one = await s.item(), two = await s.item({title: 'Plan the launch'});
+  await s.end(await s.claim(), question); await s.end(await s.claim(), question);
+  await notices.decisions(later());
+  const answer = async (id: string) => store.work.decide(id, 'answer', 'Keep it local.', [], undefined, (await store.work.get(id)).item.decision!.decisionId);
+  await answer(one.id); await notices.deliverOne();
+  expect(sent).toHaveLength(1); expect(sent[0]!.subject).toBe('Synauta: decide · LR-2 Plan the launch'); expect(only(sent[0]!).path).toBe(`#room=${s.room.id}&item=${two.id}`);
+  const t = await setup('Closed room'), three = await t.item(); await t.end(await t.claim(), question);
+  await notices.decisions(later()); await answer(three.id); await notices.deliverOne();
+  expect(sent).toHaveLength(1); expect((await notices.list()).items[0]).toMatchObject({status: 'cancelled', lastError: 'decision_closed'});
+});
+
+it('sends a newly enabled channel only the decisions that wait since its consent', async () => {
+  const a = await setup('Before room'); await a.item(); await a.end(await a.claim(), question);
+  await notices.configure({email: true, webhook: true}, {email: 'owner-mail', webhook: 'owner-hook'});
+  const b = await setup('After room'), after = await b.item(); await b.end(await b.claim(), question);
+  await run(); await run();
+  expect(sent).toHaveLength(1); expect(sent[0]!.decisions).toHaveLength(2);
+  expect(hooked).toHaveLength(1); expect(only(hooked[0]!).path).toBe(`#room=${b.room.id}&item=${after.id}`);
+});
+
+it('counts only decisions with a card for the wait and the limit of 20', async () => {
+  const p = await setup('Ended room');
+  for (let i = 0; i < 20; i++) {
+    const plan = await store.work.plans.create(p.room.id, {title: `Ended plan ${i + 1}`, items: [p.spec()]});
+    await store.work.plans.start(plan.id, plan.items.map(x => x.id));
+    await store.work.decide((await store.work.plans.get(plan.id)).items[0]!.workItemId!, 'stop', '');
+    expect((await store.work.plans.get(plan.id))).toMatchObject({state: 'done', decision: null});
+  }
+  await pool.query("UPDATE work_plans SET updated_at=now()-interval '1 hour',waiting_since=now()-interval '1 hour' WHERE owner_id=$1", [store.ownerId]);
+  const q = await setup('Fresh room'), asked = await q.item(); await q.end(await q.claim(), question);
+  await run(new Date()); expect(sent).toHaveLength(0);
+  await run(); expect(sent).toHaveLength(1); expect(only(sent[0]!).path).toBe(`#room=${q.room.id}&item=${asked.id}`);
 });
