@@ -575,6 +575,13 @@
       "when": 1798711085361,
       "tag": "0081_neat_longshot",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1798714924802,
+      "tag": "0082_stormy_stone_men",
+      "breakpoints": true
     }
   ]
 }

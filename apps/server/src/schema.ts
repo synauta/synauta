@@ -427,7 +427,7 @@ export const workPlans = pgTable('work_plans', {
   roomId: uuid('room_id').notNull().references(() => rooms.id), title: text('title').notNull(), goal: text('goal').default('').notNull(),
   state: text('state').default('draft').notNull(), pending: text('pending'), briefing: jsonb('briefing'),
   // P1 planning: the agent that proposes the items, its current planning work item, and the plan document the agents can read.
-  reviewerId: uuid('reviewer_id').references(() => roomParticipants.id), goalPage: jsonb('goal_page'), confirmed: jsonb('confirmed'),
+  reviewerId: uuid('reviewer_id').references(() => roomParticipants.id), goalPage: jsonb('goal_page'), confirmed: jsonb('confirmed'), version: integer('version').default(1).notNull(),
   exploring: boolean('exploring').default(false).notNull(), decisions: jsonb('decisions').default([]).notNull(),
   plannerId: uuid('planner_id').references(() => roomParticipants.id), planningItemId: uuid('planning_item_id').references(() => workItems.id),
   references: jsonb('references').default({}).notNull(),
@@ -462,6 +462,24 @@ export const workPlanItems = pgTable('work_plan_items', {
   // The assistant that last changed it; `text` names the one that wrote its text. Both stay after later changes by the owner.
   assistant: jsonb('assistant'),
 }, t => [index('work_plan_items_plan').on(t.planId, t.position), uniqueIndex('work_plan_items_ref').on(t.planId, t.ref), check('work_plan_items_origin', sql`${t.origin} IN ('owner','planner','split','lead')`)]);
+// v0.4.6: changes of a running plan. The change's planning work item holds its turns; this row says what was asked and done.
+export const workPlanChanges = pgTable('work_plan_changes', {
+  id: uuid('id').defaultRandom().primaryKey(), planId: uuid('plan_id').notNull().references(() => workPlans.id),
+  // Null while an earlier change is open.
+  workItemId: uuid('work_item_id').unique().references(() => workItems.id), sourceItemId: uuid('source_item_id').references(() => workItems.id),
+  // The agent that asked; null for the owner or the assistant.
+  participantId: uuid('participant_id').references(() => roomParticipants.id), assistant: jsonb('assistant'),
+  // The request, with the plan items it names; the earlier refused request that this one repeats.
+  request: jsonb('request').notNull(), items: jsonb('items').default([]).notNull(), repeats: uuid('repeats'),
+  // The written change, its parts for the page, the items it touches and those that waited.
+  change: jsonb('change'), parts: jsonb('parts').default([]).notNull(), touched: jsonb('touched').default([]).notNull(), waited: jsonb('waited').default([]).notNull(),
+  refusals: jsonb('refusals').default([]).notNull(), changesGoal: boolean('changes_goal').default(false).notNull(),
+  // The owner decided to make it after two refusals.
+  insisted: boolean('insisted').default(false).notNull(), reviewerId: uuid('reviewer_id').references(() => roomParticipants.id),
+  state: text('state').default('queued').notNull(),
+  createdAt: timestamp('created_at', {withTimezone: true}).default(sql`clock_timestamp()`).notNull(), decidedAt: timestamp('decided_at', {withTimezone: true}),
+}, t => [index('work_plan_changes_plan').on(t.planId), uniqueIndex('work_plan_changes_one_open').on(t.planId).where(sql`${t.state} = 'open'`),
+  check('work_plan_changes_state', sql`${t.state} IN ('queued','open','applied','refused','declined')`)]);
 // v0.4.1 (P6): the owner's guidance to a running turn, given to its agent without stopping it.
 export const runGuidance = pgTable('run_guidance', {
   id: uuid('id').defaultRandom().primaryKey(), ownerId: uuid('owner_id').notNull().references(() => owners.id),

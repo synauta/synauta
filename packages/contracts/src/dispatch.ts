@@ -839,6 +839,12 @@ export const PLAN_QUESTIONS = [
   'Which decisions must the owner make first about architecture, data, experience or cost?',
   'Where is the plan most likely to be wrong, and how early would that show?',
 ];
+/** What the plan's reviewer answers about a change of a running plan. */
+export const CHANGE_QUESTIONS = [
+  'Does the change do what the request needs, and no more?',
+  'Do the changed items, criteria and dependencies still reach the goal?',
+  'Is it said correctly whether the change touches the goal, the scope, the total budget or something the owner was promised?',
+];
 const entries = z.array(text(1000)).max(40);
 export const GoalPage = z.strictObject({
   outcomes: z.array(z.strictObject({use: text(1000), deliveredBy: z.array(z.strictObject({
@@ -848,21 +854,46 @@ export const GoalPage = z.strictObject({
   personalTests: entries, commands: entries, time: text(500), cost: text(500),
 });
 export function goalProblem(result: Extract<TurnResultInput, {type: 'proposal'}>) {
-  if (!result.goalPage) return 'Include the goalPage with the items';
-  for (const outcome of result.goalPage.outcomes) for (const ref of outcome.deliveredBy) {
-    const item = result.items.find(i => i.key === ref.item);
+  return result.goalPage ? goalPageProblem(result.goalPage, result.items) : 'Include the goalPage with the items';
+}
+/** Why a goal page does not fit the items, or null; `only` limits it to what the page says about these keys. */
+export function goalPageProblem(page: z.infer<typeof GoalPage>, items: {key: string; acceptance: string[]}[], only?: Set<string>) {
+  for (const outcome of page.outcomes) for (const ref of outcome.deliveredBy) {
+    if (only && !only.has(ref.item)) continue;
+    const item = items.find(i => i.key === ref.item);
     if (!item) return `Unknown item "${ref.item}" for "${outcome.use}"`;
     if (item.acceptance.length < ref.criterion) return `Missing criterion ${ref.criterion} on "${ref.item}"`;
   }
   return null;
 }
-export function planReviewProblem(result: Extract<TurnResultInput, {type: 'verdict'}>) {
-  return criteriaProblem(result.criteria ?? [], PLAN_QUESTIONS.length, result.verdict)
+export function planReviewProblem(result: Extract<TurnResultInput, {type: 'verdict'}>, questions = PLAN_QUESTIONS.length) {
+  return criteriaProblem(result.criteria ?? [], questions, result.verdict)
     ?? (result.criteria?.some(c => c.status === 'not_checked' || !c.evidence) ? 'Answer each question in reason and cite its evidence in evidence' : null);
 }
+/** An item of the plan as an agent names it: its id, code or key. */
+const itemName = text(64);
+/** An agent's request to change the running plan, beside any result of its turn. */
+export const PlanChangeRequest = z.strictObject({
+  reason: text(4000), items: z.array(itemName).max(20).default([]),
+  /** What is new since the same request was refused. */
+  evidence: text(4000).optional(), affectsGoal: z.boolean().optional(),
+});
+const planChange = PlanChangeRequest.optional();
+/** What a change of a running plan does. Fields left out stay as they are. */
+export const PlanChange = z.strictObject({
+  /** The version of the plan the change was written for. */
+  baseVersion: z.number().int().min(1), summary: text(4000),
+  add: z.array(ProposedItem).max(20).default([]),
+  update: z.array(z.strictObject({item: itemName, title: text(200).optional(), brief: text(8000).optional(), acceptance: z.array(text(1000)).max(20).optional(), dependsOn: z.array(itemName).max(40).optional()})).max(20).default([]),
+  remove: z.array(itemName).max(20).default([]),
+  split: z.array(z.strictObject({item: itemName, into: z.array(ProposedItem).min(2).max(SPLIT_MAX_ITEMS)})).max(5).default([]),
+  goal: text(20000).optional(), goalPage: GoalPage.optional(),
+  limits: z.strictObject({seconds: z.number().int().min(60).optional(), costUsd: z.number().min(0).nullable().optional()}).optional(),
+  affectsGoal: z.boolean().optional(),
+});
 
 export const TurnResult = z.discriminatedUnion('type', [
-  z.strictObject({type: z.literal('plan'), plan: text(20000), briefing, suggestion}),
+  z.strictObject({type: z.literal('plan'), plan: text(20000), planChange, briefing, suggestion}),
   z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]),
     /**
      * The outputs' external checks, from connectors with `external-checks` (Q2). At most EXTERNAL_CHECKS_MAX, except in a
@@ -872,22 +903,28 @@ export const TurnResult = z.discriminatedUnion('type', [
     /** In a finish with a target: what was integrated where, from connectors with `finish-integration` (Q2). */
     integration: FinishIntegration.optional(),
     /** For work whose finish is a release: how the previous version is restored, from connectors with `release-restore` (C1). */
-    restore: text(2000).optional(), briefing, suggestion}),
+    restore: text(2000).optional(), planChange, briefing, suggestion}),
   z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]),
     /** A status and reason for every acceptance criterion, from connectors with `criteria-status` (P2). */
     criteria: z.array(CriterionCheck).max(20).optional(),
     /** The outputs' external checks, from connectors with `external-checks` (Q2). */
-    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(), briefing, suggestion})
+    externalChecks: z.array(ExternalCheck).max(EXTERNAL_CHECKS_MAX).optional(),
+    /** On a plan change: the reviewer says that it changes the goal, so the owner decides. */
+    affectsGoal: z.boolean().optional(), planChange, briefing, suggestion})
     .refine(v => v.verdict === 'approve' || v.findings.length > 0, 'Requested changes need at least one finding'),
   z.strictObject({type: z.literal('blocked'), reason: text(4000), needed: text(4000),
     /** In a finish with a target: what stopped the integration, from connectors with `finish-recovery`. */
-    finishProblem: FinishProblem.optional(), ...readyAnswerFields, briefing, suggestion}),
+    finishProblem: FinishProblem.optional(), ...readyAnswerFields, planChange, briefing, suggestion}),
   z.strictObject({type: z.literal('question'), question: text(4000), options: z.array(text(500)).max(8).default([]), ...readyAnswerFields, briefing, suggestion}),
   /** A sign-in an agent's own tool needs from the owner (tool-sign-in): the item waits; the owner's confirmation resumes the same work. */
   z.strictObject({type: z.literal('sign_in'), signIn: SignInRequest, briefing, suggestion}),
   /** A planner's proposed items for a work plan, in order, with a briefing for the owner (P1). */
   z.strictObject({type: z.literal('proposal'), goalPage: GoalPage.optional(), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing, suggestion}),
-  /** A maker's proposal to replace its plan item with smaller items, for the owner to approve (P1). */
+  /** A change of a running plan, for its reviewer. */
+  z.strictObject({type: z.literal('change'), ...PlanChange.shape, briefing, suggestion}),
+  /** The plan maker or reviewer refuses the change that was asked for. */
+  z.strictObject({type: z.literal('change_refused'), reason: text(4000), recommendation: text(2000), briefing, suggestion}),
+  /** A maker's proposal to replace its plan item with smaller items (P1). */
   z.strictObject({type: z.literal('split'), reason: text(4000), items: z.array(ProposedItem).min(2).max(SPLIT_MAX_ITEMS), briefing, suggestion}),
   /**
    * A plan lead's turn (P10): what it integrated and found, new items for the plan, guidance that settles
@@ -900,13 +937,15 @@ export const TurnResult = z.discriminatedUnion('type', [
     guidance: z.string().trim().max(4000).nullable().default(null),
     /** A decision only the owner can make: the plan pauses with it. */
     ask: z.strictObject({question: text(2000), options: z.array(text(300)).min(2).max(3), recommendation: text(1000)}).nullable().default(null),
-    briefing, suggestion}),
+    planChange, briefing, suggestion}),
 ]);
 /**
  * Result types that only connectors with the `work-planning` feature know. They always need a briefing:
  * the schema leaves it optional only so earlier results can reach agents without it.
  */
 export const PLANNING_RESULTS = ['proposal', 'split'] as const;
+/** Result types that only connectors with the `plan-changes` feature know. */
+export const CHANGE_RESULTS = ['change', 'change_refused'] as const;
 /** Result types that only connectors with the `plan-lead` feature know (P10). */
 export const LEAD_RESULTS = ['lead'] as const;
 
@@ -1012,6 +1051,11 @@ export function withoutFinishRecovery(result: z.infer<typeof TurnResult>): z.inf
   if (result.integration && 'reconciled' in result.integration) { const {reconciled: _r, ...integration} = result.integration; void _r; return {...result, ...checks, integration}; }
   return {...result, ...checks};
 }
+/** A result as an agent without `plan-changes` can read it. */
+export function withoutPlanChange<T extends {type: string}>(result: T): T {
+  const {planChange: _change, affectsGoal: _goal, ...rest} = result as T & {planChange?: unknown; affectsGoal?: unknown}; void _change; void _goal;
+  return rest as unknown as T;
+}
 /**
  * Whether a reading of a finish result was taken on its integrated commit (finish-recovery): it names, by number, an
  * output that is that commit on the target branch of the target repository, and any commit it names is that commit.
@@ -1072,6 +1116,8 @@ export const WorkTurnContext = z.strictObject({
     /** How many more items the plan can take. */
     room: z.number().int().min(0).max(40),
   }).optional(),
+  /** Through connectors with `plan-changes`: the plan's version, and whether this turn may ask for a change of it, writes one or reviews one. */
+  planChange: z.strictObject({use: z.enum(['ask', 'write', 'review']), version: z.number().int()}).optional(),
   /**
    * For a plan lead, through connectors that negotiated `plan-lead` (P10): how the plan integrates accepted
    * work, and why the lead is called: an item was accepted, or an item ran out of rounds.
@@ -1138,7 +1184,7 @@ export const DecisionCard = z.strictObject({
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'confirm_goal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in', 'permission']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'confirm_goal', 'approve_split', 'plan_change', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in', 'permission']),
   detail: z.string().max(4000).default(''),
   /** Distinct answers an agent offers, separate from the question text. */
   options: z.array(z.string().max(500)).max(8).optional(),
