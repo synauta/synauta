@@ -388,7 +388,8 @@ it('applies the current row at use, preserves manual questions and returns reaso
   const manual=await post(ask());
   await a.decide(manual.id,'once');
   expect((await poll(manual.id)).optionId).toBe('once');
-  expect((await poll(manual.id)).optionId).toBeNull();
+  // Retry the same poll after losing its first response.
+  expect((await poll(manual.id)).optionId).toBe('once');
 });
 it('does not elevate missing, ambiguous or longer-lived choices, stale leases, stopped turns or unrelated items',async()=>{
   const {w,ask,post}=await steps();

@@ -530,8 +530,9 @@ export class AcpExecutor implements Executor {
     try {
     const rules = work.features?.includes('step-rules') && this.config.approvals === 'synauta';
     const workItem = work.task?.work;
+    // An unavailable copy leaves the original binding usable without automatic step proofs.
     const copy = rules && mapping && workItem && !workItem.issueSignIn && supportsSteps(agent,this.processes.get(agent.instanceId)?.info)
-      ? await itemCopy(this.config.connection.stateDirectory,mapping.cwd,work.roomId,mapping.id,workItem.itemId) : undefined;
+      ? await itemCopy(this.config.connection.stateDirectory,mapping.cwd,work.roomId,mapping.id,workItem.itemId).catch(()=>undefined) : undefined;
     if (copy) agent.cwd = copy.root;
     const key=`${agent.instanceId}:${work.roomId}:${work.participantId}:${work.repositoryBindingId??'unbound'}` + (copy ? ':' + copy.identity : '');
     // One protocol process per room context: cancelling one never cancels another.
