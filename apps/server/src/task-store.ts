@@ -363,6 +363,7 @@ export class TaskStore {
   }
   /** Bounded catch-up: at most one occurrence and one missed-range event per schedule. */
   async tick(at?: Date) {
+    await this.store.work.rules.tick();
     const now=at ?? (await this.store.pool.query<{at:Date}>('SELECT clock_timestamp() AS at')).rows[0]!.at;
     const ids=(await this.store.pool.query<{id:string}>(`SELECT r.id FROM rooms r WHERE r.owner_id=$1 AND (EXISTS (SELECT 1 FROM task_schedules s WHERE s.room_id=r.id AND s.status='active' AND s.next_due_at<=$2) OR EXISTS (SELECT 1 FROM tasks t WHERE t.room_id=r.id AND t.active AND t.state='waiting' AND t.start_by<=$2)) ORDER BY r.id LIMIT 100`,[this.store.ownerId,now])).rows;
     for(const {id} of ids) await this.store.transaction(async c=>{
