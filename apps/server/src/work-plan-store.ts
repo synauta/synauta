@@ -984,8 +984,16 @@ export class WorkPlanStore {
     const [call, ...rest] = this.refs(plan).leadQueue ?? [], open = plan.lead_id ? await this.leadTurn(c, plan) : undefined;
     if (!plan.lead_id || (!call && !open)) return;
     // By rule, a lead whose agent is not connected is replaced by a free agent that can take the work; its open turn goes along.
+    // When the room asks the owner before an agent is replaced, the matter stays and the owner is told once.
     const lead = await this.connectedLead(c, plan);
-    if (lead !== String(plan.lead_id)) { await this.setLead(c, room, plan, lead, 'its agent is not connected, so by rule Synauta made'); return; }
+    if (lead !== String(plan.lead_id)) {
+      if (await authorized(c, room, 'run', {targets: [{target: planTarget(String(plan.id))}]}) === 'automatic') { await this.setLead(c, room, plan, lead, 'its agent is not connected, so by rule Synauta made'); return; }
+      const key = `offline:${String(plan.lead_id)}`, woken = this.refs(plan).leadWoken ?? [];
+      if (!woken.includes(key)) {
+        await this.queue(c, plan, this.refs(plan).leadQueue ?? [], [...woken, key].slice(-200));
+        await this.say(c, plan, 'the lead\'s agent is not connected. The room asks you before an agent is replaced: choose another lead on the plan page, or wait for it to connect.');
+      }
+    }
     if (open || !call) return;
     const reasons: Record<LeadCall['reason'], string> = {stopped: 'work stopped and no rule settles it', stopped_again: 'work stopped again after a rule was applied', items_together: 'several items wait at the same time and may affect each other', budget: `the plan has used ${LEAD_BUDGET_SHARE * 100}% of its time or cost`};
     const brief = [`Goal of the plan:\n${String(plan.goal || plan.title).slice(0, 6000)}`, `You are woken because ${reasons[call.reason]}:`,
