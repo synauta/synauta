@@ -54,15 +54,16 @@ const only = (p: NotificationPayload) => { expect(p.decisions).toHaveLength(1); 
 
 it('sends one message at once for each waiting item, paused plan, question, sign-in and agent step, with what to decide and the link to its card', async () => {
   const lines = ['Decide: ', 'Recommended: ', 'Without an answer: ', 'Goes on: '];
-  // A waiting item that can be undone: approving the maker's plan is taken by default after the room's time.
-  const a = await setup('Notes room'), planned = await a.item({planFirst: true}); await a.end(await a.claim(), {type: 'plan', plan: 'Write the notes, then publish them.', briefing} as TurnResultInput);
+  // A waiting item that can be undone: a failed turn runs again by default after the room's time.
+  const a = await setup('Notes room'), failed = await a.item(), {lease} = await a.claim();
+  await runners.complete(a.machine, CompletePost.parse({runId: lease.runId, fencingToken: lease.fencingToken, status: 'failed', text: '', errorCode: 'adapter_failed'}));
   await run(); expect(sent).toHaveLength(1);
-  const first = only(sent[0]!), view = (await store.work.get(planned.id)).item;
-  expect(first.path).toBe(`#room=${a.room.id}&item=${planned.id}`);
-  expect(notificationLink('https://example.com', first)).toBe(`https://example.com/#room=${a.room.id}&item=${planned.id}`);
+  const first = only(sent[0]!), view = (await store.work.get(failed.id)).item;
+  expect(first.path).toBe(`#room=${a.room.id}&item=${failed.id}`);
+  expect(notificationLink('https://example.com', first)).toBe(`https://example.com/#room=${a.room.id}&item=${failed.id}`);
   for (const line of lines) expect(first.summary).toContain(line);
   expect(first.summary).toContain(`${view.code} Publish the notes · Notes room`);
-  expect(first.summary).toContain(`Synauta takes the default "Approve item plan" at ${view.decision!.byDefault!.at.slice(0, 16).replace('T', ' ')} UTC. It can be undone.`);
+  expect(first.summary).toContain(`Synauta takes the default "Retry turn" at ${view.decision!.byDefault!.at.slice(0, 16).replace('T', ' ')} UTC. It can be undone.`);
 
   // A question that cannot be undone waits; its recommended ready answer and what goes on after it are named.
   const b = await setup('Question room'), asked = await b.item(); await b.end(await b.claim(), question);
