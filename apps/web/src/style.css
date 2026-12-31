@@ -305,7 +305,7 @@
 .authorization ul,.authorization-exceptions ul{list-style:none;margin:0;padding:0}
 .authorization li{display:grid;grid-template-columns:minmax(0,1fr) 13rem;gap:.2rem .75rem;align-items:center;padding:.6rem 0;border-top:1px solid var(--line)}
 .authorization li small{grid-column:1/-1;line-height:1.4}.authorization select{min-height:44px;width:100%;min-width:0}
-.authorization-exceptions li{display:flex;gap:.75rem;align-items:center;justify-content:space-between;padding:.6rem 0}.authorization-exceptions li small{display:block}.authorization-exceptions li span{min-width:0;overflow-wrap:anywhere}
+.authorization-exceptions{padding:0 1.25rem 1.25rem}.authorization-exceptions .settings-form{padding:.5rem 0 0}.authorization-exceptions li{display:flex;gap:.75rem;align-items:center;justify-content:space-between;padding:.6rem 0}.authorization-exceptions li small{display:block}.authorization-exceptions li span{min-width:0;overflow-wrap:anywhere}
 @media (max-width:600px){.authorization li{grid-template-columns:minmax(0,1fr)}}
 .owner-action{min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 
