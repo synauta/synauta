@@ -20,8 +20,8 @@ Use the canonical product checkout for sequential work and switch branches there
 
 ## Database snapshots
 
-`apps/server/migrations/meta` must hold exactly one snapshot (`NNNN_snapshot.json`) plus `_journal.json`. The snapshot file name must match the highest index in `_journal.json`. After running `pnpm db:generate`, delete any older snapshots so that only the newest remains; `pnpm lint` will fail otherwise.
+Keep only the newest snapshot in `apps/server/migrations/meta`, beside `_journal.json`. After `pnpm db:generate`, delete the older snapshot; `pnpm lint` fails until you do. Never delete or edit the SQL migrations or the journal.
 
 ## Counting lines
 
-Run `pnpm count:lines` (optionally with a ref, e.g. `pnpm count:lines v0.4.5`) to see product, test, docs and script line counts and the difference from a reference ref. Product code is `apps/*/src` and `packages/*/src` (including the broker source); tests are `apps/*/test` and `packages/*/test`; docs are `docs/`; scripts are `scripts/`. Generated files are excluded.
+`pnpm count:lines [ref]` prints the product, test, docs and script lines of the current commit and the difference from a ref, `v0.4.5` by default. Commit first: it does not read uncommitted changes. The definitions are in `scripts/count-lines.mjs`; generated files are left out.
