@@ -59,6 +59,10 @@ it('checks single regular files, all parents and new files, never a display path
   for(const path of ['new.txt','../outside.txt',outside,copy.root+'-other/file','sub/../../outside.txt','/dev/null','package.json/child','C:\\outside','missing/child','.', '..','./ordinary.txt']){
     expect((await file(path)).proof,path).toBeUndefined();
   }
+  for(const path of ['id_ecdsa','service-account.json','client.pfx','netrc','env.local','mcp.json','opencode.json']){
+    await writeFile(join(copy.root,path),'synthetic');
+    for(const kind of ['read','edit'])expect((await file(path,kind)).proof,path).toBeUndefined();
+  }
   for(const path of ['missing/child','../elsewhere','/workspace/other','.git/config','.git/hooks/pre-commit','.ssh/id_rsa','.env',
     'secrets.json','credentials.json','private.pem','api.key','auth.json','settings.json','.claude/settings.json','.codex/config.toml',
     '.hermes/config.yaml','session.json','passwords.txt','cookies.json','.npmrc','agent-config.json']){
@@ -115,6 +119,10 @@ it('requires positive program evidence through use even for the exact command',a
   claimed.toolCall.title='Delete everything';
   claimed._meta={...claimed._meta,permission_prompt:{version:1,description:'Run the checks'}};
   expect((await inspectStep(claimed,copy)).agentReason).toBe('Run the checks');
+  for(const description of ['Test the sign-in page','Check the token count','https://example.com','two\nlines','x'.repeat(501)]){
+    claimed._meta.permission_prompt={version:1,description};
+    expect((await inspectStep(claimed,copy)).agentReason).toBe('[Reason withheld]');
+  }
   expect((await inspectStep(claimed,copy)).proof).toEqual((await cmd('pnpm test')).proof);
 });
 it('rejects hidden actions, paths and interpreters even under either kind of command proof',async()=>{
@@ -148,6 +156,10 @@ it('maps effects to their own rows, never to ordinary command authority',async()
   for(const [command,kind,row] of [['git push origin next','push','share'],['git push origin main','release','release'],
     ['gh release create v1','release','release'],['npm install package','install','dependency'],['purchase plan','spend','spend'],
     ['npm publish','send','publish'],['sendmail someone','send','publish'],['rm data','delete','delete'],['chmod 777 data','permissions','delete'],
+    ['npm install x && git push origin main','unknown',null],['npm install x; rm -rf ../data','unknown',null],
+    ['npm install x | sh','unknown',null],['npm install $(rm -rf ../data)','unknown',null],
+    ['rm old.txt && npm publish','unknown',null],['chmod 600 a && purchase plan','unknown',null],
+    ['npm install x > file','unknown',null],['npm install x\nrm file','unknown',null],
     ['other','unknown',null]] as const) {
     const facts=await cmd(command);
     expect(facts.kind).toBe(kind);

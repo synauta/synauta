@@ -662,6 +662,34 @@ it('removes private sign-in values before sending an approval to the owner', asy
   expect(sent).toContainEqual(expect.objectContaining({title:expect.stringContaining('submit_turn_result'), detail:expect.stringContaining('Example')}));
 });
 
+async function boundWork(source:string,message:string){
+  const binding=randomUUID();
+  config.agents[0]!.args.push('--bound-steps');
+  config.agents[0]!.repositoryBindings=[{id:binding,name:'Example',cwd:source}];
+  executor=new AcpExecutor({...config,approvals:'synauta'},deny);
+  await executor.start();
+  expect(executor.reports()[0]?.stepPermissions).toContain('protected item files');
+  const w=work(message);
+  w.repositoryBindingId=binding;
+  w.features=['task-handoff','dispatch','step-approvals','step-rules'];
+  w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,work:{itemId:randomUUID(),turnId:randomUUID(),title:'Synthetic item',playbook:'make_and_review',stage:'make',role:'maker',round:1,allowedResults:['ready_for_review'],brief:'Check the copy',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:''}};
+  return w;
+}
+it.each(['plain','subfolder'])('asks in the original %s directory when no copy is available',async type=>{
+  await executor.close();
+  if(type==='subfolder')execFileSync('git',['init','-q'],{cwd:root});
+  const source=join(root,'source');
+  await mkdir(source);
+  const w=await boundWork(source,'fixture:permission');
+  const proofs:unknown[]=[];
+  const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
+    proofs.push(q.facts?.proof);
+    return {status:'selected',optionId:'no'};
+  });
+  expect(proofs).toEqual([undefined]);
+  expect(result.text).toBe('Not approved');
+  expect((await events()).find(e=>e.type==='session')?.cwd).toBe(source);
+});
 it('uses a separate launch and session copy, and the program stops link swaps even after the last connector check',async()=>{
   await executor.close();
   const source=join(root,'source'), sentinel=join(root,'note.txt');
@@ -670,16 +698,8 @@ it('uses a separate launch and session copy, and the program stops link swaps ev
   await writeFile(join(source,'package.json'),'{"scripts":{"test":"node --version"}}');
   const git=(...args:string[])=>execFileSync('git',args,{cwd:source});
   git('init','-q');git('add','.');git('-c','user.name=Test','-c','user.email=test@example.com','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','Example');
-  const binding=randomUUID();
-  config.agents[0]!.args.push('--bound-steps');
-  config.agents[0]!.repositoryBindings=[{id:binding,name:'Example',cwd:source}];
-  executor=new AcpExecutor({...config,approvals:'synauta'},deny);
-  await executor.start();
-  expect(executor.reports()[0]?.stepPermissions).toContain('protected item files');
-  const w=work('fixture:bound');
-  w.repositoryBindingId=binding;
-  w.features=['task-handoff','dispatch','step-approvals','step-rules'];
-  w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,work:{itemId:randomUUID(),turnId:randomUUID(),title:'Synthetic item',playbook:'make_and_review',stage:'make',role:'maker',round:1,allowedResults:['ready_for_review'],brief:'Check the copy',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:''}};
+  const w=await boundWork(source,'fixture:bound');
+  const binding=w.repositoryBindingId;
   const rules:string[]=[];
   await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
     const cwd=String((await events()).find(e=>e.type==='session')!.cwd);

@@ -71,6 +71,8 @@ const guard = z.strictObject({
 });
 type Kind = StepFacts['kind'];
 function action(command: string): Kind {
+  // Never label a compound shell expression by its first operation.
+  if (/[^a-zA-Z0-9_@%+=:,./ -]/.test(command)) return 'unknown';
   if (/^git push (?:.* )?(?:--delete|-d|:[^ ]+)( |$)/.test(command)) return 'delete';
   if (/^git push (?:origin )?(?:HEAD:)?(?:refs\/heads\/)?next$/.test(command)) return 'push';
   if (/^git push (?:origin )?(?:HEAD:)?(?:refs\/heads\/)?(?:main|master)$/.test(command) ||
@@ -92,7 +94,8 @@ export async function inspectStep(params: RequestPermissionRequest, copy?: Copy)
   const call = params.toolCall, input = record(call.rawInput);
   const command = text(input.command), path = text(input.path) || text(input.file_path);
   const prompt = record(params._meta?.permission_prompt);
-  const agentReason = plain(text(prompt.description) || text(input.description) || text(input.reason), 500);
+  const reason = (text(prompt.description) || text(input.description) || text(input.reason)).trim();
+  const agentReason = reason ? plain(reason, 500) ?? '[Reason withheld]' : null;
   const named = text(input.variant);
   let kind: Kind = command ? action(command) : call.kind === 'delete' ? 'delete' :
     call.kind === 'read' || call.kind === 'edit' ? call.kind :

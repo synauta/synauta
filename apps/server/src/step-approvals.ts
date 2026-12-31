@@ -26,7 +26,7 @@ const CLOSED: Record<string, string> = {
 };
 // Store the request facts on the first option in the existing private JSON. Only the
 // program's original fields are option data on the wire.
-type Stored = StepApprovalOptionInput & {facts?:StepFacts; fingerprint?:string; used?:boolean};
+type Stored = StepApprovalOptionInput & {facts?:StepFacts; fingerprint?:string};
 function view(row: Row): StepApproval {
   const options = row.options as Stored[], facts = options[0]?.facts;
   return StepApprovalView.parse({id: row.id, roomId: row.room_id, roomTitle: row.room_title, runId: row.run_id, participantId: row.participant_id,
@@ -117,8 +117,8 @@ export class StepApprovals {
         const roomId = await this.lockRoom(c,runId);
         const run = await this.runners.held(c,runnerId,runId,fence);
         const key = stepRows[kind];
-        if (run.cancel_requested || !(await c.query(`UPDATE step_approvals SET options=jsonb_set(options,'{0,used}','true')
-          WHERE id=$1 AND status='selected' AND expires_at>clock_timestamp() AND options->0->>'used' IS NULL`,[id])).rowCount) return 'This step is no longer available.';
+        if (run.cancel_requested || !(await c.query(`SELECT 1 FROM step_approvals
+          WHERE id=$1 AND status='selected' AND expires_at>clock_timestamp() FOR UPDATE`,[id])).rowCount) return 'This step is no longer available.';
         if (key && await authorized(c,await this.runners.store.room(c,roomId),key)==='never') {
           await c.query("UPDATE step_approvals SET status='cancelled',option_id=NULL WHERE id=$1",[id]);
           return refusal(key);

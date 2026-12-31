@@ -19,7 +19,7 @@ export async function current(copy: Copy) {
 export async function ordinaryPath(copy: Copy, path: string, create: boolean) {
   const parts = path.split('/');
   if (!parts.every(p => /^[a-z0-9_][a-z0-9_.-]*$/i.test(p) &&
-    !/(secret|token|passwd|password|credential|login|auth|session|private|key|id_rsa|id_ed|settings|config|profile|cookie|\.pem$|\.p12$|\.env$|^env$)/i.test(p))) return false;
+    !/(secret|token|passwd|password|credential|login|auth|session|private|key|id_rsa|id_ed|id_ecdsa|service[-_]account|netrc|^(mcp|opencode)\.json$|settings|config|profile|cookie|\.(pem|p12|pfx|env)$|^env(\.|$))/i.test(p))) return false;
   let file = copy.root;
   for (const [index,part] of parts.entries()) {
     file = join(file,part);
