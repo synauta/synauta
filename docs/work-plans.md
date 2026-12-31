@@ -285,7 +285,8 @@ A **lead** is an agent of the room that keeps a plan moving when rules do not
 settle something. It does not own the plan, and it is never the maker or
 reviewer of the plan or of one of its items. A new plan gets a lead when at
 least three agents of the room can take work; with fewer, rules apply and
-judgment goes to you. Choose another lead, or none, on the plan page.
+judgment goes to you. The lead is chosen when the plan starts, among the agents
+that make or review none of its items. Choose another lead, or none, on the plan page.
 
 The lead is woken only:
 
