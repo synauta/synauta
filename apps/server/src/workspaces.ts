@@ -160,7 +160,7 @@ export function createWorkspaces(input: Omit<AppDependencies, 'store' | 'attachm
     },
     async deliverNotifications() {
       for(const owner of (await pool.query<{id:string}>('SELECT id FROM owners ORDER BY id')).rows) {
-        try {const store=new RoomStore(pool,owner.id),notifications=new NotificationStore(store,deps.notificationFactory);await new DigestStore(store,notifications).build();await notifications.approvals();}
+        try {const store=new RoomStore(pool,owner.id),notifications=new NotificationStore(store,deps.notificationFactory);await new DigestStore(store,notifications).build();await notifications.decisions();}
         catch {console.error('Governance reporting unavailable; room scheduling remains independent');}
       }
       const rows=(await pool.query<{owner_id:string}>("SELECT DISTINCT owner_id FROM notification_deliveries WHERE (status='pending' AND next_attempt_at<=clock_timestamp()) OR (status='sending' AND lease_until<=clock_timestamp()) ORDER BY owner_id LIMIT 20")).rows;
