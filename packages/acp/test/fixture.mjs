@@ -2,6 +2,8 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 // A deterministic ACP harness. It has no model client or external credentials.
 import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {writeFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {createInterface} from 'node:readline';
 import {readFile, appendFile, access, mkdir, rmdir} from 'node:fs/promises';
@@ -196,6 +198,23 @@ async function handle(message) {
       if(mode==='end'){text(sessionId,'Went on.');write({id,result:{stopReason:'end_turn'}});await decided;session.prompt=null;return;}
       const decision=await decided;await record({type:'unanswered',decision:decision??null});
       text(sessionId,'Went on.');
+    } else if(requested.startsWith('fixture:bound-')) {
+      const cwd=process.cwd(),path=join(cwd,'note.txt'),toolCallId=randomUUID();
+      const ask=async toolCall=>(await request('session/request_permission',{sessionId:params.sessionId,toolCall,
+        options:[{optionId:'once',name:'Allow once',kind:'allow_once'}]})).outcome.optionId==='once';
+      const edit={toolCallId,title:'Edit files',kind:'edit',status:'pending',locations:[{path}]};
+      const content=[{type:'diff',path,oldText:'before',newText:'edited'}];
+      const codex=requested==='fixture:bound-codex';
+      if(codex)update(params.sessionId,{...edit,sessionUpdate:'tool_call',status:'in_progress',
+        content:[{...content[0],_meta:{kind:'update'}}]});
+      const call=codex?edit:requested==='fixture:bound-claude'
+        ?{...edit,name:'Edit',content,rawInput:{file_path:path,old_string:'before',new_string:'edited'}}
+        :{toolCallId,kind:'edit',status:'pending',content,rawInput:{tool:'write_file',arguments:{path,content:'edited'}}};
+      if(await ask(call))await writeFile(path,'edited');
+      const passed=codex && await ask({toolCallId:randomUUID(),kind:'execute',rawInput:{command:'npm test',cwd}}) &&
+        execFileSync('npm',['test'],{encoding:'utf8',env:{PATH:process.env.PATH,HOME:cwd,npm_config_offline:'true'}}).includes(process.version);
+      await record({type:'effects',cwd,passed});
+      text(params.sessionId,'Checked.');
     } else if(requested.includes('fixture:asks ')) {
       // Sends the given permission requests one after another and records the answers.
       for(const {toolCall,options,foreign} of JSON.parse(requested.slice(requested.indexOf('fixture:asks ')+13))) {

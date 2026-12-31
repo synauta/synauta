@@ -3,7 +3,9 @@ import { pauseStep, finishStepWait } from './step-clock.js';
 import { closeAdvice, correctAdvice } from './advisor-history.js';
 import { createRoute, z, type OpenAPIHono } from '@hono/zod-openapi';
 import type { PoolClient } from 'pg';
-import { approvalDisplay, StepApprovalDecision, StepApprovalRequest, StepApprovalState, StepApprovalView, StepApprovalWait, type StepApproval } from '@synauta/contracts';
+import {byRule, fingerprint, programOptions, refusal} from './step-rules.js';
+import {authorized} from './authorization.js';
+import { stepRows, type StepFacts, type StepApprovalOptionInput, approvalDisplay, StepApprovalDecision, StepApprovalRequest, StepApprovalState, StepApprovalView, StepApprovalWait, type StepApproval } from '@synauta/contracts';
 import { DomainError } from './errors.js';
 import type { RunnerStore } from './runner-store.js';
 import { visibleRooms } from './assistant.js';
@@ -22,9 +24,14 @@ const CLOSED: Record<string, string> = {
   expired: 'The time to answer ended, so the step was not done and nothing was allowed. If it still needs the step, it can ask you again.',
   cancelled: 'The turn was stopped before you answered, so the step was not done and nothing was allowed.',
 };
+// Store the request facts on the first option in the existing private JSON. Only the
+// program's original fields are option data on the wire.
+type Stored = StepApprovalOptionInput & {facts?:StepFacts; fingerprint?:string};
 function view(row: Row): StepApproval {
+  const options = row.options as Stored[], facts = options[0]?.facts;
   return StepApprovalView.parse({id: row.id, roomId: row.room_id, roomTitle: row.room_title, runId: row.run_id, participantId: row.participant_id,
-    agentName: row.agent_name, title: row.title, detail: row.detail, options: row.options, status: row.status, optionId: row.option_id ?? null,
+    agentName: row.agent_name, title: row.title, detail: row.detail, options: programOptions(options),
+    ...facts ? {facts,row:stepRows[facts.kind]} : {}, status: row.status, optionId: row.option_id ?? null,
     createdAt: iso(row.created_at), expiresAt: iso(row.expires_at), programExpiresAt: row.program_expires_at ? iso(row.program_expires_at) : null, decidedAt: row.decided_at ? iso(row.decided_at) : null,
     itemId: row.item_id ?? null, itemTitle: row.item_title ?? null, itemCode: row.item_code ?? null});
 }
@@ -50,12 +57,21 @@ export class StepApprovals {
   }
   async request(runnerId: string, runId: string, input: z.infer<typeof StepApprovalRequest>) {
     const row = await this.runners.transaction(async c => {
-      await this.lockRoom(c, runId);
+      const roomId = await this.lockRoom(c, runId);
       const run = await this.runners.held(c, runnerId, runId, input.fencingToken);
       if (!(run.runner_features as string[]).includes('step-approvals')) throw new DomainError('feature_not_negotiated', 409);
       if (run.cancel_requested) throw new DomainError('stale_lease', 409);
-      const prior = (await c.query<Row>('SELECT id FROM step_approvals WHERE run_id=$1 AND request_key=$2', [runId, input.requestKey])).rows[0];
+      if ((input.facts || input.use) && !(run.runner_features as string[]).includes('step-rules')) throw new DomainError('feature_not_negotiated',409);
+      const prior = (await c.query<Row>('SELECT id,options FROM step_approvals WHERE run_id=$1 AND request_key=$2', [runId, input.requestKey])).rows[0];
+      const first = (prior?.options as Stored[] | undefined)?.[0];
+      if (first?.fingerprint && first.fingerprint!==fingerprint(input,runId)) throw new DomainError('step_request_changed',409);
       if (prior) return prior;
+      const options: Stored[] = [...input.options];
+      if (input.facts) {
+        const decision = await byRule(c,await this.runners.store.room(c,roomId),run,input,input.facts);
+        if (decision) return {decision};
+        options[0] = {...options[0]!,facts:input.facts,fingerprint:fingerprint(input,runId)};
+      }
       // One open request per run. A new question means the connector stopped waiting
       // on the earlier one, so nobody answered it: it is closed instead of blocking
       // every later step in this run.
@@ -64,8 +80,9 @@ export class StepApprovals {
       const timing = await pauseStep(c, runId, input.requestedAt);
       return (await c.query<Row>(`INSERT INTO step_approvals(owner_id,room_id,run_id,participant_id,runner_id,fencing_token,request_key,title,detail,options,expires_at,created_at,program_expires_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`, [this.ownerId, run.room_id, runId, run.participant_id, runnerId, input.fencingToken, input.requestKey,
-        display.title.slice(0,300), display.detail.slice(0,4000), JSON.stringify(input.options), timing.cutoff, timing.start, timing.program])).rows[0]!;
+        display.title.slice(0,300), display.detail.slice(0,4000), JSON.stringify(options), timing.cutoff, timing.start, timing.program])).rows[0]!;
     });
+    if (row.decision) return StepApprovalState.parse(row.decision);
     return this.state(runnerId, runId, String(row.id), input.fencingToken);
   }
   /**
@@ -93,6 +110,23 @@ export class StepApprovals {
     const row = (await this.runners.store.pool.query<Row>('SELECT s.*,q.deadline_at,q.runner_features FROM step_approvals s JOIN runs q ON q.id=s.run_id WHERE s.id=$1 AND s.run_id=$2 AND s.runner_id=$3 AND s.owner_id=$4', [id, runId, runnerId, this.ownerId])).rows[0];
     if (!row) throw new DomainError('step_approval_not_found', 404);
     if (Number(row.fencing_token) !== fence) return StepApprovalState.parse({id, status: 'cancelled', optionId: null});
+    const first = (row.options as Stored[])[0];
+    if (first?.facts && allows(row)) {
+      const kind = first.facts.kind;
+      const denial = await this.runners.transaction(async c=>{
+        const roomId = await this.lockRoom(c,runId);
+        const run = await this.runners.held(c,runnerId,runId,fence);
+        const key = stepRows[kind];
+        if (run.cancel_requested || !(await c.query(`SELECT 1 FROM step_approvals
+          WHERE id=$1 AND status='selected' AND expires_at>clock_timestamp() FOR UPDATE`,[id])).rowCount) return 'This step is no longer available.';
+        if (key && await authorized(c,await this.runners.store.room(c,roomId),key)==='never') {
+          await c.query("UPDATE step_approvals SET status='cancelled',option_id=NULL WHERE id=$1",[id]);
+          return refusal(key);
+        }
+        return null;
+      });
+      if (denial) return StepApprovalState.parse({id,status:'cancelled',optionId:null,refusal:denial});
+    }
     const timing = (row.runner_features as string[]).includes('step-clock')
       ? {deadlineAt: iso(row.deadline_at), expiresAt: iso(row.expires_at)} : {};
     return StepApprovalState.parse({...timing, id, status: row.status, optionId: row.option_id ?? null});

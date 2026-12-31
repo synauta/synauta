@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
+import {execFileSync} from 'node:child_process';
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -659,4 +660,58 @@ it('removes private sign-in values before sending an approval to the owner', asy
     async question=>{sent.push(question);return {status:'selected',optionId:'yes'};});
   expect(JSON.stringify(sent)).not.toMatch(/private-marker|ZXCV-5678/);
   expect(sent).toContainEqual(expect.objectContaining({title:expect.stringContaining('submit_turn_result'), detail:expect.stringContaining('Example')}));
+});
+
+async function boundWork(source:string,message:string,kind:'codex'|'hermes'|'claude'='codex'){
+  const binding=randomUUID();
+  config.agents[0]!.setup={kind,name:'Example',memory:'shared'};
+  config.agents[0]!.repositoryBindings=[{id:binding,name:'Example',cwd:source}];
+  executor=new AcpExecutor({...config,approvals:'synauta'},deny);
+  await executor.start();
+  expect(executor.reports()[0]?.stepPermissions).toContain('item copy');
+  const w=work(message);
+  w.repositoryBindingId=binding;
+  w.features=['task-handoff','dispatch','step-approvals','step-rules'];
+  w.task={id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,work:{itemId:randomUUID(),turnId:randomUUID(),title:'Synthetic item',playbook:'make_and_review',stage:'make',role:'maker',round:1,allowedResults:['ready_for_review'],brief:'Check the copy',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:''}};
+  return w;
+}
+it.each(['plain','subfolder'])('asks in the original %s directory when no copy is available',async type=>{
+  await executor.close();
+  if(type==='subfolder')execFileSync('git',['init','-q'],{cwd:root});
+  const source=join(root,'source');
+  await mkdir(source);
+  const w=await boundWork(source,'fixture:permission');
+  const proofs:unknown[]=[];
+  const result=await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
+    proofs.push(q.facts?.proof);
+    return {status:'selected',optionId:'no'};
+  });
+  expect(proofs).toEqual([undefined]);
+  expect(result.text).toBe('Not approved');
+  expect((await events()).find(e=>e.type==='session')?.cwd).toBe(source);
+});
+it.each(['codex','claude','hermes'] as const)('checks %s requests in a separate launch and session copy',async kind=>{
+  await executor.close();
+  const source=join(root,'source');
+  await mkdir(source);
+  await writeFile(join(source,'note.txt'),'before');
+  await writeFile(join(source,'package.json'),'{"scripts":{"test":"node --version"}}');
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:source});
+  git('init','-q');git('add','.');git('-c','user.name=Test','-c','user.email=test@example.com','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','Example');
+  const w=await boundWork(source,'fixture:bound-'+kind,kind);
+  const binding=w.repositoryBindingId;
+  const rules:string[]=[];
+  await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
+    const cwd=String((await events()).find(e=>e.type==='session')!.cwd);
+    expect(cwd).not.toBe(source);
+    expect(q.facts?.proof?.binding).toBe(binding);
+    expect(await q.recheck!()).toBe(true);
+    rules.push(q.facts!.proof!.rule);
+    return {status:'selected',optionId:'once'};
+  });
+  const result=(await events()).find(e=>e.type==='effects')!;
+  if(kind==='codex')expect(result.passed).toBe(true);
+  expect(rules).toEqual(kind==='codex'?['file','command']:['file']);
+  expect(await readFile(join(String(result.cwd),'note.txt'),'utf8')).toBe('edited');
+  expect(await readFile(join(source,'note.txt'),'utf8')).toBe('before');
 });

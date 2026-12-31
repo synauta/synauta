@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Some programs ask before every tool call, also before the room tools that Synauta itself gives them for
 // the turn. Those tools check the turn and their input themselves, so the owner has nothing to decide.
-import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk';
+import {basename,relative} from 'node:path';
+import type {RequestPermissionRequest, RequestPermissionResponse} from '@agentclientprotocol/sdk';
+import {ProjectCommand, type StepFacts} from '@synauta/contracts';
+import {current, ordinaryPath, type Copy} from './item-copy.js';
+
 import type { AgentConfig } from './config.js';
 
 /** The name under which every session gets Synauta's room tools. */
@@ -37,6 +41,86 @@ function calledTool(kind: string | undefined, call: RequestPermissionRequest['to
 export function allowOwnTool(agent: AgentConfig, params: RequestPermissionRequest): RequestPermissionResponse | null {
   const tool = calledTool(agent.setup?.kind, params.toolCall);
   if (!tool || !ROOM_TOOLS.some(name => tool.name === tool.prefix + name)) return null;
-  const once = params.options.find(option => option.kind === 'allow_once');
+  const matches = params.options.filter(option => option.kind === 'allow_once');
+  const once = matches.length === 1 && new Set(params.options.map(o=>o.optionId)).size===params.options.length && matches[0];
   return once ? {outcome: {outcome: 'selected', optionId: once.optionId}} : null;
+}
+
+export const STEP_SUPPORT = {
+  claude: 'Claude Code can allow Read, Edit and Write in the item copy. Bash asks because its directory can change.',
+  codex: 'Codex can allow single-file edits with a matching diff and exact repository commands in the item copy. Extra permissions and network requests ask.',
+  hermes: 'Hermes can allow write_file and single-file replacements in the item copy. Commands ask because the working folder is missing.',
+  grok: 'Grok Build asks. No verified file or command request format.',
+  custom: 'Custom programs ask. Their request format is unknown.',
+};
+export const program = (agent:AgentConfig) => agent.setup?.kind ?? agent.harness?.kind ??
+  (basename(agent.command)==='hermes' ? 'hermes' : 'custom');
+type Kind = StepFacts['kind'];
+function action(command: string): Kind {
+  // Never label a compound shell expression by its first operation.
+  if (/[^a-zA-Z0-9_@%+=:,./ -]/.test(command)) return 'unknown';
+  if (/^git push (?:.* )?(?:--delete|-d|:[^ ]+)( |$)/.test(command)) return 'delete';
+  if (/^git push (?:origin )?(?:HEAD:)?(?:refs\/heads\/)?next$/.test(command)) return 'push';
+  if (/^git push (?:origin )?(?:HEAD:)?(?:refs\/heads\/)?(?:main|master)$/.test(command) ||
+      /^(?:gh release|deploy|release)( |$)/.test(command)) return 'release';
+  if (/^(npm|pnpm|yarn|pip|brew) (install|add|i|ci)( |$)/.test(command)) return 'install';
+  if (/^(?:rm|rmdir|unlink|git clean|git branch -[dD])( |$)/.test(command)) return 'delete';
+  if (/^(?:chmod|chown|chgrp|setfacl)( |$)/.test(command)) return 'permissions';
+  if (/^(?:mail|sendmail|send|npm publish|pnpm publish|gh pr comment)( |$)/.test(command)) return 'send';
+  if (/^(?:pay|purchase|charge)( |$)/.test(command)) return 'spend';
+  return 'unknown';
+}
+
+const text = (value: unknown) => typeof value === 'string' ? value : '';
+const plain = (value: string, limit: number) => value && value.length <= limit && !/[\p{Cc}]|https?:\/\/|sign.?in|password|token|secret|credential|private.key/iu.test(value) ? value : null;
+
+// Codex labels deletions as edits and can strip shell wrappers in the later permission request.
+export function codexStart(call:RequestPermissionRequest['toolCall'], cwd:string) {
+  const input=record(call.rawInput), diffs=call.content ?? [], first=diffs[0];
+  if (call.kind==='execute' && input.cwd===cwd) return ProjectCommand.safeParse(input.command).data ?? '';
+  if (call.kind!=='edit') return '';
+  if (diffs.some(d=>d.type==='diff' && d._meta?.kind==='delete')) return 'delete';
+  return first?.type==='diff' && diffs.every(d=>d.type==='diff' && d.path===first.path &&
+    (d._meta?.kind==='add'||d._meta?.kind==='update')) ? first.path : '';
+}
+
+/** Recognize actions even on programs which cannot prove scope. Never authorize from
+ * title, explanation, display truncation, model-provided cwd or rawInput flags. */
+export async function inspectStep(params: RequestPermissionRequest, copy?: Copy, source?: string, start?: string): Promise<StepFacts> {
+  const call = params.toolCall, input = record(call.rawInput);
+  const command = text(input.command), args = record(input.arguments);
+  const path = source==='codex' ? text(call.locations?.[0]?.path) : source==='hermes' ? text(args.path) : text(input.file_path) || text(input.path);
+  const prompt = record(params._meta?.permission_prompt);
+  const reason = (text(prompt.description) || text(input.description) || text(input.reason)).trim();
+  const agentReason = reason ? plain(reason, 500) ?? '[Reason withheld]' : null;
+  const named = text(input.variant);
+  let kind: Kind = command ? action(command) : call.kind === 'delete' ? 'delete' :
+    call.kind === 'read' || call.kind === 'edit' ? call.kind :
+    ({Install:'install', Send:'send', Publish:'send', Purchase:'spend', Deploy:'release', ChangePermissions:'permissions', Delete:'delete'} as Record<string,Kind>)[named] ?? 'unknown';
+  if (typeof kind !== 'string') kind = 'unknown';
+  const target = command ? (kind === 'push' ? 'next' : kind === 'unknown' ? null : plain(command.split(' ').slice(1).join(' '),300)) : plain(path || text(input.target),300);
+  const facts: StepFacts = {kind,target,agentReason,reversible:kind === 'read' ? true : ['send','spend','delete'].includes(kind) ? false : null};
+
+  if (!copy || !await current(copy).catch(()=>false) || call.rawOutput!=null ||
+      Object.keys(params._meta ?? {}).some(k=>k!=='permission_prompt')) return facts;
+  const proof = {binding:copy.binding,item:copy.item};
+  if (source==='codex' && call.kind==='execute' && input.cwd===copy.root && (start===undefined || start===command) && ProjectCommand.safeParse(command).success &&
+      !call.content?.length && !call.locations?.length && !call._meta && Object.keys(input).every(k=>k==='command'||k==='cwd'))
+    return {...facts,kind:'command',target:command,proof:{...proof,rule:'command'}};
+  if (source==='codex' && start==='delete') return {...facts,kind:'delete',reversible:false};
+  if (command || !path || (kind!=='read' && kind!=='edit') || call.locations?.some(l=>l.path!==path) ||
+      call.content?.some(c=>c.type!=='diff'||c.path!==path||c._meta?.kind==='delete')) return facts;
+  const claude = record(call._meta?.claudeCode);
+  const tool = call.name ?? claude.toolName;
+  const single = source==='claude' && !claude.mcpServer && input.file_path===path &&
+      (kind==='read' ? tool==='Read' : tool==='Edit'||tool==='Write') &&
+      Object.keys(input).every(k=>['file_path','content','old_string','new_string','replace_all','offset','limit','pages'].includes(k)) ||
+    source==='hermes' && kind==='edit' && (input.tool==='write_file'||input.tool==='patch'&&typeof args.old_string==='string') &&
+      Object.keys(input).every(k=>k==='tool'||k==='arguments') && Object.keys(args).every(k=>['path','content','old_string','new_string','replace_all'].includes(k)) ||
+    source==='codex' && kind==='edit' && call.locations?.length===1 && call.rawInput==null && start===path;
+  if (single && await ordinaryPath(copy,path,kind==='edit').catch(()=>false)) {
+    const name=relative(copy.root,path);
+    if (name.length<=300) return {...facts,target:name,proof:{...proof,rule:'file'}};
+  }
+  return facts;
 }
