@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {constants} from 'node:fs';
-import {createHash} from 'node:crypto';
-import {lstat, open, realpath} from 'node:fs/promises';
-import {join} from 'node:path';
+import {lstat, realpath} from 'node:fs/promises';
+import {basename, dirname, join, sep} from 'node:path';
 
 export type Copy = {root: string; identity: string; binding: string; item: string};
 export async function directory(path: string) {
@@ -14,33 +12,19 @@ export async function current(copy: Copy) {
   return await directory(copy.root) === copy.identity;
 }
 
-/** Conservative subset. The program must independently bind the operation through use.
- * We never open file contents, follow symlinks or treat non-regular files as ordinary. */
-export async function ordinaryPath(copy: Copy, path: string, create: boolean) {
-  const parts = path.split('/');
-  if (!parts.every(p => /^[a-z0-9_][a-z0-9_.-]*$/i.test(p) &&
-    !/(secret|token|passwd|password|credential|login|auth|session|private|key|id_rsa|id_ed|id_ecdsa|service[-_]account|netrc|^(mcp|opencode)\.json$|settings|config|profile|cookie|\.(pem|p12|pfx|env)$|^env(\.|$))/i.test(p))) return false;
-  let file = copy.root;
-  for (const [index,part] of parts.entries()) {
-    file = join(file,part);
-    const last = index === parts.length-1;
-    try {
-      const info = await lstat(file);
-      if (last ? !info.isFile() || info.nlink !== 1 : !info.isDirectory()) return false;
-    } catch (error) { return create && last && (error as NodeJS.ErrnoException).code === 'ENOENT'; }
-  }
-  return true;
+function ordinary(root:string,path:string) {
+  return path.startsWith(root+sep) && path.slice(root.length+1).split(sep).every(part=>
+    /^[a-z0-9_][a-z0-9_.-]*$/i.test(part) && !part.endsWith('.') &&
+    !/(secret|token|passwd|password|credential|private|id_rsa|id_ed|id_ecdsa|id_dsa|sign[-_]?in|service[-_]account|netrc|cookie|npmrc|^(mcp|opencode|claude)\.jsonc?$|\.(pem|p12|pfx|env|key)$|^env(\.|$))/i.test(part) &&
+    (!/(login|auth|session|key|settings|config|profile)/i.test(part) || /\.(tsx?|jsx?|py|rs|go)$/i.test(part)));
 }
 
-/** Match the whole manifest, including pre/post scripts, to the one pinned by the program. */
-export async function sameManifest(copy:Copy, digest:string) {
-  if (!await ordinaryPath(copy,'package.json',false)) return false;
-  const file = await open(join(copy.root,'package.json'),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-  try {
-    const before = await file.stat();
-    if (!before.isFile() || before.nlink!==1 || before.size>1024*1024 || !await current(copy)) return false;
-    const hash = createHash('sha256').update(await file.readFile()).digest('hex');
-    const after = await lstat(join(copy.root,'package.json'));
-    return hash===digest && after.dev===before.dev && after.ino===before.ino && after.nlink===1;
-  } finally {await file.close();}
+// Check both names, including a new file's existing parent. A dangling link is not a new file.
+export async function ordinaryPath(copy: Copy, path: string, create: boolean) {
+  if (!ordinary(copy.root,path)) return false;
+  const entry = await lstat(path).catch(error=>{if(error.code!=='ENOENT') throw error;});
+  if (!entry) return create && ordinary(copy.root,join(await realpath(dirname(path)),basename(path)));
+  const resolved = await realpath(path);
+  const info = await lstat(resolved);
+  return ordinary(copy.root,resolved) && info.isFile() && info.nlink===1;
 }

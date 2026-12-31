@@ -336,9 +336,9 @@ async function steps() {
   return {s,w,a,scope,ask,post,poll,change};
 }
 it('allows once on consumption, records only the rule and kind, and rejects swapped requests and replays', async()=>{
-  const {s,a,ask,post,scope}=await steps();
-  for(const kind of ['read','edit','command'] as const) {
-    const q=ask({...ask().facts,kind,...kind==='command'?{target:'pwd',proof:{...scope,rule:'offline'}}:{}});
+  const {s,a,ask,post}=await steps();
+  for(const kind of ['read','edit'] as const) {
+    const q=ask({...ask().facts,kind});
     const check=await post(q);
     expect(check.recheck).toBeTruthy();
     expect(await a.pending()).toEqual([]);
@@ -348,19 +348,19 @@ it('allows once on consumption, records only the rule and kind, and rejects swap
     expect((await post(q)).status).toBe('cancelled');
   }
   const events=(await store.work.get(s.id)).events.filter(e=>e.detail.what==='step');
-  expect(events.map(e=>e.detail.rule)).toEqual(['file','file','offline']);
+  expect(events.map(e=>e.detail.rule)).toEqual(['file','file']);
   expect(JSON.stringify(events)).not.toMatch(/private|pwd/);
   expect(events.every(e=>e.type==='automatic' && e.detail.row==='own_work')).toBe(true);
 });
-it('matches an active command by binding, item, complete command and manifest, and rechecks withdrawal',async()=>{
+it('matches an active command by binding, item, complete command, and rechecks withdrawal',async()=>{
   const {s,ask,post,scope,change}=await steps();
-  const manifest='a'.repeat(64), target='pnpm test';
-  const command:StepFacts={...ask().facts,kind:'command',target,proof:{...scope,rule:'command',manifest}};
+  const target='pnpm test';
+  const command:StepFacts={...ask().facts,kind:'command',target,proof:{...scope,rule:'command'}};
   expect((await post(ask(command))).status).toBe('pending');
-  const grant=async(item:string|null)=>store.changeException(s.room.id,{add:{row:'own_work',binding:scope.binding,target,manifest,...item ? {itemId:item} : {}}});
+  const grant=async(item:string|null)=>store.changeException(s.room.id,{add:{row:'own_work',binding:scope.binding,target,...item ? {itemId:item} : {}}});
   await grant(s.id);
   for(const facts of [{...command,target:'pnpm test --changed'},{...command,target:'pnpm test && other'},
-    ...[{manifest:'b'.repeat(64)},{binding:randomUUID()}].map(m=>({...command,proof:{...command.proof!,...m}}))]){
+    {...command,proof:{...command.proof!,binding:randomUUID()}}]){
     expect((await post(ask(facts))).recheck).toBeUndefined();
   }
   const q=ask(command), check=await post(q);
@@ -405,9 +405,8 @@ it('does not elevate missing, ambiguous or longer-lived choices, stale leases, s
   await expect(post(q,before.recheck)).rejects.toThrow('stale_lease');
 });
 it('keeps important actions on their own rows, and does not infer release or shared-branch checks from text',async()=>{
-  const {s,scope,ask,post,a,change}=await steps();
-  const proof={...scope,rule:'target' as const};
-  const q=(kind:StepFacts['kind'],target='example')=>ask({kind,target,agentReason:null,reversible:null,proof});
+  const {s,ask,post,a,change}=await steps();
+  const q=(kind:StepFacts['kind'],target='example')=>ask({kind,target,agentReason:null,reversible:null});
   for(const [kind,row] of [['push','share'],['release','release'],['send','publish'],['spend','spend'],['delete','delete'],
     ['permissions','delete'],['install','dependency'],['unknown',null]] as const){
     await change({});
@@ -426,15 +425,14 @@ it('keeps important actions on their own rows, and does not infer release or sha
     expect((await post(q(kind,target))).recheck).toBeUndefined();
   await store.changeException(s.room.id,{add:{row:'dependency',target:'example'}});
   expect((await post(q('install','other'))).recheck).toBeUndefined();
-  const allowed=q('install');
-  expect((await post(allowed,(await post(allowed)).recheck)).optionId).toBe('once');
+  expect((await post(q('install'))).recheck).toBeUndefined();
   await change({dependency:'never'});
   expect((await post(q('install'))).refusal).toBeTruthy();
 });
 it('refuses a repository command allowance for another binding or an arbitrary shell string',async()=>{
   const {s,scope}=await steps();
-  const add={row:'own_work',target:'npm test',manifest:'a'.repeat(64),binding:scope.binding};
-  for(const patch of [{binding:randomUUID()},{target:'npm test && other'},{itemId:randomUUID()},{target:'npm test --other'},{manifest:''}])
+  const add={row:'own_work',target:'npm test',binding:scope.binding};
+  for(const patch of [{binding:randomUUID()},{target:'npm test && other'},{itemId:randomUUID()},{target:'npm test --other'}])
     await expect(store.changeException(s.room.id,{add:{...add,...patch}})).rejects.toThrow();
 });
 

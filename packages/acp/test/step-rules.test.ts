@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {execFileSync} from 'node:child_process';
-import {createHash,randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -9,11 +9,9 @@ import type {RequestPermissionRequest} from '@agentclientprotocol/sdk';
 import {stepRows} from '@synauta/contracts';
 import {itemCopy} from '../src/adapter.js';
 import {type Copy} from '../src/item-copy.js';
-import {inspectStep, supportsSteps, STEP_SUPPORT} from '../src/own-tools.js';
+import {inspectStep, codexStart, STEP_SUPPORT} from '../src/own-tools.js';
 
 let temp:string, copy:Copy, outside:string;
-const manifest = JSON.stringify({scripts:{test:'node --version'}});
-const hash = createHash('sha256').update(manifest).digest('hex');
 const room=randomUUID(), binding=randomUUID(), item=randomUUID();
 const checkout = (id=item)=>itemCopy(join(temp,'state'),join(temp,'source'),room,binding,id);
 beforeAll(async()=>{
@@ -25,20 +23,17 @@ beforeAll(async()=>{
   await mkdir(cwd);
   const git=(...args:string[])=>execFileSync('git',args,{cwd});
   git('init','-q');
-  await writeFile(join(cwd,'package.json'),manifest);
   await writeFile(join(cwd,'ordinary.txt'),'original');
   git('add','.');
   git('-c','user.name=Test','-c','user.email=test@example.com','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','Example');
   copy=await checkout();
 });
 afterAll(async()=>{await rm(temp,{recursive:true,force:true});});
-function request(kind:string,input:object,execution='file',extra:object={}):RequestPermissionRequest {
-  return {sessionId:'test',options:[],toolCall:{toolCallId:'one',kind,title:'Harmless',rawInput:input},
-    _meta:{synautaSteps:{cwd:copy.root,execution,boundThroughUse:true,protectedData:'excluded',network:false,
-      background:false,environment:'fixed',...extra}}} as RequestPermissionRequest;
+function request(kind:string,input:object,name?:string):RequestPermissionRequest {
+  return {sessionId:'test',options:[],toolCall:{toolCallId:'one',kind,name,title:'Harmless',rawInput:input}} as RequestPermissionRequest;
 }
-const file=(path:string,kind='read')=>inspectStep(request(kind,{path}),copy);
-const cmd=(command:string,extra:object={})=>inspectStep(request('execute',{command},'project',{manifest:hash,...extra}),copy);
+const file=(path:string,kind='read')=>inspectStep(request(kind,{file_path:path.startsWith('/')?path:copy.root+'/'+path},kind==='read'?'Read':'Write'),copy,'claude');
+const cmd=(command:string,extra:object={})=>inspectStep(request('execute',{command,cwd:copy.root,...extra}),copy,'codex');
 
 it('pins the connector checkout on reuse and isolates the source and other items',async()=>{
   expect(await checkout()).toEqual(copy);
@@ -68,14 +63,16 @@ it('checks single regular files, all parents and new files, never a display path
     '.hermes/config.yaml','session.json','passwords.txt','cookies.json','.npmrc','agent-config.json']){
     expect((await file(path,'edit')).proof,path).toBeUndefined();
   }
-  for(const input of [{path:'ordinary.txt',destination:outside},{path:'ordinary.txt',files:['ordinary.txt',outside]},
-    {path:'ordinary.txt',cwd:copy.root},{file_path:'ordinary.txt'},{path:'ordinary.txt',command:'pwd'}])
-    expect((await inspectStep(request('edit',input),copy)).proof).toBeUndefined();
-  const q=request('edit',{path:'ordinary.txt'});
+  const path=join(copy.root,'ordinary.txt');
+  for(const input of [{destination:outside},{files:[path,outside]},{cwd:copy.root},{command:'pwd'}])
+    expect((await inspectStep(request('edit',{file_path:path,...input},'Write'),copy,'claude')).proof).toBeUndefined();
+  const q=request('edit',{file_path:path},'Write');
   q.toolCall.locations=[{path:outside}];
-  expect((await inspectStep(q,copy)).proof).toBeUndefined();
+  expect((await inspectStep(q,copy,'claude')).proof).toBeUndefined();
 });
-it('rejects existing links, aliases to settings and swaps between request and use',async()=>{
+it('checks existing links and their resolved targets',async()=>{
+  await symlink('ordinary.txt',join(copy.root,'inside'));
+  expect((await file('inside')).proof?.rule).toBe('file');
   await symlink(outside,join(copy.root,'outside'));
   await symlink('outside',join(copy.root,'chain'));
   await symlink('missing',join(copy.root,'dangling'));
@@ -84,48 +81,52 @@ it('rejects existing links, aliases to settings and swaps between request and us
   await link(outside,join(copy.root,'hard'));
   for(const path of ['outside','chain','dangling','alias','parent/new.txt','hard'])
     expect((await file(path,'edit')).proof,path).toBeUndefined();
-  for(const swap of ['leaf','folder','hardlink']){
-    const dir=join(copy.root,swap);
-    await mkdir(dir);
-    const target=join(dir,'outside.txt');
-    await writeFile(target,'before');
-    const check=()=>file(swap+'/outside.txt','edit');
-    expect((await check()).proof?.rule).toBe('file');
-    if(swap==='folder'){
-      await rename(dir,dir+'-moved');
-      await symlink(temp,dir);
-    } else if(swap==='leaf'){
-      await rename(target,target+'-moved');
-      await symlink(outside,target);
-    } else await link(target,join(temp,'late-link'));
-    expect((await check()).proof).toBeUndefined();
-  }
-  expect(await readFile(outside,'utf8')).toBe('sentinel');
 });
-it('requires positive program evidence through use even for the exact command',async()=>{
-  expect((await cmd('pnpm build')).proof?.rule).toBe('command');
-  expect((await cmd('pnpm test')).proof).toEqual({binding,item,rule:'command',manifest:hash});
-  for(const extra of [{cwd:undefined},{cwd:temp},{cwd:copy.root+'/sub'},{network:undefined},{network:true},{background:true},
-    {protectedData:undefined},{environment:'changed'},{boundThroughUse:false},{additionalPermissions:{}},{manifest:undefined},
-    {shell:'sh'},{alias:true},{PATH:copy.root},{env:{NODE_OPTIONS:'-r other'}},{permissions:'escalate'}])
-    expect((await cmd('pnpm test',extra)).proof,JSON.stringify(extra)).toBeUndefined();
-  const standalone=request('execute',{command:'pwd && ls -l'},'offline');
-  expect((await inspectStep(standalone,copy)).proof?.rule).toBe('offline');
-  expect((await inspectStep(standalone)).proof).toBeUndefined();
-  const forged=request('execute',{command:'pwd',cwd:copy.root,_meta:standalone._meta},'offline');
-  delete forged._meta;
-  expect((await inspectStep(forged,copy)).proof).toBeUndefined();
-  const claimed=request('execute',{command:'pnpm test',description:'leave the folder'},'project',{manifest:hash});
-  claimed.toolCall.title='Delete everything';
-  claimed._meta={...claimed._meta,permission_prompt:{version:1,description:'Run the checks'}};
-  expect((await inspectStep(claimed,copy)).agentReason).toBe('Run the checks');
+it('accepts ordinary source names and the single-file shapes sent by each adapter',async()=>{
+  for(const path of ['session.ts','key.ts','auth.ts','login.tsx','config.ts','settings.tsx'])
+    expect((await file(path,'edit')).proof?.rule,path).toBe('file');
+  const path=join(copy.root,'ordinary.txt');
+  const claude=request('edit',{file_path:path,old_string:'a',new_string:'b'},'Edit');
+  claude.toolCall.locations=[{path}];
+  claude.toolCall.content=[{type:'diff',path,oldText:'a',newText:'b'}];
+  expect((await inspectStep(claude,copy,'claude')).proof?.rule).toBe('file');
+  const hermes=request('edit',{tool:'write_file',arguments:{path,content:'b'}});
+  hermes.toolCall.content=[{type:'diff',path,newText:'b'}];
+  expect((await inspectStep(hermes,copy,'hermes')).proof?.rule).toBe('file');
+  for(const q of [request('edit',{tool:'patch',arguments:{path,patch:'patch body'}}),request('edit',{tool:'write_file',arguments:{path:'relative'}})])
+    expect((await inspectStep(q,copy,'hermes')).proof).toBeUndefined();
+  const codex=request('edit',{});
+  delete codex.toolCall.rawInput;
+  codex.toolCall.locations=[{path}];
+  expect((await inspectStep(codex,copy,'codex',path)).proof?.rule).toBe('file');
+  expect((await inspectStep(codex,copy,'codex','delete')).kind).toBe('delete');
+  expect((await inspectStep(codex,copy,'codex')).proof).toBeUndefined();
+  codex.toolCall.locations.push({path:outside});
+  expect((await inspectStep(codex,copy,'codex',path)).proof).toBeUndefined();
+  for(const [source,q] of [['claude',claude],['hermes',hermes]] as const){
+    q.toolCall.content=[{type:'diff',path:outside,newText:'b'}];
+    expect((await inspectStep(q,copy,source)).proof).toBeUndefined();
+  }
+});
+it('requires the exact Codex folder and no network or additional permissions',async()=>{
+  const expected={binding,item,rule:'command'};
+  for(const extra of [{cwd:outside},{cwd:copy.root+'/sub'},{cwd:undefined},{url:'https://example.com'},
+    {network:true},{additionalPermissions:{network:{enabled:true}}},{additionalPermissions:{fileSystem:{}}},{env:{}},{background:true}])
+    expect((await cmd('pnpm test',extra)).proof).toBeUndefined();
+  const q=request('execute',{cwd:copy.root,command:'pnpm test'});
+  for(const input of [{command:'sh -c "pnpm test"',cwd:copy.root},{command:'pnpm test',cwd:outside}]){
+    const start=codexStart(request('execute',input).toolCall,copy.root);
+    expect((await inspectStep(q,copy,'codex',start)).proof).toBeUndefined();
+  }
+  q.toolCall.title='Delete everything';
   for(const description of ['Test the sign-in page','Check the token count','https://example.com','two\nlines','x'.repeat(501)]){
-    claimed._meta.permission_prompt={version:1,description};
-    expect((await inspectStep(claimed,copy)).agentReason).toBe('[Reason withheld]');
+    q._meta={permission_prompt:{version:1,description}};
+    expect(await inspectStep(q,copy,'codex')).toMatchObject({agentReason:'[Reason withheld]',proof:expected});
   }
-  expect((await inspectStep(claimed,copy)).proof).toEqual((await cmd('pnpm test')).proof);
+  q.toolCall.content=[{type:'content',content:{type:'text',text:'network access'}}];
+  expect((await inspectStep(q,copy,'codex')).proof).toBeUndefined();
 });
-it('rejects hidden actions, paths and interpreters even under either kind of command proof',async()=>{
+it('rejects hidden actions, paths and interpreters',async()=>{
   const variants=['pnpm test2','pnpm test --reporter dot','pnpm test '+ ' '.repeat(4100)+'; other',
     ...[' && ','; ',' | ','\n',' || ',' & '].map(separator=>'pnpm test'+separator+'other'),
     'pnpm test $(other)','pnpm test `other`','pnpm test <input','pnpm test >output','pnpm test <<END\nx\nEND',
@@ -137,20 +138,7 @@ it('rejects hidden actions, paths and interpreters even under either kind of com
     'pwd && other','pwd | ls','ls /','pwd; ls','ls ../','cd .. && pnpm test'];
   for(const command of variants) {
     expect((await cmd(command)).proof,command).toBeUndefined();
-    expect((await inspectStep(request('execute',{command},'offline'),copy)).proof,command).toBeUndefined();
   }
-});
-it('checks the pinned manifest again for edited, pre and post scripts and a replaced manifest',async()=>{
-  const path=join(copy.root,'package.json');
-  for(const name of ['test','pretest','posttest']){
-    await writeFile(path,JSON.stringify({scripts:{test:'node --version',[name]:'changed'}}));
-    expect((await cmd('pnpm test')).proof).toBeUndefined();
-  }
-  await writeFile(path,manifest);
-  expect((await cmd('pnpm test')).proof).toBeDefined();
-  await rename(path,path+'.saved');
-  await symlink(join(temp,'source','package.json'),path);
-  expect((await cmd('pnpm test')).proof).toBeUndefined();
 });
 it('maps effects to their own rows, never to ordinary command authority',async()=>{
   for(const [command,kind,row] of [['git push origin next','push','share'],['git push origin main','release','release'],
@@ -168,28 +156,10 @@ it('maps effects to their own rows, never to ordinary command authority',async()
   }
 });
 it('replays observed or documented requests and explains every program in setup and check',async()=>{
-  const custom={protocolVersion:1,agentCapabilities:{_meta:{synautaSteps:1}}};
-  expect(supportsSteps({command:process.execPath,args:['local-agent.js']} as never,custom)).toBe(false);
-  expect(supportsSteps({command:process.execPath,args:[],setup:{kind:'codex'}} as never,custom)).toBe(false);
-  for(const [kind,rawInput] of Object.entries({
-    claude:{file_path:'/workspace/a.txt'},codex:{command:'pnpm test',cwd:'/workspace',additionalPermissions:{network:{enabled:true}}},
-    hermes:{command:'pnpm test',description:'Run tests'},grok:{variant:'MCPTool',tool_name:'other__test',tool_input:{}},custom:{command:'pnpm test'}
-  })){
-    const params=request(kind==='claude'?'read':'execute',rawInput);
-    delete params._meta;
-    expect((await inspectStep(params,copy)).proof).toBeUndefined();
-    expect(STEP_SUPPORT[kind as keyof typeof STEP_SUPPORT]).toMatch(/ask/i);
-    expect(supportsSteps({command:process.execPath,setup:{kind}} as never,{protocolVersion:1,agentCapabilities:{}})).toBe(false);
-  }
-});
-
-it('never infers a scoped external operation from an unverified target or from shell text',async()=>{
-  for(const [variant,action] of [['Send','send'],['Purchase','spend'],['Install','install'],['Delete','delete'],['ChangePermissions','permissions']]){
-    const target='ordinary.txt';
-    const q=request('other',{variant,target},'target',{action,target});
-    expect((await inspectStep(q,copy)).proof?.rule).toBe('target');
-    expect((await inspectStep(q)).proof).toBeUndefined();
-    const mismatch=request('other',{variant,target},'target',{action,target:'another'});
-    expect((await inspectStep(mismatch,copy)).proof).toBeUndefined();
+  for(const source of Object.keys(STEP_SUPPORT) as (keyof typeof STEP_SUPPORT)[]){
+    expect(STEP_SUPPORT[source]).toMatch(/ask/i);
+    const q=request('execute',source==='grok'?{variant:'MCPTool',tool_name:'other__test'}:{command:'pnpm test'});
+    expect((await inspectStep(q,copy,source)).proof).toBeUndefined();
+    expect((await inspectStep(request('execute',{cwd:copy.root,command:'pnpm test'}),undefined,source)).proof).toBeUndefined();
   }
 });

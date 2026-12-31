@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Some programs ask before every tool call, also before the room tools that Synauta itself gives them for
 // the turn. Those tools check the turn and their input themselves, so the owner has nothing to decide.
-import {isAbsolute} from 'node:path';
-import {z} from 'zod';
-import type {InitializeResponse, RequestPermissionRequest, RequestPermissionResponse} from '@agentclientprotocol/sdk';
+import {basename,relative} from 'node:path';
+import type {RequestPermissionRequest, RequestPermissionResponse} from '@agentclientprotocol/sdk';
 import {ProjectCommand, type StepFacts} from '@synauta/contracts';
-import {current, sameManifest, ordinaryPath, type Copy} from './item-copy.js';
+import {current, ordinaryPath, type Copy} from './item-copy.js';
 
 import type { AgentConfig } from './config.js';
 
@@ -48,27 +47,14 @@ export function allowOwnTool(agent: AgentConfig, params: RequestPermissionReques
 }
 
 export const STEP_SUPPORT = {
-  claude: 'Claude Code asks. A file path or Bash input does not bind the operation through use.',
-  codex: 'Codex asks. A command can omit its shell wrapper. Approval can expand access.',
-  hermes: 'Hermes asks. Command text does not establish the working folder.',
-  grok: 'Grok Build asks. Tool names do not prove file or command isolation.',
-  custom: 'Custom programs ask unless they enforce and report the item boundary through use (synautaSteps v1).',
+  claude: 'Claude Code can allow Read, Edit and Write in the item copy. Bash asks because its directory can change.',
+  codex: 'Codex can allow single-file edits with a matching diff and exact repository commands in the item copy. Extra permissions and network requests ask.',
+  hermes: 'Hermes can allow write_file and single-file replacements in the item copy. Commands ask because the working folder is missing.',
+  grok: 'Grok Build asks. No verified file or command request format.',
+  custom: 'Custom programs ask. Their request format is unknown.',
 };
-
-/** Only a locally selected program can negotiate this before any session or prompt.
- * Neither tool input nor a per-request assertion can opt a program in. */
-export function supportsSteps(agent: AgentConfig, info?: InitializeResponse) {
-  // A relative startup script could become project code after switching directories.
-  return (!agent.setup || agent.setup.kind === 'custom') && isAbsolute(agent.command) &&
-    info?.agentCapabilities?._meta?.synautaSteps === 1 &&
-    agent.args.every(arg=>isAbsolute(arg) || /^--[a-z][a-z0-9-]*$/i.test(arg));
-}
-
-const guard = z.strictObject({
-  cwd:z.string(), boundThroughUse:z.literal(true), protectedData:z.literal('excluded'),
-  network:z.literal(false), background:z.literal(false), environment:z.literal('fixed'),
-  execution:z.enum(['file','offline','project','target']), action:z.string().optional(), target:z.string().optional(), manifest:z.string().regex(/^[a-f0-9]{64}$/).optional(),
-});
+export const program = (agent:AgentConfig) => agent.setup?.kind ?? agent.harness?.kind ??
+  (basename(agent.command)==='hermes' ? 'hermes' : 'custom');
 type Kind = StepFacts['kind'];
 function action(command: string): Kind {
   // Never label a compound shell expression by its first operation.
@@ -88,11 +74,22 @@ function action(command: string): Kind {
 const text = (value: unknown) => typeof value === 'string' ? value : '';
 const plain = (value: string, limit: number) => value && value.length <= limit && !/[\p{Cc}]|https?:\/\/|sign.?in|password|token|secret|credential|private.key/iu.test(value) ? value : null;
 
+// Codex labels deletions as edits and can strip shell wrappers in the later permission request.
+export function codexStart(call:RequestPermissionRequest['toolCall'], cwd:string) {
+  const input=record(call.rawInput), diffs=call.content ?? [], first=diffs[0];
+  if (call.kind==='execute' && input.cwd===cwd) return ProjectCommand.safeParse(input.command).data ?? '';
+  if (call.kind!=='edit') return '';
+  if (diffs.some(d=>d.type==='diff' && d._meta?.kind==='delete')) return 'delete';
+  return first?.type==='diff' && diffs.every(d=>d.type==='diff' && d.path===first.path &&
+    (d._meta?.kind==='add'||d._meta?.kind==='update')) ? first.path : '';
+}
+
 /** Recognize actions even on programs which cannot prove scope. Never authorize from
  * title, explanation, display truncation, model-provided cwd or rawInput flags. */
-export async function inspectStep(params: RequestPermissionRequest, copy?: Copy): Promise<StepFacts> {
+export async function inspectStep(params: RequestPermissionRequest, copy?: Copy, source?: string, start?: string): Promise<StepFacts> {
   const call = params.toolCall, input = record(call.rawInput);
-  const command = text(input.command), path = text(input.path) || text(input.file_path);
+  const command = text(input.command), args = record(input.arguments);
+  const path = source==='codex' ? text(call.locations?.[0]?.path) : source==='hermes' ? text(args.path) : text(input.file_path) || text(input.path);
   const prompt = record(params._meta?.permission_prompt);
   const reason = (text(prompt.description) || text(input.description) || text(input.reason)).trim();
   const agentReason = reason ? plain(reason, 500) ?? '[Reason withheld]' : null;
@@ -104,30 +101,26 @@ export async function inspectStep(params: RequestPermissionRequest, copy?: Copy)
   const target = command ? (kind === 'push' ? 'next' : kind === 'unknown' ? null : plain(command.split(' ').slice(1).join(' '),300)) : plain(path || text(input.target),300);
   const facts: StepFacts = {kind,target,agentReason,reversible:kind === 'read' ? true : ['send','spend','delete'].includes(kind) ? false : null};
 
-  const checked = guard.safeParse(params._meta?.synautaSteps);
-  if (!copy || !checked.success || checked.data.cwd !== copy.root || !await current(copy).catch(()=>false)) return facts;
-  const proof = {binding:copy.binding,item:copy.item}, g = checked.data;
-  const keys = Object.keys(input).filter(k=>!(['description','reason'].includes(k) && typeof input[k]==='string'));
-  if (call.locations?.length || call.content?.length || call.rawOutput!=null || call._meta ||
-      Object.keys(params._meta ?? {}).some(key=>key!=='synautaSteps' && key!=='permission_prompt') || (g.execution!=='target' && (g.action || g.target)) ||
-      (g.execution!=='project' && g.manifest)) return facts;
-  if (kind!=='read' && kind!=='edit' && kind!=='unknown') {
-    if (g.execution==='target' && !command && target && /^[a-z0-9][a-z0-9 _./-]*$/i.test(target) && !target.includes('..') && keys.every(k=>['variant','target'].includes(k)) &&
-        g.target===target && g.action===kind && !['release','push'].includes(kind) &&
-        (kind!=='delete' && kind!=='permissions' || await ordinaryPath(copy,target,false).catch(()=>false)))
-      return {...facts,proof:{...proof,rule:'target'}};
-    return facts;
+  if (!copy || !await current(copy).catch(()=>false) || call.rawOutput!=null ||
+      Object.keys(params._meta ?? {}).some(k=>k!=='permission_prompt')) return facts;
+  const proof = {binding:copy.binding,item:copy.item};
+  if (source==='codex' && call.kind==='execute' && input.cwd===copy.root && (start===undefined || start===command) && ProjectCommand.safeParse(command).success &&
+      !call.content?.length && !call.locations?.length && !call._meta && Object.keys(input).every(k=>k==='command'||k==='cwd'))
+    return {...facts,kind:'command',target:command,proof:{...proof,rule:'command'}};
+  if (source==='codex' && start==='delete') return {...facts,kind:'delete',reversible:false};
+  if (command || !path || (kind!=='read' && kind!=='edit') || call.locations?.some(l=>l.path!==path) ||
+      call.content?.some(c=>c.type!=='diff'||c.path!==path||c._meta?.kind==='delete')) return facts;
+  const claude = record(call._meta?.claudeCode);
+  const tool = call.name ?? claude.toolName;
+  const single = source==='claude' && !claude.mcpServer && input.file_path===path &&
+      (kind==='read' ? tool==='Read' : tool==='Edit'||tool==='Write') &&
+      Object.keys(input).every(k=>['file_path','content','old_string','new_string','replace_all','offset','limit','pages'].includes(k)) ||
+    source==='hermes' && kind==='edit' && (input.tool==='write_file'||input.tool==='patch'&&typeof args.old_string==='string') &&
+      Object.keys(input).every(k=>k==='tool'||k==='arguments') && Object.keys(args).every(k=>['path','content','old_string','new_string','replace_all'].includes(k)) ||
+    source==='codex' && kind==='edit' && call.locations?.length===1 && call.rawInput==null && start===path;
+  if (single && await ordinaryPath(copy,path,kind==='edit').catch(()=>false)) {
+    const name=relative(copy.root,path);
+    if (name.length<=300) return {...facts,target:name,proof:{...proof,rule:'file'}};
   }
-  if ((kind === 'read' || kind === 'edit') && g.execution === 'file' && target &&
-      keys.every(k=>k==='path'||(k==='content' && kind==='edit' && typeof input.content==='string')) &&
-      await ordinaryPath(copy,path,kind==='edit').catch(()=>false))
-    return {...facts,proof:{...proof,rule:'file'}};
-  if (call.kind !== 'execute' || !plain(command,300) || !keys.every(k=>k==='command')) return facts;
-  // Only this grammar has no implicit path arguments, expansions, redirects or child shells.
-  if (g.execution === 'offline' && command.split(' && ').every(part=>['pwd','ls','ls -l'].includes(part)))
-    return {...facts,kind:'command',target:command,proof:{...proof,rule:'offline'}};
-  if (g.execution === 'project' && g.manifest && ProjectCommand.safeParse(command).success &&
-      await sameManifest(copy,g.manifest).catch(()=>false))
-    return {...facts,kind:'command',target:command,proof:{...proof,rule:'command',manifest:g.manifest}};
   return facts;
 }
