@@ -422,7 +422,7 @@ export const EXTERNAL_CHECKS_MAX = 40;
 export const FINISH_EXTERNAL_CHECKS_MAX = 120;
 /**
  * An external check of one output (Q2), for example a pull request's remote CI job, as an agent read it.
- * Synauta does not contact the check's system: it shows what the agent reported, with where and when it
+ * Synauta can refresh pending public GitHub jobs. It records where and when each result
  * was read, so the room can tell current results from stale ones.
  */
 export const ExternalCheck = z.strictObject({

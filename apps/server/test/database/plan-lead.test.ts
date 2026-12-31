@@ -69,28 +69,35 @@ it('integrates each accepted item before the next starts, and adds the items the
   expect(await said(room.id)).toContain('the lead @coordinator reported: Merged the booking into the shared calendar. Added 1 item: "Date the poster".');
 });
 
-it('lets the lead settle an item out of rounds once, and extends it within the plan total the next time', async () => {
+async function exhaustTwice(maker: string, reviewer: string) {
+  for (const round of [1, 2]) {
+    const w = (await claim(maker))!;
+    expect(w.task?.work?.round).toBe(round);
+    await turn(w, ready);
+    await turn((await claim(reviewer))!, changes);
+  }
+}
+
+it('extends within the total once before asking the lead and then the owner', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
   const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
-  await turn((await claim(a.executionTarget))!, ready);
-  await turn((await claim(b.executionTarget))!, changes);
+  await exhaustTwice(a.executionTarget, b.executionTarget);
   const itemId = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
   expect(await work(itemId)).toMatchObject({state: 'waiting_for_agent', pending: {kind: 'with_lead'}});
   let w = (await claim(l.executionTarget))!;
   expect(w.task?.work?.lead).toMatchObject({reason: 'out_of_rounds', itemTitle: 'NEI-1 Book the park'});
   await turn(w, lead({guidance: 'Use Saturday the 12th; the city confirmed it.'}));
   w = (await claim(a.executionTarget))!;
-  expect(w.task?.work).toMatchObject({stage: 'make', round: 2});
+  expect(w.task?.work).toMatchObject({stage: 'make', round: 3});
   expect(w.task?.work?.carry).toContain('Use Saturday the 12th');
-  expect((await work(itemId)).limits.rounds).toBe(3);
+  expect((await work(itemId)).limits.rounds).toBe(4);
   await turn(w, ready);
   await turn((await claim(b.executionTarget))!, changes);
   await turn((await claim(a.executionTarget))!, ready);
   await turn((await claim(b.executionTarget))!, changes);
-  // Settled once: the next time the rounds run out, the room's table lets the item go on.
-  expect(await work(itemId)).toMatchObject({state: 'queued', pending: null, limits: {rounds: 4}});
+  expect(await work(itemId)).toMatchObject({state: 'waiting_for_you', pending: {kind:'limit'}, limits: {rounds: 4}});
   expect(await claim(l.executionTarget)).toBeNull();
 });
 
@@ -99,8 +106,7 @@ it('gives the item to the owner when the lead cannot settle it', async () => {
   const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
-  await turn((await claim(a.executionTarget))!, ready);
-  await turn((await claim(b.executionTarget))!, changes);
+  await exhaustTwice(a.executionTarget, b.executionTarget);
   await turn((await claim(l.executionTarget))!, lead());
   const itemId = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
   expect(await work(itemId)).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
@@ -173,8 +179,7 @@ it('keeps the settlement with the lead while it asks the owner, and settles with
   const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
-  await turn((await claim(a.executionTarget))!, ready);
-  await turn((await claim(b.executionTarget))!, changes);
+  await exhaustTwice(a.executionTarget, b.executionTarget);
   await turn((await claim(l.executionTarget))!, lead({ask: {question: 'Saturday or Sunday?', options: ['Saturday', 'Sunday'], recommendation: 'Saturday.'}}));
   const itemId = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
   expect(await work(itemId)).toMatchObject({state: 'waiting_for_agent', pending: {kind: 'with_lead'}});
@@ -220,8 +225,7 @@ it('gives what waits for a removed lead to the owner, and stops its open turn', 
   const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
-  await turn((await claim(a.executionTarget))!, ready);
-  await turn((await claim(b.executionTarget))!, changes);
+  await exhaustTwice(a.executionTarget, b.executionTarget);
   expect((await store.work.plans.get(plan.id)).leadItems[0]).toMatchObject({state: 'queued'});
   const view = await store.work.plans.update(plan.id, {lead: null});
   expect(await work(view.items[0]!.workItemId!)).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});

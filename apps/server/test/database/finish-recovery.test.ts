@@ -4,7 +4,7 @@
 // connector, a timeout or an unclear result reconciles with the target instead of merging twice.
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
@@ -528,12 +528,23 @@ it('keeps a failure recorded on one integration until that commit is read again,
   expect(end, JSON.stringify(end.pending)).toMatchObject({state: 'accepted', integration: {integratedRevision: D}});
 });
 
+// These boundary cases need the original required pass as well as up to 120 new readings.
+async function sameTree(s: Awaited<ReturnType<typeof setup>>, checks: object[]) {
+  await store.updateRoom(s.room.id, {authorization:{level:'balanced',rows:{}}});
+  const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async url =>
+    Response.json({sha:String(url).split('/').at(-1),tree:{sha:B}}));
+  try {
+    await turn(await claim(s.a.executionTarget), merged({sameTreeAsSource:true,pullRequest:'https://github.com/example/fair/pull/7'}, checks));
+    await store.tasks.tick();
+  } finally { fetcher.mockRestore(); }
+}
+
 it('reruns the finish on send back when every failure fits in one result, without an exemption', async () => {
   const s = await setup(), id = await reviewed(s);
   await store.work.decide(id, 'accept', '');
   const extra = (n: number, status: string, minute: number) => Array.from({length: n}, (_, i) => check(`Extra ${i}`, status, minute, C));
   // CI / test passed on A and carries over to the same tree; 41 other checks fail on C. With the pinned check that is 42 readings.
-  await turn(await claim(s.a.executionTarget), merged({sameTreeAsSource: true}, extra(41, 'failing', 10)));
+  await sameTree(s, extra(41, 'failing', 10));
   const view = await item(id);
   expect(view).toMatchObject({pending: {kind: 'checks_blocking'}, finishStatus: {state: 'failed'}});
   expect(view.finishStatus?.next).not.toContain('a retry alone is refused');
@@ -552,7 +563,7 @@ it('records every failing reading of a finish result, and sends a held finish ba
   await store.work.decide(id, 'accept', '');
   const extra = (n: number, status: string, minute: number) => Array.from({length: n}, (_, i) => check(`Extra ${i}`, status, minute, C));
   // 120 failing readings, recorded in full: with the pinned check a retry needs 121, more than one result carries.
-  await turn(await claim(s.a.executionTarget), merged({sameTreeAsSource: true}, extra(120, 'failing', 10)));
+  await sameTree(s, extra(120, 'failing', 10));
   const view = await item(id);
   expect(view).toMatchObject({pending: {kind: 'checks_blocking'}, finishStatus: {state: 'failed'}});
   expect(view.finishStatus?.next).toContain('a retry alone is refused');
@@ -688,7 +699,7 @@ for (const [failing, passing] of [[1, 119], [119, 1]] as const) {
     await store.work.decide(id, 'accept', '');
     const names = Array.from({length: failing + passing}, (_, i) => `Other ${i}`);
     // CI / test passed on A and carries over to the same tree; 120 other checks are read on C.
-    await turn(await claim(s.a.executionTarget), merged({sameTreeAsSource: true}, names.map((n, i) => check(n, i < failing ? 'failing' : 'passing', 10, C))));
+    await sameTree(s, names.map((n, i) => check(n, i < failing ? 'failing' : 'passing', 10, C)));
     const view = await item(id);
     expect(view.pending?.kind).toBe('checks_blocking');
     expect(view.finishStatus?.next).not.toContain('a retry alone is refused');
