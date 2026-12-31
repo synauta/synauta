@@ -390,8 +390,8 @@ export class RunnerStore {
   }
   async event(id: string, input: z.infer<typeof EventPost>) {
     const accepted = await this.transaction(async (client) => {
-      // Suggestions append a room message. Lock the room before the run, as completion does.
-      if (input.event.type === 'turn_result' && input.event.result.suggestion) {
+      // Suggestions append a room message and a plan change is tried on the plan. Lock the room before the run, as completion does.
+      if (input.event.type === 'turn_result' && (input.event.result.suggestion || input.event.result.type === 'change')) {
         await client.query(`SELECT r.id FROM rooms r JOIN runs q ON q.room_id=r.id
           WHERE q.id=$1 AND q.runner_id=$2 AND r.owner_id=$3 FOR UPDATE OF r`, [input.runId, id, this.store.ownerId]);
       }

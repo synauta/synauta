@@ -97,7 +97,7 @@ Use `work accept` only when the current decision lists it. The room, Inbox and
 command line offer work acceptance after a maker submits this item for review,
 even if a later turn is blocked. For review-only work the submission is a
 reviewer's verdict. A note, attachment or another item's result cannot qualify.
-The server checks again when you act. Approving an item plan, proposal or split
+The server checks again when you act. Approving an item plan, proposal, split or change of a plan
 is a separate decision. A missed permission still needs its own response.
 
 | Command | What it does |

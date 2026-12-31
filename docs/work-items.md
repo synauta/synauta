@@ -55,8 +55,8 @@ extend limits, reassign a role or stop. What waits for you comes first under
 their plan.
 
 To run several items from one goal, use a [work plan](work-plans.md): a planner
-agent can propose the items, and a maker of a plan item can propose to split it
-when it is too large (**Approve split**).
+agent can propose the items, and the plan can
+[change while it runs](work-plans.md#changing-a-running-plan).
 
 Pause holds the next turn; a turn an agent is already working on may finish.
 Reassigning a role hands it the next turn, including one the previous holder has
@@ -417,7 +417,7 @@ rows if you want. A new room starts at Balanced.
 | Retry, replace an agent, extend an item within the plan's total | Automatic | Automatic | Automatic | Synauta |
 | Accept work that its reviewers approved | Ask me | Automatic | Automatic | Synauta |
 | Add accepted work to a shared version that is not final | Ask me | Automatic | Automatic | The agent; Synauta decides when it starts |
-| Change the plan without changing the goal | Ask me | Automatic after review | Automatic after review | Synauta; a split waits for you, because nobody reviews it yet |
+| Change the plan without changing the goal | Ask me | Automatic after review | Automatic after review | Synauta; what your goal page promises always asks you |
 | Architecture and important data structures | Ask me | Ask me | Automatic after review, and tell me | The agent |
 | Add a free dependency or external service | Ask me | Ask me | Automatic | The agent |
 | Spend money or exceed the plan's total | Ask me | Ask me | Ask me | The agent; Synauta enforces the plan's total |

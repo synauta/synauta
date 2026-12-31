@@ -83,3 +83,8 @@ it('ignores an unselected replacement in the order and in dependencies rewired b
     }
   }
 });
+
+it('starts the next free item while a plan change holds another, and never one that was split before it started', () => {
+  expect(schedule([at('a', {held: true}), at('b', {held: true, dependsOn: ['a']}), at('c'), at('d')])).toMatchObject({startable: ['c'], blocked: new Map()});
+  expect(schedule([at('a', {replacedBy: ['x', 'y'], waived: true}), at('x'), at('y')]).startable).toEqual(['x']);
+});

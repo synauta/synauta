@@ -30,7 +30,7 @@ import {activeUpgrade} from './upgrade-state.js';
 import {currentInstallMethod} from './installation.js';
 import { readSecret } from './config.js';
 export class ProtocolError extends Error {
-  constructor(readonly status: number, message='Runner request rejected', readonly unsupported=false, readonly code?: string) {
+  constructor(readonly status: number, message='Runner request rejected', readonly unsupported=false, readonly code?: string, readonly problem?: string) {
     super(message);
   }
 }
@@ -200,12 +200,12 @@ export class RunnerClient {
         : AbortSignal.timeout(35000),
     });
     if (!response.ok) {
-      const error=await response.json().catch(()=>null) as {error?:string;minimumVersion?:string;protocol?:{min:number;max:number}}|null;
+      const error=await response.json().catch(()=>null) as {error?:string;problem?:unknown;minimumVersion?:string;protocol?:{min:number;max:number}}|null;
       if(error?.error==='runner_unsupported' && response.status===409){
         // Never display server-provided text or retry a policy refusal as a schema downgrade.
         throw new ProtocolError(409,RUNNER_UPGRADE,true,'runner_unsupported');
       }
-      throw new ProtocolError(response.status,'Runner request rejected',false,typeof error?.error==='string'?error.error.slice(0,100):undefined);
+      throw new ProtocolError(response.status,'Runner request rejected',false,typeof error?.error==='string'?error.error.slice(0,100):undefined,typeof error?.problem==='string'?error.problem.slice(0,1000):undefined);
     }
     return response.json() as Promise<unknown>;
   }
@@ -258,7 +258,7 @@ export class RunnerClient {
       advertised.add('admission-readiness');
     }
     const optional:Feature[]=[
-      'reviewed-plans','release-restore','ready-answers','contitext-recording','step-clock','program-checks','check-applicability','advisor','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
+      'plan-changes','reviewed-plans','release-restore','ready-answers','contitext-recording','step-clock','program-checks','check-applicability','advisor','room-checks','sign-in-on-open','work-failures','tool-sign-in','finish-recovery','finish-integration','check-gates','external-checks','failure-reports',
       'browser-tools','long-turns','plan-lead','criteria-status','work-planning','owner-briefing','room-rules',
     ];
     for(;;){
@@ -627,7 +627,7 @@ export class RunnerClient {
           // A rejected result consumes no event sequence, so the agent can correct it within the turn.
           const next=eventQueue.then(async()=>{
             try {await apply(whileLeased(()=>this.retry('/v1/runs/'+work.lease.runId+'/events',{...fences,sequence:sequence+1,event:{type:'turn_result',result}},controller.signal)));sequence++;}
-            catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){outcome=error.code??'turn_result_rejected';return;}throw error;}
+            catch(error){if(error instanceof ProtocolError&&error.status>=400&&error.status<500){outcome=error.problem?`${error.code}: ${error.problem}. Correct the result and submit again`:error.code??'turn_result_rejected';return;}throw error;}
           });
           eventQueue=next;void next.catch(()=>controller.abort('connection_lost'));
           await next;return outcome;

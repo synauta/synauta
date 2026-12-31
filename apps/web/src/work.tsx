@@ -24,6 +24,7 @@ import { costText } from './billing.js';
 import { ConnectorUpgrade, timeLeft } from './work-status.js';
 import { WorkApproval } from './approval-inbox.js';
 import { itemWaits as waits, planProgress } from './room-work.js';
+import { AskForChange, PlanChanges } from './plan-changes.js';
 
 type WorkEvent = {id: string; type: string; detail: Record<string, unknown>; actor?: Actor; createdAt: string};
 type Detail = {item: WorkItem; turns: WorkTurn[]; events: WorkEvent[]};
@@ -35,7 +36,7 @@ export const STATE: Record<WorkItem['state'], string> = {
 export const PENDING: Record<string, string> = {
   approve_plan: 'Approve item plan', ready: 'Awaiting acceptance', question: 'Question', blocked: 'Blocked', turn_failed: 'Turn failed',
   limit: 'Limit reached', repeated_finding: 'Repeated finding', approval_pending: 'Approval requested',
-  confirm_goal: 'Confirm your goal', review_proposal: 'Proposed items to review', approve_split: 'Split to approve', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate', finish_conflict: 'Finish stopped', sign_in: 'Sign-in needed', permission: 'Permission needed',
+  confirm_goal: 'Confirm your goal', review_proposal: 'Proposed items to review', approve_split: 'Split to approve', plan_change: 'Change of the plan', with_lead: 'With the lead', checks_blocking: 'Checks block completion', finish_unassigned: 'Finish needs an agent', finish_no_source: 'Nothing to integrate', finish_conflict: 'Finish stopped', sign_in: 'Sign-in needed', permission: 'Permission needed',
 };
 const PLAYBOOK = {make_and_review: 'Make and review', review: 'Review', plan: 'Planning', lead: 'Lead'} as const;
 type Outcome = NonNullable<WorkItem['outcome']>;
@@ -179,6 +180,7 @@ function RerunItem({planId, item, participants, busy, act}: {planId: string; ite
 }
 /** Why a plan is in the Inbox. */
 export function planNeeds(plan: WorkPlan) {
+  if (plan.waitingFor === 'proposal' && plan.changes?.some(c => c.step === 'owner')) return 'Change of the plan';
   if (plan.waitingFor === 'proposal' && plan.reviewerId && plan.proposalReady) return 'Confirm your goal';
   if (plan.waitingFor === 'proposal' && plan.proposalReady === false) return 'Planner needs you';
   return plan.waitingFor ? {paused: 'Paused', proposal: 'Proposal to review', split: 'Split to approve', lead: 'The lead needs you', blocked: 'Items blocked', acceptance: 'Ready to accept'}[plan.waitingFor] : PLAN_STATE[plan.state];
@@ -366,6 +368,8 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
     {plan.goal && !plan.goalPage && <details className="work-brief"><summary>Goal</summary><p className="pre">{plan.goal}</p></details>}
     {!plan.decision && <Advisor kind="plan" roomId={plan.roomId} id={plan.id} history/>}
     {error && <p className="error" role="alert">{error}</p>}
+    {plan.confirmed && plan.reviewerId && editable && <AskForChange busy={busy} ask={note => act(() => api(`/v1/plans/${id}/revise`, 'POST', {note}))}/>}
+    <PlanChanges plan={plan} name={name} openItem={openItem}/>
     {plan.plannerId && !plan.reviewerId && editable && !revisionNeeded && !planningWait && plan.briefing?.reason !== 'plan_milestone' && <form className="work-note" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/plans/${id}/revise`, 'POST', {note: revision, decisionId})); }}>
       <textarea value={revision} onChange={e => setRevision(e.target.value)} rows={2} maxLength={6000} placeholder="What the planner should change. Items you edited, selected or started are kept."/>
       {!revision.trim() && <small>Write a note to request a revision.</small>}
@@ -396,6 +400,7 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
       </div>
       <small className="muted">{i.spec.playbook === 'review' ? 'Review' : `Maker ${name(i.spec.makerId)}`} · Reviewer {i.spec.reviewerIds.map(name).join(', ')}{i.spec.planFirst ? ' · plan first' : ''}{dependencies(plan, i)}{i.independent ? ' · runs independently' : ''}{i.origin === 'planner' ? ' · proposed by the planner' : i.origin === 'split' ? ' · from a split' : i.origin === 'lead' ? ' · added by the lead' : ''}{i.waived ? ' · others go on without it' : ''}{i.milestone ? ' · milestone' : ''}</small>
       {i.actor && <small className="plan-item-actor"><ActedBy lead="Added or changed by" actor={i.actor}/>.{!i.workItemId && ' Check it before you start it.'}</small>}
+      {i.held && <small className="muted plan-item-blocked">Waiting: a change of the plan affects this item</small>}
       {i.blockedBy && <small className="muted plan-item-blocked">Waiting: {i.blockedBy}</small>}
       {editable && (i.status === 'stopped' || i.status === 'failed') && <RerunItem planId={id} item={i} participants={participants} busy={busy} act={act}/>}
       {open === i.id && <div className="plan-item-body"><p className="pre">{i.spec.brief}</p>
@@ -420,12 +425,13 @@ export function PlanDetail({id, participants, back, openItem, gateOnly = false, 
 
 type PlanItem = WorkPlan['items'][number];
 const PLAN_EVENT: Record<string, string> = {created: 'Plan created', changed: 'Plan changed', extended: 'Allowance changed', item_added: 'Item added', item_changed: 'Item changed', item_rerun: 'Item run again', item_removed: 'Item removed',
-  confirmed: 'Goal confirmed', started: 'Items started', paused: 'Paused', resumed: 'Resumed', stopped: 'Stopped', accepted: 'Plan accepted', revision_asked: 'Revision asked', answered: 'Question answered'};
+  confirmed: 'Goal confirmed', started: 'Items started', paused: 'Paused', resumed: 'Resumed', stopped: 'Stopped', accepted: 'Plan accepted', revision_asked: 'Revision asked', answered: 'Question answered',
+  change_asked: 'Change asked for', change_applied: 'Change made', change_refused: 'Change refused', change_declined: 'Change not made'};
 /** What was done to a plan and by whom, latest first (v0.4.4). Work the server did by itself is not in it. */
 export function PlanEvents({events, plan}: {events: WorkEvent[]; plan: Pick<WorkPlan, 'items'>}) {
   const about = (e: WorkEvent) => e.type === 'started' && Array.isArray(e.detail.itemIds)
     ? plan.items.filter(i => (e.detail.itemIds as unknown[]).includes(i.id)).map(i => `${i.code} ${i.spec.title}`).join(', ')
-    : String(e.detail.title ?? e.detail.note ?? '');
+    : String(e.detail.title ?? e.detail.note ?? e.detail.summary ?? e.detail.reason ?? '');
   return <ol className="plan-history">{events.filter(e => e.type !== 'asked').reverse().map(e => <li key={e.id}><strong>{PLAN_EVENT[e.type] ?? e.type.replaceAll('_', ' ')}</strong>{about(e) && <span>: {about(e)}</span>}
     <small className="muted">{e.actor ? <ActedBy actor={e.actor}/> : 'by you'} · {ago(e.createdAt)}</small></li>)}</ol>;
 }
@@ -773,7 +779,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
   // Accepting while required checks block waives each of them, with the owner's note (Q2).
   const blocking = item.blockingChecks ?? [];
   const card = item.decision ?? legacyItemCard(item);
-  const resultGate = !['permission', 'approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'confirm_goal'].includes(String(item.pending?.kind));
+  const resultGate = !['permission', 'approval_pending', 'approve_plan', 'approve_split', 'review_proposal', 'confirm_goal', 'plan_change'].includes(String(item.pending?.kind));
   const canAccept = resultGate && card.options.some(o => o.action === 'accept');
   const waives = (decision: string) => canAccept && decision === 'accept' && blocking.length > 0;
   const decide = (decision: 'accept' | 'send_back' | 'answer' | 'stop' | 'ask_again' | 'refuse_step', text = note) => waives(decision) && !text.trim()
@@ -852,7 +858,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
           {gateOnly && item.outputs.length > 0 && <Outputs outputs={item.outputs} checks={checks.byOutput} blockingListed={resultGate && blocking.length > 0}/>}
           {(pending?.kind === 'approve_split' || (pending?.kind === 'review_proposal' && !proposal)) && (() => { const last = turns.filter(t => t.result).at(-1)?.result; return last && (last.type === 'split' || last.type === 'proposal') ? <ProposedList items={last.items} plan={plan}/> : null; })()}
           {resultGate && !canAccept && <BlockingChecks checks={blocking} canAccept={false}/>}
-          {rawDetail && !permission && (item.briefing ? <TechnicalDetail>{rawDetail}</TechnicalDetail> : rawDetail)}
+          {rawDetail && !permission && (item.briefing && pending?.kind !== 'plan_change' ? <TechnicalDetail>{rawDetail}</TechnicalDetail> : rawDetail)}
   </>;
   // The agent's ready answers: the question first, what explains it folded, and one click to answer.
   const ready = card.answers?.length ? card.answers : null, language = item.briefing?.language ?? 'en';
@@ -925,6 +931,7 @@ export function WorkItemDetail({id, participants, back, openRoom, backLabel = '�
     {open && !(pending || item.state === 'ready_for_you') && <form className="work-note" onSubmit={e => { e.preventDefault(); void act(() => api(`/v1/work/${id}/notes`, 'POST', {note})); }}>
       <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={6000} placeholder="Add a note for the next turn"/><button disabled={busy || !note.trim()}>Add note</button>
     </form>}
+    {item.state === 'accepted' && plan?.confirmed && plan.state !== 'stopped' && <AskForChange busy={busy} about="What should change after this result, and why" ask={text => act(() => api(`/v1/work/${id}/notes`, 'POST', {note: text}))}/>}
     {item.actor && <p className="small-note"><ActedBy lead="Created by" actor={item.actor}/>.</p>}
     <details className="work-brief" open={turns.length === 0}><summary>Brief</summary><p className="pre">{item.brief}</p>
       {item.acceptance.length > 0 && <><strong>Acceptance criteria</strong><ul>{item.acceptance.map(a => <li key={a}>{a}</li>)}</ul></>}
