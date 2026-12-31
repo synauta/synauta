@@ -74,7 +74,8 @@ const WAIT: Record<string, string> = {
   room_busy: 'another turn runs in this room', waiting_for_room: 'another turn runs in this room', room_paused: 'the room is paused',
 };
 /** An item's state, and for a queued one what it waits for when that is known. */
-export const itemState = (item: Pick<WorkItem, 'state' | 'waitReason' | 'executionHold'>) =>
+export const itemState = (item: Pick<WorkItem, 'state' | 'waitReason' | 'executionHold'> & Partial<Pick<WorkItem, 'pending'>>) =>
+  item.state === 'waiting_for_agent' && item.pending?.kind === 'checks_blocking' ? item.pending.detail :
   item.executionHold ? `Queued: ${holdMessage(item.executionHold).reason}` : STATE[item.state] + (item.state === 'queued' && item.waitReason && WAIT[item.waitReason] ? `: ${WAIT[item.waitReason]}` : '');
 /**
  * How far a plan is, in one line: items accepted, what is under way with its step, what is queued, the next milestone.
