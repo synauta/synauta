@@ -163,3 +163,38 @@ it('replays observed or documented requests and explains every program in setup 
     expect((await inspectStep(request('execute',{cwd:copy.root,command:'pnpm test'}),undefined,source)).proof).toBeUndefined();
   }
 });
+// The request shapes of Claude Code's adapter (claude-agent-acp 0.117) and of Hermes for a shell command.
+const claudeBash=(command:string,input:object={})=>({sessionId:'test',options:[],toolCall:{toolCallId:'toolu_1',name:'Bash',status:'pending',
+  rawInput:{command,description:'Run the tests',...input},title:command,kind:'execute',content:[{type:'content',content:{type:'text',text:'Run the tests'}}]}}) as RequestPermissionRequest;
+const hermesShell=(command:string)=>({sessionId:'test',options:[],toolCall:{toolCallId:'perm-check-1',title:command,kind:'execute',status:'pending',
+  content:[{type:'content',content:{type:'text',text:'$ '+command}}],rawInput:{command,description:''}}}) as RequestPermissionRequest;
+it('accepts an allowed command as "cd COPY && COMMAND" from Claude Code and Hermes, and nothing near it',async()=>{
+  const exact=`cd ${copy.root} && pnpm test`;
+  for(const [source,q] of [['claude',claudeBash(exact)],['hermes',hermesShell(exact)]] as const)
+    expect(await inspectStep(q,copy,source),source).toMatchObject({kind:'command',target:'pnpm test',proof:{binding,item,rule:'command'}});
+  expect((await inspectStep(claudeBash(exact),copy,'claude')).agentReason).toBe('Run the tests');
+  const near=[`cd ${copy.root}-other && pnpm test`,`cd ${temp} && pnpm test`,'cd /workspace && pnpm test',`cd ${copy.root}/sub && pnpm test`,
+    `cd ${copy.root} && pnpm lint`,`cd ${copy.root} && pnpm test --watch`,`cd ${copy.root} && pnpm test && rm -rf data`,`cd ${copy.root} && cd .. && pnpm test`,
+    `cd ${copy.root} && pnpm test; other`,`cd ${copy.root} && pnpm test | sh`,`cd ${copy.root} && pnpm test\nother`,
+    `cd  ${copy.root} && pnpm test`,`cd ${copy.root}/ && pnpm test`,`cd '${copy.root}' && pnpm test`,`cd "${copy.root}" && pnpm test`,
+    `cd ${copy.root} &&  pnpm test`,`cd ${copy.root} && pnpm  test`,`cd ${copy.root}; pnpm test`,`cd ${copy.root} &&pnpm test`,
+    `cd ${copy.root} || pnpm test`,`cd ${copy.root} && pnpm test `,` cd ${copy.root} && pnpm test`,'pnpm test',`pushd ${copy.root} && pnpm test`];
+  for(const command of near) for(const [source,q] of [['claude',claudeBash(command)],['hermes',hermesShell(command)]] as const)
+    expect((await inspectStep(q,copy,source)).proof,source+' '+command).toBeUndefined();
+  // Another shape, tool or program.
+  const shapes:[string,RequestPermissionRequest,string?][]=[['claude',claudeBash(exact,{run_in_background:true})],['claude',claudeBash(exact,{timeout:600000})],
+    ['claude',{...claudeBash(exact),toolCall:{...claudeBash(exact).toolCall,name:'mcp__other__Bash'}}],
+    ['claude',{...claudeBash(exact),toolCall:{...claudeBash(exact).toolCall,locations:[{path:outside}]}}],
+    ['claude',{...claudeBash(exact),toolCall:{...claudeBash(exact).toolCall,content:[{type:'diff',path:outside,newText:'x'}]}}],
+    ['hermes',{...hermesShell(exact),toolCall:{...hermesShell(exact).toolCall,kind:'edit'}}],
+    ['codex',hermesShell(exact)],['grok',claudeBash(exact)],['custom',claudeBash(exact)],['hermes',hermesShell(exact),'pnpm test']];
+  for(const [source,q,start] of shapes) expect((await inspectStep(q,copy,source,start)).proof,source).toBeUndefined();
+  expect((await inspectStep(claudeBash(exact),undefined,'claude')).proof).toBeUndefined();
+});
+it('keeps Hermes’s own warning out of the agent’s words, and names an unplaced test command without allowing it',async()=>{
+  const warned={...hermesShell('pnpm test'),toolCall:{...hermesShell('pnpm test').toolCall,rawInput:{command:'pnpm test',description:'flagged as dangerous'}}} as RequestPermissionRequest;
+  for(const at of [copy,undefined]) expect(await inspectStep(warned,at,'hermes')).toMatchObject({kind:'command',target:'pnpm test',agentReason:null});
+  expect((await inspectStep(warned,copy,'hermes')).proof).toBeUndefined();
+  expect(await inspectStep(claudeBash('pnpm test'),copy,'claude')).toMatchObject({kind:'command',target:'pnpm test',agentReason:'Run the tests'});
+  expect((await inspectStep(claudeBash('pnpm test'),copy,'claude')).proof).toBeUndefined();
+});

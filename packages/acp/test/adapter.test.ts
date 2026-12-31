@@ -690,6 +690,21 @@ it.each(['plain','subfolder'])('asks in the original %s directory when no copy i
   expect(result.text).toBe('Not approved');
   expect((await events()).find(e=>e.type==='session')?.cwd).toBe(source);
 });
+it('shows a Codex change and keeps a Hermes warning out of the agent’s words without an item copy',async()=>{
+  await executor.close();
+  const source=join(root,'source');
+  await mkdir(source);
+  const hermes={toolCall:{title:'flagged as dangerous: pnpm test',kind:'execute',content:[{type:'content',content:{type:'text',text:'flagged as dangerous\n$ pnpm test'}}],
+    rawInput:{command:'pnpm test',description:'flagged as dangerous'}},options:[{optionId:'once',name:'Allow once',kind:'allow_once'}]};
+  for(const [kind,message] of [['codex','fixture:bound-codex'],['hermes','fixture:asks '+JSON.stringify([hermes])]] as const){
+    const w=await boundWork(source,message,kind), asked:{detail:string;facts?:{proof?:unknown}}[]=[];
+    await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{asked.push(q);return {status:'selected',optionId:'no'};});
+    await executor.close();
+    expect(asked[0]!.facts?.proof).toBeUndefined();
+    if(kind==='codex') expect(asked[0]!.detail).toContain('-before\n+++ ');
+    else expect(asked[0]!.facts).toMatchObject({kind:'command',target:'pnpm test',agentReason:null});
+  }
+});
 it.each(['codex','claude','hermes'] as const)('checks %s requests in a separate launch and session copy',async kind=>{
   await executor.close();
   const source=join(root,'source');
@@ -700,8 +715,9 @@ it.each(['codex','claude','hermes'] as const)('checks %s requests in a separate 
   git('init','-q');git('add','.');git('-c','user.name=Test','-c','user.email=test@example.com','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','Example');
   const w=await boundWork(source,'fixture:bound-'+kind,kind);
   const binding=w.repositoryBindingId;
-  const rules:string[]=[];
+  const rules:string[]=[], details:string[]=[];
   await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
+    details.push(q.detail);
     const cwd=String((await events()).find(e=>e.type==='session')!.cwd);
     expect(cwd).not.toBe(source);
     expect(q.facts?.proof?.binding).toBe(binding);
@@ -712,6 +728,10 @@ it.each(['codex','claude','hermes'] as const)('checks %s requests in a separate 
   const result=(await events()).find(e=>e.type==='effects')!;
   if(kind==='codex')expect(result.passed).toBe(true);
   expect(rules).toEqual(kind==='codex'?['file','command']:['file']);
+  // Codex sends the diff only with the tool call before its request; the owner still sees the change.
+  expect(details[0]).toContain('--- ');
+  expect(details[0]).toContain('-before\n+++ ');
+  expect(details[0]).toContain('+edited');
   expect(await readFile(join(String(result.cwd),'note.txt'),'utf8')).toBe('edited');
   expect(await readFile(join(source,'note.txt'),'utf8')).toBe('before');
 });

@@ -642,3 +642,46 @@ it('reconciles a merge even when the item ran out of time during the finish', as
   await poll({head:{sha:A,ref:'work/fair'},base:{ref:'next'},merged:true,merge_commit_sha:B});
   expect((await s.make()).task?.work?.finish?.integrated?.[0]?.integratedRevision).toBe(B);
 });
+
+it('offers wider answers only for a placed repository command, keeps them to their scope and asks after withdrawal',async()=>{
+  const {s,a,ask,post,scope}=await steps();
+  const command:StepFacts={...ask().facts,kind:'command',target:'pnpm test',proof:{...scope,rule:'command'}};
+  const always={optionId:'always',kind:'allow_always' as const,name:'Always'};
+  const asked=async(facts:StepFacts)=>{const q=ask(facts); return (await post({...q,options:[...q.options,always] as typeof q.options})).id;};
+  const first=await asked(command);
+  expect((await a.pending()).find(p=>p.id===first)).toMatchObject({allow:['item','room'],repository:'Fair project',options:[{kind:'allow_once'},{kind:'reject_once'}]});
+  await expect(a.decide(first,'always')).rejects.toThrow('step_approval_option_unknown');
+  await expect(a.decide(first,'deny','room')).rejects.toThrow('step_scope_not_offered');
+  // A made-up wider answer for a file, a deletion, a payment, a message or a permission change is refused.
+  for(const facts of [{...ask().facts,proof:undefined},{...command,kind:'delete' as const},{...command,kind:'spend' as const},{...command,kind:'send' as const},
+    {...command,kind:'permissions' as const},{...command,target:'rm -rf data'},{...command,proof:undefined}]){
+    const id=await asked(facts);
+    expect((await a.pending()).find(p=>p.id===id)?.allow).toEqual([]);
+    for(const wide of ['item','room'] as const) await expect(a.decide(id,'once',wide)).rejects.toThrow('step_scope_not_offered');
+  }
+  expect((await store.getRoom(s.room.id)).exceptions).toEqual([]);
+  const item=await asked(command);
+  await a.decide(item,'once','item');
+  expect((await store.getRoom(s.room.id)).exceptions).toMatchObject([{row:'own_work',target:'Repository command · pnpm test',itemId:s.id,itemCode:expect.stringMatching(/-/),bindingId:scope.binding,repository:'Fair project',allowedBy:'Owner'}]);
+  const again=ask(command);
+  expect((await post(again,(await post(again)).recheck)).optionId).toBe('once');
+  expect((await store.history(s.room.id)).messages.at(-1)!.body).toContain('until it ends');
+  await pool.query("UPDATE work_items SET state='accepted' WHERE id=$1",[s.id]);
+  expect((await store.getRoom(s.room.id)).exceptions).toEqual([]);
+  await pool.query("UPDATE work_items SET state='working' WHERE id=$1",[s.id]);
+  await pool.query('UPDATE authorization_exceptions SET withdrawn_at=now() WHERE room_id=$1',[s.room.id]);
+  const room=await asked(command);
+  await a.decide(room,'once','room');
+  const [allowance]=(await store.getRoom(s.room.id)).exceptions;
+  expect(allowance).toMatchObject({itemId:null,itemCode:null});
+  await store.changeException(s.room.id,{withdraw:allowance!.id});
+  expect((await post(ask(command))).recheck).toBeUndefined();
+});
+it('offers no wider answer while the room’s own work row asks, because it would not stop a question',async()=>{
+  const {s,a,ask,post,scope,change}=await steps();
+  await change({own_work:'ask'});
+  const id=(await post(ask({...ask().facts,kind:'command',target:'pnpm test',proof:{...scope,rule:'command'}}))).id;
+  expect((await a.pending()).find(p=>p.id===id)).toMatchObject({allow:[],rowValue:'ask'});
+  for(const wide of ['item','room'] as const) await expect(a.decide(id,'once',wide)).rejects.toThrow('step_scope_not_offered');
+  expect((await store.getRoom(s.room.id)).exceptions).toEqual([]);
+});

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
-import { AuthorizationRow } from './authorization.js';
+import { AuthorizationRow, AuthorizationValue } from './authorization.js';
 import { EntityId } from './rooms.js';
 
 /**
@@ -17,6 +17,8 @@ export const stepRows = {
   read: 'own_work', edit: 'own_work', command: 'own_work', push: 'share', release: 'release',
   install: 'dependency', spend: 'spend', send: 'publish', delete: 'delete', permissions: 'delete', unknown: null,
 } as const satisfies Record<string, AuthorizationRow | null>;
+export const StepScope = z.enum(['item', 'room']);
+export type StepScope = z.infer<typeof StepScope>;
 export const StepFacts = z.strictObject({
   kind: z.enum(Object.keys(stepRows) as [keyof typeof stepRows, ...(keyof typeof stepRows)[]]),
   target: z.string().min(1).max(300).nullable(),
@@ -29,7 +31,7 @@ export const StepFacts = z.strictObject({
   }).optional(),
 });
 export type StepFacts = z.infer<typeof StepFacts>;
-export const PROJECT_CODE_WARNING = 'This command runs project code, including changes made by the agent.';
+export const PROJECT_CODE_WARNING = 'A test or build runs the project’s code, including the agent’s changes, and can do whatever that code does.';
 export const StepApprovalRequest = z.strictObject({
   fencingToken: z.number().int().positive(),
   requestKey: EntityId,
@@ -60,6 +62,8 @@ export const StepApprovalWait = z.strictObject({fencingToken: z.number().int().p
 export const StepApprovalView = z.strictObject({
   facts: StepFacts.optional(),
   row: AuthorizationRow.nullable().optional(),
+  /** What the room's table says for that row now. */
+  rowValue: AuthorizationValue.nullable().default(null),
   id: EntityId,
   roomId: EntityId,
   roomTitle: z.string(),
@@ -80,6 +84,10 @@ export const StepApprovalView = z.strictObject({
   itemId: EntityId.nullable().default(null),
   itemTitle: z.string().nullable().default(null),
   itemCode: z.string().nullable().default(null),
+  /** The room's repository, by name. */
+  repository: z.string().nullable().default(null),
+  /** Wider answers that Synauta offers: only for an exact repository command that the connector placed in the item's copy. */
+  allow: z.array(StepScope).default([]),
 });
 /** A step that nobody answered in the turn that just ended. It was not done, and it can no longer be allowed. */
 export const MissedStepView = z.strictObject({
@@ -99,7 +107,8 @@ export const StepRecordView = z.strictObject({
   askedAt: z.iso.datetime(), endedAt: z.iso.datetime().nullable(),
 }).openapi('StepRecord');
 export type StepRecord = z.infer<typeof StepRecordView>;
-export const StepApprovalDecision = z.strictObject({optionId: z.string().min(1).max(200)});
+/** With a scope, the one-time allow also allows the same command without asking, for this work item or in this room. */
+export const StepApprovalDecision = z.strictObject({optionId: z.string().min(1).max(200), scope: StepScope.optional()});
 export type StepApprovalOptionInput = z.infer<typeof StepApprovalOption>;
 export type StepApprovalRequestInput = z.infer<typeof StepApprovalRequest>;
 export type StepApproval = z.infer<typeof StepApprovalView>;
