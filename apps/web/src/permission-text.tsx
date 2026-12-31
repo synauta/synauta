@@ -23,7 +23,8 @@ const en = {
   frame: {needsYou: 'Needs you', saving: 'Saving decision…', help: 'Help with this decision', explain: 'Ask this agent', ask: 'Ask an advisor', history: 'Advisor history'},
   card: {
     label: (agent: string) => `${agent} asks to allow a step`, ended: 'This request has ended. No further answer is possible.',
-    closed: 'This request already ended, so the agent did not use your answer.', step: 'Choose whether to allow this step',
+    closed: 'This request already ended, so the agent did not use your answer.', ownClosed: false,
+    /** An answer that may not have arrived: the reason as the browser or server gave it. */ failed: (reason: string) => reason, step: 'Choose whether to allow this step',
     waits: (agent: string, item: ReactNode) => <>{agent} waits for you before this step{item && <>, for {item}</>}. Nothing of it is done yet.</>,
     programAt: (at: ReactNode) => <>The program stops waiting at {at}. </>, programMay: 'The program may stop waiting at any time. ',
     synautaAt: (at: ReactNode) => <>Synauta waits until {at} at most. </>, noAnswer: 'Without an answer the step is not done, and the agent can ask again.',
@@ -89,7 +90,8 @@ const zh: PermissionText = {
   frame: {needsYou: '需要你', saving: '正在保存决定…', help: '关于这个决定的帮助', explain: '问这个代理', ask: '问顾问', history: '顾问记录'},
   card: {
     label: agent => `${agent} 请你允许一个步骤`, ended: '这个请求已经结束，不能再回答。',
-    closed: '这个请求已经结束，代理没有用到你的回答。', step: '决定是否允许这一步',
+    closed: '这个请求已经结束，代理没有用到你的回答。这一步没有被允许。', ownClosed: true,
+    failed: () => '没能确认你的回答是否已送达。请再试一次。', step: '决定是否允许这一步',
     waits: (agent, item) => <>{agent} 在这一步之前等你决定{item && <>，这一步属于 {item}</>}。这一步还没有做。</>,
     programAt: at => <>程序会在 {at} 停止等待。</>, programMay: '程序随时可能停止等待。',
     synautaAt: at => <>Synauta 最多等到 {at}。</>, noAnswer: '没有回答，这一步就不会做，代理之后可以再问。',

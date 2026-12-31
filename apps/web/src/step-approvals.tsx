@@ -10,10 +10,10 @@ import type { StepApproval, StepScope } from '@synauta/contracts';
 import { permissionText, type PermissionText } from './permission-text.js';
 import { api, ApiError, errorText } from './api.js';
 
-/** Why the server refused an answer that came too late. */
+/** Why the server refused an answer that came too late. The server's reason is in English, so another language uses its own words. */
 export function closedText(e: ApiError, t = permissionText()) {
   const said = (e.body as {message?: unknown} | null)?.message;
-  return typeof said === 'string' && said ? said : t.card.closed;
+  return typeof said === 'string' && said && !t.card.ownClosed ? said : t.card.closed;
 }
 
 /** One agent step waiting for the owner, in the same four parts on every page: the agent's words, what Synauta found, a refusal, the exact step. */
@@ -33,7 +33,7 @@ export function StepApprovalCard({item, done}: {item: StepApproval; done: () => 
     catch (e) {
       // The run ended, the time ran out or the agent moved on: nothing left to answer.
       if (e instanceof ApiError && e.code === 'step_approval_closed') { window.alert(closedText(e, t)); await done(); }
-      else setError(errorText(e));
+      else setError(t.card.failed(errorText(e)));
     } finally { setBusy(false); }
   }
   const risks = riskOf(item, t), options = stepChoices(item, t, risks.length > 0).map(o => ({...o, choose: () => void choose(o.optionId, o.scope)}));

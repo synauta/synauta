@@ -163,3 +163,10 @@ it('names the risk at the top in words, and then Allow once is not the main butt
   }
   expect(card({...risky, language: 'zh-CN'})).toMatch(/有风险的步骤。.*它会删除东西。它无法撤销。.*等你决定.*class="danger-outline"[^>]*>允许一次</s);
 });
+it('says in the card’s language when an answer came too late or may not have arrived', () => {
+  const late = new ApiError(409, 'step_approval_closed', {error: 'step_approval_closed', message: 'The agent stopped waiting before you answered.'});
+  expect(closedText(late, permissionText('zh-CN'))).toBe('这个请求已经结束，代理没有用到你的回答。这一步没有被允许。');
+  expect(closedText(late, permissionText('fr'))).toBe('The agent stopped waiting before you answered.');
+  expect(permissionText('zh').card.failed('Connection unavailable. Please try again.')).toBe('没能确认你的回答是否已送达。请再试一次。');
+  expect(permissionText().card.failed('Connection unavailable. Please try again.')).toBe('Connection unavailable. Please try again.');
+});
