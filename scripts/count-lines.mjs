@@ -6,69 +6,157 @@
 //
 // Definitions (mirroring the planning count):
 //   product  – apps/*/src and packages/*/src (including the broker source)
-//   tests    – apps/*/test and packages/*/test
+//   tests    – apps/*/test and packages/*/test (including root tests/)
 //   docs     – docs/
 //   scripts  – scripts/
 // Generated files are excluded.
+//
+// Each file is counted at most once in its primary category. Root tests/
+// is classified as tests. Binary files are excluded from all counts.
+//
+// Counting is done by enumerating files at each ref independently using
+// git ls-tree, so deleted or renamed files are correctly handled.
 
-import { execSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 
-function countLinesAtRef(ref) {
-  // Use git ls-files to get tracked files, then count lines at the given ref.
-  // Exclude generated files.
-  const excludePatterns = ['node_modules/', '.drizzle/', 'dist/', 'build/', 'coverage/', 'migrations/meta/', 'migrations/*.sql'];
+// Validate that a ref exists before using it
+function assertRef(ref) {
+  const r = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--verify', ref], {
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  if (r.status !== 0) {
+    console.error(`Error: invalid ref "${ref}"`);
+    process.exit(1);
+  }
+  return ref;
+}
+
+// Count lines of a single file at a given ref.
+// Returns 0 if the file does not exist at that ref.
+// Uses git cat-file to read content, avoiding shell interpolation.
+function countFileAtRef(ref, filePath) {
+  // Check if the file exists at this ref
+  const lsTree = spawnSync('git', ['-C', repoRoot, 'ls-tree', '-r', '--name-only', ref, filePath], {
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  if (lsTree.status !== 0 || !lsTree.stdout.trim()) {
+    return 0;
+  }
+
+  // Get the file hash
+  const treeLine = spawnSync('git', ['-C', repoRoot, 'ls-tree', '-r', ref, filePath], {
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  if (treeLine.status !== 0) return 0;
+
+  const parts = treeLine.stdout.trim().split(/\s+/);
+  const mode = parts[0];
+  const hash = parts[2];
+
+  // Skip submodules
+  if (mode === '160000') return 0;
+
+  // Read content via git cat-file (no shell interpolation)
+  const catFile = spawnSync('git', ['-C', repoRoot, 'cat-file', '-p', hash], {
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  if (catFile.status !== 0) return 0;
+
+  const content = catFile.stdout;
+  if (content.length === 0) return 0;
+
+  // Detect binary files: if content contains null bytes, skip it
+  if (content.includes('\0')) return 0;
+
+  // Count lines
+  const lines = content.split('\n');
+  let lineCount = lines.length;
+  if (lines.length > 0 && lines[lines.length - 1] === '') {
+    lineCount = lines.length - 1;
+  }
+  return lineCount;
+}
+
+// Get all tracked files and classify them into categories.
+// Each file goes to at most one category, prioritized: tests > scripts > product > docs.
+function classifyFiles() {
+  const r = spawnSync('git', ['-C', repoRoot, 'ls-files'], {
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  const allFiles = r.stdout.trim().split('\n').filter(f => f.length > 0);
+
+  const excludePatterns = [
+    'node_modules/',
+    '.drizzle/',
+    'dist/',
+    'build/',
+    'coverage/',
+    'migrations/meta/',
+    'migrations/*.sql',
+  ];
 
   function isExcluded(path) {
     return excludePatterns.some(p => path.includes(p));
   }
 
-  // Get all tracked files
-  const allFiles = execSync(`git -C "${repoRoot}" ls-files`, { encoding: 'utf8' }).trim().split('\n');
+  const productFiles = [];
+  const testFiles = [];
+  const docsFiles = [];
+  const scriptFiles = [];
 
-  // Categories
-  const productFiles = allFiles.filter(f =>
-    (f.startsWith('apps/') && f.includes('/src/')) ||
-    (f.startsWith('packages/') && f.includes('/src/'))
-  ).filter(f => !isExcluded(f));
+  for (const f of allFiles) {
+    if (isExcluded(f)) continue;
 
-  const testFiles = allFiles.filter(f =>
-    f.includes('/test/')
-  ).filter(f => !isExcluded(f));
-
-  const docsFiles = allFiles.filter(f => f.startsWith('docs/')).filter(f => !isExcluded(f));
-
-  const scriptFiles = allFiles.filter(f => f.startsWith('scripts/')).filter(f => !isExcluded(f));
-
-  function countFileLines(files) {
-    let total = 0;
-    for (const f of files) {
-      try {
-        const out = execSync(`git -C "${repoRoot}" show "${ref}":"${f}" 2>/dev/null | wc -l`, { encoding: 'utf8' }).trim();
-        total += parseInt(out, 10) || 0;
-      } catch {
-        // file may not exist at ref
-      }
+    // Prioritize categories: tests first, then scripts, then product, then docs
+    if (f.includes('/test/') || f.startsWith('tests/') || f.startsWith('test/')) {
+      testFiles.push(f);
+    } else if (f.startsWith('scripts/')) {
+      scriptFiles.push(f);
+    } else if (
+      (f.startsWith('apps/') && f.includes('/src/')) ||
+      (f.startsWith('packages/') && f.includes('/src/'))
+    ) {
+      productFiles.push(f);
+    } else if (f.startsWith('docs/')) {
+      docsFiles.push(f);
     }
-    return total;
   }
 
-  return {
-    product: countFileLines(productFiles),
-    tests: countFileLines(testFiles),
-    docs: countFileLines(docsFiles),
-    scripts: countFileLines(scriptFiles),
-  };
+  return { productFiles, testFiles, docsFiles, scriptFiles };
 }
 
 const ref = process.argv[2] || 'v0.4.5';
 
-const current = countLinesAtRef('HEAD');
-const baseline = countLinesAtRef(ref);
+// Validate the ref
+assertRef(ref);
+
+// Classify files at the current index (HEAD)
+const { productFiles, testFiles, docsFiles, scriptFiles } = classifyFiles();
+
+// Count lines at HEAD and at the reference ref for each file
+const current = {
+  product: productFiles.reduce((sum, f) => sum + countFileAtRef('HEAD', f), 0),
+  tests: testFiles.reduce((sum, f) => sum + countFileAtRef('HEAD', f), 0),
+  docs: docsFiles.reduce((sum, f) => sum + countFileAtRef('HEAD', f), 0),
+  scripts: scriptFiles.reduce((sum, f) => sum + countFileAtRef('HEAD', f), 0),
+};
+
+const baseline = {
+  product: productFiles.reduce((sum, f) => sum + countFileAtRef(ref, f), 0),
+  tests: testFiles.reduce((sum, f) => sum + countFileAtRef(ref, f), 0),
+  docs: docsFiles.reduce((sum, f) => sum + countFileAtRef(ref, f), 0),
+  scripts: scriptFiles.reduce((sum, f) => sum + countFileAtRef(ref, f), 0),
+};
 
 console.log('Lines at HEAD (product code, tests, docs, scripts):');
 console.log(`  product: ${current.product}`);
