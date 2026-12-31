@@ -36,15 +36,14 @@ it('offers a split to a maker of a plan item', () => {
   expect(prompt).toContain('"split"');
 });
 
-it('tells a lead why it is called, how the plan integrates work, and what it may add', () => {
+it('tells a lead why it is woken, what waits and the three things it may do', () => {
   const turn: WorkTurnContextInput = {...context('planning', ['lead', 'blocked', 'question']), playbook: 'lead', stage: 'lead', role: 'lead',
-    lead: {integration: 'Add every booking to the shared calendar.', reason: 'out_of_rounds', itemTitle: 'Book the park'}, planning: {...planning, room: 10}};
+    lead: {reason: 'stopped_again', items: [{id: '00000000-0000-4000-8000-000000000001', title: 'Book the park', waiting: 'The round limit is reached.'}]}, planning: {...planning, room: 10}};
   const prompt = workTurnPrompt(turn, ['dispatch', 'owner-briefing', 'work-planning', 'criteria-status', 'plan-lead']);
-  expect(prompt).toContain('You are the lead of a work plan');
-  expect(prompt).toContain('Why you are called: "Book the park" ran out of review rounds.');
-  expect(prompt).toContain('How the plan integrates accepted work: Add every booking to the shared calendar.');
-  expect(prompt).toContain('add at most 10');
-  expect(prompt).toContain('"lead"');
+  expect(prompt).toContain('You do not own the plan and are not a maker or reviewer of it');
+  expect(prompt).toContain('You are woken because work stopped again after a rule was applied:');
+  expect(prompt).toContain('Book the park (The round limit is reached.)');
+  expect(prompt).not.toContain('add at most');
   expect(prompt).not.toContain('"split" instead');
 });
 

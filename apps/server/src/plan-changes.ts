@@ -18,7 +18,7 @@ type Row = Record<string, unknown>;
 type Change = z.infer<typeof PlanChange>;
 type Part = z.infer<typeof PlanChangePart>;
 type Page = z.infer<typeof GoalPage>;
-type Request = z.infer<typeof PlanChangeRequest> & {split?: Proposed[]; add?: Proposed[]};
+type Request = z.infer<typeof PlanChangeRequest> & {split?: Proposed[]};
 type Proposed = z.infer<typeof ProposedItem>;
 /** `waits`: a started item got a new dependency, so its next turn waits for that. */
 type Touched = {id: string; workItemId: string | null; what: 'changed' | 'depends' | 'removed' | 'split'; waits?: boolean};
@@ -128,11 +128,10 @@ export class PlanChanges {
     if (last?.state === 'refused' && before?.affectsGoal) request.affectsGoal = true;
     return {items, repeats: last?.state === 'refused' ? String(last.id) : null};
   }
-  /** The request that a turn's result brings: asked for beside it, a maker's split, or a lead's new items. */
+  /** The request that a turn's result brings: asked for beside it, or a maker's split. */
   private requestOf(result: TurnResultInput, own: string | undefined): Request | null {
     const asked = 'planChange' in result ? result.planChange : undefined;
     if (result.type === 'split') return {reason: result.reason, items: [own!], evidence: result.reason, split: result.items};
-    if (result.type === 'lead' && result.items.length) return {...asked ?? {reason: result.summary.slice(0, 4000), items: [], evidence: result.summary.slice(0, 4000)}, add: result.items};
     // An agent that cannot go on without the change waits for it.
     return asked ? {...asked, items: [...asked.items, ...result.type === 'blocked' && own ? [own] : []]} : null;
   }
@@ -198,7 +197,7 @@ export class PlanChanges {
       request.evidence ? `${change.repeats ? 'New evidence, after an earlier refusal' : 'Evidence'}:\n${words(request.evidence)}` : '',
       ...earlier.map(r => `The earlier refusal:\n${r.reason}`),
       request.affectsGoal ? 'It was said to change the goal: the owner decides about it.' : '',
-      request.split ? `The maker proposes these parts, as JSON:\n${JSON.stringify(request.split)}` : '', request.add ? `Proposed new items, as JSON:\n${JSON.stringify(request.add)}` : '',
+      request.split ? `The maker proposes these parts, as JSON:\n${JSON.stringify(request.split)}` : '',
       ...about.map(r => `${itemLabel(r)}${r.key ? ` (key ${r.key})` : ''} now:\n${itemText(r.spec as WorkItemInput)}`.slice(0, share)),
       'Change only what the request needs. Everything else in the plan stays as it is and goes on.', `Goal of the plan:\n${String(plan.goal)}`.slice(0, 3000), `Goal page:\n${JSON.stringify(plan.goal_page)}`.slice(0, 5000)].filter(Boolean).join('\n\n').slice(0, 20000);
     const item = await this.plans.openPlanning(c, room, plan, {title: `Plan change: ${plan.title}`, brief, carry: '', textBy: actorOf(change).actor?.name ?? null, questions: CHANGE_QUESTIONS});

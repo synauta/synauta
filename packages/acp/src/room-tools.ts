@@ -176,12 +176,12 @@ export class RoomTools {
             // A stop that names a pushed commit is bound to the reviewed work (finish-recovery).
             :result.type==='blocked'&&result.finishProblem&&turn.stage==='finish'&&turn.finish?finishProblemIssue(turn.finish,result.finishProblem):null;
           // Outputs carry no credentials (Q2); the server checks again.
-          const secret=(result.type==='ready_for_review'||result.type==='verdict'||result.type==='lead')?outputsCredentialProblem(result.outputs):null;
+          const secret=(result.type==='ready_for_review'||result.type==='verdict')?outputsCredentialProblem(result.outputs):null;
           // A planner's proposal or a maker's split is checked here too, so the agent learns what to correct (P1).
           const reviewed = turn.playbook === 'plan' && turn.acceptance.length > 0;
           const goal = reviewed && result.type === 'proposal' ? goalProblem(result)
             : reviewed && result.type === 'verdict' ? planReviewProblem(result, turn.acceptance.length) : null;
-          const proposal=(result.type==='proposal'||result.type==='split'||result.type==='lead')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.map(i=>i.id),room:turn.planning.room}):null;
+          const proposal=(result.type==='proposal'||result.type==='split')&&turn.planning?proposalProblem(result.items,{participants:turn.planning.participants,existing:turn.planning.items.map(i=>i.id),room:turn.planning.room}):null;
           // A verdict gives every acceptance criterion a status and reason (P2).
           const criteria=result.type==='verdict'&&active.work.features?.includes('criteria-status')?criteriaProblem(result.criteria??[],turn.acceptance.length,result.verdict):null;
           // Each external check is about one of the result's outputs, with a summary when it fails (Q2).

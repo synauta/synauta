@@ -31,10 +31,10 @@ export const SIDE_BY_SIDE = 'Other items may be worked on at the same time as th
 const sharedRoomSql = (room: string) => `(${room}.parallel_items>1 AND NOT EXISTS (SELECT 1 FROM repository_bindings pb WHERE pb.id=${room}.repository_binding_id AND NOT pb.separate_copies))`;
 /**
  * Whether a task is a turn of an independent plan item, or was handed off from one, except its integration (v0.4.4). A change of
- * a running plan is written and reviewed beside the work too.
+ * a running plan is written and reviewed beside the work too, and a lead takes its turn beside it (C5).
  */
 export const independentTaskSql = (task: string) => `EXISTS (SELECT 1 FROM tasks pt JOIN work_turns pw ON pw.task_id IN (pt.id,pt.root_task_id) LEFT JOIN work_plan_items pi ON pi.work_item_id=pw.work_item_id
-  WHERE pt.id=${task} AND ((pi.independent AND pw.stage<>'finish') OR EXISTS (SELECT 1 FROM work_plan_changes pc WHERE pc.work_item_id=pw.work_item_id)))`;
+  WHERE pt.id=${task} AND ((pi.independent AND pw.stage<>'finish') OR pw.stage='lead' OR EXISTS (SELECT 1 FROM work_plan_changes pc WHERE pc.work_item_id=pw.work_item_id)))`;
 /** Whether it may also run beside the other turns of its room now. */
 export const parallelTaskSql = (task: string) => `(${independentTaskSql(task)} AND EXISTS (SELECT 1 FROM tasks st JOIN rooms sr ON sr.id=st.room_id WHERE st.id=${task} AND ${sharedRoomSql('sr')}))`;
 const idleSql = `NOT EXISTS (SELECT 1 FROM runs q WHERE q.room_id=r.id AND ((q.status='running' AND (NOT q.parallel OR NOT ${sharedRoomSql('r')})) OR (q.status='queued' AND NOT EXISTS (SELECT 1 FROM task_attempts qa WHERE qa.chain_id=q.chain_id AND ${parallelTaskSql('qa.task_id')}) AND NOT EXISTS (SELECT 1 FROM runs root WHERE root.chain_id=q.chain_id AND root.chain_state->>'status' IN ('paused','stopped')))))`;

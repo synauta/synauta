@@ -49,12 +49,11 @@ it('renders one localized split once in the room panel, plan, item and Inbox, wi
   }
 });
 
-it('distinguishes other rooms and independent pauses, omitting passive waits and separately counted approvals', () => {
+it('distinguishes other rooms and independent pauses, omitting separately counted approvals', () => {
   const other = {...split, id: 'other', roomId: 'other-room', planId: null};
-  const passive = {...split, id: 'passive', pending: {kind: 'with_lead' as const, detail: ''}, decision: null};
   const approval = {...split, id: 'approval', pending: {kind: 'approval_pending' as const, detail: ''}};
   const pause = {...plan, state: 'paused' as const, waitingFor: 'paused' as const};
-  const result = pendingWork([split, other, passive, approval], [pause]);
+  const result = pendingWork([split, other, approval], [pause]);
   expect(result.waitingItems.map(i => i.id)).toEqual(['one', 'other']);
   expect(result.waitingPlans).toEqual([pause]);
   for (const playbook of ['plan', 'lead'] as const) {
@@ -119,17 +118,6 @@ it('shares history and status without losing approval payload, confirmation or C
   expect(render(h(ApprovalCard, {...props, approval}))).toMatch(/Write report.*action\/request\/request.*checkbox.*disabled=""[^>]*>Approve this action once.*Reject action.*Ask an advisor.*Advisor history/s);
   const decision = {...common, classificationInput: {}, rationale: 'It is unclear.', statement: 'Revise the rule'} as unknown as GovernanceDecision;
   expect(render(h(DecisionCard, {...props, decision}))).toMatch(/Revise the rule.*council\/request\/request.*Approve decision.*Reject.*Ask for more.*Write a question first.*Ask an advisor.*Advisor history/);
-});
-
-it('keeps passive lead work out of the count while preserving item recovery controls', () => {
-  const item = {...split, state: 'waiting_for_agent' as const, decision: null,
-    pending: {kind: 'with_lead' as const, detail: 'Awaiting the lead'}};
-  expect(pendingWork([item], []).waitingItems).toEqual([]);
-  const html = render(h(WorkItemDetail, {id: item.id, initial: item, back: noop, participants: [
-    {enabled: true, id: 'spare'} as Parameters<typeof WorkItemDetail>[0]['participants'][number],
-  ]}));
-  expect(html).toMatch(/With the lead.*Reassign maker.*Reassign reviewer.*Stop/);
-  expect(html).not.toContain('Ask an advisor');
 });
 
 import { inboxCount } from '../src/inbox.js';

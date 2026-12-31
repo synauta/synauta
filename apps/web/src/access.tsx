@@ -83,7 +83,7 @@ export function AssistantFields({rooms, value, disabled, change}: {rooms: RoomCh
     <fieldset className="assistant-fields" disabled={disabled}><legend>It may also</legend>
       <label><input type="checkbox" checked={value.startPlans} onChange={e => change({...value, startPlans: e.target.checked})}/><span><strong>Start plans</strong><small>Start and resume plans and work items, and run an item again. When this is off, it prepares them and you start them.</small></span></label>
       <label><input type="checkbox" checked={value.acceptWork} onChange={e => change({...value, acceptWork: e.target.checked})}/><span><strong>Accept work</strong><small>Accept finished work, proposals and plans for you. When this is off, only you accept them.</small></span></label>
-      <small>A plan that accepts work by itself, because its room accepts reviewed work or it has a lead, needs both.</small>
+      <small>A plan that accepts work by itself, because its room accepts reviewed work, needs both.</small>
       <label><input type="checkbox" checked={Boolean(value.createRooms)}
         onChange={e => change({...value,createRooms:e.target.checked ? {agentIds:[],projects:[]} : null})}/>
         <span><strong>Create rooms</strong><small>Use a site or personal template and choose a repository. The assistant gets access to each room it creates. Turning this off keeps existing room access.</small></span></label>

@@ -7,7 +7,7 @@ import {restamp, stamp, textBy} from '../../src/assistant.js';
 
 export async function legacyPlan(plans: WorkPlanStore, roomId: string, input: {
   title: string; goal?: string; items?: z.input<typeof WorkItemCreate>[]; limits?: z.input<typeof WorkPlanLimits>;
-  planner?: {participantId: string}; lead?: {participantId: string; integration: string};
+  planner?: {participantId: string}; lead?: string;
 }) {
   const {store, work} = plans;
   const id = await store.transaction(async c => {

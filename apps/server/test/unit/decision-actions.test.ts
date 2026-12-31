@@ -10,7 +10,7 @@ const itemActions = {
   review_proposal: 'accept send_back stop', confirm_goal: 'start_all send_back stop', approve_split: 'accept send_back stop',
   checks_blocking: 'send_back accept stop', finish_unassigned: 'answer stop',
   finish_no_source: 'send_back stop', finish_conflict: 'answer send_back stop',
-  sign_in: 'signed_in decline_sign_in stop', permission: 'ask_again refuse_step stop', approval_pending: '', with_lead: '',
+  sign_in: 'signed_in decline_sign_in stop', permission: 'ask_again refuse_step stop', approval_pending: '',
 };
 const facts = (kind: keyof typeof itemActions): ItemFacts => ({
   title: 'Report', state: 'waiting_for_you', playbook: 'make_and_review', submitted: true, finishing: false,
@@ -44,7 +44,6 @@ it('keeps milestone, pause, allowance, acceptance and lead choices distinct', ()
   for (const [extra, expected] of [
     [{}, 'resume stop'], [{milestone: 'Try it'}, 'resume revise stop'], [{limit: true}, 'extend stop'],
     [{state: 'done', waitingFor: 'acceptance'}, 'accept'],
-    [{ask: {question: 'Which?', options: ['A','B','C'], recommendation: 'B'}}, 'answer answer answer stop'],
   ] satisfies [Partial<PlanFacts>, string][]) {
     expect(planCard({...base, ...extra}, 'en')?.options.map(o => o.action).join(' ')).toBe(expected);
   }

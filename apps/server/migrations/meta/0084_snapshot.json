@@ -1,6 +1,6 @@
 {
-  "id": "6d6f76e5-c31f-4af0-b157-b73867be41d4",
-  "prevId": "4c2ec8e0-6759-40e6-94b7-f538b149cd9a",
+  "id": "534ca64b-3ddb-47d4-8c88-04de57f48c62",
+  "prevId": "6d6f76e5-c31f-4af0-b157-b73867be41d4",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -9093,19 +9093,6 @@
         "lead_id": {
           "name": "lead_id",
           "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "integration": {
-          "name": "integration",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "lead_ask": {
-          "name": "lead_ask",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
