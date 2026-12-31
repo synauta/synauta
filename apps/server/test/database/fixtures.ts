@@ -2,12 +2,19 @@
 // Licensing updated; previously distributed under Apache-2.0. See NOTICE.
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
+import type { RoomAuthorization } from '@synauta/contracts';
+import { assistant } from '../../src/assistant.js';
 import { RoomStore } from '../../src/store.js';
 import { RunnerStore } from '../../src/runner-store.js';
 import { RunStreams } from '../../src/live.js';
 export const chatCapabilities = {imageInput:false,fileInput:false,fileOutput:false,tools:false,nativeSessions:false,streaming:true,cancellation:true,usage:true,readOnlyEnforced:false};
+/** Every row that Synauta carries out asks, so that a test sees each decision. */
+export const ASKS: RoomAuthorization = {level: 'careful', rows: {run: 'ask'}};
+/** Reviewed work and item plans go on without the owner; failures, limits and repeated findings ask. */
+export const ON_REVIEW: RoomAuthorization = {level: 'balanced', rows: {run: 'ask'}};
 // Synthetic protocol fixtures only: no SDK, model client, repository or credentials.
 export class ProtocolRoomStore extends RoomStore {
+  override createRoom(input: Parameters<RoomStore['createRoom']>[0]) { return super.createRoom({...assistant() ? {} : {authorization: ASKS}, ...input}); }
   override async createModel(input: Parameters<RoomStore['createModel']>[0]) {
     const connections = new RunnerStore(this, new RunStreams());
     const connection = await connections.create('Synthetic external connection');

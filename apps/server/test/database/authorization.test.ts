@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// C1: what a room's authorization table lets happen without the owner, its named exceptions, and what always waits.
+import {testSoftware} from './software.js';
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import pg from 'pg';
+import { CompletePost, EventPost, FinishTarget, WorkItemCreate, type Feature, type RemoteWork, type RoomAuthorization, type TurnResultInput } from '@synauta/contracts';
+import { applyMigrations } from '../../src/database.js';
+import { RoomStore } from '../../src/store.js';
+import { ASKS, ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { RunnerStore } from '../../src/runner-store.js';
+
+const url = process.env.TEST_DATABASE_URL;
+if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
+const pool = new pg.Pool({connectionString: url, max: 8}); let store: ProtocolRoomStore; let runners: RunnerStore;
+beforeAll(() => applyMigrations(pool)); afterAll(() => pool.end());
+beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Authorization test',$1) RETURNING id", [randomUUID()]); store = new ProtocolRoomStore(pool, o.rows[0]!.id); runners = new RunnerStore(store); });
+
+/** What a 0.4.5 connector announces for work, and the fields its strict context schema knows. */
+const FEATURES_045: Feature[] = ['standing-grants', 'tool-sign-in', 'task-handoff', 'execution-timing', 'dispatch', 'work-planning', 'criteria-status', 'external-checks', 'check-gates', 'finish-integration'];
+const CONTEXT_045 = ['standingGrants', 'issueSignIn', 'itemId', 'turnId', 'title', 'playbook', 'stage', 'role', 'round', 'allowedResults', 'brief', 'acceptance', 'finishInstruction', 'notes', 'previous', 'carry', 'briefingLanguage', 'planning', 'lead', 'checks', 'finish'];
+const CURRENT: Feature[] = [...FEATURES_045.slice(1), 'release-restore'];
+const BALANCED: RoomAuthorization = {level: 'balanced', rows: {}};
+const REPO = 'example/fair', TARGET = {kind: 'repository', repository: REPO, branch: 'next'} as const;
+const MERGE = {finishInstruction: 'Merge the accepted branch into next and report the checks.', finishTarget: TARGET};
+const RELEASE = {finishInstruction: 'Release 1.2.0 to example.com.'};
+
+async function start(authorization: RoomAuthorization, extra: object = {}, {features = CURRENT, limits, milestone}: {features?: Feature[]; limits?: object; milestone?: string} = {}) {
+  const room = await store.createRoom({title: 'Fair website', mode: 'collaborative', limits: {}, authorization});
+  const seats: {model: Awaited<ReturnType<ProtocolRoomStore['createModel']>>; id: string}[] = [];
+  for (const [n, handle] of ['builder', 'checker'].entries()) {
+    const model = await store.createModel({name: handle, providerRef: 'mock', model: String(n)});
+    await runners.register(model.executionTarget.slice(7), {protocol: 'v1', software: testSoftware, features, instances: [{id: model.id, capabilities: chatCapabilities}], repositoryBindings: []});
+    seats.push({model, id: (await store.addParticipant(room.id, {modelId: model.id, handle, displayName: handle, position: n})).id});
+  }
+  const spec = (more: object = {}) => WorkItemCreate.parse({title: 'Publish the fair page', brief: 'A page for the fair.', acceptance: ['The page builds'], makerId: seats[0]!.id, reviewerIds: [seats[1]!.id], ...more});
+  const plan = await store.work.plans.create(room.id, {title: 'Fair', ...limits ? {limits} : {}, items: [spec(extra)]});
+  if (milestone) await store.work.plans.updateItem(plan.id, plan.items[0]!.id, {milestone});
+  const id = (await store.work.plans.start(plan.id, [plan.items[0]!.id])).items[0]!.workItemId!;
+  const claim = (n: number) => async () => (await runners.claim(seats[n]!.model.executionTarget.slice(7), randomUUID())).work!;
+  const item = async () => (await store.work.get(id)).item;
+  const did = async () => (await store.work.get(id)).events.filter(e => e.type === 'automatic').map(e => String(e.detail.what)).sort();
+  return {room, plan, id, spec, item, did, make: claim(0), review: claim(1), models: seats.map(s => s.model)};
+}
+const submit = (w: RemoteWork, result: object) => runners.event(w.instance.executionTarget.slice(7), EventPost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result: result as TurnResultInput}}));
+const end = (w: RemoteWork, more: object = {}) => runners.complete(w.instance.executionTarget.slice(7), CompletePost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, status: 'succeeded', text: 'Synthetic reply', ...more}));
+const fail = (w: RemoteWork) => end(w, {status: 'failed', text: '', errorCode: 'adapter_failed'});
+async function turn(w: RemoteWork, result: object) { await submit(w, result); await end(w); }
+
+const A = 'a'.repeat(40), B = 'b'.repeat(40), START = Date.now() - 60 * 60000;
+const check = (name: string, status: string, minute: number, revision = A) => ({output: 1, name, status, observedAt: new Date(START + minute * 60000).toISOString(), revision, ...status === 'failing' ? {summary: 'Two tests failed.'} : {}});
+const PR = {kind: 'pull_request', url: 'https://example.com/fair/pull/7'}, ON_A = {kind: 'commit', repository: REPO, branch: 'work/fair', commit: A};
+const outputs = [PR, {kind: 'branch', repository: REPO, branch: 'work/fair'}, ON_A];
+const ready = {type: 'ready_for_review', summary: 'Built.', checks: 'All tests pass locally.', outputs, externalChecks: [check('CI / test', 'passing', 1)]};
+const approve = {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs, criteria: [{criterion: 1, status: 'met', reason: 'Built.'}], externalChecks: [check('CI / test', 'passing', 2)]};
+const merged = {type: 'ready_for_review', summary: 'Integrated.', checks: 'Passed.', outputs: [{kind: 'commit', repository: REPO, branch: 'next', commit: B}], externalChecks: [check('CI / test', 'passing', 10, B)],
+  integration: {target: TARGET, sourceBranch: 'work/fair', sourceRevision: A, integratedRevision: B, method: 'merge', pullRequest: PR.url}};
+
+it('starts every new room at Balanced', async () => {
+  expect((await new RoomStore(pool, store.ownerId).createRoom({title: 'Plain'})).authorization).toEqual(BALANCED);
+});
+
+it('accepts reviewed work and starts its finish in Balanced, and waits for the owner in Careful', async () => {
+  const balanced = await start(BALANCED, MERGE);
+  await store.work.setChecksNotRequired(balanced.id, ['Preview']);
+  const maker = await balanced.make();
+  expect(maker.task!.work!.carry).toContain(`Authorized now: push this item’s own work branch in ${REPO} and open its review into next.`);
+  await turn(maker, {...ready, externalChecks: [...ready.externalChecks, check('Preview', 'failing', 1)]});
+  await turn(await balanced.review(), {...approve, externalChecks: [...approve.externalChecks, check('Preview', 'failing', 2)]});
+  expect(await balanced.did()).toEqual(['accepted', 'checks_exempted', 'finish_started']);
+  const finish = await balanced.make();
+  expect(finish.task!.work!.carry).toContain(`Authorized now: integrate the accepted work from work/fair at commit ${A} into ${REPO}, branch next, and nothing else.`);
+  await turn(finish, merged);
+  expect((await balanced.item()).state).toBe('accepted');
+
+  const careful = await start({level: 'careful', rows: {}}, {...MERGE, planFirst: true});
+  await turn(await careful.make(), {type: 'plan', plan: 'Build the page.'});
+  expect((await careful.item()).pending?.kind).toBe('approve_plan');
+  await store.work.decide(careful.id, 'accept', '');
+  await turn(await careful.make(), ready);
+  await turn(await careful.review(), approve);
+  expect((await careful.item()).state).toBe('ready_for_you');
+  expect(await careful.did()).toEqual([]);
+  await store.work.decide(careful.id, 'accept', '');
+  expect((await careful.make()).task!.work).toMatchObject({stage: 'finish', carry: expect.stringContaining('The owner accepted this work.')});
+});
+
+const draft = {outputs: [{kind: 'file', path: 'draft.txt', label: 'Draft'}], externalChecks: []};
+const NEUTRAL = 'Integrate into a non-production destination.';
+it.each<[string, object, object, object]>([
+  ['a check that the reviewer did not report', MERGE, {}, {externalChecks: []}],
+  ['an unmet criterion', MERGE, {}, {criteria: [{criterion: 1, status: 'not_checked', reason: 'No build.'}]}],
+  ['two possible sources', MERGE, {outputs: [...outputs, {...ON_A, branch: 'work/other', commit: B}]}, {outputs: [...outputs, {...ON_A, branch: 'work/other', commit: B}]}],
+  ['work from another repository', MERGE, {outputs: [{...ON_A, repository: 'example/other'}]}, {outputs: [{...ON_A, repository: 'example/other'}]}],
+  ['a deployment besides the merge', {...MERGE, finishInstruction: 'Merge into next and deploy to production.'}, {}, {}],
+  ['a final destination', {finishInstruction: 'Integrate into production.'}, draft, draft],
+  ['a deletion besides the merge', {finishInstruction: 'Integrate into a non-production destination and delete the source.'}, draft, draft],
+  ['repository work without a target', {finishInstruction: NEUTRAL}, {}, {}],
+  ['a plain link', {finishInstruction: NEUTRAL}, {outputs: [{kind: 'link', url: PR.url}], externalChecks: []}, {outputs: [{kind: 'link', url: PR.url}], externalChecks: []}],
+])('asks the owner at any level about %s', async (_name, extra, made, verdict) => {
+  const s = await start({level: 'hands_off', rows: {}}, extra);
+  await turn(await s.make(), {...ready, ...made});
+  await turn(await s.review(), {...approve, ...verdict});
+  expect((await s.item()).state).toBe('ready_for_you');
+  expect(await s.did()).toEqual([]);
+});
+
+it('refuses an approval over a failed check, and a protected branch as the shared version', async () => {
+  expect(() => FinishTarget.parse({...TARGET, branch: 'main'})).toThrow();
+  const s = await start(BALANCED);
+  await turn(await s.make(), {...ready, externalChecks: [check('CI / test', 'failing', 1)]});
+  await expect(submit(await s.review(), {...approve, externalChecks: [check('CI / test', 'failing', 2)]})).rejects.toMatchObject({code: 'work_checks_failing'});
+  expect(await s.did()).toEqual([]);
+});
+
+it('starts a routine finish of a draft that is no repository', async () => {
+  const s = await start(BALANCED, {finishInstruction: NEUTRAL});
+  await turn(await s.make(), {...ready, ...draft});
+  await turn(await s.review(), {...approve, ...draft});
+  expect(await s.did()).toEqual(['accepted', 'finish_started']);
+  expect((await s.make()).task!.work!.carry).toContain('Stop if the destination is unclear, final or production');
+});
+
+it.each([BALANCED, ASKS])('retries a failed turn and returns a repeated finding once if the table says so %j', async authorization => {
+  const automatic = authorization === BALANCED;
+  const failed = await start(authorization);
+  await fail(await failed.make());
+  if (automatic) await fail(await failed.make());
+  expect((await failed.item()).pending?.kind).toBe('turn_failed');
+  expect(await failed.did()).toEqual(automatic ? ['retried'] : []);
+
+  const finding = await start(authorization);
+  for (let i = 0; i < (automatic ? 3 : 2); i++) {
+    await turn(await finding.make(), ready);
+    await turn(await finding.review(), {...approve, verdict: 'changes_requested', findings: [{severity: 'medium', description: 'Fix layout', repeated: i > 0}]});
+  }
+  expect((await finding.item()).pending?.kind).toBe('repeated_finding');
+  expect(await finding.did()).toEqual(automatic ? ['finding_returned'] : []);
+});
+
+it.each<[string, RoomAuthorization, number, string[]]>([['extends', BALANCED, 2, ['extended']], ['stops at the plan’s total for', BALANCED, 1, []], ['asks about', ASKS, 2, []]])('%s an item that used its allowance', async (_name, authorization, costUsd, did) => {
+  const s = await start(authorization, {limits: {costUsd: 1}}, {limits: {costUsd}});
+  for (const model of s.models) await store.updateModel(model.id, {billing: 'metered'});
+  const w = await s.make();
+  await submit(w, ready); await end(w, {usage: {costUsd: 1}});
+  expect(await s.did()).toEqual(did);
+  if (did.length) expect(await s.item()).toMatchObject({stage: 'review', pending: null, limits: {costUsd: 2}});
+  else expect((await s.item()).pending?.kind).toBe('limit');
+  expect((await store.work.plans.get(s.plan.id)).limits.costUsd).toBe(costUsd);
+});
+
+it.each(['allowed', 'asks', 'expanded', 'resource'])('approves a split only within the original scope (%s)', async scenario => {
+  const s = await start(scenario === 'asks' ? ASKS : BALANCED, {acceptance: ['Build', 'Test']});
+  const items = ['Build', 'Test'].map((title, i) => ({title, key: title, maker: 'builder', reviewers: ['checker'], brief: i && scenario === 'expanded' ? 'Create a new account.' : 'A page for the fair.', acceptance: [title], ...i && scenario === 'resource' ? MERGE : {}}));
+  await turn(await s.make(), {type: 'split', reason: 'Separate criteria.', briefing: {done: 'Proposed parts.', problems: 'None.', decision: 'Approve?', next: 'Start parts.'}, items});
+  expect(await s.did()).toEqual(scenario === 'allowed' ? ['split'] : []);
+  expect(await s.item()).toMatchObject(scenario === 'allowed' ? {state: 'stopped'} : {pending: {kind: 'approve_split'}});
+});
+
+it.each([{type: 'sign_in', signIn: {tool: 'example-cli', flow: 'command', command: 'example-cli login'}}, {type: 'question', question: 'Which design?', options: []}, {type: 'blocked', reason: 'Production change', needed: 'Owner permission'}])('leaves $type to the owner at any level', async result => {
+  const s = await start({level: 'hands_off', rows: {}});
+  await turn(await s.make(), result);
+  expect((await s.item()).state).toBe('waiting_for_you');
+  expect(await s.did()).toEqual([]);
+});
+
+it('makes an exception count for its exact target in its room, until it is withdrawn', async () => {
+  const reviewed = async (target: string | null, withdraw = false) => {
+    const s = await start({level: 'balanced', rows: {share: 'ask'}}, MERGE);
+    if (target) await store.changeException(s.room.id, {add: {row: 'share', target}});
+    const maker = await s.make();
+    if (target) expect(maker.task!.work!.carry).toContain(`${target} → next`);
+    await turn(maker, ready);
+    const reviewer = await s.review();
+    if (withdraw) await store.changeException(s.room.id, {withdraw: (await store.getRoom(s.room.id)).exceptions[0]!.id});
+    await turn(reviewer, approve);
+    return s;
+  };
+  // An exception in another room, for another repository, or withdrawn between two turns: each asks.
+  const elsewhere = await store.createRoom({title: 'Other', authorization: {level: 'balanced', rows: {share: 'ask'}}});
+  await store.changeException(elsewhere.id, {add: {row: 'share', target: REPO}});
+  for (const s of [await reviewed(null), await reviewed('example/fair-2'), await reviewed(REPO, true)]) expect((await s.item()).state).toBe('ready_for_you');
+  const exact = await reviewed(REPO);
+  expect(await exact.did()).toEqual(['accepted', 'finish_started']);
+  // Withdrawn after the finish was started, before its agent has it: the turn is told to stop.
+  await store.changeException(exact.room.id, {withdraw: (await store.getRoom(exact.room.id)).exceptions[0]!.id});
+  expect((await exact.make()).task!.work!.carry).toContain('The authorization for this finish was withdrawn.');
+  expect((await store.history(exact.room.id)).messages.map(m => m.body).filter(b => /^(Automatic for|Withdrawn)/.test(b)).map(b => b.split(':')[0])).toEqual(['Automatic for one target', 'Withdrawn']);
+});
+
+it('keeps an exception of one work item to that item', async () => {
+  const s = await start({level: 'balanced', rows: {share: 'ask'}}, MERGE);
+  await turn(await s.make(), ready);
+  const reviewer = await s.review(), other = await store.work.create(s.room.id, s.spec(MERGE));
+  await pool.query("INSERT INTO authorization_exceptions(room_id,work_item_id,row,target,allowed_by) VALUES ($1,$2,'share',$3,'Owner')", [s.room.id, other.id, `repository:${REPO}:next`]);
+  await turn(reviewer, approve);
+  expect((await s.item()).state).toBe('ready_for_you');
+});
+
+it('cannot make an exception for a changed goal, or for a row that does not ask', async () => {
+  const {room} = await start(BALANCED);
+  await expect(store.changeException(room.id, {add: {row: 'change_goal', target: 'New goal'}})).rejects.toThrow();
+  await expect(pool.query("INSERT INTO authorization_exceptions(room_id,row,target,allowed_by) VALUES ($1,'change_goal','named:x','Owner')", [room.id])).rejects.toMatchObject({code: '23514'});
+  await expect(store.changeException(room.id, {add: {row: 'share', target: REPO}})).rejects.toMatchObject({code: 'authorization_row_not_ask'});
+  await expect(new ProtocolRoomStore(pool, randomUUID()).changeException(room.id, {add: {row: 'spend', target: 'Hosting'}})).rejects.toMatchObject({code: 'room_not_found'});
+});
+
+const restore = {restore: 'Deploy 1.1.0 again from its tag.'};
+it.each<[string, {version?: string; target?: string; made?: object; verdict?: object; features?: Feature[]; withdraw?: boolean}, boolean]>([
+  ['with every condition met', {}, true],
+  ['with another version authorized', {version: '1.2.1'}, false],
+  ['with another destination authorized', {target: 'staging.example.com'}, false],
+  ['with a check that was not evaluated', {verdict: {externalChecks: []}}, false],
+  ['with an unmet criterion', {verdict: {criteria: [{criterion: 1, status: 'not_checked', reason: 'Not tried.'}]}}, false],
+  ['without a way to restore the previous version', {made: {restore: undefined}}, false],
+  ['with a withdrawn exception', {withdraw: true}, false],
+  ['from a 0.4.5 connector', {features: FEATURES_045, made: {restore: undefined}}, false],
+])('goes on with a release authorized in advance only %s', async (_name, {version = '1.2.0', target = 'example.com', made, verdict, features, withdraw}, goes) => {
+  const s = await start(BALANCED, RELEASE, features ? {features} : {});
+  const room = await store.changeException(s.room.id, {add: {row: 'release', target, version}});
+  await turn(await s.make(), {...ready, ...restore, ...made});
+  const reviewer = await s.review();
+  if (goes) expect(reviewer.task!.work!.carry).toContain(restore.restore);
+  if (withdraw) await store.changeException(s.room.id, {withdraw: room.exceptions[0]!.id});
+  await turn(reviewer, {...approve, ...verdict});
+  expect((await s.item()).state).toBe(goes ? 'finishing' : 'ready_for_you');
+  expect(await s.did()).toEqual(goes ? ['accepted', 'finish_started'] : []);
+  if (goes) expect((await s.make()).task!.work!.carry).toContain('Authorized now: release version 1.2.0 to example.com, and nothing else.');
+});
+
+it('lets a 0.4.5 connector take and finish every turn', async () => {
+  const s = await start(BALANCED, MERGE, {features: FEATURES_045});
+  await store.changeException(s.room.id, {add: {row: 'spend', target: 'Hosting'}});
+  for (const [take, result] of [[s.make, ready], [s.review, approve], [s.make, merged]] as const) {
+    const w = await take();
+    expect(Object.keys(w.task!.work!).filter(key => !CONTEXT_045.includes(key))).toEqual([]);
+    expect(w.task!.work!.carry.length).toBeLessThanOrEqual(8000);
+    await turn(w, result);
+  }
+  expect((await s.item()).state).toBe('accepted');
+});
+
+it('keeps a full list of long exceptions within what a connector takes', async () => {
+  const s = await start(BALANCED);
+  for (let i = 0; i < 12; i++) await store.changeException(s.room.id, {add: {row: 'spend', target: `${i} ${'x'.repeat(290)}`}});
+  expect((await s.make()).task!.work!.carry).toContain('Automatic for these exact targets only: ');
+});
+
+it('says in the room only what changed, without private text', async () => {
+  const room = await store.createRoom({title: 'Drafts', authorization: BALANCED, checksNotRequired: ['Preview']});
+  const change = {authorization: {level: 'careful' as const, rows: {accept: 'automatic' as const}}, checksNotRequired: ['Spelling', 'token=examplevalue'], rules: 'Unrelated private text'};
+  await store.updateRoom(room.id, change); await store.updateRoom(room.id, change);
+  expect(await store.getRoom(room.id)).toMatchObject({authorization: change.authorization, checksNotRequired: change.checksNotRequired});
+  const messages = (await store.history(room.id)).messages.map(m => m.body);
+  expect(messages).toHaveLength(2);
+  for (const said of ['Authorization level: Careful.', 'such as an integration branch or a shared draft: Ask me.', 'Spelling', 'Room exemptions removed: Preview']) expect(messages[1]).toContain(said);
+  expect(messages[1]).not.toMatch(/examplevalue|Unrelated private text|Accept work/);
+});
+
+it('keeps a milestone with the owner when every decision waits', async () => {
+  const s = await start(BALANCED, {}, {milestone: 'Try the page'});
+  await store.updateRoom(s.room.id, {decideAfterMinutes: null});
+  await turn(await s.make(), ready); await turn(await s.review(), approve);
+  await pool.query("UPDATE work_plans SET paused_at=now()-interval '2 days' WHERE id=$1", [s.plan.id]);
+  await store.work.plans.takeDefaults();
+  expect((await store.work.plans.get(s.plan.id)).state).toBe('paused');
+});
+
+it('hides sensitive plan check names in history just like room policy changes', async () => {
+  const {room, plan} = await start(BALANCED);
+  await store.work.plans.update(plan.id, {checksNotRequired: ['Preview', 'token=examplevalue']});
+  const message = (await store.history(room.id)).messages.at(-1)!.body;
+  expect(message).toContain('Preview'); expect(message).toContain('[redacted]'); expect(message).not.toContain('examplevalue');
+});

@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// C1: the table of what a room does by itself, what asks and what is not allowed.
+import { useEffect, useState } from 'react';
+import { AUTHORIZATION_ROWS, AuthorizationLevel, AuthorizationRow, authorizationValue, ENFORCED, ExceptionRow, LEVEL_LABELS, publicText, rowChoices, VALUE_LABELS, type AuthorizationValue, type Room, type RoomAuthorization } from '@synauta/contracts';
+import { api, errorText } from './api.js';
+
+const valueLabel = (row: AuthorizationRow, value: AuthorizationValue) => value === 'automatic' ? AUTHORIZATION_ROWS[row].automatic ?? VALUE_LABELS.automatic : VALUE_LABELS[value];
+
+export function AuthorizationField({value, change}: {value: RoomAuthorization; change: (next: RoomAuthorization) => void}) {
+  const set = (row: AuthorizationRow, next: AuthorizationValue) => {
+    const rows = {...value.rows, [row]: next};
+    // Only a difference from the level is a change.
+    if (next === AUTHORIZATION_ROWS[row].levels[value.level]) delete rows[row];
+    change({...value, rows});
+  };
+  const changed = Object.keys(value.rows).length;
+  return <fieldset className="authorization">
+    <legend>What this room may do by itself</legend>
+    <label>Level<select value={value.level} onChange={e => change({level: e.target.value as AuthorizationLevel, rows: {}})}>
+      {AuthorizationLevel.options.map(level => <option key={level} value={level}>{LEVEL_LABELS[level]}</option>)}</select>
+      <small className="small-note">Choosing a level sets every row below and replaces the rows you changed{changed ? ` (${changed} now)` : ''}.</small></label>
+    <p className="small-note">Automatic always needs the item’s reviews and checks to have passed and a target inside its scope. Passwords, sign-ins and codes stay with you.</p>
+    <ul>{AuthorizationRow.options.map(row => {
+      const info = AUTHORIZATION_ROWS[row], choices = rowChoices(row), id = `authorization-${row}`;
+      return <li key={row}>
+        <label htmlFor={id}>{info.label}{value.rows[row] && <em> · changed</em>}</label>
+        <select id={id} aria-describedby={id + '-note'} value={authorizationValue(value, row)} disabled={choices.length < 2} onChange={e => set(row, e.target.value as AuthorizationValue)}>
+          {choices.map(v => <option key={v} value={v}>{valueLabel(row, v)}</option>)}</select>
+        <small id={id + '-note'}>{ENFORCED[info.enforced]}{info.note && ` ${info.note}`}</small>
+      </li>;
+    })}</ul>
+  </fieldset>;
+}
+
+/** The room's named exceptions. Each change applies at once; the table above is saved with the form. */
+export function AuthorizationExceptions({roomId}: {roomId: string}) {
+  const [room, setRoom] = useState<Room | null>(null), [row, setRow] = useState<ExceptionRow | ''>(''), [target, setTarget] = useState(''), [version, setVersion] = useState('');
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const run = (step: Promise<Room>, done?: () => void) => { setBusy(true); setError(''); void step.then(r => { setRoom(r); done?.(); }, x => setError(errorText(x))).finally(() => setBusy(false)); };
+  useEffect(() => run(api<Room>(`/v1/rooms/${roomId}`)), [roomId]);
+  const asking = room ? ExceptionRow.options.filter(r => authorizationValue(room.authorization, r) === 'ask') : [];
+  return <section className="authorization-exceptions">
+    <h3>Automatic for one target</h3>
+    <p className="small-note">An action that asks you can be automatic for one exact target, such as a test environment. A changed goal always asks. A release also needs every check and acceptance to pass, and the maker to say how the previous version is restored.</p>
+    {error && <p className="error" role="alert">{error}</p>}
+    {room && (room.exceptions.length ? <ul>{room.exceptions.map(e => <li key={e.id}>
+      <span><strong>{e.target}</strong>{e.row === 'release' && ` · ${e.version ? `version ${e.version}` : 'every version'}`}<small>{AUTHORIZATION_ROWS[e.row].label} · {e.allowedBy}{authorizationValue(room.authorization, e.row) !== 'ask' && ' · no effect now, because the action does not ask'}</small></span>
+      <button type="button" disabled={busy} aria-label={`Withdraw ${e.target}`} onClick={() => run(api<Room>(`/v1/rooms/${roomId}/authorization-exceptions/${e.id}`, 'DELETE'))}>Withdraw</button></li>)}</ul>
+      : <p className="muted">None.</p>)}
+    {asking.length > 0 && <form className="settings-form" onSubmit={e => { e.preventDefault(); if (row) run(api<Room>(`/v1/rooms/${roomId}/authorization-exceptions`, 'POST', {row, target, ...row === 'release' && version.trim() ? {version} : {}}), () => { setTarget(''); setVersion(''); }); }}>
+      <label>Action<select required value={row} onChange={e => setRow(e.target.value as ExceptionRow)}><option value="">Choose an action</option>{asking.map(r => <option key={r} value={r}>{AUTHORIZATION_ROWS[r].label}</option>)}</select></label>
+      <label>{row === 'share' ? 'Repository (into next)' : row === 'release' ? 'Destination, exactly as in the finish instruction' : 'Exact target'}<input required maxLength={300} value={target} placeholder={row === 'share' ? 'example/app' : 'test.example.com'} onChange={e => setTarget(e.target.value)}/></label>
+      {row === 'release' && <label>Version<input maxLength={100} value={version} placeholder="Every version" onChange={e => setVersion(e.target.value)}/><small className="small-note">The finish instruction must read “Release VERSION to DESTINATION”. Leave this empty only for a destination such as a test environment.</small></label>}
+      <button disabled={busy}>Allow for this target</button>
+    </form>}
+  </section>;
+}
+
+/** What an automatic step changed, and the row that allowed it. */
+export function automaticDetail(detail: Record<string, unknown>) {
+  const row = AuthorizationRow.safeParse(detail.row);
+  return [row.success ? `Allowed by: ${AUTHORIZATION_ROWS[row.data].label}` : '', scope(detail)].filter(Boolean).join(' · ');
+}
+function scope(detail: Record<string, unknown>) {
+  if (Array.isArray(detail.names)) return detail.names.map(n => publicText(String(n), 200)).join(', ');
+  if (Array.isArray(detail.items)) return `${detail.items.length} parts`;
+  if (!detail.before || !detail.after) return '';
+  const before = detail.before as Record<string, number>, after = detail.after as Record<string, number>;
+  const labels = {rounds: 'Rounds', turns: 'Turns', seconds: 'Seconds', costUsd: 'Budget (USD)'};
+  return Object.entries(labels).filter(([key]) => before[key] !== after[key]).map(([key, label]) => `${label} ${before[key]} → ${after[key]}`).join(' · ');
+}

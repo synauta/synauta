@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, type Feature, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
-import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { ON_REVIEW, ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
 
 const url = process.env.TEST_DATABASE_URL;
@@ -196,8 +196,9 @@ it('creates one finish turn when the owner accepts twice at the same time', asyn
   expect(await finishTurns(id)).toEqual(['open']);
 });
 
-it('carries the target from a plan item to its work item, and a plan that accepts at milestones starts the finish', async () => {
+it('carries the target from a plan item to its work item, and a room that accepts reviewed work starts the finish', async () => {
   const s = await setup();
+  await store.updateRoom(s.room.id, {authorization: ON_REVIEW});
   const plan = await store.work.plans.create(s.room.id, {title: 'Fair', items: [s.spec()]});
   expect(plan.items[0]!.spec.finishTarget).toEqual(TARGET);
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));

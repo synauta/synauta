@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // v0.4 Dispatch: work items carried between agents by a built-in playbook.
 import { z } from '@hono/zod-openapi';
-import { AssistantActor, GrantUse, CHECKS_NOT_REQUIRED_MAX, ChecksNotRequired, checkNameKey, EntityId, Handle } from './rooms.js';
+import { AssistantActor, CHECKS_NOT_REQUIRED_MAX, ChecksNotRequired, checkNameKey, EntityId, Handle } from './rooms.js';
 import { GITHUB_ACTIONS, jobHasCheck } from './workflow-checks.js';
 import { FailureReportView } from './failures.js';
 import { RunningTurnView } from './turns.js';
@@ -841,7 +841,9 @@ export const TurnResult = z.discriminatedUnion('type', [
      */
     externalChecks: z.array(ExternalCheck).max(FINISH_EXTERNAL_CHECKS_MAX).optional(),
     /** In a finish with a target: what was integrated where, from connectors with `finish-integration` (Q2). */
-    integration: FinishIntegration.optional(), briefing, suggestion}),
+    integration: FinishIntegration.optional(),
+    /** For work whose finish is a release: how the previous version is restored, from connectors with `release-restore` (C1). */
+    restore: text(2000).optional(), briefing, suggestion}),
   z.strictObject({type: z.literal('verdict'), verdict: z.enum(['approve', 'changes_requested']), summary: text(20000), findings: z.array(Finding).max(50).default([]), outputs: z.array(OutputReference).max(8).default([]),
     /** A status and reason for every acceptance criterion, from connectors with `criteria-status` (P2). */
     criteria: z.array(CriterionCheck).max(20).optional(),
@@ -1016,7 +1018,6 @@ export const StoredBriefing = Briefing.extend({
 /** Which results a turn may return at each stage. */
 /** What a connector that negotiated `dispatch` receives with a work item turn, in full. */
 export const WorkTurnContext = z.strictObject({
-  standingGrants: z.array(GrantUse).max(4).optional(),
   issueSignIn: text(100).optional(),
   itemId: EntityId, turnId: EntityId, title: z.string().max(200), playbook: z.string().max(40),
   stage: WorkStage, role: WorkRole, round: z.number().int().min(1).max(100),

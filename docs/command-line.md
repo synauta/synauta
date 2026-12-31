@@ -73,7 +73,7 @@ needs a project and **Record milestones** on.
 
 ```bash
 # A planner agent proposes the items for the goal in the file.
-synauta work plan --room "Clean-up day" --planner planner --goal goal.md --asks every-step
+synauta work plan --room "Clean-up day" --planner planner --goal goal.md
 synauta watch --plan PLAN
 
 # Review and change them.
@@ -90,10 +90,8 @@ synauta work accept --item ITEM
 synauta plan accept --plan PLAN
 ```
 
-`--asks` says how much the plan asks you. With `milestones`, the default, a
-reviewer's approval accepts an item, and you decide questions, problems and the
-finished plan. With `every-step` you accept every item. Change it later with
-`synauta plan edit --plan PLAN --asks every-step`.
+The room's table says what goes on without you; only you change it, in room
+settings. See [what a room may do by itself](work-items.md#what-a-room-may-do-by-itself).
 
 Use `work accept` only when the current decision lists it. The room, Inbox and
 command line offer work acceptance after a maker submits this item for review,

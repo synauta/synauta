@@ -8,7 +8,7 @@ import type { AgentConfig } from './config.js';
 export const ROOM_SERVER = 'synauta_room';
 /** Every tool that server can offer during a turn; a test compares this with the server. */
 export const ROOM_TOOLS: readonly string[] = ['request_reply', 'request_approval', 'consume_approval', 'read_council_agenda', 'propose_decision',
-  'handoff_task', 'report_work_status', 'publish_artifact', 'attach_file', 'use_standing_approval', 'submit_turn_result'];
+  'handoff_task', 'report_work_status', 'publish_artifact', 'attach_file', 'submit_turn_result'];
 
 const record = (value: unknown) => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 

@@ -4,7 +4,7 @@
 // another unless the owner marks them independent; an item with dependencies starts
 // when they are accepted, and an item that ends unaccepted holds only its dependants.
 import { z } from '@hono/zod-openapi';
-import { AssistantActor, EntityId, RoomDelegation, ChecksNotRequired } from './rooms.js';
+import { AssistantActor, EntityId, ChecksNotRequired } from './rooms.js';
 import { DecisionCard, StoredBriefing, WorkItemCreate, WorkOutcome, WorkState, WorkUsage } from './dispatch.js';
 
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
@@ -15,13 +15,6 @@ export const WORK_PLAN_MAX_ITEMS = 40;
  * was completed (P2).
  */
 export const WorkPlanState = z.enum(['draft', 'running', 'paused', 'done', 'completed', 'stopped']);
-/**
- * How much a plan asks the owner (P10). milestones: an item's plan is approved without the owner, a
- * reviewer's approval accepts the item, a repeated finding goes back to the maker, and the plan pauses at
- * milestones; the owner still decides questions, blockers, limits and failures. every_step: every gate
- * goes to the owner.
- */
-export const WorkPlanAutonomy = z.enum(['milestones', 'every_step']);
 export const WORK_PLAN_LIMIT_DEFAULTS = {seconds: 24 * 3600} as const;
 export const WORK_PLAN_LIMIT_MAXIMUMS = {seconds: 14 * 24 * 3600, costUsd: 100000} as const;
 /**
@@ -40,7 +33,6 @@ export const WorkPlanCreate = z.strictObject({
   /** The goal or plan the items come from, in the owner's words. */
   goal: z.string().trim().max(20000).default(''),
   items: z.array(WorkItemCreate).max(WORK_PLAN_MAX_ITEMS).default([]),
-  autonomy: WorkPlanAutonomy.default('milestones'),
   limits: WorkPlanLimits.partial().default({}),
   /**
    * An agent of the room that owns the plan's result (P10): after each accepted item it integrates the work
@@ -54,13 +46,13 @@ export const WorkPlanCreate = z.strictObject({
    */
   planner: z.strictObject({participantId: EntityId, messageIds: ids, attachmentIds: ids}).optional(),
 }).refine(v => !v.planner || v.goal.length > 0 || v.planner.messageIds.length > 0 || v.planner.attachmentIds.length > 0, 'A planner needs a goal or a plan document');
-/** Changes how much the plan asks the owner (P10). */
-export const WorkPlanUpdate = z.strictObject({finalApproval: z.boolean().optional(), autonomy: WorkPlanAutonomy.optional(),
+/** Changes a plan's settings. */
+export const WorkPlanUpdate = z.strictObject({finalApproval: z.boolean().optional(),
   /** The plan's lead, or null for none (P10). */
   lead: z.strictObject({participantId: EntityId, integration: z.string().trim().max(4000).default('')}).nullable().optional(),
   /** External check names the plan's items do not require (Q2), for example a contributor agreement gate. */
   checksNotRequired: ChecksNotRequired.optional(),
-}).refine(v => v.finalApproval !== undefined || v.autonomy !== undefined || v.lead !== undefined || v.checksNotRequired !== undefined, 'Change the plan');
+}).refine(v => v.finalApproval !== undefined || v.lead !== undefined || v.checksNotRequired !== undefined, 'Change the plan');
 /** The owner's answer to the lead's question (P10): the plan continues and the lead goes on with it. */
 export const WorkPlanAnswer = z.strictObject({decisionId: EntityId.optional(), note: z.string().trim().min(1).max(6000), questionId: EntityId.optional()});
 /** Asks the planner to propose the items again, with the owner's note. */
@@ -114,7 +106,6 @@ export const WorkPlanItemView = z.strictObject({
   actor: AssistantActor.optional(),
 });
 export const WorkPlanView = z.strictObject({
-  delegation: RoomDelegation.optional(),
   roomChecksNotRequired: ChecksNotRequired.optional(),
   /** Its fixed code, such as "WEB-P2". Null from an older server. */
   code: z.string().nullable().default(null),
@@ -136,7 +127,8 @@ export const WorkPlanView = z.strictObject({
   /** How the plan stands for the owner, as for a work item (P2). */
   outcome: WorkOutcome.nullable().default(null),
   finalApproval: z.boolean().optional(),
-  autonomy: WorkPlanAutonomy.default('every_step'),
+  /** Work that its reviewers approve is accepted without the owner, as the room's table says for this plan (C1). */
+  acceptsReviewed: z.boolean().default(false),
   /** The plan's lead and how it integrates accepted work, and the lead's work items, newest first (P10). */
   leadId: EntityId.nullable().default(null), integration: z.string().default(''),
   /** External check names the plan's items do not require (Q2). */

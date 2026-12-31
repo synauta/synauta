@@ -96,7 +96,7 @@ export class Loop {
   private async planAnswer(plan: WorkPlan) {
     const [look, seats] = await Promise.all([this.look(), this.seats(plan.roomId)]), reading = await readPlan(this.get, look, plan), waiting = waitPages(reading.waits, WITH_ITEMS)[0] ?? [];
     const unstarted = plan.items.find(i => !i.workItemId);
-    return {...plan.code ? {naming: CODE_RULE} : {}, ...planSummary(plan, seats), asks: plan.autonomy === 'milestones' ? 'milestones: a reviewer\'s approval accepts an item' : 'every-step: you accept every item',
+    return {...plan.code ? {naming: CODE_RULE} : {}, ...planSummary(plan, seats), accepts: plan.acceptsReviewed ? 'a reviewer\'s approval accepts an item, as the room allows' : 'you accept every item',
       waiting, ...reading.waits.length > waiting.length ? {moreWaiting: reading.waits.length - waiting.length} : {}, link: this.link,
       next: this.next(reading.waits, reading.ended ? [] : ['--plan', plan.id], [...reading.waits.length > waiting.length ? [this.run('inbox', '--room', plan.roomId)] : [], ...unstarted ? [this.run('plan', 'item', '--plan', plan.id, '--item', unstarted.position)] : [], ...plan.state === 'running' ? [this.run('plan', 'pause', '--plan', plan.id)] : []])};
   }
@@ -300,13 +300,8 @@ export class Loop {
         return {answer: await this.itemShown(after, after.items.find(i => i.id === added.id)!)};
       }
       case 'edit': {
-        this.allowed(name, 'plan', 'item', 'asks', ...Loop.SPEC, ...Loop.PLACE);
+        this.allowed(name, 'plan', 'item', ...Loop.SPEC, ...Loop.PLACE);
         const plan = await this.plan();
-        if (!this.has('item')) {
-          if (Object.keys(this.values).some(k => !['plan', 'asks'].includes(k)) || !this.has('asks')) throw usage('Use plan edit --plan ID --item N with what to change, or plan edit --plan ID --asks milestones|every-step');
-          return {answer: await this.planAnswer(await this.request(`/v1/plans/${plan.id}`, {autonomy: this.asks()}, {method: 'PATCH'}) as WorkPlan)};
-        }
-        if (this.has('asks')) throw usage('--asks is for the whole plan: leave out --item');
         const item = this.planItem(plan), spec = await this.spec(await this.seats(plan.roomId), item.spec), change = {...Object.keys(spec).length ? {spec: {...item.spec, ...spec}} : {}, ...this.placing(plan)};
         if (!Object.keys(change).length) throw usage('Say what to change, for example --title, --brief FILE, --maker or --after');
         const after = await this.request(`/v1/plans/${plan.id}/items/${item.id}`, change, {method: 'PATCH'}) as WorkPlan;
@@ -321,7 +316,6 @@ export class Loop {
       default: throw usage('Unknown plan command. Use plan start, pause, resume, stop, accept, answer, extend, item, add, edit, remove or rerun. Create one with work plan, and list its items with work show --plan ID.');
     }
   }
-  private asks() { const v = this.text('asks'); if (!['milestones', 'every-step'].includes(v)) throw usage('--asks must be milestones or every-step'); return v.replace('-', '_'); }
 
   private async decide(item: WorkItem, decision: string, note: string, extra: object = {}) {
     return this.request(`/v1/work/${item.id}/decision`, {decision, note, ...item.decision?.decisionId ? {decisionId: item.decision.decisionId} : {}, ...extra}) as Promise<WorkItem>;
@@ -372,10 +366,10 @@ export class Loop {
           const plan = await this.plan(), note = this.text('text'); this.same(planKey(plan));
           return {answer: await this.planAnswer(await this.request(`/v1/plans/${plan.id}/revise`, {note, ...this.has('wait') && plan.decision?.decisionId ? {decisionId: plan.decision.decisionId} : {}}) as WorkPlan)};
         }
-        this.allowed(name, 'room', 'planner', 'goal', 'title', 'asks');
-        const planner = this.text('planner'), goal = await this.file('goal'), asks = this.has('asks') ? {autonomy: this.asks()} : {}, roomId = await this.room();
+        this.allowed(name, 'room', 'planner', 'goal', 'title');
+        const planner = this.text('planner'), goal = await this.file('goal'), roomId = await this.room();
         if (goal.length > 20000) throw usage('The goal file is longer than 20,000 characters');
-        const plan = await this.request(`/v1/rooms/${roomId}/plans`, {...planRequest(goal, this.seat(await this.seats(roomId), planner), this.values.title as string | undefined), ...asks}) as WorkPlan;
+        const plan = await this.request(`/v1/rooms/${roomId}/plans`, planRequest(goal, this.seat(await this.seats(roomId), planner), this.values.title as string | undefined)) as WorkPlan;
         this.link = this.page.plan(plan.roomId, plan.id);
         return {answer: await this.planAnswer(plan)};
       }

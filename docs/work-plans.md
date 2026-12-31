@@ -4,7 +4,7 @@ A work plan holds a goal and the work items it needs. You add the items, or
 choose an agent as the plan's **planner** to propose them from the goal. You
 choose which items to run. Selected items run one after another, each starting
 when the one before is accepted, unless you mark items as independent or give
-them dependencies. A plan asks you at milestones by default (see below). Each started item is an ordinary [work item](work-items.md),
+them dependencies. The room's table says what goes on without you (see below). Each started item is an ordinary [work item](work-items.md),
 with its own maker, reviewer, gates and limits.
 
 The work need not be software: a plan can organise an event, a report, a
@@ -187,37 +187,29 @@ waits for you, the plan is in the **Inbox**. The gate shows every proposed item
 in full (brief, acceptance criteria, finish instruction, roles and dependencies
 by title) before you approve.
 
-## How much the plan asks you
+## What goes on without you
 
-Each plan has an **Ask me** setting. A new plan asks **at milestones**; you can
-change it on the plan at any time.
+The room's table decides ([what a room may do by itself](work-items.md#what-a-room-may-do-by-itself)).
+In a Balanced room, between milestones:
 
-- **At milestones.** Between milestones the agents carry the work:
-  - an item's plan, when the item plans first, is approved without you;
-  - a reviewer's approval accepts the item and runs its finish instruction (a
-    review item is accepted when every reviewer approves); the criteria stand as
-    the reviewers reported them;
-  - a finding the reviewer repeats goes back to the maker; you are asked when the
-    item runs out of rounds.
+- an item's plan, when the item plans first, is approved without you;
+- a reviewer's approval accepts the item and starts its finish when the finish
+  names its exact target (a review item is accepted when every reviewer
+  approves); the criteria stand as the reviewers reported them;
+- a finding the reviewer repeats goes back to the maker once, a failed turn runs
+  again once, and an item that used its allowance is extended within the plan's
+  total;
+- a split is approved when it keeps the brief, the roles and the exact criteria.
 
-  A reviewer's approval accepts an item only when every acceptance criterion is
-  met and no required external check blocks; otherwise you decide. The plan's
-  **External checks not required** setting names checks its items do not need
-  to pass, such as a gate that fails on every pull request to an integration
-  branch (see [when checks block completion](work-items.md#when-checks-block-completion)). Every make and finish turn of such a plan is told
-  that its plans and acceptances may not be yours: unless your notes approve it,
-  a turn that would publish, deploy to production, merge into a protected
-  branch, delete data, spend beyond the plan or message other people stops and
-  asks you instead.
+An approval accepts an item only when every criterion is met and no required
+external check blocks; otherwise you decide. The plan's **External checks not
+required** setting names checks its items do not need to pass (see
+[when checks block completion](work-items.md#when-checks-block-completion)).
+You still decide questions and blockers from the agents, the plan's total, the
+planner's proposal, and changes the reviewers asked for on a review item.
 
-  The room says each step taken this way. You still decide what only you can:
-  questions and blockers from the agents, limits, failed turns, approvals of
-  actions, a split, the planner's proposal, and changes the reviewers asked for
-  on a review item.
-- **At every step.** Every gate comes to you, as before: plans, approved reviews
-  and repeated findings.
-
-Changing the setting does not take back what already waits for you.
+In a Careful room every plan, approved review and finish comes to you. Changing
+the table does not take back what already waits for you.
 
 **Milestones.** Mark an item as a milestone with what you can try once it is
 accepted: a test environment, a document, a sample. The planner proposes
@@ -233,7 +225,7 @@ leads to, and a recommendation. The card is in the room's briefing language.
 
 **While you decide.** Room settings has **When I do not answer**: decide for you
 after 1, 4 (the default), 12 or 24 hours, or always wait for you. Unless the
-room always waits, in a plan that asks at milestones:
+room always waits, in a room that accepts reviewed work:
 
 - **The plan goes on.** While an item waits for you, the next items that do not
   depend on it start, still one at a time. When you answer while another item
@@ -247,8 +239,9 @@ room always waits, in a plan that asks at milestones:
   happens. Accepting work, extending limits, answering questions, a split, the
   planner's proposal and approvals of actions always wait for you.
 
-A plan that asks at every step keeps every gate, and work items outside a plan
-take the defaults alone.
+In a room that asks before it accepts work, a plan does not go on while an item
+waits for you. The defaults still apply; choose **always wait** to keep every
+decision.
 
 **Measures.** The plan shows how many decisions it asked of you (its own pauses
 for you, other than the ones you made, and every stop of its items and planning
@@ -344,14 +337,13 @@ pauses, answers and accepts it, and `synauta watch` waits for it: see
 - `GET /v1/plans/{id}` returns the plan with each item's status, `dependsOn`,
   `independent`, `origin` (`owner`, `planner`, `split` or `lead`), `edited`, `waived`,
   `milestone`, `replacedBy`, `blockedBy` and `outcome`, and the plan's
-  `plannerId`, `planningItemId`, `briefing`, `totals`, `outcome`, `autonomy`,
+  `plannerId`, `planningItemId`, `briefing`, `totals`, `outcome`, `acceptsReviewed`,
   `decision`, `finalApproval`, `measures`, `leadId`, `integration`, `leadItems` and `waitingFor`
   (`paused`, `proposal`, `split`, `lead`, `blocked`, `acceptance` or null). Work
   items carry `decision` too.
-- `POST /v1/rooms/{id}/plans` takes `autonomy` (`milestones`, the default, or
-  `every_step`) and `lead` (`participantId`, `integration`);
-  `PATCH /v1/plans/{id}` (`autonomy`, `lead`, or `lead: null` to remove it)
-  changes them. The owner can set `finalApproval` (default false) with this
+- `POST /v1/rooms/{id}/plans` takes `lead` (`participantId`, `integration`);
+  `PATCH /v1/plans/{id}` (`lead`, or `lead: null` to remove it)
+  changes it. The owner can set `finalApproval` (default false) with this
   PATCH or with `POST /v1/plans/{id}/start`. Omitting it preserves the choice.
 - `POST /v1/plans/{id}/answer` (`note`) answers the lead's question; without one,
   `work_plan_no_question`.

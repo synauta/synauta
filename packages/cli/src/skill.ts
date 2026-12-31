@@ -54,7 +54,7 @@ the user. \`synauta rooms --help\` lists everything.
    why, how to tell that it is done, limits such as money, dates and what must not change,
    and where the material is. Use the user's words and invent nothing. Ask the user only what
    changes the goal; list other unknowns in the goal as open. Leave the steps to the planner.
-4. Run \`synauta work plan --room ID --planner HANDLE --goal FILE --asks every-step --assistant\`.
+4. Run \`synauta work plan --room ID --planner HANDLE --goal FILE --assistant\`.
    It does not start the work.
 5. Wait for the proposal with \`watch\` (see 3) before you answer the user. It takes minutes.
 
@@ -87,14 +87,10 @@ Show the user the items in a few plain sentences, with the link. Then ask two th
 wait for the answers:
 
 - Should it start?
-- How often do they want to be asked? Tell them what both choices mean:
-  - **Every step** (\`every-step\`): each finished item waits until they accept it.
-  - **Milestones** (\`milestones\`): when the reviewing agent approves an item, it counts as
-    accepted without them, and the work goes on. They are asked about questions, problems and
-    the finished plan.
 
-For milestones, run \`synauta plan edit --plan ID --asks milestones --assistant\`. After their
-yes, run \`synauta plan start --plan ID --assistant\`. A yes to one plan is not a yes to
+Say how finished work is accepted: \`accepts\` in the plan tells whether the reviewing agent's
+approval is enough or they accept every item. The room's settings decide this, and only they can
+change them, in Synauta. After their yes, run \`synauta plan start --plan ID --assistant\`. A yes to one plan is not a yes to
 another, or to items added later.
 
 ## 3. Follow it
