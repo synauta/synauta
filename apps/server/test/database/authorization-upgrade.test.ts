@@ -94,7 +94,7 @@ it.each(Object.entries(CASES))('allows nothing new in a room with %s', async (ti
 });
 
 const outputs = [{kind: 'branch', repository: REPO, branch: 'work/fair'}, {kind: 'commit', repository: REPO, branch: 'work/fair', commit: 'a'.repeat(40)}];
-async function reviewed(roomId: string, planId?: string) {
+async function reviewed(roomId: string, planId?: string, repository = REPO) {
   const seats: {target: string; id: string}[] = [];
   for (const [n, handle] of ['builder', 'checker'].entries()) {
     const model = await store.createModel({name: `${handle} ${randomUUID().slice(0, 8)}`, providerRef: 'mock', model: String(n)});
@@ -102,7 +102,7 @@ async function reviewed(roomId: string, planId?: string) {
     seats.push({target: model.executionTarget.slice(7), id: (await store.addParticipant(roomId, {modelId: model.id, handle: `${handle}${randomUUID().slice(0, 6)}`, displayName: handle, position: n})).id});
   }
   const spec = WorkItemCreate.parse({title: 'Fair page', brief: 'A page.', acceptance: ['It builds'], makerId: seats[0]!.id, reviewerIds: [seats[1]!.id], planFirst: true,
-    finishInstruction: 'Merge the accepted branch into next and report the checks.', finishTarget: {kind: 'repository', repository: REPO, branch: 'next'}});
+    finishInstruction: 'Merge the accepted branch into next and report the checks.', finishTarget: {kind: 'repository', repository, branch: 'next'}});
   let id: string;
   if (planId) {
     const plan = await store.work.plans.addItem(planId, spec);
@@ -112,24 +112,32 @@ async function reviewed(roomId: string, planId?: string) {
     const w = (await runners.claim(seats[n]!.target, randomUUID())).work as RemoteWork, lease = {runId: w.lease.runId, fencingToken: w.lease.fencingToken};
     await runners.event(seats[n]!.target, EventPost.parse({...lease, sequence: 1, event: {type: 'turn_result', result: result as TurnResultInput}}));
     await runners.complete(seats[n]!.target, CompletePost.parse({...lease, status: 'succeeded', text: 'Synthetic reply'}));
+    return w.task!.work!.carry;
   };
-  await turn(0, {type: 'plan', plan: 'Build the page.'});
+  const planned = await turn(0, {type: 'plan', plan: 'Build the page.'});
   // Both delegation and the upgrade leave the maker's plan with the owner.
   expect((await store.work.get(id)).item.pending?.kind).toBe('approve_plan');
   await store.work.decide(id, 'accept', '');
-  await turn(0, {type: 'ready_for_review', summary: 'Built.', checks: '', outputs});
+  const made = await turn(0, {type: 'ready_for_review', summary: 'Built.', checks: '', outputs});
   await turn(1, {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs, criteria: [{criterion: 1, status: 'met', reason: 'Built.'}]});
   const {state} = (await store.work.get(id)).item;
   await store.work.decide(id, 'stop', '');
-  return state;
+  return {state, id, planned, made};
 }
 it('accepts the reviewed work of the upgraded plan only, not of a new item or a new plan in its room', async () => {
   const {id, plans} = rooms['a plan at milestones']!;
-  expect(await reviewed(id)).toBe('ready_for_you');
-  expect(await reviewed(id, (await store.work.plans.create(id, {title: 'New', items: []})).id)).toBe('ready_for_you');
-  expect(await reviewed(id, plans[0])).toBe('finishing');
-  expect(await reviewed(rooms['delegation on']!.id)).toBe('finishing');
-  expect(await reviewed(rooms['a plan at every step']!.id, rooms['a plan at every step']!.plans[0])).toBe('ready_for_you');
+  expect((await reviewed(id)).state).toBe('ready_for_you');
+  expect((await reviewed(id, (await store.work.plans.create(id, {title: 'New', items: []})).id)).state).toBe('ready_for_you');
+  expect((await reviewed(id, plans[0])).state).toBe('finishing');
+  expect((await reviewed(rooms['delegation on']!.id)).state).toBe('finishing');
+  expect((await reviewed(rooms['a plan at every step']!.id, rooms['a plan at every step']!.plans[0])).state).toBe('ready_for_you');
+});
+
+it('offers an upgraded standing approval only to a maker at work, for its own branch and target', async () => {
+  const {id, planned, made} = await reviewed(rooms['one grant']!.id), push = 'Push the item’s review branch';
+  expect(planned).not.toContain(push);
+  expect(made).toContain(`${push}: ${REPO} → next, only from the branch work/${id}`);
+  expect((await reviewed(rooms['one grant']!.id, undefined, 'example/other')).made).not.toContain(push);
 });
 
 it('keeps what was done before readable, and removes the old settings', async () => {

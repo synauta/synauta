@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// P10 The owner decides at milestones: in a room that accepts reviewed work, an item's plan is approved
-// without the owner, a reviewer's approval accepts the item and runs its finish, a repeated finding goes
-// back to the maker, and the plan pauses at milestones. Every question is a decision card, and the plan
-// counts what it asked of the owner.
+// P10 The owner decides at milestones: in a room that accepts reviewed work, a reviewer's approval accepts
+// the item and runs its finish, a repeated finding goes back to the maker, and the plan pauses at
+// milestones. Every question is a decision card, and the plan counts what it asked of the owner.
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -39,13 +38,11 @@ const ready: TurnResultInput = {type: 'ready_for_review', summary: 'Done.', chec
 const approve: TurnResultInput = {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: [], criteria: [{criterion: 1, status: 'met', reason: 'Seen.'}], briefing} as never;
 const work = async (id: string) => (await store.work.get(id)).item;
 
-it('runs a plan at milestones: plans approved, approved reviews accepted with their finish, and nothing asked of the owner', async () => {
+it('runs a plan at milestones: approved reviews accepted with their finish, and nothing asked of the owner', async () => {
   const {room, a, b, organiser, checker} = await setup();
   const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [
-    spec(organiser.id, checker.id, 'Book the park', {planFirst: true, finishInstruction: 'Integrate the result into the non-production destination.'}), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+    spec(organiser.id, checker.id, 'Book the park', {finishInstruction: 'Integrate the result into the non-production destination.'}), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
-  await turn((await claim(a.executionTarget))!, {type: 'plan', plan: 'Call the city on Monday.', briefing} as never);
-  // The plan was approved without the owner: the maker works on it at once.
   let w = (await claim(a.executionTarget))!;
   expect(w.task?.work?.stage).toBe('make');
   await turn(w, ready);
@@ -60,7 +57,6 @@ it('runs a plan at milestones: plans approved, approved reviews accepted with th
   expect(first.criteria[0]).toMatchObject({status: 'met', by: 'reviewer'});
   expect(view.measures.decisions).toBe(0);
   const said = (await pool.query<{body: string}>('SELECT body FROM messages WHERE room_id=$1 ORDER BY seq', [room.id])).rows.map(m => m.body).join('\n');
-  expect(said).toContain('its plan is approved without the owner');
   expect(said).toContain("accepted on the reviewer's approval");
 });
 

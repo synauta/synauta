@@ -44,13 +44,13 @@ export function AuthorizationExceptions({roomId}: {roomId: string}) {
     <p className="small-note">An action that asks you can be automatic for one exact target, such as a test environment. A changed goal always asks. A release also needs every check and acceptance to pass, and the maker to say how the previous version is restored.</p>
     {error && <p className="error" role="alert">{error}</p>}
     {room && (room.exceptions.length ? <ul>{room.exceptions.map(e => <li key={e.id}>
-      <span><strong>{e.target}</strong>{e.row === 'release' && ` · ${e.version ? `version ${e.version}` : 'every version'}`}<small>{AUTHORIZATION_ROWS[e.row].label} · {e.allowedBy}{authorizationValue(room.authorization, e.row) !== 'ask' && ' · no effect now, because the action does not ask'}</small></span>
+      <span><strong>{e.target}</strong>{e.version && ` · version ${e.version}`}<small>{AUTHORIZATION_ROWS[e.row].label} · {e.allowedBy}{authorizationValue(room.authorization, e.row) !== 'ask' && ' · no effect now, because the action does not ask'}</small></span>
       <button type="button" disabled={busy} aria-label={`Withdraw ${e.target}`} onClick={() => run(api<Room>(`/v1/rooms/${roomId}/authorization-exceptions/${e.id}`, 'DELETE'))}>Withdraw</button></li>)}</ul>
       : <p className="muted">None.</p>)}
     {asking.length > 0 && <form className="settings-form" onSubmit={e => { e.preventDefault(); if (row) run(api<Room>(`/v1/rooms/${roomId}/authorization-exceptions`, 'POST', {row, target, ...row === 'release' && version.trim() ? {version} : {}}), () => { setTarget(''); setVersion(''); }); }}>
       <label>Action<select required value={row} onChange={e => setRow(e.target.value as ExceptionRow)}><option value="">Choose an action</option>{asking.map(r => <option key={r} value={r}>{AUTHORIZATION_ROWS[r].label}</option>)}</select></label>
       <label>{row === 'share' ? 'Repository (into next)' : row === 'release' ? 'Destination, exactly as in the finish instruction' : 'Exact target'}<input required maxLength={300} value={target} placeholder={row === 'share' ? 'example/app' : 'test.example.com'} onChange={e => setTarget(e.target.value)}/></label>
-      {row === 'release' && <label>Version<input maxLength={100} value={version} placeholder="Every version" onChange={e => setVersion(e.target.value)}/><small className="small-note">The finish instruction must read “Release VERSION to DESTINATION”. Leave this empty only for a destination such as a test environment.</small></label>}
+      {row === 'release' && <label>Version<input maxLength={100} value={version} placeholder="1.2.0" onChange={e => setVersion(e.target.value)}/><small className="small-note">The finish instruction must read “Release VERSION to DESTINATION”. Leave this empty only for a test environment: agents may then deploy there to try their work, and it authorizes no release.</small></label>}
       <button disabled={busy}>Allow for this target</button>
     </form>}
   </section>;

@@ -11,6 +11,8 @@ Back up the database before this upgrade: going back to 0.4.5 needs that backup.
   can enforce. New rooms start at Balanced.
 - An action that asks can be automatic for one exact target, and a release can
   be authorized in advance for one version and destination *(0.4.6 connectors)*.
+- An item's plan and a proposed split wait for you in every room, also where a
+  plan at milestones or delegation approved them before.
 - The upgrade allows nothing new. Rooms keep what was automatic where the table
   can say it exactly, and otherwise ask: approved reviews outside a plan that ran
   at milestones, plans before the work starts, splits, and retries in rooms where

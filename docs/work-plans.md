@@ -192,14 +192,15 @@ by title) before you approve.
 The room's table decides ([what a room may do by itself](work-items.md#what-a-room-may-do-by-itself)).
 In a Balanced room, between milestones:
 
-- an item's plan, when the item plans first, is approved without you;
 - a reviewer's approval accepts the item and starts its finish when the finish
   names its exact target (a review item is accepted when every reviewer
   approves); the criteria stand as the reviewers reported them;
 - a finding the reviewer repeats goes back to the maker once, a failed turn runs
   again once, and an item that used its allowance is extended within the plan's
-  total;
-- a split is approved when it keeps the brief, the roles and the exact criteria.
+  total.
+
+An item's plan, when the item plans first, and a split wait for you in every
+room, because nobody reviews them yet.
 
 An approval accepts an item only when every criterion is met and no required
 external check blocks; otherwise you decide. The plan's **External checks not

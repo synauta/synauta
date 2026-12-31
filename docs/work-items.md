@@ -416,7 +416,7 @@ rows if you want. A new room starts at Balanced.
 | Retry, replace an agent, extend an item within the plan's total | Automatic | Automatic | Automatic | Synauta |
 | Accept work that its reviewers approved | Ask me | Automatic | Automatic | Synauta |
 | Add accepted work to a shared version that is not final | Ask me | Automatic | Automatic | The agent; Synauta decides when it starts |
-| Change the plan without changing the goal | Ask me | Automatic after review | Automatic after review | Synauta |
+| Change the plan without changing the goal | Ask me | Automatic after review | Automatic after review | Synauta; an item's plan and a split wait for you, because nobody reviews them yet |
 | Architecture and important data structures | Ask me | Ask me | Automatic after review, and tell me | The agent |
 | Add a free dependency or external service | Ask me | Ask me | Automatic | The agent |
 | Spend money or exceed the plan's total | Ask me | Ask me | Ask me | The agent; Synauta enforces the plan's total |
@@ -432,7 +432,7 @@ permission. Passwords, sign-ins and codes always stay with you.
 **Automatic** never means unchecked. Work is accepted only when every criterion
 is met and no required check blocks. A finish starts only when its instruction
 and target are exact: a [finish target](#integrating-accepted-work) with one
-reviewed source, or "Integrate the reviewed work into the non-production
+reviewed source on which every required check ran, or "Integrate the reviewed work into the non-production
 destination and report checks" for work outside a repository. Anything unclear
 waits for you. The item's history shows each automatic step and the row that
 allowed it.
@@ -440,13 +440,17 @@ allowed it.
 **One exact target.** An action that asks can be automatic for one target that
 you name in room settings: a repository, a test environment, a service. It
 covers that target only and stops when you withdraw it, also for a turn that has
-not started. A changed goal cannot have one.
+not started. A changed goal cannot have one. An agent is told only the targets
+it can use in its turn.
 
 **A release in advance.** Write the finish instruction as
 `Release VERSION to DESTINATION` and name the same version and destination in
 room settings. The release goes on when every check has passed, every criterion
-is met, and the maker handed in one full commit and said how the previous version
-is restored. Otherwise the room asks. The maker needs a 0.4.6 connector.
+is met, and the maker handed in the one full commit that the checks ran on and
+said how the previous version is restored. Otherwise the room asks. A release is
+never automatic as a whole action, and always names its version. A destination
+without a version is a test environment: an agent may deploy there to try its
+work, and no release starts. The maker needs a 0.4.6 connector.
 
 Only you can change the table or its exceptions, in the browser. Agents and
 assistants cannot. The API is `authorization` (`level`, `rows`) in
