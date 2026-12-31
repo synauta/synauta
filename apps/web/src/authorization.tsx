@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // C1: the table of what a room does by itself, what asks and what is not allowed.
 import { useEffect, useState } from 'react';
-import { AUTHORIZATION_ROWS, PROJECT_CODE_WARNING, AuthorizationLevel, AuthorizationRow, authorizationValue, ENFORCED, ExceptionRow, LEVEL_LABELS, publicText, rowChoices, VALUE_LABELS, type AuthorizationValue, type Room, type RoomAuthorization } from '@synauta/contracts';
+import { AUTHORIZATION_ROWS, PROJECT_CODE_WARNING, AuthorizationLevel, AuthorizationRow, authorizationValue, ExceptionRow, publicText, rowChoices, type AuthorizationValue, type Room, type RoomAuthorization } from '@synauta/contracts';
 import { api, errorText } from './api.js';
+import { permissionText, type PermissionText } from './permission-text.js';
 
-const valueLabel = (row: AuthorizationRow, value: AuthorizationValue) => value === 'automatic' ? AUTHORIZATION_ROWS[row].automatic ?? VALUE_LABELS.automatic : VALUE_LABELS[value];
+const valueLabel = (t: PermissionText, row: AuthorizationRow, value: AuthorizationValue) => value === 'automatic' ? t.rows[row].automatic ?? t.values.automatic : t.values[value];
 
-export function AuthorizationField({value, change}: {value: RoomAuthorization; change?: (next: RoomAuthorization) => void}) {
+/** The room's table, in the room's language. Each row has a short mark for who makes it hold, explained once above the rows. */
+export function AuthorizationField({value, change, language}: {value: RoomAuthorization; change?: (next: RoomAuthorization) => void; language?: string}) {
+  const t = permissionText(language), w = t.table;
   const set = (row: AuthorizationRow, next: AuthorizationValue) => {
     const rows = {...value.rows, [row]: next};
     // Only a difference from the level is a change.
@@ -14,27 +17,29 @@ export function AuthorizationField({value, change}: {value: RoomAuthorization; c
     change?.({...value, rows});
   };
   const changed = Object.keys(value.rows).length;
-  return <fieldset className="authorization">
-    <legend>{change ? 'What this room may do by itself' : 'Suggested authorization · ' + LEVEL_LABELS[value.level]}</legend>
-    {change && <label>Level<select value={value.level} onChange={e => change({level: e.target.value as AuthorizationLevel, rows: {}})}>
-      {AuthorizationLevel.options.map(level => <option key={level} value={level}>{LEVEL_LABELS[level]}</option>)}</select>
-      <small className="small-note">Choosing a level sets every row below and replaces the rows you changed{changed ? ` (${changed} now)` : ''}.</small></label>}
-    <p className="small-note">Automatic always needs the item’s reviews and checks to have passed and a target inside its scope. Passwords, sign-ins and codes stay with you.</p>
+  return <fieldset className="authorization" lang={t.lang === 'zh' ? 'zh-CN' : undefined}>
+    <legend>{change ? w.legend : `${w.suggested} · ${t.levels[value.level]}`}</legend>
+    {change && <label>{w.level}<select value={value.level} onChange={e => change({level: e.target.value as AuthorizationLevel, rows: {}})}>
+      {AuthorizationLevel.options.map(level => <option key={level} value={level}>{t.levels[level]}</option>)}</select>
+      <small className="small-note">{w.levelNote(changed)}</small></label>}
+    <p className="small-note">{w.automatic}</p>
+    <dl className="authorization-marks" aria-label={w.marksTitle}>{Object.values(w.marks).map(([mark, meaning]) =>
+      <div key={mark}><dt><span className="authorization-mark">{mark}</span></dt><dd>{meaning}</dd></div>)}</dl>
     <ul>{AuthorizationRow.options.map(row => {
-      const info = AUTHORIZATION_ROWS[row], choices = rowChoices(row), id = `authorization-${row}`;
+      const info = AUTHORIZATION_ROWS[row], words = t.rows[row], choices = rowChoices(row), id = `authorization-${row}`;
       const current = authorizationValue(value, row);
       return <li key={row}>
         {change ? <>
-          <label htmlFor={id}>{info.label}{value.rows[row] && <em> · changed</em>}</label>
+          <label htmlFor={id}>{words.label}{value.rows[row] && <em> · {w.changed}</em>}</label>
           <select id={id} aria-describedby={id + '-note'} value={current} disabled={choices.length < 2} onChange={e => set(row, e.target.value as AuthorizationValue)}>
-            {choices.map(v => <option key={v} value={v}>{valueLabel(row, v)}</option>)}</select>
+            {choices.map(v => <option key={v} value={v}>{valueLabel(t, row, v)}</option>)}</select>
         </> : <>
-          <span>{info.label}</span>
-          <strong>{valueLabel(row, current)}
-            {current !== info.levels.balanced && <em> · Balanced uses {valueLabel(row, info.levels.balanced)}</em>}
+          <span>{words.label}</span>
+          <strong>{valueLabel(t, row, current)}
+            {current !== info.levels.balanced && <em> · {w.balancedUses(valueLabel(t, row, info.levels.balanced))}</em>}
           </strong>
         </>}
-        <small id={change ? id + '-note' : undefined}>{ENFORCED[info.enforced]}{info.note && ` ${info.note}`}</small>
+        <small id={change ? id + '-note' : undefined}><span className="authorization-mark"><span className="sr-only">{w.marksTitle}{t.lang === 'zh' ? '：' : ': '}</span>{w.marks[info.enforced][0]}</span>{words.note && ` ${words.note}`}</small>
       </li>;
     })}</ul>
   </fieldset>;

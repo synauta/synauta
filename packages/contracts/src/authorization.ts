@@ -11,16 +11,10 @@ export type AuthorizationRow = z.infer<typeof AuthorizationRow>;
 
 export const LEVEL_LABELS: Record<AuthorizationLevel, string> = {careful: 'Careful', balanced: 'Balanced', hands_off: 'Hands-off'};
 export const VALUE_LABELS: Record<AuthorizationValue, string> = {automatic: 'Automatic', ask: 'Ask me', never: 'Not allowed'};
-/** Who makes a row hold: Synauta itself, the agent's program by asking first, or nobody but the agent, whose report is checked. */
-export const ENFORCED = {
-  synauta: 'Synauta enforces this.',
-  asks: 'The agent asks first, and the step waits for your answer. This holds only if its program asks.',
-  told: 'Synauta can only tell the agent and check the report. Use the service’s own protection too.',
-} as const;
-
 const [A, M, N] = ['automatic', 'ask', 'never'] as const;
-type RowInfo = {label: string; levels: Record<AuthorizationLevel, AuthorizationValue>; enforced: keyof typeof ENFORCED; note?: string; automatic?: string};
-const row = (label: string, [careful, balanced, hands_off]: readonly [AuthorizationValue, AuthorizationValue, AuthorizationValue], enforced: keyof typeof ENFORCED, more: Pick<RowInfo, 'note' | 'automatic'> = {}): RowInfo =>
+type Enforced = 'synauta' | 'asks' | 'told';
+type RowInfo = {label: string; levels: Record<AuthorizationLevel, AuthorizationValue>; /** Who makes it hold: Synauta itself, the agent's program by asking first, or nobody but the agent, whose report is checked. */ enforced: Enforced; note?: string; automatic?: string};
+const row = (label: string, [careful, balanced, hands_off]: readonly [AuthorizationValue, AuthorizationValue, AuthorizationValue], enforced: Enforced, more: Pick<RowInfo, 'note' | 'automatic'> = {}): RowInfo =>
   ({label, levels: {careful, balanced, hands_off}, enforced, ...more});
 export const AUTHORIZATION_ROWS: Record<AuthorizationRow, RowInfo> = {
   own_work: row('Work in one’s own branch or copy, and submit it for review', [A, A, A], 'told', {note: 'When an item plans first, Synauta starts the work on the maker’s plan by this row.'}),

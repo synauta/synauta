@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Synauta's own words on the permission card and the authorization table: English, and Simplified Chinese for a room
+// whose briefing language Synauta has Chinese text for. The agent's words, commands, paths and names are never translated.
+import type { ReactNode } from 'react';
+import { AUTHORIZATION_ROWS, LEVEL_LABELS, PROJECT_CODE_WARNING, VALUE_LABELS, type AuthorizationLevel, type AuthorizationRow, type AuthorizationValue, type StepFacts } from '@synauta/contracts';
+import { builtInBriefingLanguage } from '@synauta/contracts/briefing-language';
+
+type Kind = StepFacts['kind'];
+type Marks = Record<'synauta' | 'asks' | 'told', readonly [mark: string, meaning: string]>;
+const en = {
+  lang: 'en' as 'en' | 'zh',
+  rows: AUTHORIZATION_ROWS as Record<AuthorizationRow, {label: string; note?: string; automatic?: string}>,
+  levels: LEVEL_LABELS as Record<AuthorizationLevel, string>, values: VALUE_LABELS as Record<AuthorizationValue, string>,
+  table: {
+    legend: 'What this room may do by itself', suggested: 'Suggested authorization', level: 'Level', changed: 'changed',
+    levelNote: (n: number) => `Choosing a level sets every row below and replaces the rows you changed${n ? ` (${n} now)` : ''}.`,
+    automatic: 'Automatic always needs the item’s reviews and checks to have passed and a target inside its scope. Passwords, sign-ins and codes stay with you.',
+    balancedUses: (v: string) => `Balanced uses ${v}`, marksTitle: 'Who makes a row hold',
+    marks: {synauta: ['Enforced', 'Synauta enforces it.'],
+      asks: ['Program asks', 'The agent’s program asks you first, and the step waits for your answer. This holds only if its program asks.'],
+      told: ['Told only', 'Synauta can only tell the agent and check its report. Use the service’s own protection too.']} as Marks,
+  },
+  frame: {needsYou: 'Needs you', saving: 'Saving decision…', help: 'Help with this decision', explain: 'Ask this agent', ask: 'Ask an advisor', history: 'Advisor history'},
+  card: {
+    label: (agent: string) => `${agent} asks to allow a step`, ended: 'This request has ended. No further answer is possible.',
+    closed: 'This request already ended, so the agent did not use your answer.', step: 'Choose whether to allow this step',
+    waits: (agent: string, item: ReactNode) => <>{agent} waits for you before this step{item && <>, for {item}</>}. Nothing of it is done yet.</>,
+    programAt: (at: ReactNode) => <>The program stops waiting at {at}. </>, programMay: 'The program may stop waiting at any time. ',
+    synautaAt: (at: ReactNode) => <>Synauta waits until {at} at most. </>, noAnswer: 'Without an answer the step is not done, and the agent can ask again.',
+    question: 'Allow this step?',
+    parts: {said: 'What the agent says', found: 'What Synauta found', refuse: 'If you refuse', exact: 'The exact step'},
+    noReason: (agent: string) => `${agent} gave no reason.`, withheld: (agent: string) => `${agent} gave a reason, but Synauta hid it because it may hold a link or private words.`,
+    ownWords: (agent: string) => `${agent}’s own words:`,
+    facts: {action: 'Action', target: 'Target', undo: 'Can it be undone?', why: 'Why it asks', wrong: 'What could go wrong', unknown: 'Not known', yes: 'Yes', no: 'No'},
+    why: {noRow: 'No row of the room’s table fits this step, so it asks you.', asks: (row: string) => `“${row}” is set to ask you.`,
+      notOwn: (row: string) => `“${row}” lets Synauta act by itself, but not for an agent’s own step, so it asks you.`,
+      notAllowed: 'The room has not allowed this command yet.', notPlaced: 'Synauta could not confirm that it stays in the item’s own copy, so it asks you.'},
+    refused: 'The step is not done. The agent is told that you refused, and goes on without it or says what it needs.',
+    show: 'Show the exact command or change', titleOnly: 'The program sent only this title. Synauta did not receive the command or change itself.',
+    shortened: 'Shortened: the request was longer than Synauta keeps.',
+    kinds: {read: 'Read a file', edit: 'Change a file', command: 'Run a repository command', push: 'Push to a shared branch', release: 'Release or deploy',
+      install: 'Install a dependency', spend: 'Spend money', send: 'Send a message or publish', delete: 'Delete something', permissions: 'Change permissions', unknown: 'Not recognised'} as Record<Kind, string>,
+    /** One sentence for each kind, from what Synauta recognised. */
+    wrong: {read: 'The agent sees what the file holds and may repeat it in its replies.', edit: 'A wrong change can break the work until someone notices and fixes it.',
+      command: PROJECT_CODE_WARNING, push: 'A pushed change reaches everyone who uses the branch.', release: 'A release reaches its users at once and may be hard to take back.',
+      install: 'An installed package brings in other people’s code, which can then run here.', spend: 'Money that is spent may not come back.',
+      send: 'Once others have seen a message or a post, it cannot be taken back.', delete: 'What is deleted may be impossible to get back.',
+      permissions: 'Someone may get access they should not have, or lose access they need.', unknown: 'Synauta cannot say, so read the exact step before you allow it.'} as Record<Kind, string>,
+    risk: 'Risky step.', irreversible: 'It cannot be undone.',
+    risks: {unknown: 'Synauta does not recognise this step. It cannot say what the step does, and does not call it safe.', delete: 'It deletes something.',
+      spend: 'It spends money.', send: 'It sends a message or publishes.', release: 'It releases or deploys.', permissions: 'It changes permissions.'} as Partial<Record<Kind, string>>,
+    once: 'Allow once', onceNote: 'Only this step is done. If the agent needs it again, it asks again.',
+    programChoice: 'The program’s own choice. Synauta cannot tell how much it allows: it may cover more than this one step.',
+    thisItem: 'this work item', repository: (name: string | null) => name ? `the repository ${name}` : 'this room’s repository',
+    item: 'Allow for this work item', itemNote: (command: string, item: string) => `“${command}” runs without asking in ${item} until ${item} ends. Other items still ask.`,
+    room: 'Allow in this room', roomNote: (command: string, repository: string) => `“${command}” runs without asking in every item of this room that works in ${repository}, until you withdraw it in Room settings.`,
+    refuse: 'Refuse', refuseNote: 'The step is not done. The agent is told that you refused it.',
+    refuseAlways: 'Refuse always', refuseAlwaysNote: 'The step is not done, and the agent’s program refuses steps like it later without asking you.',
+  },
+};
+export type PermissionText = typeof en;
+
+const zh: PermissionText = {
+  lang: 'zh',
+  rows: {
+    own_work: {label: '在自己的分支或副本里工作，并提交审查', note: '工作项要先做计划时，Synauta 按这一行让执行者照自己的计划开始。'},
+    run: {label: '重试、换代理、在计划总额内给工作项加时间'},
+    accept: {label: '验收审查者已批准的工作'},
+    share: {label: '把验收的工作加入还不是最终的共享版本，例如集成分支或共享草稿', note: 'Synauta 决定何时开始。'},
+    change_plan: {label: '改计划但不改目标', automatic: '审查后自动', note: '你的目标页承诺的内容总是先问你。'},
+    architecture: {label: '架构和重要的数据结构', automatic: '审查后自动，并告诉我'},
+    dependency: {label: '加入免费的依赖或外部服务'},
+    spend: {label: '花钱或超出计划总额', note: 'Synauta 会强制执行计划总额。'},
+    change_goal: {label: '改目标、功能或用户体验', note: '这一项总是先问你。'},
+    release: {label: '改最终版本、发布或部署'},
+    publish: {label: '给其他人发消息或公开发布'},
+    delete: {label: '删除数据或修改权限'},
+  },
+  levels: {careful: '谨慎', balanced: '平衡', hands_off: '放手'}, values: {automatic: '自动', ask: '先问我', never: '不允许'},
+  table: {
+    legend: '这个房间可以自己做什么', suggested: '建议的授权', level: '级别', changed: '已改',
+    levelNote: n => `选择级别会设定下面每一行，并替换你改过的行${n ? `（现在 ${n} 行）` : ''}。`,
+    automatic: '“自动”始终要求工作项的审查和检查已经通过，而且目标在它的范围内。密码、登录和验证码始终由你处理。',
+    balancedUses: v => `平衡级别为：${v}`, marksTitle: '谁来保证这一行',
+    marks: {synauta: ['系统执行', 'Synauta 自己强制执行。'],
+      asks: ['程序先问', '代理的程序先问你，等你回答后才执行。只有它的程序会问时才有效。'],
+      told: ['仅告知', 'Synauta 只能告诉代理并检查它的报告。请同时使用相关服务自己的保护。']},
+  },
+  frame: {needsYou: '需要你', saving: '正在保存决定…', help: '关于这个决定的帮助', explain: '问这个代理', ask: '问顾问', history: '顾问记录'},
+  card: {
+    label: agent => `${agent} 请你允许一个步骤`, ended: '这个请求已经结束，不能再回答。',
+    closed: '这个请求已经结束，代理没有用到你的回答。', step: '决定是否允许这一步',
+    waits: (agent, item) => <>{agent} 在这一步之前等你决定{item && <>，这一步属于 {item}</>}。这一步还没有做。</>,
+    programAt: at => <>程序会在 {at} 停止等待。</>, programMay: '程序随时可能停止等待。',
+    synautaAt: at => <>Synauta 最多等到 {at}。</>, noAnswer: '没有回答，这一步就不会做，代理之后可以再问。',
+    question: '允许这一步吗？',
+    parts: {said: '代理怎么说', found: 'Synauta 查到的', refuse: '如果你拒绝', exact: '具体步骤'},
+    noReason: agent => `${agent} 没有说明原因。`, withheld: agent => `${agent} 说明了原因，但其中可能有链接或私人内容，Synauta 把它隐藏了。`,
+    ownWords: agent => `${agent} 的原话：`,
+    facts: {action: '操作', target: '对象', undo: '能撤销吗？', why: '为什么问你', wrong: '可能出什么问题', unknown: '不知道', yes: '能', no: '不能'},
+    why: {noRow: '房间授权表里没有适合这一步的行，所以问你。', asks: row => `“${row}”设为先问你。`,
+      notOwn: row => `“${row}”允许 Synauta 自己处理，但不包括代理自己的步骤，所以问你。`,
+      notAllowed: '房间还没有允许过这条命令。', notPlaced: 'Synauta 无法确认它只在这个工作项自己的副本里进行，所以问你。'},
+    refused: '这一步不会做。代理会知道你拒绝了，然后不做这一步继续，或者说明它需要什么。',
+    show: '显示具体命令或修改', titleOnly: '程序只发来了这个标题，Synauta 没有收到命令或修改本身。',
+    shortened: '已截短：请求比 Synauta 保存的长度更长。',
+    kinds: {read: '读取文件', edit: '修改文件', command: '运行仓库命令', push: '推送到共享分支', release: '发布或部署',
+      install: '安装依赖', spend: '花钱', send: '发送消息或公开发布', delete: '删除东西', permissions: '修改权限', unknown: '无法识别'},
+    wrong: {read: '代理会看到文件内容，并可能在回复里说出来。', edit: '改错了会弄坏工作，直到有人发现并改回来。',
+      command: '测试或构建会运行项目的代码，包括代理的修改，这些代码能做的事它都能做。', push: '推送的修改会到达所有使用这个分支的人。',
+      release: '发布会马上到达用户手里，可能很难收回。', install: '安装的包会带进别人写的代码，这些代码之后会在这里运行。',
+      spend: '花掉的钱可能拿不回来。', send: '消息或帖子一旦被别人看到，就收不回来了。', delete: '删除的东西可能再也找不回来。',
+      permissions: '可能有人得到不该有的权限，或者失去需要的权限。', unknown: 'Synauta 说不出来，请先看具体步骤再决定。'},
+    risk: '有风险的步骤。', irreversible: '它无法撤销。',
+    risks: {unknown: 'Synauta 无法识别这一步，说不出它会做什么，也不认为它安全。', delete: '它会删除东西。',
+      spend: '它会花钱。', send: '它会发送消息或公开发布。', release: '它会发布或部署。', permissions: '它会修改权限。'},
+    once: '允许一次', onceNote: '只做这一步。代理以后还需要时会再问。',
+    programChoice: '这是程序自己的选项。Synauta 无法判断它允许多少，可能不止这一步。',
+    thisItem: '这个工作项', repository: name => name ? `仓库 ${name}` : '这个房间的仓库',
+    item: '在这个工作项里允许', itemNote: (command, item) => `在 ${item} 结束前，${item} 里运行“${command}”不再问你。其他工作项仍会问。`,
+    room: '在这个房间里允许', roomNote: (command, repository) => `这个房间里在${repository}中工作的每个工作项，运行“${command}”都不再问你，直到你在房间设置里撤回。`,
+    refuse: '拒绝', refuseNote: '这一步不会做。代理会知道你拒绝了。',
+    refuseAlways: '总是拒绝', refuseAlwaysNote: '这一步不会做，以后代理的程序遇到类似步骤会直接拒绝，不再问你。',
+  },
+};
+
+/** The words for a room's briefing language: Chinese where Synauta has it, English otherwise. */
+export const permissionText = (language = 'en'): PermissionText => builtInBriefingLanguage(language).lang === 'zh' ? zh : en;
