@@ -63,8 +63,8 @@ function exit(look: Look, link: string, text: {do: string; leadsTo?: string | un
  */
 export const nextFor = (wait: Wait | undefined) => !wait ? [] : wait.read ? [wait.read] : wait.exits.flatMap(e => e.command ?? []).slice(0, 8);
 /** What an assistant needs to have items of a plan run; the same rule as the server's. */
-export const startNeeds = (plan: Pick<WorkPlan, 'autonomy' | 'leadId' | 'proposalReady'> | undefined): Permission[] =>
-  !plan || plan.autonomy === 'milestones' || plan.leadId || plan.proposalReady ? ['start_plans', 'accept_work'] : ['start_plans'];
+export const startNeeds = (plan: Pick<WorkPlan, 'acceptsReviewed' | 'leadId' | 'proposalReady'> | undefined): Permission[] =>
+  !plan || plan.acceptsReviewed || plan.leadId || plan.proposalReady ? ['start_plans', 'accept_work'] : ['start_plans'];
 
 const shortBriefing = (b: WorkItem['briefing']) => b ? {done: short(b.done, 600), problems: short(b.problems, 600), decision: short(b.decision, 600), next: short(b.next, 400)} : undefined;
 /** The code of a plan's item. An older server has none: then its number in the plan. */

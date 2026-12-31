@@ -19,7 +19,7 @@ beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO o
 
 const FEATURES = ['task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'work-planning', 'criteria-status', 'plan-lead'] as const;
 async function setup(leadFeatures: readonly string[] = FEATURES) {
-  const room = await store.createRoom({title: 'Neighbourhood', mode: 'collaborative', limits: {}});
+  const room = await store.createRoom({title: 'Neighbourhood', mode: 'collaborative', limits: {}, authorization: {level: 'balanced', rows: {}}});
   const models = [];
   for (const [n, name] of ['Organiser', 'Checker', 'Coordinator'].entries()) models.push(await store.createModel({name, providerRef: 'mock', model: String(n)}));
   const [a, b, l] = models as [typeof models[0], typeof models[0], typeof models[0]];
@@ -68,7 +68,7 @@ it('integrates each accepted item before the next starts, and adds the items the
   expect(await said(room.id)).toContain('the lead @coordinator reported: Merged the booking into the shared calendar. Added 1 item: "Date the poster".');
 });
 
-it('lets the lead settle an item out of rounds once, and gives it to the owner the next time', async () => {
+it('lets the lead settle an item out of rounds once, and extends it within the plan total the next time', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
   const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
@@ -88,8 +88,8 @@ it('lets the lead settle an item out of rounds once, and gives it to the owner t
   await turn((await claim(b.executionTarget))!, changes);
   await turn((await claim(a.executionTarget))!, ready);
   await turn((await claim(b.executionTarget))!, changes);
-  // Settled once: the next time the rounds run out, the owner decides.
-  expect(await work(itemId)).toMatchObject({state: 'waiting_for_you', pending: {kind: 'limit'}});
+  // Settled once: the next time the rounds run out, the room's table lets the item go on.
+  expect(await work(itemId)).toMatchObject({state: 'queued', pending: null, limits: {rounds: 4}});
   expect(await claim(l.executionTarget)).toBeNull();
 });
 

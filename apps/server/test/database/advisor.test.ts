@@ -29,7 +29,7 @@ async function setup() {
   };
   const maker = await agent('maker',0), reviewer = await agent('reviewer',1), planner = await agent('planner',2);
   const spec = WorkItemCreate.parse({title:'Venue',brief:'Pick a venue',makerId:maker.id,reviewerIds:[reviewer.id]});
-  const plan = await store.work.plans.create(room.id,{title:'Conference',goal:'Hold the conference',autonomy:'every_step',items:[spec]});
+  const plan = await store.work.plans.create(room.id,{title:'Conference',goal:'Hold the conference',items:[spec]});
   await pool.query('UPDATE work_plans SET planner_id=$2 WHERE id=$1',[plan.id,planner.id]);
   const running = await store.work.plans.start(plan.id,[plan.items[0]!.id]);
   const id = running.items[0]!.workItemId!;
@@ -102,8 +102,7 @@ it('delivers only decision context through the connector, rejects actions and ke
     {kind:'pull_request',url:'https://example.com/pull/1'},{kind:'file',path:'venue.md'},
     {kind:'commit',repository:'team/events',commit:'abcd1234'},{kind:'link',url:'https://example.com/venue'}]});
   await turn(reviewer.runner,{type:'verdict',verdict:'approve',summary:'Fits budget',findings:[],outputs:[]});
-  await pool.query("UPDATE rooms SET rules='PRIVATE_RULE', standing_grants=$2 WHERE id=$1",
-    [room.id,JSON.stringify([{repository:'team/private-grant',actions:['pushBranch'],base:'next',revision:randomUUID()}])]);
+  await pool.query("UPDATE rooms SET rules='PRIVATE_RULE' WHERE id=$1",[room.id]);
   // The planner made this work but the reviewer raised no question.
   await pool.query('UPDATE work_plans SET planner_id=$2 WHERE id=$1',[plan.id,maker.id]);
   expect((await read()).selected).toBe(reviewer.id);
@@ -122,7 +121,7 @@ it('delivers only decision context through the connector, rejects actions and ke
   expect(job.instanceId).toBe(planner.instance);
   for (const v of ['Compare these options','Venue chosen','Fits budget','Conference','briefing','venue.md','abcd1234','/pull/1','/venue']) expect(job.context).toContain(v);
   expect(JSON.parse(job.context)).toMatchObject({naming: expect.stringContaining('fixed codes'), item: {code: expect.stringMatching(/^[A-Z0-9]+-1( Q1)?$/)}});
-  expect(job.context).not.toMatch(/UNRELATED_CHAT|PRIVATE_RULE|private-grant|standingGrants|signIn|fencingToken|credential/);
+  expect(job.context).not.toMatch(/UNRELATED_CHAT|PRIVATE_RULE|signIn|fencingToken|credential/);
   for (const route of [path,'work/'+target.id+'/decision','work/'+target.id+'/stop','governance/approvals/'+job.id+'/actions']) {
     expect((await post(route,{decision:'accept'})).status).toBe(401);
   }

@@ -116,9 +116,10 @@ links to **Account → Access**, where you can change it. The answer does not te
 whether an agent or project it may not use exists. If it reports a refusal, decide there; it is
 told not to look for another way.
 
-A plan that asks at milestones, has a lead, or has a proposal waiting lets work be
-accepted without you. In such a plan the assistant needs both Start plans and Accept work to start
-it, to select or change what runs, or to run an item again.
+A plan lets work be accepted without you when its room accepts reviewed work by
+itself, it has a lead, or a proposal is waiting. In such a plan the assistant needs both
+Start plans and Accept work to start it, to select or change what runs, or to run
+an item again. A single work item in a room that accepts reviewed work needs both too.
 
 It sees the [ready answers](briefings.md#ready-answers) of a question as you do and can
 send one by number, or your own words. The answer is recorded as the assistant's. It
@@ -141,7 +142,7 @@ Whatever you turn on, an assistant cannot:
   refuse the step for you;
 - answer an agent's sign-in, or see its page, code or personal link. It sees that one waits;
 - manage tokens, connections or agents, supply its own rules, or change room settings or members after creation;
-- change standing approvals, delegation or which checks are required, or waive a
+- change what a room may do by itself, its exceptions or which checks are required, or waive a
   check;
 - raise a time or cost limit, also one of an item that is below the default. A limit
   that a change leaves out counts as its default;

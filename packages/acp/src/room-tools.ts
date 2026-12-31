@@ -8,7 +8,7 @@ import { containsPrivate, redactPrivate } from './environment.js';
 import { AttachError, readAttachable, type AttachScope } from './attach.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { GrantUse, READY_ANSWERS_MAX, readyAnswersProblem, withoutAnswers, type GrantUseInput, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, notApplicableProblem, pullRequestJob, checkNameKey, GITHUB_ACTIONS, type WorkflowFile, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
+import { READY_ANSWERS_MAX, readyAnswersProblem, withoutAnswers, COUNCIL_AGENDA_MAX_PAGES, ActionApprovalRequest, ActionPayload, canonicalActionJson, canonicalApprovalJson, ArtifactRequest, CouncilDecisionRequest, EntityId, HandoffRequest, ReplyRequest, TurnResult, approvalChecksProblem, briefingRequired, criteriaProblem, externalChecksProblem, proposalProblem, withoutBriefing, withoutExternalChecks, withoutIntegration, withoutFinishRecovery, withoutOutcomes, finishResultProblem, notApplicableProblem, pullRequestJob, checkNameKey, GITHUB_ACTIONS, type WorkflowFile, finishProblemIssue, signInResultProblem, signInStageProblem, EXTERNAL_CHECKS_MAX, outputsCredentialProblem, WorkReport, publicWorkSummary, type WorkReportInput, type Completion, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 
 export const COUNCIL_ONLY = 'Only for Council tasks. Do the step; your program asks the owner.';
 
@@ -23,7 +23,7 @@ export class RoomTools {
     if (!this.initialized) await once(this.startup, 'initialized', {signal});
   }
   private server: Server | undefined;
-  private active: {useGrant:(grant: GrantUseInput)=>Promise<boolean>;guidance?:(take:boolean)=>string[];submitted:boolean;approval?:Completion['approval'];submit:SubmitResult;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
+  private active: {guidance?:(take:boolean)=>string[];submitted:boolean;approval?:Completion['approval'];submit:SubmitResult;consume:(id:string,hash:string)=>Promise<boolean>;consumeAttempted:boolean;decisions:NonNullable<Completion['decisions']>;files:{filename:string;bytes:Buffer;uploadKey:string}[];fileBytes:number;report:(report:WorkReportInput)=>Promise<void>;reportCount:number;work: RemoteWork; requests: Completion['replyRequests']; handoffs: NonNullable<Completion['handoffs']>} | undefined;
   readonly token = randomBytes(32).toString('hex');
   /** Where attach_file may read from for the current agent (P4); unset means it is unavailable. */
   attach: AttachScope | undefined;
@@ -64,7 +64,7 @@ export class RoomTools {
   url = '';
   begin(work: RemoteWork,report:(report:WorkReportInput)=>Promise<void>=async()=>{},consume:(id:string,hash:string)=>Promise<boolean>=async()=>false,submit:SubmitResult=async()=>'work_turn_unavailable',
     /** Owner guidance not yet given to the agent; it rides on the next room tool response (P6). `take` marks it delivered. */
-    guidance?:(take:boolean)=>string[], useGrant:(grant: GrantUseInput)=>Promise<boolean>=async()=>false) { this.heldReply=''; this.active = {useGrant,...guidance?{guidance}:{},submitted:false,work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
+    guidance?:(take:boolean)=>string[]) { this.heldReply=''; this.active = {...guidance?{guidance}:{},submitted:false,work,consume,submit,consumeAttempted:false, decisions:[], requests: [], handoffs: [],report,reportCount:0,files:[],fileBytes:0}; }
   /** Whether the current work turn's result was recorded (P6). */
   submitted() { return this.active?.submitted === true; }
   /** The codes of sign-in requests this connector submitted (tool-sign-in): kept out of later replies and status. */
@@ -127,7 +127,7 @@ export class RoomTools {
         }) as typeof res.end;
         const chunks: Buffer[] = []; let length = 0;
         for await (const bytes of req) { length += bytes.length; if (length > (active.work.features?.includes('artifacts')?29*1024*1024:128*1024)) throw new Error(); chunks.push(bytes); }
-        const value=z.union([z.strictObject({type:z.literal('use_standing_approval'),turnId:EntityId,grant:GrantUse}),z.strictObject({type:z.literal('submit_turn_result'),turnId:EntityId,result:TurnResult,checkout:z.string().min(1).max(2000).optional()}),z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId}),z.strictObject({type:z.literal('attach_file'),turnId:EntityId,requestId:EntityId,path:z.string().min(1).max(4096),filename:ArtifactRequest.shape.filename.optional()})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const value=z.union([z.strictObject({type:z.literal('submit_turn_result'),turnId:EntityId,result:TurnResult,checkout:z.string().min(1).max(2000).optional()}),z.strictObject({type:z.literal('read_council_agenda'),turnId:EntityId,page:z.number().int().min(0).max(COUNCIL_AGENDA_MAX_PAGES-1)}),ActionApprovalRequest.extend({type:z.literal('request_approval'),turnId:EntityId}),z.strictObject({type:z.literal('consume_approval'),turnId:EntityId,approvalId:EntityId,action:ActionPayload}),CouncilDecisionRequest.extend({type:z.literal('propose_decision'),turnId:EntityId}),ArtifactRequest.extend({type:z.literal('publish_artifact'),turnId:EntityId}),WorkReport.extend({type:z.literal('work_status'),turnId:EntityId}),ReplyRequest.extend({turnId:EntityId}),HandoffRequest.extend({type:z.literal('handoff_task'),turnId:EntityId}),z.strictObject({type:z.literal('attach_file'),turnId:EntityId,requestId:EntityId,path:z.string().min(1).max(4096),filename:ArtifactRequest.shape.filename.optional()})]).parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         kind=('type' in value?String(value.type):'request_reply');
         if(this.active!==active || value.turnId!==active.work.lease.runId)throw new Error();
         if ((value.type === 'request_approval' || value.type === 'consume_approval') && !active.work.task?.governance) {
@@ -138,13 +138,6 @@ export class RoomTools {
         }
         // Never silently change a structured decision, handoff or work result.
         if (containsPrivate(this.privateValues, value)) throw new Error();
-        if (value.type === 'use_standing_approval') {
-          if (active.submitted || !active.work.features?.includes('standing-grants') || active.guidance?.(false).length ||
-            !active.work.task?.work?.standingGrants?.some(g => JSON.stringify(GrantUse.parse(g)) === JSON.stringify(value.grant))) throw new Error();
-          const ok = await active.useGrant(value.grant);
-          res.writeHead(ok && this.active === active ? 200 : 409).end();
-          return;
-        }
         if(value.type==='submit_turn_result') {
           const turn=active.work.task?.work;
           if(!active.work.features?.includes('dispatch')||!turn)throw new Error();

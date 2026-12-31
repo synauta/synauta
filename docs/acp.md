@@ -258,7 +258,7 @@ server has no record of the request, so the work item cannot offer to ask again.
 A connector advertising `advisor` accepts questions on the owner's existing agents.
 It opens a fresh ACP process and session for each question with no MCP servers,
 declines permission requests, and returns text or a classified failure. The connector
-sends no room transcript, standing approvals, sign-in material, or repository mapping.
+sends no room transcript, room authorization, sign-in material, or repository mapping.
 The external agent retains its own environment and native capabilities under
 [ADR-0008](adr/0008-external-agent-ownership.md). Synauta grants no additional
 permissions and cannot sandbox tools already installed in that harness.

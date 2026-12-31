@@ -576,16 +576,16 @@ it('answers both cached Council tools exactly without consuming a grant or queue
   } finally { await client.close(); await tools.close(); }
 });
 
-it.each(['yes','no'])('simulates a rules-allowed review push without a standing grant and respects the program answer %s', async optionId => {
+it.each(['yes','no'])('simulates a rules-allowed review push and respects the program answer %s', async optionId => {
   await executor.close();
   executor = new AcpExecutor({...config,approvals:'synauta'},deny);
   await executor.start();
   const w = work('fixture:push');
   w.context.rules = 'Room rule: push work/example only. Never push next.';
-  w.features = ['action-approvals','dispatch','standing-grants','step-approvals','room-rules'];
+  w.features = ['action-approvals','dispatch','step-approvals','room-rules'];
   w.task = {id:randomUUID(),rootId:randomUUID(),parentId:null,title:'Synthetic work',depth:0,
     work:{itemId:randomUUID(),turnId:randomUUID(),title:'Review push',playbook:'make_and_review',stage:'make',role:'maker',round:1,
-      allowedResults:['ready_for_review','blocked','question'],brief:'Push the review branch.',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:'',standingGrants:[]}};
+      allowedResults:['ready_for_review','blocked','question'],brief:'Push the review branch.',acceptance:[],finishInstruction:null,notes:[],previous:[],carry:''}};
   const asks:string[] = [], results:string[] = [];
   await executor.execute(w,AbortSignal.timeout(20000),async()=>{},noFiles,async()=>{},async()=>false,
     async question=>{asks.push(question.title);return {status:'selected',optionId};},

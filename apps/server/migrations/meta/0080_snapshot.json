@@ -1,6 +1,6 @@
 {
-  "id": "05df4be7-0fa0-4960-a348-9bfa1615de61",
-  "prevId": "fba89e21-09e4-413c-b1e5-ef05c188102b",
+  "id": "5e0e2b39-7851-40c0-a4d5-e3a4734645c2",
+  "prevId": "05df4be7-0fa0-4960-a348-9bfa1615de61",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1434,6 +1434,123 @@
         "attachment_filename": {
           "name": "attachment_filename",
           "value": "char_length(\"attachments\".\"filename\") BETWEEN 1 AND 255"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.authorization_exceptions": {
+      "name": "authorization_exceptions",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "room_id": {
+          "name": "room_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "work_item_id": {
+          "name": "work_item_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "row": {
+          "name": "row",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "target": {
+          "name": "target",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "allowed_by": {
+          "name": "allowed_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "withdrawn_at": {
+          "name": "withdrawn_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "authorization_exceptions_room": {
+          "name": "authorization_exceptions_room",
+          "columns": [
+            {
+              "expression": "room_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "authorization_exceptions_room_id_rooms_id_fk": {
+          "name": "authorization_exceptions_room_id_rooms_id_fk",
+          "tableFrom": "authorization_exceptions",
+          "tableTo": "rooms",
+          "columnsFrom": [
+            "room_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "authorization_exceptions_work_item_id_work_items_id_fk": {
+          "name": "authorization_exceptions_work_item_id_work_items_id_fk",
+          "tableFrom": "authorization_exceptions",
+          "tableTo": "work_items",
+          "columnsFrom": [
+            "work_item_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "authorization_exceptions_row": {
+          "name": "authorization_exceptions_row",
+          "value": "\"authorization_exceptions\".\"row\" IN ('own_work','run','accept','share','change_plan','architecture','dependency','spend','release','publish','delete')"
         }
       },
       "isRLSEnabled": false
@@ -5683,18 +5800,19 @@
           "notNull": true,
           "default": "'en'"
         },
-        "standing_grants": {
-          "name": "standing_grants",
+        "authorization_level": {
+          "name": "authorization_level",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'balanced'"
+        },
+        "authorization_rows": {
+          "name": "authorization_rows",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true,
-          "default": "'[]'::jsonb"
-        },
-        "delegation": {
-          "name": "delegation",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
+          "default": "'{}'::jsonb"
         },
         "checks_not_required": {
           "name": "checks_not_required",
@@ -5753,6 +5871,10 @@
         "rooms_parallel_items": {
           "name": "rooms_parallel_items",
           "value": "\"rooms\".\"parallel_items\" BETWEEN 1 AND 6"
+        },
+        "rooms_authorization_level": {
+          "name": "rooms_authorization_level",
+          "value": "\"rooms\".\"authorization_level\" IN ('careful','balanced','hands_off')"
         },
         "rooms_status": {
           "name": "rooms_status",
@@ -8642,13 +8764,6 @@
           "notNull": true,
           "default": "'{}'::jsonb"
         },
-        "autonomy": {
-          "name": "autonomy",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'every_step'"
-        },
         "paused_at": {
           "name": "paused_at",
           "type": "timestamp with time zone",
@@ -8835,10 +8950,6 @@
         "work_plans_state": {
           "name": "work_plans_state",
           "value": "\"work_plans\".\"state\" IN ('draft','running','paused','done','completed','stopped')"
-        },
-        "work_plans_autonomy": {
-          "name": "work_plans_autonomy",
-          "value": "\"work_plans\".\"autonomy\" IN ('milestones','every_step')"
         }
       },
       "isRLSEnabled": false
