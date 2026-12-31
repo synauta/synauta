@@ -2,6 +2,7 @@
 // P10 A plan's lead owns its result: after each accepted item it integrates the work and turns findings
 // into new items, it settles an item that runs out of rounds once, and it asks the owner only what only
 // the owner can decide. The next items wait while the lead integrates; a milestone waits for it too.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -47,7 +48,7 @@ const said = async (roomId: string) => (await pool.query<{body: string}>('SELECT
 
 it('integrates each accepted item before the next starts, and adds the items the lead finds', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   const set = await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: 'Add every booking to the shared calendar.'}});
   expect(set).toMatchObject({leadId: coordinator.id, integration: 'Add every booking to the shared calendar.'});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
@@ -70,7 +71,7 @@ it('integrates each accepted item before the next starts, and adds the items the
 
 it('lets the lead settle an item out of rounds once, and extends it within the plan total the next time', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, ready);
@@ -95,7 +96,7 @@ it('lets the lead settle an item out of rounds once, and extends it within the p
 
 it('gives the item to the owner when the lead cannot settle it', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, ready);
@@ -108,7 +109,7 @@ it('gives the item to the owner when the lead cannot settle it', async () => {
 
 it('pauses the plan with the lead\'s question and goes on with the owner\'s answer', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, ready);
@@ -132,7 +133,7 @@ it('pauses the plan with the lead\'s question and goes on with the owner\'s answ
 
 it('holds a milestone until the lead has integrated the work', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.updateItem(plan.id, plan.items[0]!.id, {milestone: 'Open the shared calendar.'});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: 'Add the booking to the shared calendar.'}});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
@@ -147,10 +148,10 @@ it('holds a milestone until the lead has integrated the work', async () => {
 
 it('needs a connector that can lead, and hands a new lead only work accepted after it', async () => {
   const old = await setup(FEATURES.filter(f => f !== 'plan-lead'));
-  const plan = await store.work.plans.create(old.room.id, {title: 'Clean-up day', items: [spec(old.organiser.id, old.checker.id, 'Book the park')]});
+  const plan = await legacyPlan(store.work.plans, old.room.id, {title: 'Clean-up day', items: [spec(old.organiser.id, old.checker.id, 'Book the park')]});
   await expect(store.work.plans.update(plan.id, {lead: {participantId: old.lead.id, integration: ''}})).rejects.toMatchObject({code: 'work_connector_update_required'});
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const second = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const second = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.start(second.id, [second.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, ready);
   await turn((await claim(b.executionTarget))!, approve);
@@ -162,14 +163,14 @@ it('needs a connector that can lead, and hands a new lead only work accepted aft
 
 it('takes a lead when the plan is created', async () => {
   const {room, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', lead: {participantId: coordinator.id, integration: 'Keep the calendar.'}, items: [spec(organiser.id, checker.id, 'Book the park')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', lead: {participantId: coordinator.id, integration: 'Keep the calendar.'}, items: [spec(organiser.id, checker.id, 'Book the park')]});
   expect(plan).toMatchObject({leadId: coordinator.id, integration: 'Keep the calendar.'});
   expect(await said(room.id)).toContain("the owner made @coordinator the plan's lead.");
 });
 
 it('keeps the settlement with the lead while it asks the owner, and settles with the answer', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, ready);
@@ -186,7 +187,7 @@ it('keeps the settlement with the lead while it asks the owner, and settles with
 
 it('gives the item to the owner when the plan resumes without an answer, and waits for the plan to resume before calling the lead', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, ready);
@@ -203,7 +204,7 @@ it('gives the item to the owner when the plan resumes without an answer, and wai
 
 it('runs the lead\'s new items in dependency order', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park')]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, ready);
@@ -216,7 +217,7 @@ it('runs the lead\'s new items in dependency order', async () => {
 
 it('gives what waits for a removed lead to the owner, and stops its open turn', async () => {
   const {room, a, b, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {limits: {rounds: 1}})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, ready);
@@ -230,7 +231,7 @@ it('gives what waits for a removed lead to the owner, and stops its open turn', 
 it('leaves a review-only item with requested changes to the owner, even with a lead', async () => {
   const {room, b, organiser, checker, lead: coordinator} = await setup();
   void organiser;
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [WorkItemCreate.parse({title: 'Check the route', brief: 'Walk it.', acceptance: ['Safe'], playbook: 'review', reviewerIds: [checker.id]})]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [WorkItemCreate.parse({title: 'Check the route', brief: 'Walk it.', acceptance: ['Safe'], playbook: 'review', reviewerIds: [checker.id]})]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(b.executionTarget))!, changes);
@@ -239,7 +240,7 @@ it('leaves a review-only item with requested changes to the owner, even with a l
 
 it('pauses the plan when the lead cannot take a turn, and calls it again on resume', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await pool.query('UPDATE room_participants SET enabled=false WHERE id=$1', [coordinator.id]);
@@ -255,7 +256,7 @@ it('pauses the plan when the lead cannot take a turn, and calls it again on resu
 
 it('refuses an answer to an earlier question', async () => {
   const {room, a, b, l, organiser, checker, lead: coordinator} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park')]});
   await store.work.plans.update(plan.id, {lead: {participantId: coordinator.id, integration: ''}});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, ready);

@@ -1,6 +1,6 @@
 {
-  "id": "5e0e2b39-7851-40c0-a4d5-e3a4734645c2",
-  "prevId": "05df4be7-0fa0-4960-a348-9bfa1615de61",
+  "id": "261c3087-63f2-490a-82d4-a60cf45cf066",
+  "prevId": "5e0e2b39-7851-40c0-a4d5-e3a4734645c2",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -8553,6 +8553,13 @@
           "notNull": true,
           "default": "'[]'::jsonb"
         },
+        "wait_for_me": {
+          "name": "wait_for_me",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "milestone": {
           "name": "milestone",
           "type": "text",
@@ -8745,6 +8752,38 @@
           "primaryKey": false,
           "notNull": false
         },
+        "reviewer_id": {
+          "name": "reviewer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "goal_page": {
+          "name": "goal_page",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "confirmed": {
+          "name": "confirmed",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "exploring": {
+          "name": "exploring",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "decisions": {
+          "name": "decisions",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
         "planner_id": {
           "name": "planner_id",
           "type": "uuid",
@@ -8896,6 +8935,19 @@
           "tableTo": "rooms",
           "columnsFrom": [
             "room_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "work_plans_reviewer_id_room_participants_id_fk": {
+          "name": "work_plans_reviewer_id_room_participants_id_fk",
+          "tableFrom": "work_plans",
+          "tableTo": "room_participants",
+          "columnsFrom": [
+            "reviewer_id"
           ],
           "columnsTo": [
             "id"

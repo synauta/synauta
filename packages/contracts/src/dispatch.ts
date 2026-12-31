@@ -369,7 +369,7 @@ export const CriterionCheck = z.strictObject({
   criterion: z.number().int().min(1).max(20),
   status: CriterionStatus,
   /** A short reason: what was checked and what was found, or why it was not checked. */
-  reason: text(1000),
+  reason: text(1000), evidence: text(1000).optional(),
 });
 /**
  * Why a verdict's criteria do not fit the item, or null: every criterion once, each with a reason,
@@ -592,8 +592,8 @@ export const ProposedItem = z.strictObject({
   finishInstruction: z.string().trim().max(2000).nullable().default(null),
   /** Where the finish integrates the accepted result (Q2), for example `{"kind": "repository", "repository": "example/app", "branch": "next"}`. */
   finishTarget: FinishTarget.nullable().default(null),
-  /** A milestone: what the owner can try once this item is accepted; the plan pauses there for the owner (P10). */
-  milestone: z.string().trim().max(1000).nullable().optional(),
+  /** A milestone: what the owner can try once this item is accepted; only waitForMe pauses new plans. */
+  milestone: z.string().trim().max(1000).nullable().optional(), waitForMe: z.boolean().optional(),
   /** Keys of other proposed items, or ids of the plan's existing items, that must be accepted first. */
   dependsOn: z.array(z.string().trim().min(1).max(64)).max(40).default([]),
   /** Whether the item may run beside others instead of waiting its turn in order. */
@@ -832,6 +832,35 @@ export function endedSignIn(r: SignInRequestInput): SignInRequestInput {
 const suggestion = z.strictObject({
   kind: z.enum(['decision', 'question']), text: text(1000),
 }, {error: 'Use at most one suggestion per turn, a decision or question object.'}).optional();
+export const PLAN_QUESTIONS = [
+  'Which item covers each part of the goal?',
+  'How do you know each item is finished, and can you test it?',
+  'Are the dependencies right? What could run at the same time?',
+  'Which decisions must the owner make first about architecture, data, experience or cost?',
+  'Where is the plan most likely to be wrong, and how early would that show?',
+];
+const entries = z.array(text(1000)).max(40);
+export const GoalPage = z.strictObject({
+  outcomes: z.array(z.strictObject({use: text(1000), deliveredBy: z.array(z.strictObject({
+    item: text(40), criterion: z.number().int().min(1).max(20),
+  })).min(1).max(80)})).min(1).max(40),
+  excluded: entries, decisions: entries, inputs: entries, signIns: entries, authorizations: entries,
+  personalTests: entries, commands: entries, time: text(500), cost: text(500),
+});
+export function goalProblem(result: Extract<TurnResultInput, {type: 'proposal'}>) {
+  if (!result.goalPage) return 'Include the goalPage with the items';
+  for (const outcome of result.goalPage.outcomes) for (const ref of outcome.deliveredBy) {
+    const item = result.items.find(i => i.key === ref.item);
+    if (!item) return `Unknown item "${ref.item}" for "${outcome.use}"`;
+    if (item.acceptance.length < ref.criterion) return `Missing criterion ${ref.criterion} on "${ref.item}"`;
+  }
+  return null;
+}
+export function planReviewProblem(result: Extract<TurnResultInput, {type: 'verdict'}>) {
+  return criteriaProblem(result.criteria ?? [], PLAN_QUESTIONS.length, result.verdict)
+    ?? (result.criteria?.some(c => c.status === 'not_checked' || !c.evidence) ? 'Answer each question in reason and cite its evidence in evidence' : null);
+}
+
 export const TurnResult = z.discriminatedUnion('type', [
   z.strictObject({type: z.literal('plan'), plan: text(20000), briefing, suggestion}),
   z.strictObject({type: z.literal('ready_for_review'), summary: text(20000), checks: z.string().trim().max(20000).default(''), outputs: z.array(OutputReference).max(8).default([]),
@@ -857,7 +886,7 @@ export const TurnResult = z.discriminatedUnion('type', [
   /** A sign-in an agent's own tool needs from the owner (tool-sign-in): the item waits; the owner's confirmation resumes the same work. */
   z.strictObject({type: z.literal('sign_in'), signIn: SignInRequest, briefing, suggestion}),
   /** A planner's proposed items for a work plan, in order, with a briefing for the owner (P1). */
-  z.strictObject({type: z.literal('proposal'), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing, suggestion}),
+  z.strictObject({type: z.literal('proposal'), goalPage: GoalPage.optional(), summary: z.string().trim().max(4000).default(''), items: z.array(ProposedItem).min(1).max(40), briefing, suggestion}),
   /** A maker's proposal to replace its plan item with smaller items, for the owner to approve (P1). */
   z.strictObject({type: z.literal('split'), reason: text(4000), items: z.array(ProposedItem).min(2).max(SPLIT_MAX_ITEMS), briefing, suggestion}),
   /**
@@ -1109,7 +1138,7 @@ export const DecisionCard = z.strictObject({
   byDefault: z.strictObject({action: OwnerDecisionAction, label: z.string(), at: z.iso.datetime()}).nullable().default(null),
 }).openapi('DecisionCard');
 export const WorkPending = z.strictObject({
-  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in', 'permission']),
+  kind: z.enum(['approve_plan', 'ready', 'question', 'blocked', 'turn_failed', 'limit', 'repeated_finding', 'approval_pending', 'review_proposal', 'confirm_goal', 'approve_split', 'with_lead', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict', 'sign_in', 'permission']),
   detail: z.string().max(4000).default(''),
   /** Distinct answers an agent offers, separate from the question text. */
   options: z.array(z.string().max(500)).max(8).optional(),

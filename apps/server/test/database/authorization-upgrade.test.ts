@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // C1: a database made by the 0.4.5 migrations is upgraded. Nothing may be automatic afterwards that was not before.
+import {legacyPlan} from './legacy-plan.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -76,13 +77,35 @@ beforeAll(async () => {
   }
   // An old item with what delegation did, and what the owner undid.
   const seat = await insert('room_participants', {room_id: rooms['delegation on']!.id, template_id: agent, handle: 'maker', display_name: 'Maker', position: 8});
-  const item = await insert('work_items', {owner_id: owner, room_id: rooms['delegation on']!.id, ref: 1, title: 'Old work', brief: 'Old.', acceptance: '[]', playbook: 'make_and_review', playbook_snapshot: '{"version":1}', maker_id: seat, reviewer_ids: JSON.stringify([seat]), state: 'accepted', stage: 'review', limits: JSON.stringify(WorkLimits.parse({}))});
+  const accepted = {owner_id: owner, room_id: rooms['delegation on']!.id, ref: 1, title: 'Old work', brief: 'Old.', acceptance: '[]', playbook: 'make_and_review', playbook_snapshot: '{"version":1}', maker_id: seat, reviewer_ids: JSON.stringify([seat]), state: 'accepted', outcome: 'completed', stage: 'review', limits: JSON.stringify(WorkLimits.parse({}))};
+  const item = await insert('work_items', accepted);
   for (const [type, detail] of [['delegated', {rule: 'acceptReview', description: 'Accepted the reviewed work.', readOnly: true}], ['delegation_undone', {rule: 'acceptReview', events: []}]] as const)
     await pool.query('INSERT INTO work_events(work_item_id,type,detail) VALUES ($1,$2,$3)', [item, type, JSON.stringify(detail)]);
   oldItem = item;
+  const spec = WorkItemCreate.parse({title: 'Try the map', brief: 'Read the map.', playbook: 'review', reviewerIds: [seat]});
+  for (const state of ['running','paused']) {
+    const id = await insert('work_plans', {owner_id: owner, room_id: rooms['delegation on']!.id, ref: state === 'running' ? 3 : 4,
+      title: 'Park map', state, autonomy: 'every_step', pending: state === 'paused' ? 'Check the map' : null});
+    await insert('work_plan_items', {plan_id: id, position: 1, ref: state === 'running' ? 2 : 3, spec: JSON.stringify(spec),
+      milestone: 'Read the map', selected: true, milestone_at: state === 'paused' ? new Date() : null,
+      work_item_id: state === 'running' ? item : await insert('work_items', {...accepted, ref: 3})});
+    oldPlans.push(id);
+  }
   await applyMigrations(pool);
 }, 120_000);
 let oldItem: string;
+const oldPlans: string[] = [];
+
+it('keeps running and waiting plans without retroactive review and preserves their milestone stops', async () => {
+  const [running, paused] = oldPlans;
+  expect(await store.work.plans.get(running!)).toMatchObject({state: 'running', planningItemId: null, items: [{waitForMe: true}]});
+  const waiting = await store.work.plans.get(paused!);
+  expect(waiting).toMatchObject({state: 'paused', pending: 'Check the map', planningItemId: null, items: [{waitForMe: true}]});
+  expect(waiting.reviewerId).toBeUndefined();
+  await store.work.plans.control(running!, 'pause');
+  expect(await store.work.plans.control(running!, 'resume')).toMatchObject({state: 'paused', pending: 'Read the map'});
+  for (const id of oldPlans) expect(await store.work.plans.control(id, 'resume')).toMatchObject({state: 'completed', planningItemId: null});
+});
 afterAll(async () => { await pool.end(); await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`); await admin.end(); await rm(folder, {recursive: true, force: true}); });
 
 it.each(Object.entries(CASES))('allows nothing new in a room with %s', async (title, c) => {
@@ -126,7 +149,7 @@ async function reviewed(roomId: string, planId?: string, repository = REPO) {
 it('starts on the maker’s plan and accepts the reviewed work of the upgraded plan only, not of a new item or a new plan in its room', async () => {
   const {id, plans} = rooms['a plan at milestones']!;
   expect(await reviewed(id)).toMatchObject({waited: true, state: 'ready_for_you'});
-  expect(await reviewed(id, (await store.work.plans.create(id, {title: 'New', items: []})).id)).toMatchObject({waited: true, state: 'ready_for_you'});
+  expect(await reviewed(id, (await legacyPlan(store.work.plans, id, {title: 'New', items: []})).id)).toMatchObject({waited: true, state: 'ready_for_you'});
   const running = await reviewed(id, plans[0]);
   expect(running).toMatchObject({waited: false, state: 'finishing'});
   // Only the start on the plan is automatic: the maker's own steps still ask.
