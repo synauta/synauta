@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // C1: the table of what a room does by itself, what asks and what is not allowed.
 import { useEffect, useState } from 'react';
-import { AUTHORIZATION_ROWS, AuthorizationLevel, AuthorizationRow, authorizationValue, ENFORCED, ExceptionRow, LEVEL_LABELS, publicText, rowChoices, VALUE_LABELS, type AuthorizationValue, type Room, type RoomAuthorization } from '@synauta/contracts';
+import { AUTHORIZATION_ROWS, PROJECT_CODE_WARNING, AuthorizationLevel, AuthorizationRow, authorizationValue, ENFORCED, ExceptionRow, LEVEL_LABELS, publicText, rowChoices, VALUE_LABELS, type AuthorizationValue, type Room, type RoomAuthorization } from '@synauta/contracts';
 import { api, errorText } from './api.js';
 
 const valueLabel = (row: AuthorizationRow, value: AuthorizationValue) => value === 'automatic' ? AUTHORIZATION_ROWS[row].automatic ?? VALUE_LABELS.automatic : VALUE_LABELS[value];
@@ -40,6 +40,19 @@ export function AuthorizationField({value, change}: {value: RoomAuthorization; c
   </fieldset>;
 }
 
+export const NoRepository = () => <p role="note">This room has no repository, so no agent step is allowed by rule and each one asks you. <a href="#room-repository" onClick={e => {
+  e.preventDefault(); const field = document.querySelector<HTMLElement>('#room-repository select'); field?.scrollIntoView({block: 'center'}); field?.focus();
+}}>Choose the repository</a></p>;
+/** Every allowance of the room, with who allowed it and when. An allowance for one work item ends with the item. */
+export function Allowances({room, busy, withdraw}: {room: Room; busy: boolean; withdraw: (id: string) => void}) {
+  if (!room.exceptions.length) return <p className="muted">None.</p>;
+  return <ul>{room.exceptions.map(e => <li key={e.id}>
+      <span><strong>{e.target}</strong>{e.repository && ` · ${e.repository}`}{e.version && ` · version ${e.version}`}<small>{e.row === 'own_work'
+        ? `${e.itemCode ? `Only in ${e.itemCode}, until it ends` : 'In every item of this room'}${e.bindingId && e.bindingId !== room.repositoryBindingId ? ' · no effect now, because the room uses another repository' : authorizationValue(room.authorization, 'own_work') !== 'automatic' ? ` · no effect now, because “${AUTHORIZATION_ROWS.own_work.label}” asks you` : ''} · ${PROJECT_CODE_WARNING}`
+        : `${AUTHORIZATION_ROWS[e.row].label}${authorizationValue(room.authorization, e.row) !== 'ask' ? ' · no effect now, because the action does not ask' : ''}`}
+        {' · '}Allowed by {e.allowedBy}, <time dateTime={e.createdAt}>{new Date(e.createdAt).toLocaleString()}</time></small></span>
+      <button type="button" disabled={busy} aria-label={`Withdraw ${e.target}`} onClick={() => withdraw(e.id)}>Withdraw</button></li>)}</ul>;
+}
 /** The room's named exceptions. Each change applies at once; the table above is saved with the form. */
 export function AuthorizationExceptions({roomId}: {roomId: string}) {
   const [room, setRoom] = useState<Room | null>(null), [row, setRow] = useState<ExceptionRow | ''>(''), [target, setTarget] = useState(''), [version, setVersion] = useState('');
@@ -48,13 +61,11 @@ export function AuthorizationExceptions({roomId}: {roomId: string}) {
   useEffect(() => run(api<Room>(`/v1/rooms/${roomId}`)), [roomId]);
   const asking = room ? ExceptionRow.options.filter(r => authorizationValue(room.authorization, r) === 'ask') : [];
   return <section className="authorization-exceptions">
-    <h3>Automatic for one target</h3>
-    <p className="small-note">An action that asks you can be automatic for one exact target, such as a test environment. A changed goal always asks. A release also needs every check and acceptance to pass, and the maker to say how the previous version is restored.</p>
+    <h3>What you allowed</h3>
+    {room && !room.repositoryBindingId && <NoRepository/>}
+    <p className="small-note">Commands that you allowed on a permission card or a goal page, and actions that are automatic for one exact target, such as a test environment. A changed goal always asks. A release also needs every check and acceptance to pass, and the maker to say how the previous version is restored.</p>
     {error && <p className="error" role="alert">{error}</p>}
-    {room && (room.exceptions.length ? <ul>{room.exceptions.map(e => <li key={e.id}>
-      <span><strong>{e.target}</strong>{e.version && ` · version ${e.version}`}<small>{AUTHORIZATION_ROWS[e.row].label} · {e.allowedBy}{authorizationValue(room.authorization, e.row) !== 'ask' && ' · no effect now, because the action does not ask'}</small></span>
-      <button type="button" disabled={busy} aria-label={`Withdraw ${e.target}`} onClick={() => run(api<Room>(`/v1/rooms/${roomId}/authorization-exceptions/${e.id}`, 'DELETE'))}>Withdraw</button></li>)}</ul>
-      : <p className="muted">None.</p>)}
+    {room && <Allowances room={room} busy={busy} withdraw={id => run(api<Room>(`/v1/rooms/${roomId}/authorization-exceptions/${id}`, 'DELETE'))}/>}
     {asking.length > 0 && <form className="settings-form" onSubmit={e => { e.preventDefault(); if (row) run(api<Room>(`/v1/rooms/${roomId}/authorization-exceptions`, 'POST', {row, target, ...row === 'release' && version.trim() ? {version} : {}}), () => { setTarget(''); setVersion(''); }); }}>
       <label>Action<select required value={row} onChange={e => setRow(e.target.value as ExceptionRow)}><option value="">Choose an action</option>{asking.map(r => <option key={r} value={r}>{AUTHORIZATION_ROWS[r].label}</option>)}</select></label>
       <label>{row === 'share' ? 'Repository (into next)' : row === 'release' ? 'Destination, exactly as in the finish instruction' : 'Exact target'}<input required maxLength={300} value={target} placeholder={row === 'share' ? 'example/app' : 'test.example.com'} onChange={e => setTarget(e.target.value)}/></label>
