@@ -163,29 +163,59 @@ When milestone recording is on, the transition to completed queues one
 project handoff in the same transaction. Repeating Start without adding
 work does not send another.
 
-## Splitting an item
+## Changing a running plan
 
-A maker that finds its plan item too large can propose a **split** instead of
-doing the work: two to ten items that replace it, with the reason and a
-briefing. The item then waits for you at its gate:
+A plan can change while it runs. Only the change is reviewed, only the items it
+affects wait, and the goal stays yours. This applies to a plan with a planner
+and a reviewer, after you confirmed its goal.
 
-- **Approve split**: the new items take the original's place in the plan's order
-  and inherit its dependencies. The original item ends as stopped, marked as
-  split, and stands for all of its parts: items that depended on it, or came
-  after it in the one-at-a-time order, wait until every part is accepted. The new
-  items are selected when the original was, so a running plan goes on with them.
-  The original stays in the plan, so the parts need room of their own within the
-  40-item limit; Synauta checks this when the maker proposes and again when you
-  approve. If the plan changed while the split waited, for example an item a
-  part depends on was removed or a role is no longer available, approval is
-  refused and the split keeps waiting: send it back so the maker proposes again.
-- **Send back** with a note: the maker continues the original item.
+**Who asks.** An agent in its turn on an item of the plan, the plan's lead, or
+you: select **Ask for a change** on the plan, or on an accepted item. Every
+request has a reason. A maker that finds its item too large asks for a split in
+the same way: two to ten items that take its place in the order and its
+dependencies, and that stand for it together.
 
-Only a maker of an item that belongs to a plan can propose a split, through a
-0.4.1 connector. Items outside plans never receive the option. While a split
-waits for you, the plan is in the **Inbox**. The gate shows every proposed item
-in full (brief, acceptance criteria, finish instruction, roles and dependencies
-by title) before you approve.
+**What happens.** The planner writes only the change, and the plan's reviewer
+reviews only the change. A change can add, remove or split items, and change an
+item's title, brief, criteria or dependencies. A circle is refused. Changes are
+made one at a time; a later request waits for the one before it.
+
+**What waits.** The items the change is about and those that depend on them.
+Other items go on and new ones start. A turn that already runs is not stopped,
+and its work is kept:
+
+- when the change is refused, the turn's result is used as it is;
+- when the item's brief or criteria changed, the item goes on with the new text
+  in a further round, with the earlier result at hand;
+- when the item was removed or split, it stops after the turn, and only then do
+  the parts of a split start;
+- when only a dependency was added, the item's next step waits for it.
+
+**What comes to you.** Synauta looks at what the change touches, not at what it
+is called. The goal, the plan's total, the goal page, and any change of an
+item that the goal page names, its dependencies included, always come to you. So
+does a change that the requester, the planner or the reviewer says affects the goal.
+Any other reviewed change follows the room's table: **Balanced** makes it,
+**Careful** asks you.
+
+**When the plan moved on.** A change names the version of the plan it was
+written for. When the plan changed meanwhile, for example because you edited an
+item, the planner updates the change before it is reviewed or made. It never
+overwrites the newer plan.
+
+**When it is refused.** The planner or the reviewer can refuse with a reason.
+The request can be made once more, only with new evidence. A second refusal
+comes to you with both reasons and a recommendation.
+
+You can still edit items that have not started. An agent cannot change the plan
+in any other way. **Changes of the plan** on the plan's page shows each change:
+who asked, why, what changed, who reviewed it and what waited.
+
+In a plan without a reviewer, or when the connector of its planner or reviewer
+needs an update, a maker's split waits for you instead: **Split it** replaces
+the item, and **Keep it whole** with a note lets the maker continue. If the plan
+changed while the split waited and it no longer fits, approval is refused and
+the split keeps waiting.
 
 ## What goes on without you
 
@@ -200,8 +230,8 @@ In a Balanced room, between milestones:
   total.
 
 When an item plans first, the work starts on the maker's plan without you, and
-the reviewer sees the plan with the result. A split waits for you in every room,
-because nobody reviews it yet.
+the reviewer sees the plan with the result. A [change of the plan](#changing-a-running-plan)
+is made after its review, unless it touches what is yours.
 
 An approval accepts an item only when every criterion is met and no required
 external check blocks; otherwise you decide. The plan's **External checks not
@@ -354,7 +384,10 @@ pauses, answers and accepts it, and `synauta watch` waits for it: see
   `independent`) and `DELETE /v1/plans/{id}/items/{itemId}` before they start.
   `milestone` (text, or null to clear it) can change until the item ends.
   A plan holds at most 40 items.
-- `POST /v1/plans/{id}/revise` (`note`) asks the planner for a revision.
+- `POST /v1/plans/{id}/revise` (`note`) asks the planner for a revision, or for a
+  change once a reviewed plan's goal is confirmed. A note on an accepted item of
+  such a plan (`POST /v1/work/{id}/notes`) does the same. The plan returns its
+  `version` and `changes`, and each item `held` while a change makes it wait.
 - `POST /v1/plans/{id}/start` (`itemIds`) selects items and runs the plan.
 - `POST /v1/plans/{id}/control` (`action`: `pause`, `resume`, `stop`, or
   `accept` to complete a plan whose selected items are all completed; otherwise
@@ -371,3 +404,12 @@ optional `summary`); a maker of a plan item may return `split` (`reason`,
 turn carries `planning` and `lead` (`integration`, `reason`: `accepted`,
 `out_of_rounds` or `owner_answered`, and `itemTitle`), and returns `lead`
 (`summary`, `outputs`, `items`, `guidance`, `ask`, `briefing`).
+
+Connectors with `plan-changes` receive `planChange` in a turn of a confirmed plan:
+the plan's `version`, and `use`. With `ask`, any result but `question` can carry
+`planChange` (`reason`, `items`, `evidence`, `affectsGoal`). With `write`, the
+planner returns `change` (`baseVersion`, `summary`, and `add`, `update`, `remove`,
+`split`, `goal`, `goalPage` or `limits`) or `change_refused` (`reason`,
+`recommendation`). With `review`, the reviewer returns a `verdict`, which can set
+`affectsGoal`, or `change_refused`. An invalid request or change is refused in
+the same turn with `change_invalid` and the `problem`.

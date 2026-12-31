@@ -98,7 +98,7 @@ Three permissions are off until you turn them on.
 | --- | --- |
 | `create_rooms` | create a room or list choices for a new room |
 | `start_plans` | start or resume a plan or a work item, run an item again, create a single work item, answer a plan's lead, or select or change what runs in a plan that has started |
-| `accept_work` | accept work, a maker's plan, a planner's proposal, a split or a finished plan; or give a started plan milestones or a lead |
+| `accept_work` | accept work, a maker's plan, a planner's proposal, a split, a change of the plan or a finished plan; or give a started plan milestones or a lead |
 
 **Create rooms** lets the assistant use active site and personal templates and choose
 a repository. Select the agents and Contitext projects it may use. An empty list

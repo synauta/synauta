@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { planRoles, type Room, type RoomParticipant, type WorkItem, type WorkPlan } from '@synauta/contracts';
 import { NewPlan, ProposedList, dependencies, planNeeds, planTotals } from '../src/work.js';
+import { PlanChanges } from '../src/plan-changes.js';
 import { itemCard, planCard } from './inbox-card.js';
 
 const now = new Date().toISOString();
@@ -105,4 +106,12 @@ it('suggests another model and explains when only one agent can plan', () => {
   const html = renderToStaticMarkup(createElement(NewPlan, {room: {} as Room, participants: [agents[0]!, agents[3]!] as RoomParticipant[], cancel: () => {}, created: () => {}}));
   expect(html).toContain('Only one agent can plan here');
   expect(html).not.toContain('Create plan');
+});
+
+it('shows each change of a running plan: who asked, why, what changed, who reviewed it and what waited', () => {
+  const changes: WorkPlan['changes'] = [{id: 'c1', step: 'applied', requestedBy: 'm', reason: 'More people come.', items: ['WEB-2 Step 2'], summary: 'Ten helpers.', changesGoal: false, reviewedBy: 'r', waited: ['WEB-2 Step 2'], workItemId: 'w5', createdAt: now, decidedAt: now,
+    parts: [{kind: 'criteria', item: 'WEB-2 Step 2', before: '1. Helpers confirmed', after: '1. Ten helpers confirmed'}], refusals: []},
+  {id: 'c0', step: 'refused', requestedBy: null, reason: 'Another park.', items: [], summary: null, changesGoal: false, reviewedBy: null, waited: [], workItemId: null, createdAt: now, decidedAt: now, parts: [], refusals: [{by: 'r', reason: 'It is booked.', recommendation: 'Keep it.'}]}];
+  const html = renderToStaticMarkup(createElement(PlanChanges, {plan: {changes}, name: id => id === 'm' ? 'Organiser' : 'Checker', openItem: () => {}}));
+  for (const text of ['Changes of the plan (2)', 'Applied', 'Organiser asked', 'More people come.', 'Criteria', '1. Helpers confirmed', '1. Ten helpers confirmed', 'Reviewed by Checker', 'Waited: WEB-2 Step 2', 'You asked', 'Refused by Checker: It is booked.', 'Recommendation: Keep it.']) expect(html).toContain(text);
 });
