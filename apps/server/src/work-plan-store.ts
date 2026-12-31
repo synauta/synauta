@@ -40,6 +40,8 @@ type References = {messageIds?: string[]; attachmentIds?: string[]; planningItem
   leadItemIds?: string[]; leadQueue?: LeadCall[]; leadWoken?: string[]};
 type LeadCall = {reason: z.infer<typeof LeadReason>; items: {id: string; title: string; waiting: string}[]};
 /** Stops of a plan item that wake the lead when rules did not settle them (C5). */
+/** Marks a new plan that gets its lead when it starts (C5). */
+const LEAD_BY_DEFAULT = 'by_default';
 const LEAD_STOPS = ['blocked', 'turn_failed', 'limit', 'repeated_finding', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict'];
 
 /** A duration in hours or minutes, for the owner. */
@@ -439,8 +441,9 @@ export class WorkPlanStore {
       const plan = (await c.query<Row>('INSERT INTO work_plans(owner_id,room_id,title,goal,planner_id,"references",limits,assistant,reviewer_id,exploring,decisions) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *',
         [this.store.ownerId, roomId, input.title, input.goal, participantId, JSON.stringify(refs), JSON.stringify(limits), restamp(null, true), reviewerId, input.exploring ?? false, JSON.stringify(decisions)])).rows[0]!;
       await this.record(c, plan, 'created', {participantId, reviewerId});
-      const lead = input.lead === undefined ? await this.defaultLead(c, plan) : input.lead;
-      if (lead) await this.setLead(c, room, plan, lead);
+      // Left out, the lead is chosen when the plan starts, among agents that make or review none of its items.
+      if (input.lead) await this.setLead(c, room, plan, input.lead);
+      else if (input.lead === undefined) await this.queue(c, plan, [], [LEAD_BY_DEFAULT]);
       await this.startPlanning(c, room, plan, '');
       return this.view(c, plan);
     });
@@ -657,6 +660,11 @@ export class WorkPlanStore {
       if (finalApproval !== undefined) await this.finalApproval(c, plan, finalApproval);
       const event = await this.record(c, plan, 'started', {itemIds, finalApproval});
       if (additions.length) await recordDecision(c,plan,'plan',event,'Expanded the plan',additions.join(', '));
+      if (this.refs(plan).leadWoken?.includes(LEAD_BY_DEFAULT)) {
+        await this.queue(c, plan, [], []);
+        const lead = await this.defaultLead(c, plan);
+        if (lead) await this.setLead(c, room, plan, lead, 'by default, Synauta made');
+      }
       if (plan.state === 'paused') { await this.say(c, plan, `${who()} selected ${selected} item${selected === 1 ? '' : 's'}. The plan is paused; they start when it is resumed.`); return; }
       await this.say(c, plan, `${who()} selected ${selected} item${selected === 1 ? '' : 's'} to run. Each starts when the owner accepts the one before, or as soon as its dependencies are accepted when it can run independently.`);
       await this.set(c, plan, 'running');
@@ -903,6 +911,8 @@ export class WorkPlanStore {
       await this.work.participant(c, String(room.id), leadId, 'lead');
       if ((await this.authors(c, plan)).has(leadId)) throw new DomainError('work_lead_is_author', 409);
     }
+    // The owner's choice replaces the lead a new plan would get by default.
+    if (this.refs(plan).leadWoken?.includes(LEAD_BY_DEFAULT)) await this.queue(c, plan, this.refs(plan).leadQueue ?? [], []);
     if (String(plan.lead_id ?? '') === String(leadId ?? '')) return;
     await c.query('UPDATE work_plans SET lead_id=$2,updated_at=now() WHERE id=$1', [plan.id, leadId]);
     plan.lead_id = leadId;
@@ -931,11 +941,10 @@ export class WorkPlanStore {
   async leads(c: PoolClient, workItemId: unknown, participantId: string) {
     return Boolean((await c.query(`SELECT 1 FROM work_plans p WHERE p.lead_id=$2 AND (p.planning_item_id=$1 OR p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=$1))`, [workItemId, participantId])).rowCount);
   }
-  /** A new plan's lead: with at least three agents that can take work, the first that is neither its planner nor its reviewer. */
+  /** A new plan's lead: with at least three agents that can take work, the first that makes or reviews none of the plan and its items. */
   private async defaultLead(c: PoolClient, plan: Row) {
-    const able = (await this.participants(c, plan.room_id)).filter(p => p.canWork);
-    if (able.length < 3) return null;
-    return able.find(p => p.id !== String(plan.planner_id) && p.id !== String(plan.reviewer_id))?.id ?? null;
+    const able = (await this.participants(c, plan.room_id)).filter(p => p.canWork), authors = await this.authors(c, plan);
+    return able.length < 3 ? null : able.find(p => !authors.has(p.id))?.id ?? null;
   }
   private refs(plan: Row) { return (plan.references ?? {}) as References; }
   private async queue(c: PoolClient, plan: Row, leadQueue: LeadCall[], woken?: string[]) {

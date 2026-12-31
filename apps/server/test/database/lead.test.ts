@@ -10,6 +10,7 @@ import { CompletePost, EventPost, WorkItemCreate, WorkPlanCreate, type RemoteWor
 import { applyMigrations } from '../../src/database.js';
 import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
+import { page, review } from './goal-fixture.js';
 
 const url = process.env.TEST_DATABASE_URL;
 if (!url || !/^\/synauta_test[a-z0-9_]*$/.test(new URL(url).pathname)) throw new Error('Dedicated TEST_DATABASE_URL required');
@@ -17,7 +18,7 @@ const pool = new pg.Pool({connectionString: url, max: 8}); let store: ProtocolRo
 beforeAll(() => applyMigrations(pool)); afterAll(() => pool.end());
 beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Lead test',$1) RETURNING id", [randomUUID()]); store = new ProtocolRoomStore(pool, o.rows[0]!.id); runners = new RunnerStore(store); });
 
-const FEATURES = ['task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'work-planning', 'criteria-status', 'plan-lead', 'reviewed-plans'] as const;
+const FEATURES = ['task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'work-planning', 'criteria-status', 'plan-lead', 'reviewed-plans', 'plan-changes'] as const;
 async function setup(names = ['organiser', 'checker', 'coordinator', 'helper', 'spare']) {
   const room = await store.createRoom({title: 'Neighbourhood', mode: 'collaborative', limits: {}, authorization: {level: 'balanced', rows: {}}});
   const seats = [], models = [];
@@ -51,16 +52,39 @@ async function running(lead = 2) {
   return {...s, plan: await store.work.plans.get(plan.id)};
 }
 
+/** A reviewed plan made by the planner and checked by the checker, started: helpers for the organiser, posters for the helper. */
+async function reviewed(names: string[], lead?: string | null) {
+  const s = await setup(names), seat = (h: string) => s.seats[names.indexOf(h)]!, model = (h: string) => s.models[names.indexOf(h)]!;
+  const claim = async (h: string) => { await pool.query('DELETE FROM admission_rounds WHERE owner_id=$1', [store.ownerId]); return (await runners.claim(model(h).executionTarget.slice(7), randomUUID())).work; };
+  const act = async (h: string, result: object) => { const w = await claim(h); if (!w) throw new Error(`No turn for ${h}`); await turn(w, result as never); return w; };
+  const maker = names.includes('helper') ? 'helper' : 'organiser';
+  const plan = await store.work.plans.create(s.room.id, WorkPlanCreate.parse({title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: seat('organiser').id, reviewerId: seat('checker').id, messageIds: [], attachmentIds: []}, ...lead === undefined ? {} : {lead}}));
+  const proposed = (key: string, by: string) => ({key, title: `Arrange ${key}`, brief: `Arrange ${key}.`, acceptance: [`${key} confirmed`], maker: by, reviewers: ['checker'], planFirst: false, finishInstruction: null, finishTarget: null, dependsOn: [], independent: false, milestone: null});
+  await act('organiser', {type: 'proposal', summary: '', goalPage: page, briefing, items: [proposed('park', maker), proposed('posters', maker)]});
+  await act('checker', review);
+  const draft = await store.work.plans.get(plan.id);
+  await store.work.plans.start(plan.id, draft.items.map(i => i.id), draft.goalDecisionId!);
+  return {...s, seat, claim, act, id: plan.id, plan: () => store.work.plans.get(plan.id)};
+}
+
 it('gives a new plan a lead with three agents that can take work, none with two, and can turn it off', async () => {
-  const create = (roomId: string, planner: string, reviewer: string) => store.work.plans.create(roomId, WorkPlanCreate.parse({title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: planner, reviewerId: reviewer, messageIds: [], attachmentIds: []}}));
-  const three = await setup(['organiser', 'checker', 'coordinator']);
-  const plan = await create(three.room.id, three.seats[0]!.id, three.seats[1]!.id);
-  expect(plan.leadId).toBe(three.seats[2]!.id);
-  expect((await store.work.plans.update(plan.id, {lead: null})).leadId).toBeNull();
-  const two = await setup(['organiser', 'checker']);
-  expect((await create(two.room.id, two.seats[0]!.id, two.seats[1]!.id)).leadId).toBeNull();
+  const many = await reviewed(['organiser', 'checker', 'helper', 'coordinator']);
+  expect((await many.plan()).leadId).toBe(many.seat('coordinator').id);
+  expect((await store.work.plans.update(many.id, {lead: null})).leadId).toBeNull();
   // The plan's maker or reviewer cannot be its lead.
-  await expect(store.work.plans.update(plan.id, {lead: three.seats[1]!.id})).rejects.toMatchObject({code: 'work_lead_is_author'});
+  await expect(store.work.plans.update(many.id, {lead: many.seat('helper').id})).rejects.toMatchObject({code: 'work_lead_is_author'});
+  expect((await (await reviewed(['organiser', 'checker'])).plan()).leadId).toBeNull();
+  expect((await (await reviewed(['organiser', 'checker', 'helper', 'coordinator'], null)).plan()).leadId).toBeNull();
+});
+
+it('asks for a plan change that the plan maker writes and the plan reviewer reviews', async () => {
+  const s = await reviewed(['organiser', 'checker', 'helper', 'coordinator']), park = (await s.plan()).items[0]!;
+  await s.act('helper', blocked);
+  const w = (await s.claim('coordinator'))!;
+  expect(w.task?.work).toMatchObject({stage: 'lead', planChange: {use: 'ask'}});
+  await turn(w, {type: 'lead', summary: 'The park office is closed: book the hall instead.', adjust: [], planChange: {reason: 'The park office is closed.', items: [park.id]}, briefing} as never);
+  expect((await s.plan()).changes).toMatchObject([{step: 'writing', requestedBy: s.seat('coordinator').id}]);
+  expect((await s.claim('organiser'))!.task?.work).toMatchObject({planChange: {use: 'write'}, brief: expect.stringContaining('The park office is closed.')});
 });
 
 it('is not woken after an ordinary accepted item, and wakes once for a stop while other items go on', async () => {
