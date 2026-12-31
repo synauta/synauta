@@ -117,8 +117,9 @@ whether an agent or project it may not use exists. If it reports a refusal, deci
 told not to look for another way.
 
 A plan lets work be accepted without you when its room accepts reviewed work by
-itself, it has a lead, or a proposal is waiting. In such a plan the assistant needs both Start plans and Accept work to start
-it, to select or change what runs, or to run an item again.
+itself, it has a lead, or a proposal is waiting. In such a plan the assistant needs both
+Start plans and Accept work to start it, to select or change what runs, or to run
+an item again. A single work item in a room that accepts reviewed work needs both too.
 
 It sees the [ready answers](briefings.md#ready-answers) of a question as you do and can
 send one by number, or your own words. The answer is recorded as the assistant's. It

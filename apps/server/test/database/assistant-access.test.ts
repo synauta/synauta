@@ -300,6 +300,7 @@ it('starts and accepts only with the matching permission, and names it', async (
   expect((await call(both.headers, "PATCH", path, {finalApproval:false})).status).toBe(403);
   expect((await call(both.headers, "POST", path + "/start", {itemIds:[one!.id], finalApproval:false})).status).toBe(403);
   await store.updateRoom(a.id, {authorization: ON_REVIEW});
+  await refusedFor(start, 'accept_work', 'POST', `/v1/rooms/${a.id}/work`, a.spec('Single'));
   await ok(none, 'PATCH', `${path}/items/${three!.id}`, {selected: true, dependsOn: [two!.id]});
   // The room accepts reviewed work, so the plan accepts by itself: starting needs both.
   for (const who of [none, accept]) await refusedFor(who, 'start_plans', 'POST', `${path}/start`, {itemIds: [one!.id]});

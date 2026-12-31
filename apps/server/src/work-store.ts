@@ -547,6 +547,8 @@ export class WorkStore {
     return this.store.transaction(async c => {
       const room = await this.store.room(c, roomId, true);
       needs('start_plans');
+      // As for a plan: where the room accepts reviewed work, starting it also lets it be accepted.
+      if (await authorized(c, room, 'accept') === 'automatic') needs('accept_work');
       limitsWithin(room, input);
       return this.view(c, await this.createIn(c, room, input, false, null, null, assistant()?.name, stamp()));
     });
