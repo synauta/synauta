@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import pg from 'pg';
 import { CompletePost, EventPost, WorkItemCreate, WorkPlanCreate, type RemoteWork, type TurnResultInput } from '@synauta/contracts';
 import { applyMigrations } from '../../src/database.js';
-import { ProtocolRoomStore, chatCapabilities } from './fixtures.js';
+import { ON_REVIEW, ProtocolRoomStore, chatCapabilities } from './fixtures.js';
 import { RunnerStore } from '../../src/runner-store.js';
 import { page, review } from './goal-fixture.js';
 
@@ -18,7 +18,7 @@ const pool = new pg.Pool({connectionString: url, max: 8}); let store: ProtocolRo
 beforeAll(() => applyMigrations(pool)); afterAll(() => pool.end());
 beforeEach(async () => { const o = await pool.query<{id: string}>("INSERT INTO owners(display_name,auth_identity) VALUES ('Lead test',$1) RETURNING id", [randomUUID()]); store = new ProtocolRoomStore(pool, o.rows[0]!.id); runners = new RunnerStore(store); });
 
-const FEATURES = ['task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'work-planning', 'criteria-status', 'plan-lead', 'reviewed-plans', 'plan-changes'] as const;
+const FEATURES = ['task-handoff', 'execution-timing', 'dispatch', 'owner-briefing', 'work-planning', 'criteria-status', 'plan-lead', 'reviewed-plans', 'plan-changes', 'ready-answers'] as const;
 async function setup(names = ['organiser', 'checker', 'coordinator', 'helper', 'spare']) {
   const room = await store.createRoom({title: 'Neighbourhood', mode: 'collaborative', limits: {}, authorization: {level: 'balanced', rows: {}}});
   const seats = [], models = [];
@@ -40,7 +40,7 @@ const briefing = {done: 'Done.', problems: 'None.', decision: 'Nothing.', next: 
 const spec = (maker: string, reviewer: string, title: string, extra: object = {}) => WorkItemCreate.parse({title, brief: `${title} for the clean-up day.`, acceptance: [`${title} confirmed`], makerId: maker, reviewerIds: [reviewer], ...extra});
 const ready: TurnResultInput = {type: 'ready_for_review', summary: 'Done.', checks: '', outputs: [], briefing} as never;
 const approve: TurnResultInput = {type: 'verdict', verdict: 'approve', summary: 'Fine.', findings: [], outputs: [], criteria: [{criterion: 1, status: 'met', reason: 'Seen.'}], briefing} as never;
-const blocked: TurnResultInput = {type: 'blocked', reason: 'The park office is closed.', needed: 'Another way to book.', briefing} as never;
+const blocked: TurnResultInput = {type: 'blocked', reason: 'The park office is closed.', needed: 'Another way to book.', ask: 'How should we book the park?', answers: [{label: 'Phone', text: 'Book it by phone.', recommended: true}, {label: 'Wait', text: 'Wait until the office opens.'}], briefing} as never;
 const leadTurns = async (planId: string) => (await store.work.plans.get(planId)).leadItems;
 
 async function running(lead = 2) {
@@ -68,17 +68,18 @@ async function reviewed(names: string[], lead?: string | null) {
 }
 
 it('gives a new plan a lead with three agents that can take work, none with two, and can turn it off', async () => {
-  const many = await reviewed(['organiser', 'checker', 'helper', 'coordinator']);
-  expect((await many.plan()).leadId).toBe(many.seat('coordinator').id);
-  expect((await store.work.plans.update(many.id, {lead: null})).leadId).toBeNull();
+  // With three, the third is the lead from the start, so the planner cannot give it an item.
+  const three = await reviewed(['organiser', 'checker', 'coordinator']);
+  expect((await three.plan()).leadId).toBe(three.seat('coordinator').id);
+  expect((await store.work.plans.update(three.id, {lead: null})).leadId).toBeNull();
   // The plan's maker or reviewer cannot be its lead.
-  await expect(store.work.plans.update(many.id, {lead: many.seat('helper').id})).rejects.toMatchObject({code: 'work_lead_is_author'});
+  await expect(store.work.plans.update(three.id, {lead: three.seat('checker').id})).rejects.toMatchObject({code: 'work_lead_is_author'});
   expect((await (await reviewed(['organiser', 'checker'])).plan()).leadId).toBeNull();
-  expect((await (await reviewed(['organiser', 'checker', 'helper', 'coordinator'], null)).plan()).leadId).toBeNull();
+  expect((await (await reviewed(['organiser', 'checker', 'coordinator', 'helper'], null)).plan()).leadId).toBeNull();
 });
 
 it('asks for a plan change that the plan maker writes and the plan reviewer reviews', async () => {
-  const s = await reviewed(['organiser', 'checker', 'helper', 'coordinator']), park = (await s.plan()).items[0]!;
+  const s = await reviewed(['organiser', 'checker', 'coordinator', 'helper']), park = (await s.plan()).items[0]!;
   await s.act('helper', blocked);
   const w = (await s.claim('coordinator'))!;
   expect(w.task?.work).toMatchObject({stage: 'lead', planChange: {use: 'ask'}});
@@ -155,4 +156,32 @@ it('replaces a lead, and the new one continues with the open matter', async () =
   const w = (await claim(models[4]!.executionTarget))!;
   expect(w.task?.work?.lead).toMatchObject({reason: 'stopped', items: [{title: 'NEI-1 Book the park'}]});
   expect((await leadTurns(plan.id)).map(i => i.state)).toEqual(['working', 'stopped']);
+});
+
+it('leaves a stop to the owner when the room asks before work runs, and asks with a recommendation', async () => {
+  const {room, models, seats, plan} = await running();
+  await store.updateRoom(room.id, {authorization: ON_REVIEW});
+  await turn((await claim(models[0]!.executionTarget))!, blocked);
+  // The lead is woken although the room accepts nothing by itself.
+  expect((await claim(models[3]!.executionTarget))!.task?.work?.title).toContain('Print posters');
+  const w = (await claim(models[2]!.executionTarget))!, itemId = plan.items[0]!.workItemId!;
+  // Its turn cannot pass to an agent that makes an item of the plan.
+  await expect(store.work.reassign((await leadTurns(plan.id))[0]!.id, 'lead', seats[0]!.id)).rejects.toMatchObject({code: 'work_lead_is_author'});
+  const target = w.instance.executionTarget.slice(7), post = async (result: object) => runners.event(target, EventPost.parse({runId: w.lease.runId, fencingToken: w.lease.fencingToken, sequence: 1, event: {type: 'turn_result', result}}));
+  const answers = [{label: 'Book the hall', text: 'Book the hall instead of the park.'}, {label: 'Wait', text: 'Wait until the office opens on Monday.'}];
+  await expect(post({type: 'question', question: 'Hall or wait?', ask: 'Should we book the hall instead of the park?', answers, briefing})).rejects.toMatchObject({code: 'answers_invalid'});
+  await turn(w, {type: 'lead', summary: 'Try again.', adjust: [{kind: 'retry', itemId}], briefing} as never);
+  expect((await store.work.get(itemId)).item.state).toBe('waiting_for_you');
+});
+
+it('replaces a lead whose agent is no longer connected by rule, and the new one continues with the open matter', async () => {
+  const {models, seats, plan} = await running();
+  await turn((await claim(models[0]!.executionTarget))!, blocked);
+  const posters = (await claim(models[3]!.executionTarget))!;
+  expect((await leadTurns(plan.id)).map(i => i.state)).toEqual(['queued']);
+  await pool.query("UPDATE runners SET last_heartbeat=now()-interval '10 minutes' WHERE id=$1", [models[2]!.executionTarget.slice(7)]);
+  // The next stop finds the lead gone: a free agent takes over the open matter and then the new one.
+  await turn(posters, blocked);
+  expect((await store.work.plans.get(plan.id)).leadId).toBe(seats[4]!.id);
+  expect((await claim(models[4]!.executionTarget))!.task?.work?.lead).toMatchObject({reason: 'stopped', items: [{title: 'NEI-1 Book the park'}]});
 });

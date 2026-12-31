@@ -482,6 +482,8 @@ it('records the SDK path from room creation through a proposal, current answers 
   await assistant([id],{startPlans:true,acceptWork:true});
   const cli = (...args:string[])=>run([...args,'--assistant'],'assistant');
   const plan = (await call('propose_plan',{room:id,goal:'Plan a picnic',planner:'planner',reviewer:'reviewer'})).id;
+  // With three agents the third would lead the plan; here it makes the item, so the plan runs without a lead.
+  await store.work.plans.update(String(plan),{lead:null});
   expect(await call('watch',{plan})).toHaveProperty('poll');
   await turn(2,proposal(proposed('park','Book the park')));
   await turn(1,review);

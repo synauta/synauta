@@ -40,8 +40,6 @@ type References = {messageIds?: string[]; attachmentIds?: string[]; planningItem
   leadItemIds?: string[]; leadQueue?: LeadCall[]; leadWoken?: string[]};
 type LeadCall = {reason: z.infer<typeof LeadReason>; items: {id: string; title: string; waiting: string}[]};
 /** Stops of a plan item that wake the lead when rules did not settle them (C5). */
-/** Marks a new plan that gets its lead when it starts (C5). */
-const LEAD_BY_DEFAULT = 'by_default';
 const LEAD_STOPS = ['blocked', 'turn_failed', 'limit', 'repeated_finding', 'checks_blocking', 'finish_unassigned', 'finish_no_source', 'finish_conflict'];
 
 /** A duration in hours or minutes, for the owner. */
@@ -147,11 +145,11 @@ export class WorkPlanStore {
     if (!link) return;
     const plan = await this.plan(c, String(link.plan_id));
     const room = await this.store.room(c, String(plan.room_id));
+    // A stop no rule settled wakes the lead, whatever the scheduler may start next; nothing waits for it.
+    await this.wake(c, room, plan, item);
     // A held item goes on whatever the setting is now, so a change of setting never strands it.
     if (await this.releaseHeld(c, room, plan)) return;
     if (plan.state !== 'running' || !await this.keepsGoing(c, room, plan)) return;
-    // A stop no rule settled wakes the lead; nothing waits for it.
-    await this.wake(c, room, plan, item);
     if (await this.milestone(c, plan)) return;
     await this.advance(c, room, plan);
   }
@@ -193,7 +191,7 @@ export class WorkPlanStore {
       ? (await db.query('SELECT 1 FROM work_items WHERE id=ANY($1::uuid[]) AND state=\'waiting_for_you\' AND pending->>\'kind\'=\'approve_split\'', [items.map(i => i.work_item_id).filter(Boolean)])).rowCount ?? 0 : 0;
     const outcomes = this.outcomes(items, blocked), complete = this.complete(items, outcomes);
     const refs = (row.references ?? {}) as References;
-    // The lead's work items (P10): one that waits for the owner holds the plan.
+    // The lead's work items (C5): one that waits for the owner shows in the Inbox; it does not hold the plan.
     const leadRows = refs.leadItemIds?.length ? (await db.query<Row>('SELECT id,title,state,briefing FROM work_items WHERE id=ANY($1::uuid[]) ORDER BY created_at DESC', [refs.leadItemIds])).rows : [];
     const leadWaiting = leadRows.find(r => WAITING.includes(String(r.state)));
     // What the plan needs from the owner, for the Inbox.
@@ -403,7 +401,7 @@ export class WorkPlanStore {
   }
   /**
    * What an assistant needs to have items of the plan run: the permission to start, and the one to accept when that
-   * follows by itself. A plan whose room accepts reviewed work, or with a lead, accepts it without the owner, and running items
+   * follows by itself. A plan whose room accepts reviewed work accepts it without the owner, and running items
    * accepts a proposal that waits.
    */
   private async needsToRun(c: PoolClient, room: Row, plan: Row, runs = true) {
@@ -441,9 +439,9 @@ export class WorkPlanStore {
       const plan = (await c.query<Row>('INSERT INTO work_plans(owner_id,room_id,title,goal,planner_id,"references",limits,assistant,reviewer_id,exploring,decisions) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *',
         [this.store.ownerId, roomId, input.title, input.goal, participantId, JSON.stringify(refs), JSON.stringify(limits), restamp(null, true), reviewerId, input.exploring ?? false, JSON.stringify(decisions)])).rows[0]!;
       await this.record(c, plan, 'created', {participantId, reviewerId});
-      // Left out, the lead is chosen when the plan starts, among agents that make or review none of its items.
-      if (input.lead) await this.setLead(c, room, plan, input.lead);
-      else if (input.lead === undefined) await this.queue(c, plan, [], [LEAD_BY_DEFAULT]);
+      // Left out, the plan gets a lead now, so that the planner gives it no item.
+      const lead = input.lead === undefined ? await this.defaultLead(c, plan) : input.lead;
+      if (lead) await this.setLead(c, room, plan, lead);
       await this.startPlanning(c, room, plan, '');
       return this.view(c, plan);
     });
@@ -660,11 +658,6 @@ export class WorkPlanStore {
       if (finalApproval !== undefined) await this.finalApproval(c, plan, finalApproval);
       const event = await this.record(c, plan, 'started', {itemIds, finalApproval});
       if (additions.length) await recordDecision(c,plan,'plan',event,'Expanded the plan',additions.join(', '));
-      if (this.refs(plan).leadWoken?.includes(LEAD_BY_DEFAULT)) {
-        await this.queue(c, plan, [], []);
-        const lead = await this.defaultLead(c, plan);
-        if (lead) await this.setLead(c, room, plan, lead, 'by default, Synauta made');
-      }
       if (plan.state === 'paused') { await this.say(c, plan, `${who()} selected ${selected} item${selected === 1 ? '' : 's'}. The plan is paused; they start when it is resumed.`); return; }
       await this.say(c, plan, `${who()} selected ${selected} item${selected === 1 ? '' : 's'} to run. Each starts when the owner accepts the one before, or as soon as its dependencies are accepted when it can run independently.`);
       await this.set(c, plan, 'running');
@@ -911,16 +904,16 @@ export class WorkPlanStore {
       await this.work.participant(c, String(room.id), leadId, 'lead');
       if ((await this.authors(c, plan)).has(leadId)) throw new DomainError('work_lead_is_author', 409);
     }
-    // The owner's choice replaces the lead a new plan would get by default.
-    if (this.refs(plan).leadWoken?.includes(LEAD_BY_DEFAULT)) await this.queue(c, plan, this.refs(plan).leadQueue ?? [], []);
     if (String(plan.lead_id ?? '') === String(leadId ?? '')) return;
     await c.query('UPDATE work_plans SET lead_id=$2,updated_at=now() WHERE id=$1', [plan.id, leadId]);
     plan.lead_id = leadId;
     const open = await this.leadTurn(c, plan);
     if (open) {
+      // The open matter goes first, before the stopped turn lets the next one start.
       const call = (open.references as {lead: LeadCall}).lead;
-      await this.work.stopIn(c, String(open.id));
       await this.queue(c, plan, [call, ...this.refs(plan).leadQueue ?? []]);
+      await this.work.stopIn(c, String(open.id));
+      Object.assign(plan, await this.plan(c, String(plan.id)));
     }
     const handle = leadId ? (await c.query<{handle: string}>('SELECT handle FROM room_participants WHERE id=$1', [leadId])).rows[0]?.handle : null;
     await this.say(c, plan, handle ? `${why || `${who()} made`} @${handle} the plan's lead. It is woken only when work stops and no rule settles it, when several items wait at once, or when ${LEAD_BUDGET_SHARE * 100}% of the plan's time or cost is used. Other work goes on meanwhile.`
@@ -937,14 +930,24 @@ export class WorkPlanStore {
       UNION SELECT r::uuid FROM work_plan_items pi, jsonb_array_elements_text(coalesce(pi.spec->'reviewerIds','[]')) r WHERE pi.plan_id=$1) x WHERE x.id IS NOT NULL`, [plan.id])).rows;
     return new Set(rows.map(r => r.id));
   }
+  /** Whether the agent makes or reviews the plan of this lead turn or one of its items, so it cannot lead it (C5). */
+  async authorOf(c: PoolClient, leadItem: Row, participantId: string) {
+    const plan = (await c.query<Row>(`SELECT * FROM work_plans WHERE id=($1::jsonb->'lead'->>'planId')::uuid`, [JSON.stringify(leadItem.references)])).rows[0];
+    return Boolean(plan) && (await this.authors(c, plan!)).has(participantId);
+  }
   /** Whether the agent leads the plan of this work item, so it cannot take one of its roles (C5). */
   async leads(c: PoolClient, workItemId: unknown, participantId: string) {
     return Boolean((await c.query(`SELECT 1 FROM work_plans p WHERE p.lead_id=$2 AND (p.planning_item_id=$1 OR p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=$1))`, [workItemId, participantId])).rowCount);
   }
-  /** A new plan's lead: with at least three agents that can take work, the first that makes or reviews none of the plan and its items. */
+  /** A new plan's lead: with at least three agents that can take work, the first that is neither its planner nor its reviewer. */
   private async defaultLead(c: PoolClient, plan: Row) {
     const able = (await this.participants(c, plan.room_id)).filter(p => p.canWork), authors = await this.authors(c, plan);
-    return able.length < 3 ? null : able.find(p => !authors.has(p.id))?.id ?? null;
+    if (able.length < 3) return null;
+    // Only an agent whose connector can lead.
+    for (const p of able.filter(a => !authors.has(a.id))) {
+      try { await this.work.participant(c, String(plan.room_id), p.id, 'lead'); return p.id; } catch (error) { if (!(error instanceof DomainError)) throw error; }
+    }
+    return null;
   }
   private refs(plan: Row) { return (plan.references ?? {}) as References; }
   private async queue(c: PoolClient, plan: Row, leadQueue: LeadCall[], woken?: string[]) {
@@ -978,11 +981,12 @@ export class WorkPlanStore {
   }
   /** Starts the lead's turn for the first open matter, unless one runs. Nothing else waits for it. */
   private async nextLead(c: PoolClient, room: Row, plan: Row) {
-    const [call, ...rest] = this.refs(plan).leadQueue ?? [];
-    if (!call || !plan.lead_id || await this.leadTurn(c, plan)) return;
-    // By rule, a lead whose agent is not connected is replaced by a free agent that can take the work.
+    const [call, ...rest] = this.refs(plan).leadQueue ?? [], open = plan.lead_id ? await this.leadTurn(c, plan) : undefined;
+    if (!plan.lead_id || (!call && !open)) return;
+    // By rule, a lead whose agent is not connected is replaced by a free agent that can take the work; its open turn goes along.
     const lead = await this.connectedLead(c, plan);
     if (lead !== String(plan.lead_id)) { await this.setLead(c, room, plan, lead, 'its agent is not connected, so by rule Synauta made'); return; }
+    if (open || !call) return;
     const reasons: Record<LeadCall['reason'], string> = {stopped: 'work stopped and no rule settles it', stopped_again: 'work stopped again after a rule was applied', items_together: 'several items wait at the same time and may affect each other', budget: `the plan has used ${LEAD_BUDGET_SHARE * 100}% of its time or cost`};
     const brief = [`Goal of the plan:\n${String(plan.goal || plan.title).slice(0, 6000)}`, `You are woken because ${reasons[call.reason]}:`,
       call.items.map(i => `- ${i.title} [${i.id}]: ${i.waiting}`).join('\n') || '- (no item waits)',
@@ -1006,7 +1010,7 @@ export class WorkPlanStore {
   /** The plan's lead, or a free connected agent that is not an author when the lead's agent is not connected. */
   private async connectedLead(c: PoolClient, plan: Row) {
     const live = (await c.query<{id: string}>(`SELECT p.id::text AS id FROM room_participants p JOIN participant_templates t ON t.id=p.template_id JOIN runners r ON 'runner:'||r.id::text=t.execution_target AND r.owner_id=t.owner_id
-      WHERE p.room_id=$1 AND p.enabled AND t.enabled AND t.kind='agent' AND r.status='active' AND r.features ? 'dispatch' AND r.last_heartbeat>now()-interval '45 seconds' ORDER BY p.position,p.id`, [plan.room_id])).rows.map(r => r.id);
+      WHERE p.room_id=$1 AND p.enabled AND t.enabled AND t.kind='agent' AND r.status='active' AND r.features @> '["dispatch","owner-briefing","work-planning","plan-lead","ready-answers"]' AND r.last_heartbeat>now()-interval '45 seconds' ORDER BY p.position,p.id`, [plan.room_id])).rows.map(r => r.id);
     if (live.includes(String(plan.lead_id))) return String(plan.lead_id);
     const authors = await this.authors(c, plan);
     return live.find(id => !authors.has(id)) ?? String(plan.lead_id);

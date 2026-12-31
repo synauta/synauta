@@ -151,7 +151,7 @@ const STAGE_GUIDE: Record<Stage, string> = {
   make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is: list every output in "outputs" (a file or document by path, an attached file, a link, or a branch, commit or pull request).',
   review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round). Give every acceptance criterion, by number, a status (met, not_met or not_checked) and a short reason in "criteria". Approve only when no criterion is not met.',
   finish: 'The work was accepted. Carry out the finish instruction below, then end with submit_turn_result type "ready_for_review" summarizing what you did.',
-  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Independent items with different makers are worked on at the same time: mark an item independent only when it needs no other item\'s result and does not change the same content, and give such items to different makers where the room has them. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: include an early tryout for anything the owner sees or uses. Only waitForMe stops the plan. Each item\'s maker finishes its accepted work; a joint integration test is an ordinary item with a maker and a reviewer. Do not give the plan\'s lead a role.',
+  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Independent items with different makers are worked on at the same time: mark an item independent only when it needs no other item\'s result and does not change the same content, and give such items to different makers where the room has them. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: include an early tryout for anything the owner sees or uses. Only waitForMe stops the plan. Each item\'s maker finishes its accepted work; a joint integration test is an ordinary item with a maker and a reviewer.',
 };
 // Only an explicit integration instruction qualifies. Keep the old wording for validated repository targets.
 const repositoryIntegration = /^(?:after acceptance,? )?(?:integrate|merge)(?: (?:the )?(?:(?:accepted|reviewed|item|work) )?(?:branch|commit|result|work|it))? (?:in)?to [\x60]?next[\x60]?(?: from the room)?(?: and report (?:the )?(?:security and )?(?:required )?checks)?\.?$/i;
@@ -163,7 +163,7 @@ const CHANGE_GUIDE = {
   review: 'Review only this change of the running plan. End with submit_turn_result type "verdict", or "change_refused" when it should not be made at all.',
 };
 /** Connector features a role needs: every role needs `dispatch`; a planner also proposes items with a briefing. */
-const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning'], lead: ['dispatch', 'owner-briefing', 'work-planning', 'plan-lead']};
+const ROLE_FEATURES: Record<Role, string[]> = {maker: ['dispatch'], reviewer: ['dispatch'], planner: ['dispatch', 'owner-briefing', 'work-planning'], lead: ['dispatch', 'owner-briefing', 'work-planning', 'plan-lead', 'ready-answers']};
 
 export class WorkStore {
   readonly rules = new WorkRules(this);
@@ -659,6 +659,8 @@ export class WorkStore {
     const item = await this.item(c, a.itemId);
     const next = item.next_turn as NextTurn | null;
     if (!OPEN.includes(String(item.state))) return 'not applied: the item is not open';
+    // The lead does only what the room's table lets Synauta do without the owner; otherwise the owner's card stays.
+    if (!await this.may(c, room, item, 'run')) return 'not applied: the owner decides when this work runs again';
     if (a.kind === 'assign') {
       const seat = async (handle?: string) => handle ? (await c.query<{id: string}>('SELECT id FROM room_participants WHERE room_id=$1 AND handle=$2', [room.id, handle])).rows[0]?.id ?? randomUUID() : undefined;
       try { await this.reassignIn(c, room, item, a.role, (await seat(a.handle))!, await seat(a.previous)); } catch (error) { if (error instanceof DomainError) return `not applied (${error.code})`; throw error; }
@@ -1147,7 +1149,9 @@ export class WorkStore {
     if (parsed.type === 'question' || parsed.type === 'blocked') {
       if (!features.includes('ready-answers')) { delete parsed.ask; delete parsed.steps; delete parsed.answers; }
       else {
-        const problem = readyAnswersProblem(parsed, String(turn.briefing_language ?? 'en'));
+        // A lead asks the owner with a recommendation among its ready answers (C5).
+        const problem = readyAnswersProblem(parsed, String(turn.briefing_language ?? 'en'))
+          ?? (turn.stage === 'lead' && !parsed.answers?.some(a => a.recommended) ? 'mark the answer you recommend with "recommended": true' : null);
         if (problem) throw new DomainError('answers_invalid', 409, {problem});
       }
     }
@@ -2181,7 +2185,7 @@ export class WorkStore {
       const id = String(item.id);
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
       // The plan's lead is never a maker or reviewer of the plan or its items (C5).
-      if (role !== 'lead' && await this.plans.leads(c, item.id, participantId)) throw new DomainError('work_lead_is_author', 409);
+      if (role === 'lead' ? await this.plans.authorOf(c, item, participantId) : await this.plans.leads(c, item.id, participantId)) throw new DomainError('work_lead_is_author', 409);
       const reviewers = item.reviewer_ids as string[];
       if (item.playbook === 'plan' && reviewers.length) {
         await this.planParticipant(c, String(item.room_id), participantId, await this.plans.changes.of(c, item.id) ? 'plan-changes' : undefined);

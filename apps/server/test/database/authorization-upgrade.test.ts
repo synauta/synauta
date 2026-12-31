@@ -98,9 +98,12 @@ beforeAll(async () => {
     lead_ask: JSON.stringify({question: 'Which park?', options: ['North', 'South'], recommendation: 'North'}), briefing: JSON.stringify({reason: 'plan_lead_ask', question: 'Which park?', options: ['North', 'South'], recommendation: 'North'}), paused_at: new Date()});
   parked = await insert('work_items', {...accepted, room_id: leadRoom, ref: 20, maker_id: leadSeat, reviewer_ids: '[]', state: 'waiting_for_agent', stage: 'make', outcome: null, pending: JSON.stringify({kind: 'with_lead', detail: 'Settling.'})});
   leadTurn = await insert('work_items', {...accepted, room_id: leadRoom, ref: 21, maker_id: leadSeat, reviewer_ids: '[]', playbook: 'lead', state: 'working', stage: 'lead', outcome: null});
+  // A running plan whose only work is an open turn of its lead.
+  leadRunning = await insert('work_plans', {owner_id: owner, room_id: leadRoom, ref: 10, title: 'Running plan', state: 'running', lead_id: leadSeat});
+  await insert('work_items', {...accepted, room_id: leadRoom, ref: 22, maker_id: leadSeat, reviewer_ids: '[]', playbook: 'lead', state: 'queued', stage: 'lead', outcome: null, references: JSON.stringify({lead: {planId: leadRunning}})});
   await applyMigrations(pool);
 }, 120_000);
-let oldItem: string, leadPlan: string, parked: string, leadTurn: string;
+let oldItem: string, leadPlan: string, parked: string, leadTurn: string, leadRunning: string;
 const oldPlans: string[] = [];
 
 it('keeps running and waiting plans without retroactive review and preserves their milestone stops', async () => {
@@ -123,6 +126,7 @@ it('keeps the lead of an experimental plan, and gives what waited for it to the 
   const plan = await store.work.plans.get(leadPlan);
   expect(plan).toMatchObject({state: 'paused', leadId: expect.any(String)});
   expect(plan.decision?.options.map(o => o.action)).toContain('resume');
+  expect(await store.work.plans.get(leadRunning)).toMatchObject({state: 'paused', leadId: expect.any(String), decision: {options: expect.arrayContaining([expect.objectContaining({action: 'resume'})])}});
 });
 afterAll(async () => { await pool.end(); await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`); await admin.end(); await rm(folder, {recursive: true, force: true}); });
 
