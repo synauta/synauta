@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {expect, it, vi} from 'vitest';
-import {chooseRules, rulesPayload, startRules} from '../src/room-rules.js';
+import {chooseRules, roomAuthorization, rulesPayload, startRules} from '../src/room-rules.js';
 import {readTemplate, type Template} from '../src/templates.js';
 
 const general: Template = {
@@ -46,4 +46,19 @@ it('accepts a portable file and rejects malformed, oversized or extra fields bef
   expect(await read('{')).toBeNull();
   expect(await read(JSON.stringify({...content,scope:'site'}))).toBeNull();
   expect(await read(JSON.stringify(content)+' '.repeat(65536))).toBeNull();
+});
+
+it('requires confirmation for this selection and keeps manual settings when unchecked', () => {
+  const suggestedAuthorization = {level:'hands_off',rows:{spend:'never'}} as const;
+  const draft = startRules([{...general,suggestedAuthorization}]);
+  const balanced = {level:'balanced',rows:{}} as const;
+  expect(roomAuthorization(draft,balanced)).toEqual(balanced);
+  const confirmed = {...draft,confirmed:true};
+  expect(roomAuthorization(confirmed,balanced)).toEqual(suggestedAuthorization);
+  expect(roomAuthorization({...confirmed,confirmed:false},balanced)).toEqual(balanced);
+  const changed = chooseRules(confirmed,{...blank,suggestedAuthorization},() => true);
+  expect(roomAuthorization(changed,balanced)).toEqual(balanced);
+  const current = {level:'careful',rows:{accept:'automatic'}} as const;
+  expect(roomAuthorization(draft,current)).toEqual(current);
+  expect(roomAuthorization(confirmed,current)).toEqual(suggestedAuthorization);
 });
