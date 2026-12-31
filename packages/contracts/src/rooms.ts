@@ -73,6 +73,7 @@ export const TemplateVersion = z.int().positive();
 export const TemplateScope = z.enum(['site', 'mine']);
 const templateText = (max: number) => z.string().trim().max(max).refine(value => !/[\uD800-\uDFFF]/u.test(value) && !value.includes('\0'));
 export const TemplateContent = z.strictObject({
+  suggestedAuthorization: RoomAuthorization.optional(),
   name: templateText(120).min(1), description: templateText(500), rules: templateText(ROOM_RULES_MAX_LENGTH),
 });
 export const TemplateFile = TemplateContent.extend({format: z.literal('synauta.room-template.v1')});

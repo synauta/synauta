@@ -44,9 +44,9 @@ export function registerTemplates(app:OpenAPIHono, store:RoomStore, operator:(re
     return c.json(await templates.create(scope,{...source,name},await operator(c.req.raw)),200);
   });
   app.openapi(createRoute({method:'get',path:'/v1/templates/{id}/export',request:{params},responses:responses(TemplateFile)}),async c => {
-    const {name,description,rules} = await templates.get(c.req.valid('param').id);
+    const {name,description,rules,suggestedAuthorization} = await templates.get(c.req.valid('param').id);
     c.header('Content-Disposition','attachment; filename="room-template.json"');
-    return c.json({format:'synauta.room-template.v1',name,description,rules},200);
+    return c.json({format:'synauta.room-template.v1',name,description,rules,suggestedAuthorization},200);
   });
   // The file cannot choose a destination, overwrite an id or apply rules to a room.
   app.openapi(createRoute({method:'post',path:'/v1/templates/import',request:{query:z.object({scope:TemplateScope.default('mine')}),body:body(TemplateFile)},

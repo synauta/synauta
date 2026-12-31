@@ -6,27 +6,35 @@ import { api, errorText } from './api.js';
 
 const valueLabel = (row: AuthorizationRow, value: AuthorizationValue) => value === 'automatic' ? AUTHORIZATION_ROWS[row].automatic ?? VALUE_LABELS.automatic : VALUE_LABELS[value];
 
-export function AuthorizationField({value, change}: {value: RoomAuthorization; change: (next: RoomAuthorization) => void}) {
+export function AuthorizationField({value, change}: {value: RoomAuthorization; change?: (next: RoomAuthorization) => void}) {
   const set = (row: AuthorizationRow, next: AuthorizationValue) => {
     const rows = {...value.rows, [row]: next};
     // Only a difference from the level is a change.
     if (next === AUTHORIZATION_ROWS[row].levels[value.level]) delete rows[row];
-    change({...value, rows});
+    change?.({...value, rows});
   };
   const changed = Object.keys(value.rows).length;
   return <fieldset className="authorization">
-    <legend>What this room may do by itself</legend>
-    <label>Level<select value={value.level} onChange={e => change({level: e.target.value as AuthorizationLevel, rows: {}})}>
+    <legend>{change ? 'What this room may do by itself' : 'Suggested authorization · ' + LEVEL_LABELS[value.level]}</legend>
+    {change && <label>Level<select value={value.level} onChange={e => change({level: e.target.value as AuthorizationLevel, rows: {}})}>
       {AuthorizationLevel.options.map(level => <option key={level} value={level}>{LEVEL_LABELS[level]}</option>)}</select>
-      <small className="small-note">Choosing a level sets every row below and replaces the rows you changed{changed ? ` (${changed} now)` : ''}.</small></label>
+      <small className="small-note">Choosing a level sets every row below and replaces the rows you changed{changed ? ` (${changed} now)` : ''}.</small></label>}
     <p className="small-note">Automatic always needs the item’s reviews and checks to have passed and a target inside its scope. Passwords, sign-ins and codes stay with you.</p>
     <ul>{AuthorizationRow.options.map(row => {
       const info = AUTHORIZATION_ROWS[row], choices = rowChoices(row), id = `authorization-${row}`;
+      const current = authorizationValue(value, row);
       return <li key={row}>
-        <label htmlFor={id}>{info.label}{value.rows[row] && <em> · changed</em>}</label>
-        <select id={id} aria-describedby={id + '-note'} value={authorizationValue(value, row)} disabled={choices.length < 2} onChange={e => set(row, e.target.value as AuthorizationValue)}>
-          {choices.map(v => <option key={v} value={v}>{valueLabel(row, v)}</option>)}</select>
-        <small id={id + '-note'}>{ENFORCED[info.enforced]}{info.note && ` ${info.note}`}</small>
+        {change ? <>
+          <label htmlFor={id}>{info.label}{value.rows[row] && <em> · changed</em>}</label>
+          <select id={id} aria-describedby={id + '-note'} value={current} disabled={choices.length < 2} onChange={e => set(row, e.target.value as AuthorizationValue)}>
+            {choices.map(v => <option key={v} value={v}>{valueLabel(row, v)}</option>)}</select>
+        </> : <>
+          <span>{info.label}</span>
+          <strong>{valueLabel(row, current)}
+            {current !== info.levels.balanced && <em> · Balanced uses {valueLabel(row, info.levels.balanced)}</em>}
+          </strong>
+        </>}
+        <small id={change ? id + '-note' : undefined}>{ENFORCED[info.enforced]}{info.note && ` ${info.note}`}</small>
       </li>;
     })}</ul>
   </fieldset>;
