@@ -561,6 +561,13 @@
       "when": 1798578424572,
       "tag": "0079_private_sign_in_steps",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1798701288077,
+      "tag": "0080_authorization",
+      "breakpoints": true
     }
   ]
 }

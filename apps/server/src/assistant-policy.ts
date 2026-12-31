@@ -83,6 +83,8 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     GET /v1/rooms/:id/template-update
     POST /v1/rooms/:id/template-update
     PATCH /v1/rooms/:id
+    POST /v1/rooms/:id/authorization-exceptions
+    DELETE /v1/rooms/:id/authorization-exceptions/:exception
     POST /v1/rooms/:id/participants
     PATCH /v1/rooms/:id/participants/:participant
     GET /v1/chains/paused
@@ -97,7 +99,6 @@ export const ASSISTANT_ROUTES: ReadonlyMap<string, Decision> = new Map([
     GET /v1/rooms/:id/contitext
     GET /v1/rooms/:id/contitext/recording
     POST /v1/work/:id/sign-in-link
-    POST /v1/work/:id/undo-delegation
     PUT /v1/work/:id/checks-not-required
     POST /v1/work/:id/extend
     POST /v1/work/:id/extend-turn

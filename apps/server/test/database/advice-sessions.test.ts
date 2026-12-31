@@ -32,7 +32,7 @@ async function setup({parallel = [] as string[], connector = 2} = {}) {
   };
   const maker = await agent('maker',0), reviewer = await agent('reviewer',1), planner = await agent('planner',2);
   const spec = WorkItemCreate.parse({title:'Venue',brief:'Pick a venue',makerId:maker.id,reviewerIds:[reviewer.id]});
-  const plan = await store.work.plans.create(room.id,{title:'Conference',goal:'Hold the conference',autonomy:'every_step',items:[spec]});
+  const plan = await store.work.plans.create(room.id,{title:'Conference',goal:'Hold the conference',items:[spec]});
   await pool.query('UPDATE work_plans SET planner_id=$2 WHERE id=$1',[plan.id,planner.id]);
   const running = await store.work.plans.start(plan.id,[plan.items[0]!.id]);
   const id = running.items[0]!.workItemId!;

@@ -64,39 +64,3 @@ it('tells the planner within its turn what is wrong with a proposal', async () =
     expect(submitted[0]).toMatchObject({type: 'proposal', items: [{key: 'a', dependsOn: ['kept-1']}, {key: 'b', maker: null, reviewers: ['checker', 'organiser']}]});
   } finally { await tools.close(); }
 });
-
-it('confirms only an exact current grant without ending the work turn', async () => {
-  const tools = new RoomTools(); await tools.start();
-  const grant = {revision: randomUUID(), action: 'pushBranch' as const, repository: 'example/app', base: 'next' as const, branch: 'work/item'};
-  const turn = {...context('make', ['ready_for_review']), standingGrants: [grant]};
-  const w = work(turn);
-  w.features!.push('standing-grants');
-  const prompt = workTurnPrompt(turn, w.features!);
-  expect(prompt).toContain('use_standing_approval');
-  expect(prompt).toContain(JSON.stringify(grant));
-  expect(prompt).toContain('Only the following current room approvals apply');
-  expect(prompt).not.toContain('neither forbids nor permits');
-  const send = (value: object) => fetch(tools.url, {method: 'POST', headers: {authorization: 'Bearer ' + tools.token, 'content-type': 'application/json'},
-    body: JSON.stringify({type: 'use_standing_approval', turnId: w.lease.runId, grant: value})});
-  try {
-    const calls: object[] = [];
-    tools.begin(w, undefined, undefined, undefined, undefined, async g => { calls.push(g); return calls.length === 1; });
-    expect((await send({...grant, branch: 'main'})).ok).toBe(false);
-    expect((await send(grant)).ok).toBe(true);
-    expect((await send(grant)).ok).toBe(false);
-    expect(calls).toEqual([grant, grant]);
-    expect(tools.submitted()).toBe(false);
-  } finally { await tools.close(); }
-});
-
-it('does not read a missing standing approval as a prohibition', () => {
-  for (const standingGrants of [[], undefined]) {
-    const prompt = workTurnPrompt({...context('make', ['ready_for_review']), standingGrants}, ['dispatch', 'standing-grants']);
-    expect(prompt).toContain('neither forbids nor permits anything');
-    expect(prompt).not.toContain('Only the following current room approvals apply');
-    expect(prompt).not.toContain('Stop for the owner if relying on an absent');
-  }
-  // Stages that never carry an approval say nothing about them, nor does a connector without the feature.
-  expect(workTurnPrompt({...context('make', ['verdict']), stage: 'review', role: 'reviewer', standingGrants: []}, ['dispatch', 'standing-grants'])).not.toContain('standing approval');
-  expect(workTurnPrompt(context('make', ['ready_for_review']), ['dispatch'])).not.toContain('standing approval');
-});

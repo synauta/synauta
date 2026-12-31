@@ -316,13 +316,14 @@ it.each(['passing','unavailable','never','merged failure','opaque'])('keeps sepa
 
 it('excludes manual dispatch only for the PR, never as proof of a passing integration check', async () => {
   const s = await setup();
-  const plan = await store.work.plans.create(s.room.id,{title:'Fair',autonomy:'milestones',items:[s.input]});
+  const plan = await store.work.plans.create(s.room.id,{title:'Fair',items:[s.input]});
   const running = await store.work.plans.start(plan.id,[plan.items[0]!.id]);
   const id = running.items[0]!.workItemId!;
   const manual = check('release','not_applicable',1,A,{applicability:{...SHOWN,job:'release',runsFor:['workflow_dispatch'],excludedEvent:'pull_request'}});
   await turn(await claim(s.a.executionTarget),ready([manual,check('build','passing',1)]));
   await turn(await claim(s.b.executionTarget),approve([check('build','passing',2)]));
   expect((await item(id)).blockingChecks).toEqual([]);
+  await store.work.decide(id,'accept','');
   const finish = await claim(s.a.executionTarget);
   const build = check('build','passing',3,C);
   await expect(submit(finish,merged([build,{...manual,revision:C}]))).rejects.toMatchObject({code:'external_checks_invalid'});
