@@ -2,6 +2,7 @@
 import {useEffect, useState} from 'react';
 import {ROOM_RULES_MAX_LENGTH, TemplateFile, type TemplateView} from '@synauta/contracts';
 import {api, ApiError, errorText} from './api.js';
+import {AuthorizationField} from './authorization.js';
 import './templates.css';
 
 export type Template = typeof TemplateView._output;
@@ -22,6 +23,12 @@ export async function readTemplate(file: File) {
   return parsed.success ? parsed.data : null;
 }
 
+function Suggestion({item}: {item: Template}) {
+  return item.suggestedAuthorization && <details><summary>Suggested authorization</summary>
+    <AuthorizationField value={item.suggestedAuthorization}/>
+  </details>;
+}
+
 function History({item}: {item: Template}) {
   const [versions,setVersions] = useState<Template[]>();
   const [error,setError] = useState('');
@@ -35,6 +42,7 @@ function History({item}: {item: Template}) {
     {error && <p className="error" role="alert">{error}</p>}
     {versions?.filter(v => v.version < item.version).map(v => <details key={v.version}>
       <summary>v{v.version} · {v.name} · {new Date(v.createdAt).toLocaleDateString()}</summary>
+      <Suggestion item={v}/>
       <p>{v.description}</p><pre>{v.rules || 'No rules'}</pre>
     </details>)}
   </details>;
@@ -44,6 +52,7 @@ export function Templates() {
   const [scope,setScope] = useState<Scope>('site');
   const [archived,setArchived] = useState(false);
   const [catalog,setCatalog] = useState<Catalog>();
+  const [suggestion,setSuggestion] = useState<Template['suggestedAuthorization']>();
   const [editor,setEditor] = useState<Template | 'new'>();
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
@@ -75,7 +84,7 @@ export function Templates() {
   async function importFile(file: File) {
     setError(''); setNotice(''); setBusy(true);
     const content = await readTemplate(file);
-    if (!content) { setBusy(false); setError('Choose a valid Synauta template JSON file up to 64 KB.'); return; }
+    if (!content) { setBusy(false); setError('Choose a valid Synauta template JSON file up to 64 KB. Only a name, description, rules and an optional suggested level and rows are supported. Remove extra fields such as targets, exceptions or commands.'); return; }
     if (!window.confirm('Import “'+content.name+'” into '+labels[scope]+'? '+(scope === 'site' ? 'Everyone on this site can use it.' : 'Review its rules before use.'))) {
       setBusy(false); return;
     }
@@ -89,7 +98,7 @@ export function Templates() {
     return <form className="settings-form templates" onSubmit={event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
-      const content = {name:data.get('name'),description:data.get('description'),rules:data.get('rules')};
+      const content = {name:data.get('name'),description:data.get('description'),rules:data.get('rules'),suggestedAuthorization:suggestion};
       if (item) void write('/'+item.id,{...content,version:item.version},'PATCH');
       else void write('',{...content,scope});
     }}>
@@ -97,6 +106,10 @@ export function Templates() {
       <label>Name<input name="name" required pattern=".*\S.*" maxLength={120} defaultValue={item?.name} autoFocus/></label>
       <label>Description<textarea name="description" rows={2} maxLength={500} defaultValue={item?.description}/></label>
       <label>Rules<textarea name="rules" rows={12} maxLength={ROOM_RULES_MAX_LENGTH} defaultValue={item?.rules}/></label>
+      <label className="pairing-confirm"><input type="checkbox" checked={!!suggestion}
+        onChange={e => setSuggestion(e.target.checked ? {level:'balanced',rows:{}} : undefined)}/>
+        Suggest an authorization level and rows. Only the room owner can apply them.</label>
+      {suggestion && <AuthorizationField value={suggestion} change={setSuggestion}/>}
       <small>{scope === 'site' ? 'Everyone on this site can use these rules.' : 'Only you can use this template.'} Existing rooms keep their rules.</small>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="template-actions">
@@ -113,7 +126,7 @@ export function Templates() {
     </div>
     <p className="small-note">{scope === 'mine' ? 'Only you can use these templates.' : 'Everyone can use Site templates. Only the operator can change them.'} Review rules before giving them to agents.</p>
     {editable && !archived && <div className="template-actions">
-      <button disabled={busy} onClick={() => {setError(''); setEditor('new');}}>Add template</button>
+      <button disabled={busy} onClick={() => {setError(''); setSuggestion(undefined); setEditor('new');}}>Add template</button>
       <label>Import JSON<input type="file" accept=".json,application/json" disabled={busy} onChange={event => {
         const file = event.target.files?.[0]; event.target.value = '';
         if (file) void importFile(file);
@@ -127,9 +140,10 @@ export function Templates() {
       <strong>{item.name} · v{item.version}{archived && ' · Archived'}</strong>
       {item.description && <p className="small-note">{item.description}</p>}
       <details><summary>Rules</summary><pre>{item.rules || 'No rules'}</pre></details>
+      <Suggestion item={item}/>
       {item.version > 1 && <History item={item}/>}
       <div className="template-actions">
-        {editable && !archived && <button disabled={busy} onClick={() => {setError(''); setEditor(item);}}>Edit</button>}
+        {editable && !archived && <button disabled={busy} onClick={() => {setError(''); setSuggestion(item.suggestedAuthorization); setEditor(item);}}>Edit</button>}
         <button disabled={busy} onClick={() => {
           const name = window.prompt('Name for your copy in Mine',('Copy of '+item.name).slice(0,120));
           if (name?.trim()) void write('/'+item.id+'/copy',{scope:'mine',name});

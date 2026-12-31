@@ -73,6 +73,47 @@ it('limits site writes to the operator and isolates Mine even by id, history, ex
   expect(await user('templates?archived=true')).toMatchObject({templates:[{id:mine.id}]});
 });
 
+it('keeps suggestions with the template version and applies only the owner’s explicit choices', async()=>{
+  const {operator,user} = await installation(pool);
+  const suggestedAuthorization = {level:'hands_off',rows:{spend:'never'}};
+  const site = TemplateView.parse(await operator('templates','POST',{scope:'site',...content,suggestedAuthorization}));
+  const create = {title:'Report',rulesTemplate:site.id,rulesTemplateVersion:1};
+  const room = RoomView.parse(await user('rooms','POST',create));
+  expect(room.authorization).toEqual({level:'balanced',rows:{}});
+  expect(await user('rooms','POST',{...create,authorization:site.suggestedAuthorization}))
+    .toMatchObject({authorization:suggestedAuthorization,exceptions:[]});
+
+  const path = 'templates/'+site.id, saved = 'rooms/'+room.id;
+  const file = await user(path+'/export');
+  expect(file).toEqual({format:'synauta.room-template.v1',...content,suggestedAuthorization});
+  const mine = TemplateView.parse(await user('templates/import','POST',file));
+  expect(mine).toMatchObject({scope:'mine',suggestedAuthorization});
+  expect(await user('templates/'+mine.id+'/export')).toEqual(file);
+  const next = {level:'careful',rows:{}};
+  await operator(path,'PATCH',{...content,rules:'New rules',version:1,suggestedAuthorization:next});
+  expect(await user(path+'/versions')).toMatchObject([{suggestedAuthorization:next},{suggestedAuthorization}]);
+  expect(await user(saved)).toEqual(room);
+  await user('rooms','POST',{...create,authorization:suggestedAuthorization},409);
+  expect(await user(saved,'PATCH',{authorization:suggestedAuthorization})).toMatchObject({authorization:suggestedAuthorization});
+  expect(await user(saved+'/template-update','POST',{id:site.id,version:2,fromVersion:1,rules:room.rules}))
+    .toMatchObject({rules:'New rules',authorization:suggestedAuthorization,exceptions:[]});
+});
+
+it('rejects extra permissions in a file or a template edit', async()=>{
+  const {user} = await installation(pool);
+  const file = {...content,format:'synauta.room-template.v1'};
+  const mine = TemplateView.parse(await user('templates/import','POST',file));
+  for (const extra of [{target:'example/app'},{exceptions:[]},{allowedCommands:['pnpm test']},{unknown:true}]) {
+    const suggestedAuthorization = {level:'hands_off',...extra};
+    for (const data of [{...file,...extra},{...file,suggestedAuthorization}])
+      expect(await user('templates/import','POST',data,400)).toMatchObject({error:'invalid_template_file'});
+    await user('templates/'+mine.id,'PATCH',{...content,version:1,suggestedAuthorization},400);
+  }
+  for (const rows of [{release:'automatic'},{change_goal:'automatic'},{commands:'ask'}])
+    await user('templates/import','POST',{...file,suggestedAuthorization:{level:'hands_off',rows}},400);
+  expect(await user('templates/'+mine.id)).toEqual(mine);
+});
+
 it('pins room rules, compares local edits, and takes only the reviewed update',async()=>{
   const {operator,user} = await installation(pool);
   const {id} = TemplateView.parse(await operator('templates','POST',{scope:'site',...content}));

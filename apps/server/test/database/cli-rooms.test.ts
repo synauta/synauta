@@ -113,7 +113,7 @@ const rooms = async () => (await pool.query('SELECT id FROM rooms WHERE owner_id
 it('lets a permitted assistant set up a room from the command line alone, with or without a project and a repository', {timeout: 90000}, async () => {
   await linkContitext();
   const maker = await agent('Maker'), reviewer = await agent('Reviewer'); await agent('Private agent');
-  const repo = await store.admission.createBinding('Garden site'), own = await store.templates.create('mine', {name: 'Garden rules', rules: 'Keep the garden tidy.', description: ''}, false);
+  const repo = await store.admission.createBinding('Garden site'), own = await store.templates.create('mine', {name: 'Garden rules', rules: 'Keep the garden tidy.', description: '', suggestedAuthorization: {level:'hands_off', rows:{spend:'never'}}}, false);
   await assistant([], {createRooms: {agentIds: [maker.id, reviewer.id], projects: ['team/garden']}});
   // The choices are only those the owner allowed.
   expect((await ok(helper('template', 'list'))).templates).toEqual(expect.arrayContaining([expect.objectContaining({id: 'general'}), {id: own.id, name: 'Garden rules', version: 1, from: 'the owner'}]));
@@ -139,7 +139,9 @@ it('lets a permitted assistant set up a room from the command line alone, with o
   expect(made).toMatchObject({title: 'Garden', mode: 'collaborative', template: {id: own.id, name: 'Garden rules', version: 1}, project: 'team/garden', recording: 'on', repository: {id: repo.id, name: 'Garden site'}, agents: [{handle: '@maker', name: 'Maker', enabled: true}, {handle: '@reviewer', name: 'Reviewer', enabled: true}]});
   expect(await ok(helper('room', 'show', '--room', 'Garden'))).toEqual(made);
   expect(made.next[0]).toMatch(/^synauta work plan --room \S+ --planner HANDLE --goal FILE --assistant$/);
-  expect((await store.getRoom(made.id)).rules).toBe('Keep the garden tidy.');
+  const fromOwner = await ok(mine('room', 'create', '--title', 'Yard', '--template', own.id));
+  for (const id of [made.id, fromOwner.id])
+    expect(await store.getRoom(id)).toMatchObject({rules:own.rules, authorization:{level:'balanced',rows:{}}, exceptions:[]});
   // Neither is needed, and the owner's default project is not used unasked.
   expect(await ok(helper('room', 'create', '--title', 'Plain', '--template', 'general', '--agents', 'Maker', '--mode', 'collaborative'))).toMatchObject({project: null, repository: null, template: {id: 'general'}});
   expect(await ok(helper('room', 'create', '--title', 'Bare', '--template', 'general', '--project', 'none', '--repository', 'none', '--agents', 'none'))).toMatchObject({project: null, repository: null, agents: [], mode: 'human-led'});
