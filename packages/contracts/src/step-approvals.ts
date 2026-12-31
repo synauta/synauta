@@ -1,20 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
 import { z } from '@hono/zod-openapi';
+import { AuthorizationRow } from './authorization.js';
 import { EntityId } from './rooms.js';
 
 /**
  * An agent asked its connector to approve one step (an ACP permission request),
  * and the connection lets the owner answer in Synauta instead of a terminal.
- * The options are the agent's own; Synauta only relays the owner's choice.
+ * Only an exact, one-time option can be selected by rule. Other choices stay with the owner.
  */
 export const StepApprovalOption = z.strictObject({
   optionId: z.string().min(1).max(200),
   name: z.string().trim().min(1).max(200),
   kind: z.enum(['allow_once', 'allow_always', 'reject_once', 'reject_always']),
 });
+export const stepRows = {
+  read: 'own_work', edit: 'own_work', command: 'own_work', push: 'share', release: 'release',
+  install: 'dependency', spend: 'spend', send: 'publish', delete: 'delete', permissions: 'delete', unknown: null,
+} as const satisfies Record<string, AuthorizationRow | null>;
+export const StepFacts = z.strictObject({
+  kind: z.enum(Object.keys(stepRows) as [keyof typeof stepRows, ...(keyof typeof stepRows)[]]),
+  target: z.string().min(1).max(300).nullable(),
+  reversible: z.boolean().nullable(),
+  agentReason: z.string().min(1).max(500).nullable(),
+  // Only the connector can establish these facts. A missing proof always asks.
+  proof: z.strictObject({
+    binding: EntityId, item: EntityId,
+    rule: z.enum(['file', 'command']),
+  }).optional(),
+});
+export type StepFacts = z.infer<typeof StepFacts>;
+export const PROJECT_CODE_WARNING = 'This command runs project code, including changes made by the agent.';
 export const StepApprovalRequest = z.strictObject({
   fencingToken: z.number().int().positive(),
   requestKey: EntityId,
+  facts: StepFacts.optional(),
+  use: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   requestedAt: z.iso.datetime().optional(),
   title: z.string().trim().min(1).max(300),
   detail: z.string().max(4000),
@@ -28,6 +48,8 @@ export const StepApprovalStatus = z.enum(['pending', 'selected', 'lapsed', 'expi
 /** What the connector polls for while the agent waits. */
 export const StepApprovalState = z.strictObject({
   id: EntityId,
+  recheck: z.string().optional(),
+  refusal: z.string().optional(),
   deadlineAt: z.iso.datetime().optional(),
   expiresAt: z.iso.datetime().optional(),
   status: StepApprovalStatus,
@@ -36,6 +58,8 @@ export const StepApprovalState = z.strictObject({
 /** `lapsed`: the agent's program no longer waits, so the request closes as unanswered. */
 export const StepApprovalWait = z.strictObject({fencingToken: z.number().int().positive(), lapsed: z.literal(true).optional()});
 export const StepApprovalView = z.strictObject({
+  facts: StepFacts.optional(),
+  row: AuthorizationRow.nullable().optional(),
   id: EntityId,
   roomId: EntityId,
   roomTitle: z.string(),

@@ -240,4 +240,4 @@ export function forAssistant(value: unknown, hideSignIn = false): unknown {
   }));
 }
 /** A step approval, open or missed, as an assistant sees it: that an agent waits for the owner, not what it asks. */
-export const withoutStep = <T extends object>(step: T) => ({...step, title: 'An agent asks the owner for permission.', detail: '', ...'options' in step ? {options: []} : {}});
+export const withoutStep = <T extends object>(step: T) => ({...step, ...'facts' in step ? {facts: undefined, row: undefined} : {}, title: 'An agent asks the owner for permission.', detail: '', ...'options' in step ? {options: []} : {}});
