@@ -467,7 +467,7 @@ it('offers wider answers only for a placed repository command, keeps them to the
   expect((await store.getRoom(s.room.id)).exceptions).toEqual([]);
   const item=await asked(command);
   await a.decide(item,'once','item');
-  expect((await store.getRoom(s.room.id)).exceptions).toMatchObject([{row:'own_work',target:'Repository command · pnpm test',itemId:s.id,itemCode:expect.stringMatching(/-/),allowedBy:'Owner'}]);
+  expect((await store.getRoom(s.room.id)).exceptions).toMatchObject([{row:'own_work',target:'Repository command · pnpm test',itemId:s.id,itemCode:expect.stringMatching(/-/),bindingId:scope.binding,repository:'Fair project',allowedBy:'Owner'}]);
   const again=ask(command);
   expect((await post(again,(await post(again)).recheck)).optionId).toBe('once');
   expect((await store.history(s.room.id)).messages.at(-1)!.body).toContain('until it ends');
@@ -481,4 +481,12 @@ it('offers wider answers only for a placed repository command, keeps them to the
   expect(allowance).toMatchObject({itemId:null,itemCode:null});
   await store.changeException(s.room.id,{withdraw:allowance!.id});
   expect((await post(ask(command))).recheck).toBeUndefined();
+});
+it('offers no wider answer while the room’s own work row asks, because it would not stop a question',async()=>{
+  const {s,a,ask,post,scope,change}=await steps();
+  await change({own_work:'ask'});
+  const id=(await post(ask({...ask().facts,kind:'command',target:'pnpm test',proof:{...scope,rule:'command'}}))).id;
+  expect((await a.pending()).find(p=>p.id===id)).toMatchObject({allow:[],rowValue:'ask'});
+  for(const wide of ['item','room'] as const) await expect(a.decide(id,'once',wide)).rejects.toThrow('step_scope_not_offered');
+  expect((await store.getRoom(s.room.id)).exceptions).toEqual([]);
 });

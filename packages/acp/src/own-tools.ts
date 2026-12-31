@@ -91,14 +91,15 @@ export async function inspectStep(params: RequestPermissionRequest, copy?: Copy,
   const command = text(input.command), args = record(input.arguments);
   const path = source==='codex' ? text(call.locations?.[0]?.path) : source==='hermes' ? text(args.path) : text(input.file_path) || text(input.path);
   const prompt = record(params._meta?.permission_prompt);
-  const reason = (text(prompt.description) || text(input.description) || text(input.reason)).trim();
+  // Hermes fills `description` with its own warning about the command, not with the agent's reason.
+  const reason = (text(prompt.description) || (source==='hermes' ? '' : text(input.description)) || text(input.reason)).trim();
   const agentReason = reason ? plain(reason, 500) ?? '[Reason withheld]' : null;
   const named = text(input.variant);
-  let kind: Kind = command ? action(command) : call.kind === 'delete' ? 'delete' :
+  let kind: Kind = command ? ProjectCommand.safeParse(command).success ? 'command' : action(command) : call.kind === 'delete' ? 'delete' :
     call.kind === 'read' || call.kind === 'edit' ? call.kind :
     ({Install:'install', Send:'send', Publish:'send', Purchase:'spend', Deploy:'release', ChangePermissions:'permissions', Delete:'delete'} as Record<string,Kind>)[named] ?? 'unknown';
   if (typeof kind !== 'string') kind = 'unknown';
-  const target = command ? (kind === 'push' ? 'next' : kind === 'unknown' ? null : plain(command.split(' ').slice(1).join(' '),300)) : plain(path || text(input.target),300);
+  const target = command ? (kind === 'push' ? 'next' : kind === 'command' ? command : kind === 'unknown' ? null : plain(command.split(' ').slice(1).join(' '),300)) : plain(path || text(input.target),300);
   const facts: StepFacts = {kind,target,agentReason,reversible:kind === 'read' ? true : ['send','spend','delete'].includes(kind) ? false : null};
 
   if (!copy || !await current(copy).catch(()=>false) || call.rawOutput!=null ||

@@ -700,8 +700,9 @@ it.each(['codex','claude','hermes'] as const)('checks %s requests in a separate 
   git('init','-q');git('add','.');git('-c','user.name=Test','-c','user.email=test@example.com','-c','commit.gpgsign=false','-c','core.hooksPath=/dev/null','commit','-qm','Example');
   const w=await boundWork(source,'fixture:bound-'+kind,kind);
   const binding=w.repositoryBindingId;
-  const rules:string[]=[];
+  const rules:string[]=[], details:string[]=[];
   await executor.execute(w,new AbortController().signal,async()=>{},noFiles,undefined,undefined,async q=>{
+    details.push(q.detail);
     const cwd=String((await events()).find(e=>e.type==='session')!.cwd);
     expect(cwd).not.toBe(source);
     expect(q.facts?.proof?.binding).toBe(binding);
@@ -712,6 +713,10 @@ it.each(['codex','claude','hermes'] as const)('checks %s requests in a separate 
   const result=(await events()).find(e=>e.type==='effects')!;
   if(kind==='codex')expect(result.passed).toBe(true);
   expect(rules).toEqual(kind==='codex'?['file','command']:['file']);
+  // Codex sends the diff only with the tool call before its request; the owner still sees the change.
+  expect(details[0]).toContain('--- ');
+  expect(details[0]).toContain('-before\n+++ ');
+  expect(details[0]).toContain('+edited');
   expect(await readFile(join(String(result.cwd),'note.txt'),'utf8')).toBe('edited');
   expect(await readFile(join(source,'note.txt'),'utf8')).toBe('before');
 });

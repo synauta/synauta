@@ -70,6 +70,8 @@ export const ExceptionCreate = z.strictObject({
 }));
 export const ExceptionView = z.strictObject({
   id: z.uuid(), row: AuthorizationRow, /** In words. */ target: z.string(), version: z.string().nullable(), itemId: z.uuid().nullable(), itemCode: z.string().nullable().default(null),
+  /** For a repository command: the repository it was allowed for. */
+  bindingId: z.uuid().nullable().default(null), repository: z.string().nullable().default(null),
   allowedBy: z.string(), createdAt: z.iso.datetime(),
 }).openapi('AuthorizationException');
 export type ExceptionView = z.infer<typeof ExceptionView>;

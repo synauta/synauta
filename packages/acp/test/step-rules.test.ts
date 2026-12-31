@@ -191,3 +191,10 @@ it('accepts an allowed command as "cd COPY && COMMAND" from Claude Code and Herm
   for(const [source,q,start] of shapes) expect((await inspectStep(q,copy,source,start)).proof,source).toBeUndefined();
   expect((await inspectStep(claudeBash(exact),undefined,'claude')).proof).toBeUndefined();
 });
+it('keeps Hermes’s own warning out of the agent’s words, and names an unplaced test command without allowing it',async()=>{
+  const warned={...hermesShell('pnpm test'),toolCall:{...hermesShell('pnpm test').toolCall,rawInput:{command:'pnpm test',description:'flagged as dangerous'}}} as RequestPermissionRequest;
+  for(const at of [copy,undefined]) expect(await inspectStep(warned,at,'hermes')).toMatchObject({kind:'command',target:'pnpm test',agentReason:null});
+  expect((await inspectStep(warned,copy,'hermes')).proof).toBeUndefined();
+  expect(await inspectStep(claudeBash('pnpm test'),copy,'claude')).toMatchObject({kind:'command',target:'pnpm test',agentReason:'Run the tests'});
+  expect((await inspectStep(claudeBash('pnpm test'),copy,'claude')).proof).toBeUndefined();
+});
