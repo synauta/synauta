@@ -3,6 +3,7 @@
 // and reason; each item ends with an outcome shown in the item, the plan and the Inbox; a plan
 // completes only when every selected item is completed and the owner accepts it; results point
 // to their outputs. The work here is not software: printing flyers and booking a hall.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -42,7 +43,7 @@ const outcomeOf = async (id: string) => (await store.work.get(id)).item;
 
 it('a non-software plan: criteria in the verdict, outcomes in the item, the plan and the Inbox, and completion only on the owner\'s acceptance', async () => {
   const {room, a, b, maker, reviewer} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Neighbourhood fair', goal: 'A fair in May.', items: [flyers(maker.id, reviewer.id), hall(maker.id, reviewer.id)]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Neighbourhood fair', goal: 'A fair in May.', items: [flyers(maker.id, reviewer.id), hall(maker.id, reviewer.id)]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id), undefined, true);
   let view = await store.work.plans.get(plan.id);
   const flyerId = view.items[0]!.workItemId!;
@@ -115,7 +116,7 @@ it('a non-software plan: criteria in the verdict, outcomes in the item, the plan
 
 it('ends unmet at a limit and when stopped, and a plan with unmet items cannot be accepted', async () => {
   const {room, a, maker, reviewer} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Neighbourhood fair', items: [hall(maker.id, reviewer.id, {turns: 1}), flyers(maker.id, reviewer.id)]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Neighbourhood fair', items: [hall(maker.id, reviewer.id, {turns: 1}), flyers(maker.id, reviewer.id)]});
   // A plan that is still running cannot be accepted.
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await expect(store.work.plans.control(plan.id, 'accept')).rejects.toMatchObject({code: 'work_plan_not_complete'});
@@ -161,7 +162,7 @@ it('keeps older connectors working: criteria count as not checked, and earlier r
 
 it('reopens a done or completed plan when an item is selected, and needs a fresh acceptance', async () => {
   const {room, a, b, maker, reviewer} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Neighbourhood fair', items: [hall(maker.id, reviewer.id), flyers(maker.id, reviewer.id)]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Neighbourhood fair', items: [hall(maker.id, reviewer.id), flyers(maker.id, reviewer.id)]});
   const done = async (title: string) => {
     await turn(await claim(a.executionTarget), ready());
     await turn(await claim(b.executionTarget), verdict('approve', title === 'hall' ? [{criterion: 1, status: 'met', reason: 'Booked.'}] : [{criterion: 1, status: 'met', reason: 'Yes.'}, {criterion: 2, status: 'met', reason: 'Yes.'}]));
@@ -186,7 +187,7 @@ it('reopens a done or completed plan when an item is selected, and needs a fresh
   expect(await store.work.plans.control(plan.id, 'accept')).toMatchObject({state: 'completed'});
 
   // A done plan reopens the same way.
-  const other = await store.work.plans.create(room.id, {title: 'Second fair', items: [hall(maker.id, reviewer.id), flyers(maker.id, reviewer.id)]});
+  const other = await legacyPlan(store.work.plans, room.id, {title: 'Second fair', items: [hall(maker.id, reviewer.id), flyers(maker.id, reviewer.id)]});
   await store.work.plans.start(other.id, [other.items[0]!.id]);
   await store.work.decide((await store.work.plans.get(other.id)).items[0]!.workItemId!, 'stop', '');
   expect(await store.work.plans.get(other.id)).toMatchObject({state: 'done', outcome: 'ended_unmet'});

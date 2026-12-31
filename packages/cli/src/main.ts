@@ -20,7 +20,7 @@ const help = `Synauta room and runner commands
   inbox [--room ROOM] [--page N]   everything that needs you, with the command for each way out
   inbox show --id ID | inbox decide --id ID --choose OPTION [--text REASON]   an agent's step, an action or a Council decision; only with your own sign-in
   watch --plan ID | --item ID | --room ROOM [--minutes N] [--seen IDS]   wait until something needs a person or the work ends, at most N minutes (default 30); exit code 3 at the time limit; --seen skips what was reported before
-  work plan --room ROOM --planner HANDLE --goal FILE [--title TITLE]   a planner agent proposes the items for a goal or plan document
+  work plan --room ROOM --planner HANDLE [--reviewer HANDLE] --goal FILE [--title TITLE]   prepare and review a goal page
   work plan --plan ID --text NOTE   ask the planner to revise the proposed items
   work show --item ID | --plan ID [--full]   a work item, or a plan with its items; --full gives everything
   plan item --plan ID --item N [--full]   one item of a plan, with its brief and acceptance criteria

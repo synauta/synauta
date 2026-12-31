@@ -2,6 +2,7 @@
 // P10 Waiting does not stop the plan, and a decision that can be undone takes its default when the owner does
 // not answer in the room's time. A room where every decision waits for the
 // owner keeps the owner's gates.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -49,7 +50,7 @@ const age = async (table: 'work_items' | 'work_plans', id: string, minutes: numb
 
 it('goes on with the next item while one waits for the owner, and holds the answered one until the place is free', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, question);
   // The first item waits for the owner; the second starts meanwhile.
@@ -74,7 +75,7 @@ it('goes on with the next item while one waits for the owner, and holds the answ
 
 it('releases a held item after the room stops keeping plans going, and holds an item the owner resumes', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, question);
   const [first, second] = (await store.work.plans.get(plan.id)).items.map(i => i.workItemId!);
@@ -95,7 +96,7 @@ it('releases a held item after the room stops keeping plans going, and holds an 
 
 it('holds an answer while the next item\'s turn is queued but not yet claimed', async () => {
   const {room, a, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, question);
   const first = (await store.work.plans.get(plan.id)).items[0]!.workItemId!;
@@ -107,7 +108,7 @@ it('holds an answer while the next item\'s turn is queued but not yet claimed', 
 
 it('lets a held item go on when the item ahead of it is paused', async () => {
   const {room, a, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, question);
   const [first, second] = (await store.work.plans.get(plan.id)).items.map(i => i.workItemId!);
@@ -136,7 +137,7 @@ it('does not run a turn again by default when the owner cancelled it', async () 
 it('waits for the owner in a room where every decision waits', async () => {
   for (const authorization of [ASKS, ON_REVIEW]) {
     const {room, a, organiser, checker} = await setup(null, authorization);
-    const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+    const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
     await store.work.plans.start(plan.id, plan.items.map(i => i.id));
     await turn((await claim(a.executionTarget))!, question);
     expect((await store.work.plans.get(plan.id)).items.map(i => i.status)).toEqual(['waiting_for_you', 'selected']);
@@ -178,7 +179,7 @@ it('runs a failed turn again once when the owner does not answer in time, and ap
 
 it('continues the plan after a milestone the owner has not answered in time', async () => {
   const {room, a, b, organiser, checker} = await setup(30);
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.updateItem(plan.id, plan.items[0]!.id, {milestone: 'Check the booking.'});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, ready);

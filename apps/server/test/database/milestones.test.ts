@@ -2,6 +2,7 @@
 // P10 The owner decides at milestones: in a room that accepts reviewed work, a reviewer's approval accepts
 // the item and runs its finish, a repeated finding goes back to the maker, and the plan pauses at
 // milestones. Every question is a decision card, and the plan counts what it asked of the owner.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -40,7 +41,7 @@ const work = async (id: string) => (await store.work.get(id)).item;
 
 it('runs a plan at milestones: approved reviews accepted with their finish, and nothing asked of the owner', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [
     spec(organiser.id, checker.id, 'Book the park', {finishInstruction: 'Integrate the result into the non-production destination.'}), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   let w = (await claim(a.executionTarget))!;
@@ -62,7 +63,7 @@ it('runs a plan at milestones: approved reviews accepted with their finish, and 
 
 it('sends a repeated finding back to the maker in a room that lets work go on', async () => {
   const {room, a, b, organiser, checker} = await setup('en', {level: 'balanced', rows: {}});
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park')]});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   const changes = (repeated: boolean): TurnResultInput => ({type: 'verdict', verdict: 'changes_requested', summary: 'Not yet.', findings: [{severity: 'medium', description: 'No date.', repeated}], outputs: [], criteria: [{criterion: 1, status: 'not_met', reason: 'No date.'}], briefing} as never);
   await turn((await claim(a.executionTarget))!, ready);
@@ -75,7 +76,7 @@ it('sends a repeated finding back to the maker in a room that lets work go on', 
 
 it('pauses at a milestone with a decision card, counts it, and goes on when the owner continues', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.updateItem(plan.id, plan.items[0]!.id, {milestone: 'Read the booking confirmation.'});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, ready);
@@ -94,7 +95,7 @@ it('pauses at a milestone with a decision card, counts it, and goes on when the 
 
 it('asks the owner at every step when the room says so, with a decision card in the room\'s language', async () => {
   const {room, a, b, organiser, checker} = await setup('zh', ASKS);
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {finishInstruction: 'Integrate the result into the non-production destination.'})]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Book the park', {finishInstruction: 'Integrate the result into the non-production destination.'})]});
   await store.work.plans.start(plan.id, [plan.items[0]!.id]);
   await turn((await claim(a.executionTarget))!, ready);
   await turn((await claim(b.executionTarget))!, approve);
@@ -110,7 +111,7 @@ it('asks the owner at every step when the room says so, with a decision card in 
 
 it('keeps a milestone a planner proposes, and accepts a reviewed work item outside a plan as well', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', goal: 'A clean park by spring.', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing, items: [{key: 'park', title: 'Book the park', brief: 'Call the city.', acceptance: [], maker: 'organiser', reviewers: ['checker'], milestone: 'Read the booking.'}]} as never);
   expect((await store.work.plans.get(plan.id)).items[0]!.milestone).toBe('Read the booking.');
   const solo = await store.work.create(room.id, spec(organiser.id, checker.id, 'Thank the volunteers'));
@@ -121,7 +122,7 @@ it('keeps a milestone a planner proposes, and accepts a reviewed work item outsi
 
 it('tells the maker its finish was not the owner\'s acceptance, and leaves unchecked criteria to the owner', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [
     spec(organiser.id, checker.id, 'Book the park', {finishInstruction: 'Integrate the result into the non-production destination.'}), spec(organiser.id, checker.id, 'Recruit volunteers')]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id));
   await turn((await claim(a.executionTarget))!, ready);
@@ -140,7 +141,7 @@ it('tells the maker its finish was not the owner\'s acceptance, and leaves unche
 
 it('shows a second milestone reached while paused once the owner continues, and continuing waives nothing', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [
     spec(organiser.id, checker.id, 'Book the park'), spec(organiser.id, checker.id, 'Print posters'), spec(organiser.id, checker.id, 'Recruit volunteers'), spec(organiser.id, checker.id, 'Thank the volunteers')]});
   const [park, posters, volunteers, thanks] = plan.items;
   await store.work.plans.updateItem(plan.id, park!.id, {milestone: 'Read the booking.', independent: true});
@@ -172,7 +173,7 @@ it('shows a second milestone reached while paused once the owner continues, and 
 
 it('reaches the milestone of a split item when every part is accepted', async () => {
   const {room, a, b, organiser, checker} = await setup();
-  const plan = await store.work.plans.create(room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Organise the day'), spec(organiser.id, checker.id, 'Thank the volunteers')]});
+  const plan = await legacyPlan(store.work.plans, room.id, {title: 'Clean-up day', items: [spec(organiser.id, checker.id, 'Organise the day'), spec(organiser.id, checker.id, 'Thank the volunteers')]});
   const [day, thanks] = plan.items;
   await store.work.plans.updateItem(plan.id, day!.id, {milestone: 'Walk the park on the day.'});
   const parts = [];
@@ -193,7 +194,7 @@ it('reaches the milestone of a split item when every part is accepted', async ()
 it('retires milestone revision controls and refuses the earlier resume after a revision request', async () => {
   const {room, a, b, organiser} = await setup();
   const plans = store.work.plans;
-  const plan = await plans.create(room.id, {title: 'Clean-up day', goal: 'Clean the park', planner: {participantId: organiser.id}});
+  const plan = await legacyPlan(plans, room.id, {title: 'Clean-up day', goal: 'Clean the park', planner: {participantId: organiser.id}});
   await turn((await claim(a.executionTarget))!, {type: 'proposal', summary: '', briefing, items: [
     {key: 'park', title: 'Book the park', brief: 'Call the city.', acceptance: ['Booking confirmed'], maker: 'organiser', reviewers: ['checker'], milestone: 'Read the booking.'},
     {key: 'team', title: 'Invite volunteers', brief: 'Prepare invitations.', acceptance: [], maker: 'organiser', reviewers: ['checker']},
