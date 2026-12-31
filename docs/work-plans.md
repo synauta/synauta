@@ -187,13 +187,14 @@ and its work is kept:
 - when the change is refused, the turn's result is used as it is;
 - when the item's brief or criteria changed, the item goes on with the new text
   in a further round, with the earlier result at hand;
-- when the item was removed or split, it stops after the turn;
+- when the item was removed or split, it stops after the turn, and only then do
+  the parts of a split start;
 - when only a dependency was added, the item's next step waits for it.
 
 **What comes to you.** Synauta looks at what the change touches, not at what it
-is called. The goal, the plan's total, the goal page, and the text, criteria,
-split or removal of an item that the goal page names always come to you. So does
-a change that the requester, the planner or the reviewer says affects the goal.
+is called. The goal, the plan's total, the goal page, and any change of an
+item that the goal page names, its dependencies included, always come to you. So
+does a change that the requester, the planner or the reviewer says affects the goal.
 Any other reviewed change follows the room's table: **Balanced** makes it,
 **Careful** asks you.
 

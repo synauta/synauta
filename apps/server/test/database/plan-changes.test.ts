@@ -92,8 +92,8 @@ it('changes a criterion after review: only the item and what depends on it wait,
   expect((await s.work('helpers')).acceptance).toEqual(['Ten helpers confirmed']);
 });
 
-it('asks the owner about anything the goal page names, but not about a dependency', async () => {
-  for (const parts of [{update: [{item: 'park', brief: 'A smaller park.'}]}, {update: [{item: 'park', acceptance: ['Two parks confirmed', 'park confirmed']}]}, {split: [{item: 'park', into: [item('north'), item('south')]}]},
+it('asks the owner about anything the goal page names, its dependencies included, and shows what changes on the page', async () => {
+  for (const parts of [{update: [{item: 'park', brief: 'A smaller park.'}]}, {update: [{item: 'park', dependsOn: ['tools']}]}, {update: [{item: 'park', acceptance: ['Two parks confirmed', 'park confirmed']}]}, {split: [{item: 'park', into: [item('north'), item('south')]}]},
     {remove: ['park'], add: [item('hall')], goalPage: {...page, outcomes: [{use: 'A hall', deliveredBy: [{item: 'hall', criterion: 1}]}]}}]) {
     const s = await running();
     await s.ask('A routine clean-up of the text.');
@@ -108,9 +108,29 @@ it('asks the owner about anything the goal page names, but not about a dependenc
   await s.ask('The park needs the tools first.');
   const w = (await s.claim('planner'))!;
   await expect(s.submit(w, {type: 'change', baseVersion: 1, summary: 'No park.', remove: ['park'], briefing})).rejects.toMatchObject({code: 'change_invalid', details: {problem: expect.stringContaining('goalPage')}});
-  await s.finish(w, {type: 'change', baseVersion: 1, summary: 'Order.', update: [{item: 'park', dependsOn: ['tools']}], briefing});
+  await s.finish(w, {type: 'change', baseVersion: 1, summary: 'Scope.', goalPage: {...page, excluded: ['Parking']}, briefing});
   await s.turn('critic', approve);
+  expect(await s.last()).toMatchObject({step: 'owner', parts: [{kind: 'goal_page', before: 'Left out: Catering', after: 'Left out: Parking'}]});
+  expect((await s.card()).pending?.detail).toMatch(/Before: Left out: Catering\nAfter: Left out: Parking/);
+  await s.decide('accept');
+  await s.ask('Waste needs the tools.');
+  await s.reviewed({update: [{item: 'waste', dependsOn: ['tools']}]});
   expect(await s.last()).toMatchObject({step: 'applied', changesGoal: false});
+});
+
+it('keeps that a change was said to affect the goal through a correction and a newer plan version', async () => {
+  const parts = {update: [{item: 'helpers', brief: 'Fewer helpers.'}]}, fix = {verdict: 'changes_requested', findings: [{severity: 'low', description: 'Say how many.'}]};
+  for (const who of ['maker', 'reviewer', 'older version']) {
+    const s = await running();
+    await s.ask('Fewer people.');
+    if (who === 'older version') {
+      const w = (await s.claim('planner'))!, tools = await s.get('tools');
+      await s.plans.updateItem(s.id, tools.id, {spec: {...tools.spec, brief: 'Borrow rakes.'}});
+      await s.finish(w, {type: 'change', baseVersion: 1, summary: 'Old.', affectsGoal: true, briefing, ...parts});
+    } else await s.reviewed({...parts, ...who === 'maker' ? {affectsGoal: true} : {}}, {...fix, ...who === 'reviewer' ? {affectsGoal: true} : {}});
+    await s.reviewed(parts);
+    expect(await s.last()).toMatchObject({step: 'owner', changesGoal: true});
+  }
 });
 
 it('asks the owner when the requester, the maker or the reviewer says that the goal changes, and lets the owner keep the plan', async () => {
@@ -162,7 +182,7 @@ it('updates a change for the newer plan before its review, after its review and 
 it('takes a refused change once more with new evidence, and gives the owner both reasons after a second refusal', async () => {
   for (const choice of ['accept', 'stop'] as const) {
     const s = await running();
-    const request = {reason: 'Print in colour.', items: ['posters']};
+    const request = {reason: 'Print in colour.', items: ['posters'], evidence: 'People like colour.'};
     await s.turn('maker', {...ready, planChange: request});
     await s.turn('planner', refusal('Colour costs more.'));
     expect(await s.last()).toMatchObject({step: 'refused', refusals: [{by: s.seats.planner!.id, reason: 'Colour costs more.'}]});
@@ -194,7 +214,7 @@ it('adds, removes and splits items and changes dependencies, and refuses a circl
   const s = await running();
   await s.ask('Plan the food, drop the posters, and split the tools.');
   const w = (await s.claim('planner'))!, base = {type: 'change', baseVersion: 1, summary: 'Food.', briefing};
-  for (const bad of [{update: [{item: 'helpers', dependsOn: ['posters']}]}, {update: [{item: 'missing', brief: 'x'}]}, {add: [item('tools')]}, {add: [item('food', {reviewers: ['nobody']})]}, {update: [{item: 'helpers', brief: 'Arrange helpers for the day.'}]}])
+  for (const bad of [{update: [{item: 'helpers', dependsOn: ['posters']}]}, {update: [{item: 'missing', brief: 'x'}]}, {add: [item('tools')]}, {split: [{item: 'tools', into: [item('tools'), item('rakes')]}]}, {add: [item('food', {reviewers: ['nobody']})]}, {update: [{item: 'helpers', brief: 'Arrange helpers for the day.'}]}])
     await expect(s.submit(w, {...base, ...bad})).rejects.toMatchObject({code: 'change_invalid'});
   expect(await s.plan()).toMatchObject({version: 1, items: [{}, {}, {}, {}, {}]});
   await s.finish(w, {...base, add: [item('food')], remove: ['posters'], split: [{item: 'tools', into: [item('rakes'), item('gloves')]}], update: [{item: 'helpers', dependsOn: ['food', 'tools']}]});
@@ -252,9 +272,11 @@ it('ends an item that is removed or split after its running turn, and makes a st
   const s = await running();
   const making = (await s.claim('maker'))!;
   await s.ask('Split the park booking.');
-  await s.reviewed({split: [{item: 'park', into: [item('north'), item('south')]}]});
+  await s.reviewed({split: [{item: 'park', into: [item('north', {independent: true}), item('south')]}]});
   await s.decide('accept');
   expect((await s.work('park')).state).toBe('working');
+  // Also an independent part waits for the turn that still runs.
+  expect((await s.get('north')).workItemId).toBeNull();
   await s.finish(making, ready);
   expect((await s.work('park')).state).toBe('stopped');
   const north = (await s.claim('maker'))!, started = (await s.get('north')).workItemId;
@@ -262,10 +284,14 @@ it('ends an item that is removed or split after its running turn, and makes a st
   await s.reviewed({update: [{item: 'north', dependsOn: ['tools']}]});
   await s.finish(north, ready);
   expect((await s.work('north')).state).toBe('queued');
+  // Work that only comes after the split in the order goes on while a part of it waits for the owner.
+  await s.accepted();
+  expect((await s.get('helpers')).status).toBe('queued');
+  await s.decide('accept');
   const seen: string[] = [];
   for (let w = await s.claim('maker'); w; w = await s.claim('maker')) { seen.push(w.task!.work!.title.split(' ').at(-1)!); await s.finish(w, ready); await s.turn('checker', s.verdict); if (seen.at(-1) === 'tools') await s.turn('checker', s.verdict); }
   // Its result was kept: the maker does not do it again.
-  expect(seen).toEqual(['tools', 'south', 'helpers', 'posters', 'waste']);
+  expect(seen).toEqual(['helpers', 'tools', 'posters', 'waste']);
   expect((await s.get('north')).workItemId).toBe(started);
   expect(await s.plan()).toMatchObject({state: 'completed'});
 
