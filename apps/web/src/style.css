@@ -444,3 +444,8 @@ a.button:not(.sign-in-open):hover { background:#edf7f6; }
   font-size: 0.85em;
   margin-left: 4px;
 }
+.agent-words { margin: 4px 0; padding: 4px 10px; border-left: 3px solid var(--muted, #888); font-style: italic; overflow-wrap: anywhere; }
+.agent-words small { display: block; font-style: normal; }
+.step-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 4px 0; }
+.step-facts dt { font-weight: 600; } .step-facts dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 600px) { .step-facts { grid-template-columns: 1fr; } .step-facts dd { margin-bottom: 4px; } }

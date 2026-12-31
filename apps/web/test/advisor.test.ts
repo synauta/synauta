@@ -67,10 +67,10 @@ it('keeps prior advice, failures and the owner decision in order after switching
 });
 
 it('keeps all step options on the same card with the advisor closed', () => {
-  const item = {roomId: 'room', id: 'step', agentName: 'Maker', title: 'Write report', status: 'pending', expiresAt: new Date(Date.now()+60000).toISOString(),
-    options: ['Allow once', 'Decline', 'Always allow'].map(name => ({optionId: name, name, kind: 'allow_once'}))} as StepApproval;
+  const item = {roomId: 'room', id: 'step', agentName: 'Maker', title: 'Write report', detail: '', status: 'pending', expiresAt: new Date(Date.now()+60000).toISOString(),
+    allow: [], options: [['Allow once', 'allow_once'], ['Decline', 'reject_once'], ['Always decline', 'reject_always']].map(([name, kind]) => ({optionId: name, name, kind}))} as unknown as StepApproval;
   const html = renderToStaticMarkup(createElement(StepApprovalCard, {item, done: () => {}}));
-  expect(html).toMatch(/Allow once.*Decline.*Always allow.*Ask an advisor/);
+  expect(html).toMatch(/Allow once.*Refuse.*Refuse always.*Ask an advisor/);
   expect(html).not.toContain('disabled');
 });
 
