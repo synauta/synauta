@@ -23,3 +23,17 @@ it('shows which action allowed an automatic step and only the limits that change
   expect(automaticDetail({row: 'run', before: {turns: 2, rounds: 1}, after: {turns: 3, rounds: 1}})).toBe(`Allowed by: ${AUTHORIZATION_ROWS.run.label} · Turns 2 → 3`);
   expect(automaticDetail({names: ['Preview', 'token=examplevalue']})).toBe('Preview, token=[redacted]');
 });
+
+it('previews the effective differences from Balanced, including overrides of Hands-off', () => {
+  const html = renderToStaticMarkup(createElement(AuthorizationField, {
+    value: {level:'hands_off',rows:{dependency:'ask',spend:'never'}},
+  }));
+  expect(html).toContain('Suggested authorization · Hands-off');
+  expect(html).not.toContain('<select');
+  const rows = html.split('<li>').slice(1);
+  expect(rows).toHaveLength(12);
+  expect(rows.filter(row => row.includes('Balanced uses'))).toEqual([
+    expect.stringContaining('Automatic after review, and tell me<em> · Balanced uses Ask me'),
+    expect.stringContaining('Not allowed<em> · Balanced uses Ask me'),
+  ]);
+});
