@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.5 B7, change 11: a check that its system does not run after a merge is settled by the reading stored when the
 // work was accepted, never by the agent's word; and what still blocks says first that the work is already merged.
+import {legacyPlan} from './legacy-plan.js';
 import {testSoftware} from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -316,7 +317,7 @@ it.each(['passing','unavailable','never','merged failure','opaque'])('keeps sepa
 
 it('excludes manual dispatch only for the PR, never as proof of a passing integration check', async () => {
   const s = await setup();
-  const plan = await store.work.plans.create(s.room.id,{title:'Fair',items:[s.input]});
+  const plan = await legacyPlan(store.work.plans, s.room.id,{title:'Fair',items:[s.input]});
   const running = await store.work.plans.start(plan.id,[plan.items[0]!.id]);
   const id = running.items[0]!.workItemId!;
   const manual = check('release','not_applicable',1,A,{applicability:{...SHOWN,job:'release',runsFor:['workflow_dispatch'],excludedEvent:'pull_request'}});

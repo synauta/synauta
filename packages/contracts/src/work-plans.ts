@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// v0.4.1 work plans: a goal with proposed work items that the owner selects and
-// starts. A planner agent can propose the items (P1). Selected items run one after
+// A maker proposes a goal page and items. Another agent reviews both before the
+// owner confirms the goal and budget. Selected items run one after
 // another unless the owner marks them independent; an item with dependencies starts
 // when they are accepted, and an item that ends unaccepted holds only its dependants.
 import { z } from '@hono/zod-openapi';
 import { AssistantActor, EntityId, ChecksNotRequired } from './rooms.js';
-import { DecisionCard, StoredBriefing, WorkItemCreate, WorkOutcome, WorkState, WorkUsage } from './dispatch.js';
+import { GoalPage, DecisionCard, StoredBriefing, WorkItemCreate, WorkOutcome, WorkState, WorkUsage } from './dispatch.js';
 
 const ids = z.array(EntityId).max(8).default([]).refine(v => new Set(v).size === v.length, 'Duplicate reference');
 
@@ -29,10 +29,10 @@ export const WorkPlanLimits = z.strictObject({
 export const WorkPlanExtend = z.strictObject({decisionId: EntityId.optional(), seconds: z.number().int().min(60).max(WORK_PLAN_LIMIT_MAXIMUMS.seconds).optional(), costUsd: z.number().min(0).max(WORK_PLAN_LIMIT_MAXIMUMS.costUsd).nullable().optional()})
   .refine(v => Object.keys(v).some(k => k !== 'decisionId'), 'Extend at least one limit');
 export const WorkPlanCreate = z.strictObject({
+  exploring: z.boolean().optional(), previousPlanId: EntityId.optional(),
   title: z.string().trim().min(1).max(200),
   /** The goal or plan the items come from, in the owner's words. */
   goal: z.string().trim().max(20000).default(''),
-  items: z.array(WorkItemCreate).max(WORK_PLAN_MAX_ITEMS).default([]),
   limits: WorkPlanLimits.partial().default({}),
   /**
    * An agent of the room that owns the plan's result (P10): after each accepted item it integrates the work
@@ -44,8 +44,8 @@ export const WorkPlanCreate = z.strictObject({
    * An agent of the room that proposes the items from the goal (P1), and room messages or files
    * holding a plan document the agents can read.
    */
-  planner: z.strictObject({participantId: EntityId, messageIds: ids, attachmentIds: ids}).optional(),
-}).refine(v => !v.planner || v.goal.length > 0 || v.planner.messageIds.length > 0 || v.planner.attachmentIds.length > 0, 'A planner needs a goal or a plan document');
+  planner: z.strictObject({participantId: EntityId, reviewerId: EntityId, messageIds: ids, attachmentIds: ids}),
+}).refine(v => v.goal.length > 0 || v.planner.messageIds.length > 0 || v.planner.attachmentIds.length > 0, 'A planner needs a goal or a plan document');
 /** Changes a plan's settings. */
 export const WorkPlanUpdate = z.strictObject({finalApproval: z.boolean().optional(),
   /** The plan's lead, or null for none (P10). */
@@ -72,8 +72,8 @@ export const WorkPlanItemUpdate = z.strictObject({
   dependsOn: z.array(EntityId).max(WORK_PLAN_MAX_ITEMS).refine(v => new Set(v).size === v.length, 'Duplicate dependency').optional(),
   /** Runs beside the one-at-a-time order, as soon as its dependencies are accepted. */
   independent: z.boolean().optional(),
-  /** What the owner can try once the item is accepted; the plan pauses there (P10). Null clears it. */
-  milestone: z.string().trim().max(1000).nullable().optional(),
+  /** What the owner can try once the item is accepted; only Wait for me pauses. Null clears it. */
+  waitForMe: z.boolean().optional(), milestone: z.string().trim().max(1000).nullable().optional(),
 }).refine(v => v.spec !== undefined || v.selected !== undefined || v.dependsOn !== undefined || v.independent !== undefined || v.milestone !== undefined, 'Change the item or its selection');
 /** `accept` completes a plan whose selected items have all completed (P2). */
 export const WorkPlanControl = z.strictObject({reason:z.string().trim().max(2000).optional(), decisionId: EntityId.optional(), action: z.enum(['pause', 'resume', 'stop', 'accept'])});
@@ -94,8 +94,8 @@ export const WorkPlanItemView = z.strictObject({
   edited: z.boolean().default(false),
   /** The item ended without being accepted, and the owner let its dependants go on without it. */
   waived: z.boolean().default(false),
-  /** What the owner can try once the item is accepted; the plan pauses there (P10). */
-  milestone: z.string().nullable().default(null),
+  /** What the owner can try once the item is accepted; only Wait for me pauses. */
+  key: z.string().optional(), waitForMe: z.boolean().optional(), milestone: z.string().nullable().default(null),
   /** The items an approved split replaced this one with; it is met when all of them are. */
   replacedBy: z.array(EntityId).default([]),
   /** Why a blocked item cannot start. */
@@ -121,6 +121,10 @@ export const WorkPlanView = z.strictObject({
   /** The planner, and the work item that runs its planning turns (P1). */
   plannerId: EntityId.nullable().default(null), planningItemId: EntityId.nullable().default(null),
   planningWait: EntityId.optional(),
+  reviewerId: EntityId.optional(), goalDecisionId: EntityId.optional(), goalPage: GoalPage.optional(), exploring: z.boolean().optional(),
+  confirmed: z.strictObject({version: z.number().int(), goal: z.string(), page: GoalPage, limits: WorkPlanLimits}).optional(),
+  decisions: z.array(z.string()).optional(),
+  asked: z.array(z.strictObject({at: z.iso.datetime(), reason: z.string()})).optional(),
   proposalReady: z.boolean().optional(),
   /** What the plan needs from the owner, for the Inbox: null when nothing. */
   waitingFor: z.enum(['paused', 'proposal', 'split', 'lead', 'blocked', 'acceptance']).nullable().default(null),
@@ -157,3 +161,12 @@ export const WorkPlanEventView = z.strictObject({id: EntityId, type: z.string(),
 export type WorkPlan = z.infer<typeof WorkPlanView>;
 export type WorkPlanItem = z.infer<typeof WorkPlanItemView>;
 export type WorkPlanInput = z.infer<typeof WorkPlanCreate>;
+
+/** Prefer a different model when the room has one. */
+export function planRoles<T extends {enabled: boolean; id: string; modelId?: string; planningModel?: string | null | undefined}>(seats: T[], chosen?: string) {
+  const agents = seats.filter(p => p.enabled && p.planningModel !== null);
+  const maker = agents.find(p => p.id === chosen) ?? agents[0];
+  const others = agents.filter(p => p !== maker);
+  const reviewer = others.find(p => (p.planningModel ?? p.modelId) !== (maker?.planningModel ?? maker?.modelId)) ?? others[0];
+  return {agents, maker, others, reviewer};
+}

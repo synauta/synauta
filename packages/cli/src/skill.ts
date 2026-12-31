@@ -56,7 +56,7 @@ the user. \`synauta rooms --help\` lists everything.
    changes the goal; list other unknowns in the goal as open. Leave the steps to the planner.
 4. Run \`synauta work plan --room ID --planner HANDLE --goal FILE --assistant\`.
    It does not start the work.
-5. Wait for the proposal with \`watch\` (see 3) before you answer the user. It takes minutes.
+5. Wait for the reviewed goal page with \`watch\` (see 3) before you answer the user. It takes minutes.
 
 ## Set up a room
 
@@ -83,10 +83,7 @@ message that says it. Repeating it writes nothing more.
 
 ## 2. Ask before you start
 
-Show the user the items in a few plain sentences, with the link. Then ask two things and
-wait for the answers:
-
-- Should it start?
+Show the user the reviewed goal page, including the total budget, with the link. Ask whether to confirm and start, revise or stop. Wait for the answer.
 
 Say how finished work is accepted: \`accepts\` in the plan tells whether the reviewing agent's
 approval is enough or they accept every item. The room's settings decide this, and only they can

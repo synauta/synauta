@@ -7,7 +7,7 @@ const itemActions = {
   approve_plan: 'accept send_back stop', ready: 'accept send_back stop',
   question: 'answer accept stop', blocked: 'answer accept stop', turn_failed: 'answer accept stop',
   limit: 'extend accept stop', repeated_finding: 'answer accept stop',
-  review_proposal: 'accept send_back stop', approve_split: 'accept send_back stop',
+  review_proposal: 'accept send_back stop', confirm_goal: 'start_all send_back stop', approve_split: 'accept send_back stop',
   checks_blocking: 'send_back accept stop', finish_unassigned: 'answer stop',
   finish_no_source: 'send_back stop', finish_conflict: 'answer send_back stop',
   sign_in: 'signed_in decline_sign_in stop', permission: 'ask_again refuse_step stop', approval_pending: '', with_lead: '',

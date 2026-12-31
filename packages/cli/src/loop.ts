@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // v0.4.4: `synauta inbox`, `plan`, `watch`, `work` and `file`: the whole loop of a plan from the command line.
 
-import { answerByNumber, CODE_RULE, readyQuestion, EntityId, named, parseCode, type CodeTarget, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
+import { planRoles, answerByNumber, CODE_RULE, readyQuestion, EntityId, named, parseCode, type CodeTarget, FINISH_BRANCHES, WORK_LIMIT_MAXIMUMS, type Approval, type Attachment, type Message, type StepApproval, type WaitingRequestItem, type WorkItem, type WorkItemInput, type WorkPlan } from '@synauta/contracts';
 import { CliError, commands, EXIT, fitting, pages, short, usage, waitPages, type ExitCode } from './answer.js';
 import { planRequest, planSummary, seatId } from './plan.js';
 import { turnSeconds, withTimeLeft } from './turns.js';
@@ -96,7 +96,8 @@ export class Loop {
   private async planAnswer(plan: WorkPlan) {
     const [look, seats] = await Promise.all([this.look(), this.seats(plan.roomId)]), reading = await readPlan(this.get, look, plan), waiting = waitPages(reading.waits, WITH_ITEMS)[0] ?? [];
     const unstarted = plan.items.find(i => !i.workItemId);
-    return {...plan.code ? {naming: CODE_RULE} : {}, ...planSummary(plan, seats), accepts: plan.acceptsReviewed ? 'a reviewer\'s approval accepts an item, as the room allows' : 'you accept every item',
+    return {...plan.code ? {naming: CODE_RULE} : {}, ...planSummary(plan, seats),
+      ...plan.reviewerId ? {reviewerId: plan.reviewerId, goal: plan.goal, goalPage: plan.goalPage, limits: plan.limits, confirmed: plan.confirmed, decisions: plan.decisions, asked: plan.asked} : {}, accepts: plan.acceptsReviewed ? 'a reviewer\'s approval accepts an item, as the room allows' : 'you accept every item',
       waiting, ...reading.waits.length > waiting.length ? {moreWaiting: reading.waits.length - waiting.length} : {}, link: this.link,
       next: this.next(reading.waits, reading.ended ? [] : ['--plan', plan.id], [...reading.waits.length > waiting.length ? [this.run('inbox', '--room', plan.roomId)] : [], ...unstarted ? [this.run('plan', 'item', '--plan', plan.id, '--item', unstarted.position)] : [], ...plan.state === 'running' ? [this.run('plan', 'pause', '--plan', plan.id)] : []])};
   }
@@ -259,7 +260,7 @@ export class Loop {
         const chosen = this.has('items') ? this.text('items').split(',').map(p => this.planItem(plan, p.trim())) : plan.items.filter(i => !i.workItemId && !i.replacedBy.length);
         if (!chosen.length) throw new CliError(plan.items.length ? 'Every item of the plan has started already.' : 'The plan has no items yet. Wait for the planner, or add one with plan add.', EXIT.conflict, 'nothing_to_start', {next: [this.run('watch', '--plan', plan.id)]});
         let decisionId: string | undefined;
-        if (this.has('wait')) { const now = plan.planningWait ? (await this.get<{item: WorkItem}>(`/v1/work/${plan.planningWait}`)).item : null; this.same(now ? itemKey(now) : ''); decisionId = now?.decision?.decisionId; }
+        if (this.has('wait') || (plan.reviewerId && !plan.confirmed)) { const now = plan.planningWait ? (await this.get<{item: WorkItem}>(`/v1/work/${plan.planningWait}`)).item : null; this.same(now ? itemKey(now) : ''); decisionId = now?.decision?.decisionId; }
         return {answer: await this.planAnswer(await this.request(`/v1/plans/${plan.id}/start`, {itemIds: [...new Set(chosen.map(i => i.id))], ...decisionId ? {decisionId} : {}}) as WorkPlan)};
       }
       case 'answer': {
@@ -366,10 +367,13 @@ export class Loop {
           const plan = await this.plan(), note = this.text('text'); this.same(planKey(plan));
           return {answer: await this.planAnswer(await this.request(`/v1/plans/${plan.id}/revise`, {note, ...this.has('wait') && plan.decision?.decisionId ? {decisionId: plan.decision.decisionId} : {}}) as WorkPlan)};
         }
-        this.allowed(name, 'room', 'planner', 'goal', 'title');
+        this.allowed(name, 'room', 'planner', 'reviewer', 'goal', 'title');
         const planner = this.text('planner'), goal = await this.file('goal'), roomId = await this.room();
         if (goal.length > 20000) throw usage('The goal file is longer than 20,000 characters');
-        const plan = await this.request(`/v1/rooms/${roomId}/plans`, planRequest(goal, this.seat(await this.seats(roomId), planner), this.values.title as string | undefined)) as WorkPlan;
+        const seats = await this.seats(roomId), maker = this.seat(seats, planner);
+        const reviewer = this.has('reviewer') ? this.seat(seats, this.text('reviewer')) : planRoles(seats, maker).reviewer?.id;
+        if (!reviewer || reviewer === maker) throw usage('A plan needs two different agents that can plan. Connect another agent or start one work item.');
+        const plan = await this.request(`/v1/rooms/${roomId}/plans`, planRequest(goal, maker, reviewer, this.values.title as string | undefined)) as WorkPlan;
         this.link = this.page.plan(plan.roomId, plan.id);
         return {answer: await this.planAnswer(plan)};
       }

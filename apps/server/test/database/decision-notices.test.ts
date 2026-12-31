@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // C6: every decision that waits for the owner is sent at once on the enabled channel, decisions that wait together come
 // in one message, and nothing private, answered, withdrawn or already sent goes out.
+import {legacyPlan} from './legacy-plan.js';
 import { testSoftware } from './software.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
@@ -78,7 +79,7 @@ it('sends one message at once for each waiting item, paused plan, question, sign
   const c = await setup('Sign-in room'), signing = await c.item(); await c.end(await c.claim(), signIn);
   await run(); expect(sent).toHaveLength(3); expect(only(sent[2]!).path).toBe(`#room=${c.room.id}&item=${signing.id}`);
 
-  const d = await setup('Plan room'), plan = await store.work.plans.create(d.room.id, {title: 'Notes plan', items: [d.spec()]});
+  const d = await setup('Plan room'), plan = await legacyPlan(store.work.plans, d.room.id, {title: 'Notes plan', items: [d.spec()]});
   await store.work.plans.start(plan.id, plan.items.map(i => i.id)); await store.work.plans.control(plan.id, 'pause');
   await run(); expect(sent).toHaveLength(4);
   const fourth = only(sent[3]!); expect(fourth.path).toBe(`#room=${d.room.id}&plan=${plan.id}`); expect(fourth.summary).toContain('Decide: The plan is paused. Should it go on?');
@@ -172,7 +173,7 @@ it('sends a newly enabled channel only the decisions that wait since its consent
 it('counts only decisions with a card for the wait and the limit of 20', async () => {
   const p = await setup('Ended room');
   for (let i = 0; i < 20; i++) {
-    const plan = await store.work.plans.create(p.room.id, {title: `Ended plan ${i + 1}`, items: [p.spec()]});
+    const plan = await legacyPlan(store.work.plans, p.room.id, {title: `Ended plan ${i + 1}`, items: [p.spec()]});
     await store.work.plans.start(plan.id, plan.items.map(x => x.id));
     await store.work.decide((await store.work.plans.get(plan.id)).items[0]!.workItemId!, 'stop', '');
     expect((await store.work.plans.get(plan.id))).toMatchObject({state: 'done', decision: null});

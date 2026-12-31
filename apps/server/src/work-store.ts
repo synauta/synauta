@@ -4,7 +4,7 @@
 // offline waiting, leases, cancellation and accounting are the task pipeline's.
 // Turn results are recorded from the run event stream; the playbook advances
 // when the task leaves execution, under the room lock (see TaskStore.reconcile).
-import { signInFallbackProblem } from '@synauta/contracts';
+import { PLAN_QUESTIONS, planReviewProblem, signInFallbackProblem } from '@synauta/contracts';
 import {itemTransition, recordDecision} from './milestones.js';
 import { currentLink, expiredSignIn, forgetLink, keepLink } from './personal-links.js';
 import { randomUUID } from 'node:crypto';
@@ -134,8 +134,8 @@ const allowance = (seconds: number) => seconds % 60 === 0 ? `${seconds / 60} min
 export const PLAYBOOKS = {
   make_and_review: {version: 1, label: 'Make and review', stages: ['plan', 'make', 'review', 'finish']},
   review: {version: 1, label: 'Review', stages: ['review']},
-  // P1: a work plan's planner proposes its items; the owner reviews the proposal or asks for a revision.
-  plan: {version: 1, label: 'Plan', stages: ['planning']},
+  // The plan maker and reviewer use the work item's ordinary review rounds.
+  plan: {version: 2, label: 'Plan', stages: ['planning', 'review']},
   // P10: a work plan's lead integrates accepted work, turns findings into items and settles items out of rounds.
   lead: {version: 1, label: 'Lead', stages: ['lead']},
 } as const;
@@ -146,7 +146,7 @@ const STAGE_GUIDE: Record<Stage, string> = {
   make: 'Do the work with your own tools. When it is ready for review, end with submit_turn_result type "ready_for_review": a summary, what you checked, and where the output is: list every output in "outputs" (a file or document by path, an attached file, a link, or a branch, commit or pull request).',
   review: 'Review the work against the brief and its acceptance criteria, using your own tools and access. End with submit_turn_result type "verdict": "approve", or "changes_requested" with findings (severity, location, description; mark a finding "repeated" if you raised it in the previous round). Give every acceptance criterion, by number, a status (met, not_met or not_checked) and a short reason in "criteria". Approve only when no criterion is not met.',
   finish: 'The work was accepted. Carry out the finish instruction below, then end with submit_turn_result type "ready_for_review" summarizing what you did.',
-  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Independent items with different makers are worked on at the same time: mark an item independent only when it needs no other item\'s result and does not change the same content, and give such items to different makers where the room has them. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: the plan pauses there for the owner, and otherwise runs on.',
+  planning: 'You are the planner of a work plan. Read the goal and any plan document, and propose the work items that reach it. Do not do the work. End with submit_turn_result type "proposal": a briefing for the owner (what the proposal covers, what it leaves out, what to decide) and the items in order, each with a key, title, brief, acceptance criteria, a maker and a reviewer from the room\'s participants (or one or two reviewers and no maker for a review), whether a plan gate is advised, a finish instruction where one applies, the keys it depends on, and whether it can run independently. Independent items with different makers are worked on at the same time: mark an item independent only when it needs no other item\'s result and does not change the same content, and give such items to different makers where the room has them. Mark as a milestone the few items after which the owner can try something real (a test environment, a document, a sample), saying what to try: include an early tryout for anything the owner sees or uses. Only waitForMe stops the plan.',
 };
 // Only an explicit integration instruction qualifies. Keep the old wording for validated repository targets.
 const repositoryIntegration = /^(?:after acceptance,? )?(?:integrate|merge)(?: (?:the )?(?:(?:accepted|reviewed|item|work) )?(?:branch|commit|result|work|it))? (?:in)?to [\x60]?next[\x60]?(?: from the room)?(?: and report (?:the )?(?:security and )?(?:required )?checks)?\.?$/i;
@@ -543,6 +543,11 @@ export class WorkStore {
     return row;
   }
 
+  async planParticipant(c: PoolClient, roomId: string, id: string) {
+    const p = await this.participant(c, roomId, id, 'planner');
+    if (!['reviewed-plans','criteria-status'].every(f => (p.runner_features as string[]).includes(f))) throw new DomainError('work_connector_update_required', 409);
+  }
+
   async create(roomId: string, input: WorkItemInput) {
     return this.store.transaction(async c => {
       const room = await this.store.room(c, roomId, true);
@@ -598,16 +603,17 @@ export class WorkStore {
    * Creates and starts the work item that runs a plan's planning turns (P1). Its brief is the goal;
    * its role holder is the planner. Caller holds the room lock.
    */
-  async createPlanning(c: PoolClient, room: Row, input: {ref: string; title: string; brief: string; plannerId: string; messageIds: string[]; attachmentIds: string[]; carry: string; textBy?: string | null}) {
+  async createPlanning(c: PoolClient, room: Row, input: {ref: string; title: string; brief: string; plannerId: string; reviewerId: string | null; messageIds: string[]; attachmentIds: string[]; carry: string; textBy?: string | null}) {
     const roomId = String(room.id);
     await this.participant(c, roomId, input.plannerId, 'planner');
     await this.references(c, roomId, input.messageIds, input.attachmentIds);
-    const playbook = PLAYBOOKS.plan;
+    const playbook = input.reviewerId ? PLAYBOOKS.plan : {version: 1, label: 'Plan', stages: ['planning']};
     const itemId = randomUUID();
     const brief = await this.store.append(c, roomId, 'system', 'Work item', [`Work item: ${room.code}-${input.ref} ${input.title}`, `Playbook: ${playbook.label}`, workTextNotice(input.textBy), input.brief].filter(Boolean).join('\n\n'), {destination: {kind: 'item', id: itemId}});
     const row = (await c.query<Row>(`INSERT INTO work_items(owner_id,room_id,title,brief,acceptance,playbook,playbook_snapshot,maker_id,reviewer_ids,plan_first,finish_instruction,"references",limits,state,stage,round,id,ref)
-      VALUES ($1,$2,$3,$4,'[]','plan',$5,$6,'[]',false,NULL,$7,$8,'queued',NULL,1,$9,$10) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(playbook), input.plannerId,
-      JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({})), itemId, input.ref])).rows[0]!;
+      VALUES ($1,$2,$3,$4,$11,'plan',$5,$6,$12,false,NULL,$7,$8,'queued',NULL,1,$9,$10) RETURNING *`, [this.store.ownerId, roomId, input.title, input.brief, JSON.stringify(playbook), input.plannerId,
+      JSON.stringify({briefMessageId: brief.id, messageIds: input.messageIds, attachmentIds: input.attachmentIds, ...input.textBy ? {by: input.textBy} : {}}), JSON.stringify(WorkLimits.parse({})), itemId, input.ref,
+      JSON.stringify(input.reviewerId ? PLAN_QUESTIONS : []), JSON.stringify(input.reviewerId ? [input.reviewerId] : [])])).rows[0]!;
     await this.event(c, row, 'created', {playbook: 'plan', version: playbook.version});
     await this.start(c, room, row, {stage: 'planning', role: 'planner', participantId: input.plannerId, round: 1, carry: input.carry});
     return row;
@@ -972,7 +978,7 @@ export class WorkStore {
   }
   /** Records a turn result from the run event stream. One result per turn; a replay of the same result is accepted. */
   async recordResult(c: PoolClient, run: Row, result: TurnResultInput) {
-    const turn = (await c.query<Row>(`SELECT w.*,i.state AS item_state,i.acceptance,i.finish_target,i.accepted_revision FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id
+    const turn = (await c.query<Row>(`SELECT w.*,i.playbook,i.state AS item_state,i.acceptance,i.finish_target,i.accepted_revision FROM work_turns w JOIN task_attempts a ON a.task_id=w.task_id JOIN work_items i ON i.id=w.work_item_id
       WHERE a.chain_id=$1 AND i.owner_id=$2 FOR UPDATE OF w`, [run.chain_id, this.store.ownerId])).rows[0];
     if (!turn) throw new DomainError('not_a_work_turn', 409);
     if (turn.state !== 'open' || turn.participant_id !== run.participant_id) throw new DomainError('work_turn_closed', 409);
@@ -1030,6 +1036,7 @@ export class WorkStore {
     }
     // A connector that reports criteria must give every acceptance criterion a status and reason (P2).
     if (parsed.type === 'verdict') {
+      if (turn.playbook === 'plan' && (!features.includes('criteria-status') || planReviewProblem(parsed))) throw new DomainError('criteria_invalid', 409);
       if (!features.includes('criteria-status')) delete parsed.criteria;
       else {
         const problem = criteriaProblem(parsed.criteria ?? [], (turn.acceptance as string[]).length, parsed.verdict);
@@ -1327,6 +1334,13 @@ export class WorkStore {
       return;
     }
     if (result.type === 'proposal') {
+      const reviewer = (item.reviewer_ids as string[])[0];
+      if (reviewer) {
+        await this.start(c, room, item, {stage: 'review', role: 'reviewer', participantId: reviewer, round,
+          carry: 'Review both the latest proposal and its goalPage against the original goal. Answer each of the five questions in criteria.reason with specific criteria.evidence. Name any missing part in findings.'});
+        return;
+      }
+      // A planner already at work when the room upgraded has no reviewer.
       await this.plans.applyProposal(c, item, result);
       await this.wait(c, item, {kind: 'review_proposal', detail: 'Review the proposed items in the work plan: edit, select and start them, or ask the planner to revise the list with a note. Accept to end planning.'},
         {stage: 'planning', role: 'planner', participantId: String(item.maker_id), round: round + 1, carry: ''}, await this.resultBriefing(c, item, turn, result, 'plan'));
@@ -1371,6 +1385,19 @@ export class WorkStore {
       await this.ready(c, item, await this.readyDetail(c, item, 'The reviews are in. Accept, send back for another round with a note, or stop.', verdicts.map(v => v.result as Approval)), briefing);
       return;
     }
+    if (item.playbook === 'plan' && result.verdict === 'approve') {
+      const proposal = TurnResult.parse((await c.query(`SELECT result FROM work_turns WHERE work_item_id=$1 AND round=$2
+        AND stage='planning' AND state='done' AND result->>'type'='proposal' ORDER BY created_at DESC LIMIT 1`, [item.id, round])).rows[0]?.result);
+      if (proposal.type !== 'proposal') throw new DomainError('proposal_invalid', 409);
+      const next: NextTurn = {stage: 'planning', role: 'planner', participantId: String(item.maker_id), round: round + 1, carry: ''};
+      if (!await this.plans.applyProposal(c, item, proposal)) {
+        await this.start(c, room, item, {...next, carry: 'The proposed roles are no longer available. Update the items and submit again.'});
+        return;
+      }
+      await this.wait(c, item, {kind: 'confirm_goal', detail: 'The plan passed review. Confirm the goal and total budget to start work.'},
+        next, await this.resultBriefing(c, item, turn, result, 'approve'));
+      return;
+    }
     if (result.verdict === 'approve') {
       // Accepted on the review only when every acceptance criterion is met; otherwise the owner decides.
       // Required checks must pass and be current, and the approval must have reported them (Q2).
@@ -1380,7 +1407,7 @@ export class WorkStore {
     }
     const findings = result.findings.map((f, i) => `${i + 1}. [${f.severity}]${f.location ? ` ${f.location}:` : ''} ${f.description}${f.repeated ? ' (repeated)' : ''}`).join('\n');
     const unmet = (result.criteria ?? []).filter(k => k.status !== 'met').map(k => `${k.criterion}. ${k.status === 'not_met' ? 'Not met' : 'Not checked'}: ${k.reason}`).join('\n');
-    const next: NextTurn = {stage: 'make', role: 'maker', participantId: String(item.maker_id), round: round + 1, carry: withExternalChecks(`The reviewer requested changes:\n${result.summary}\n\nFindings:\n${findings}${unmet ? `\n\nCriteria not met yet:\n${unmet}` : ''}`, result)};
+    const next: NextTurn = {...item.playbook === 'plan' ? {stage: 'planning' as const, role: 'planner' as const} : {stage: 'make' as const, role: 'maker' as const}, participantId: String(item.maker_id), round: round + 1, carry: withExternalChecks(`The reviewer requested changes:\n${result.summary}\n\nFindings:\n${findings}${unmet ? `\n\nCriteria not met yet:\n${unmet}` : ''}`, result)};
     // The same finding in two consecutive rounds goes to the owner; if the room allows it, once back to the maker first.
     if (result.findings.some(f => f.repeated) && round > 1) {
       const prior = (await c.query<Row>("SELECT result FROM work_turns WHERE work_item_id=$1 AND round=$2 AND stage='review' AND state='done' ORDER BY created_at DESC LIMIT 1", [item.id, round - 1])).rows[0];
@@ -1415,7 +1442,9 @@ export class WorkStore {
 
   /** Owner decisions at a gate or while the item waits for them. */
   async decide(id: string, decision: ItemDecision, note: string, waivers: Waiver[] = [], signIn?: SignInAnswer, decisionId?: string, answer?: number) {
-    return this.locked(id, (c, room, item) => {
+    return this.locked(id, async (c, room, item) => {
+      // Only the plan's start transaction can confirm a reviewed goal.
+      if ((item.pending as Pending | null)?.kind === 'confirm_goal' && decision !== 'send_back' && decision !== 'stop') throw new DomainError('work_decision_not_allowed', 409);
       if (waivers.length) ownerOnly('waive required checks');
       if (signIn || (decision !== 'stop' && (item.pending as Pending | null)?.kind === 'sign_in')) ownerOnly('answer a sign-in');
       if (decision === 'accept') needs('accept_work');
@@ -1424,7 +1453,8 @@ export class WorkStore {
       // By number: the text comes from the question that waits now, never from the caller.
       const ready = answer === undefined ? null : (item.pending as Pending | null)?.answers?.[answer - 1];
       if (ready === undefined) throw new DomainError('ready_answer_not_found', 409);
-      return this.decideIn(c, room, item, decision, ready?.text ?? note, waivers, signIn);
+      await this.decideIn(c, room, item, decision, ready?.text ?? note, waivers, signIn);
+      if (decision === 'stop' && item.playbook === 'plan') await this.plans.stopDraft(c, item);
     });
   }
   /** An owner decision. Caller holds the room lock and the item row. */
@@ -2086,8 +2116,12 @@ export class WorkStore {
       if (role === 'lead') needs('accept_work');
       checkDecision(item, decisionId);
       if (!OPEN.includes(String(item.state))) throw new DomainError('work_not_active', 409);
-      await this.participant(c, String(item.room_id), participantId, role);
       const reviewers = item.reviewer_ids as string[];
+      if (item.playbook === 'plan' && reviewers.length) {
+        await this.planParticipant(c, String(item.room_id), participantId);
+        // An in-flight author may still submit after reassignment.
+        if (await c.query("SELECT 1 FROM work_turns WHERE work_item_id=$1 AND participant_id=$2 AND role<>$3 LIMIT 1", [item.id,participantId,role]).then(r => r.rowCount)) throw new DomainError('work_role_conflict', 409);
+      } else await this.participant(c, String(item.room_id), participantId, role);
       // The planner of a planning item is held like a maker.
       if (role === 'planner' && item.playbook !== 'plan' || role === 'lead' && item.playbook !== 'lead' || role === 'maker' && item.playbook !== 'make_and_review') throw new DomainError('work_role_conflict', 409);
       if (role === 'maker' || role === 'planner' || role === 'lead') {
@@ -2098,6 +2132,7 @@ export class WorkStore {
         if (!reviewers.includes(replaced) || item.maker_id === participantId || reviewers.includes(participantId)) throw new DomainError('work_role_conflict', 409);
         await c.query('UPDATE work_items SET reviewer_ids=$2 WHERE id=$1', [item.id, JSON.stringify(reviewers.map(r => r === replaced ? participantId : r))]);
       }
+      if (role === 'reviewer' && item.playbook === 'plan') await c.query('UPDATE work_plans SET reviewer_id=$2 WHERE planning_item_id=$1', [item.id, participantId]);
       if (role === 'planner') await c.query('UPDATE work_plans SET planner_id=$2 WHERE planning_item_id=$1', [item.id, participantId]);
       // A lead turn's new holder becomes the plan's lead (P10).
       if (role === 'lead') await c.query(`UPDATE work_plans SET lead_id=$2 WHERE id=($1::jsonb->'lead'->>'planId')::uuid`, [JSON.stringify(item.references), participantId]);
