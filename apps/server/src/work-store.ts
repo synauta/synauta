@@ -114,15 +114,15 @@ const ACTIVE = ['queued', 'working', 'waiting_for_agent', 'finishing'];
 const OPEN = [...ACTIVE, 'waiting_for_you', 'ready_for_you'];
 /**
  * P10: an item whose decision may take its default, as SQL over work_items w and rooms r: waiting for the owner, not
- * paused, in an active room that decides, and either a maker's plan to approve or
- * a failed plan, make or review turn not yet run again by itself and not cancelled or stopped.
+ * paused, in an active room that decides, and a failed plan, make or review turn not yet run again by itself and not
+ * cancelled or stopped. A maker's plan never does: nobody reviewed it, and time does not replace that review (C1).
  */
 export const DEFAULTABLE = `w.state='waiting_for_you' AND NOT w.paused AND r.status='active' AND r.decide_after_minutes IS NOT NULL
-  AND (w.pending->>'kind'='approve_plan' OR (w.pending->>'kind'='turn_failed' AND w.next_turn->>'stage' IN ('plan','make','review','planning')
+  AND w.pending->>'kind'='turn_failed' AND w.next_turn->>'stage' IN ('plan','make','review','planning')
     AND NOT EXISTS (${failedHoldSql('w.id')})
     AND NOT EXISTS (SELECT 1 FROM work_events e WHERE e.work_item_id=w.id AND ((e.type='default_taken' AND e.detail->>'decision'='answer') OR (e.type='automatic' AND e.detail->>'what'='retried')))
     AND NOT EXISTS (SELECT 1 FROM work_turns t WHERE t.work_item_id=w.id AND t.created_at=(SELECT max(created_at) FROM work_turns WHERE work_item_id=w.id)
-      AND (t.reason LIKE '%cancel%' OR t.reason LIKE '%governance%' OR t.reason LIKE '%stop%'))))`;
+      AND (t.reason LIKE '%cancel%' OR t.reason LIKE '%governance%' OR t.reason LIKE '%stop%'))`;
 /** When an item's default is due: the room's time after the item's last change, or after its plan's last change. */
 export const DEFAULT_AT = `greatest(w.updated_at, coalesce((SELECT p.updated_at FROM work_plans p WHERE p.id=(SELECT plan_id FROM work_plan_items WHERE work_item_id=w.id)), w.updated_at))
   + make_interval(mins => r.decide_after_minutes)`;
@@ -820,12 +820,12 @@ export class WorkStore {
    * P10: the default Synauta takes for an item waiting for the owner, and when; null when it waits for the owner.
    * The wait counts from the item's last change, in the room's setting.
    */
-  private async defaultOf(c: PoolClient, row: Row): Promise<{action: 'accept' | 'answer'; at: Date} | null> {
+  private async defaultOf(c: PoolClient, row: Row): Promise<{action: 'answer'; at: Date} | null> {
     if (row.state !== 'waiting_for_you' || row.paused) return null;
     const due = (await c.query<{at: Date}>(`SELECT ${DEFAULT_AT} AS at FROM work_items w JOIN rooms r ON r.id=w.room_id WHERE w.id=$1 AND ${DEFAULTABLE}`, [row.id])).rows[0];
     if (!due) return null;
     const action = itemDefault((row.pending as Pending | null) ?? null, String(row.state), false, (row.next_turn as NextTurn | null)?.stage ?? null);
-    return action === 'accept' || action === 'answer' ? {action, at: new Date(due.at)} : null;
+    return action === 'answer' ? {action, at: new Date(due.at)} : null;
   }
   /** P10: takes the default for every item of this owner that waited for the owner past its room's time. */
   async takeDefaults() {
@@ -835,7 +835,7 @@ export class WorkStore {
       const taken = await this.defaultOf(c, item);
       if (!taken || taken.at.getTime() > Date.now()) return;
       const minutes = Math.round((Date.now() - taken.at.getTime()) / 60_000) + Number(room.decide_after_minutes);
-      const what = taken.action === 'accept' ? 'approved the maker\'s plan' : 'ran the failed turn again (once; another failure waits for the owner)';
+      const what = 'ran the failed turn again (once; another failure waits for the owner)';
       await this.event(c, item, 'default_taken', {decision: taken.action, minutes});
       await this.automatic(c, item, null, 'default_taken', `After ${minutes} minutes Synauta ${what}.`);
       await this.store.append(c, String(item.room_id), 'system', 'Work item', `Work item ${await this.named(c, item)}: no answer after ${minutes} minutes, so Synauta ${what}, as the room's settings allow.`, {destination: {kind: 'item', id: String(item.id)}});
